@@ -1,0 +1,28 @@
+export enum CloudTheme { light, dark, high-contrast }
+export global CloudTokens {
+    in property <CloudTheme> theme;
+    in property <bool> arabic;
+    in property <bool> rtl: arabic;
+    in property <float> text-scale: 1;
+    in property <bool> reduced-motion;
+    out property <duration> motion: reduced-motion ? 0ms : 120ms;
+    out property <length> body: 16px * max(1, text-scale);
+    out property <length> gap: body / 2;
+    out property <length> inset: body;
+    private property <bool> dark: theme == CloudTheme.dark;
+    private property <bool> hc: theme == CloudTheme.high-contrast;
+    out property <color> surface: hc ? #000 : dark ? #111827 : #f6f8fc;
+    out property <color> raised: hc ? #000 : dark ? #1e293b : #fff;
+    out property <color> foreground: hc ? #fff : dark ? #f8fafc : #152138;
+    out property <color> secondary: hc ? #fff : dark ? #cbd5e1 : #475569;
+    out property <color> border: hc ? #fff : dark ? #94a3b8 : #64748b;
+    out property <color> focus: hc ? #ff0 : dark ? #7dd3fc : #004bb3;
+    out property <color> accent: hc ? #0ff : dark ? #99f6e4 : #006456;
+    out property <color> warning: hc ? #ff0 : dark ? #fde68a : #854d0e;
+    out property <color> danger: hc ? #ff8 : dark ? #fda4af : #a31239;
+    out property <color> offline: hc ? #fff : dark ? #ddd6fe : #5b21b6;
+    out property <color> success: hc ? #0f0 : dark ? #86efac : #166534;
+    public pure function pattern(seed: int) -> string {
+        return mod(seed, 3) == 0 ? "◆" : mod(seed, 3) == 1 ? "●" : "▲";
+    }
+}

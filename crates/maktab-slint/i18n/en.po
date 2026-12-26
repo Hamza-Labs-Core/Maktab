@@ -1,0 +1,151 @@
+msgid ""
+msgstr ""
+"Language: en\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Anyone"
+msgstr "Anyone"
+
+msgid "Cancel"
+msgstr "Cancel"
+
+msgid "Change role"
+msgstr "Change role"
+
+msgid "Commenter"
+msgstr "Commenter"
+
+msgid "Compare inline"
+msgstr "Compare inline"
+
+msgid "Compare side by side"
+msgstr "Compare side by side"
+
+msgid "Confirm restore as new head"
+msgstr "Confirm restore as new head"
+
+msgid "Editor"
+msgstr "Editor"
+
+msgid "Expiry "
+msgstr "Expiry "
+
+msgid "Follow"
+msgstr "Follow"
+
+msgid "Invite"
+msgstr "Invite"
+
+msgid "Locked"
+msgstr "Locked"
+
+msgid "More "
+msgstr "More "
+
+msgid "Mute"
+msgstr "Mute"
+
+msgid "Name version"
+msgstr "Name version"
+
+msgid "No comments"
+msgstr "No comments"
+
+msgid "Offline"
+msgstr "Offline"
+
+msgid "One-time code"
+msgstr "One-time code"
+
+msgid "Owner"
+msgstr "Owner"
+
+msgid "Passcode"
+msgstr "Passcode"
+
+msgid "Pending "
+msgstr "Pending "
+
+msgid "Reattach"
+msgstr "Reattach"
+
+msgid "Recovery needed"
+msgstr "Recovery needed"
+
+msgid "Reopen"
+msgstr "Reopen"
+
+msgid "Reply"
+msgstr "Reply"
+
+msgid "Request electronic acceptance"
+msgstr "Request electronic acceptance"
+
+msgid "Request regulated signing via Nafath"
+msgstr "Request regulated signing via Nafath"
+
+msgid "Requires an authorized synced version"
+msgstr "Requires an authorized synced version"
+
+msgid "Resolve"
+msgstr "Resolve"
+
+msgid "Restore"
+msgstr "Restore"
+
+msgid "Restricted"
+msgstr "Restricted"
+
+msgid "Resume"
+msgstr "Resume"
+
+msgid "Retry"
+msgstr "Retry"
+
+msgid "Revoke link"
+msgstr "Revoke link"
+
+msgid "Save link policy"
+msgstr "Save link policy"
+
+msgid "Saved on this device"
+msgstr "Saved on this device"
+
+msgid "Share"
+msgstr "Share"
+
+msgid "Sign in"
+msgstr "Sign in"
+
+msgid "Sign out"
+msgstr "Sign out"
+
+msgid "Signer"
+msgstr "Signer"
+
+msgid "Stop following"
+msgstr "Stop following"
+
+msgid "Switch account"
+msgstr "Switch account"
+
+msgid "Synced"
+msgstr "Synced"
+
+msgid "Syncing"
+msgstr "Syncing"
+
+msgid "Unmute"
+msgstr "Unmute"
+
+msgid "Unsaved changes"
+msgstr "Unsaved changes"
+
+msgid "Viewer"
+msgstr "Viewer"
+
+msgid "Watermarked view only"
+msgstr "Watermarked view only"
+
+msgid "Workspace"
+msgstr "Workspace"

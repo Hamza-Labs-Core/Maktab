@@ -1,0 +1,48 @@
+import { CloudTokens as T } from "../tokens.slint";
+
+export component Caption inherits Text {
+    font-size: T.body;
+    color: T.foreground;
+    wrap: word-wrap;
+    horizontal-alignment: T.rtl ? right : left;
+    vertical-alignment: center;
+    accessible-role: text;
+    accessible-label: self.text;
+}
+
+export component Action inherits Rectangle {
+    in property <string> label;
+    in property <bool> available: true;
+    callback activate();
+    forward-focus: key;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: available;
+    accessible-action-default => { if (root.available) { root.activate(); } }
+    background: pointer.has-hover && available ? T.surface : T.raised;
+    border-color: key.has-focus ? T.focus : T.border;
+    border-width: key.has-focus ? 3px : 1px;
+    border-radius: 5px;
+    min-height: max(44px, title.preferred-height + 2 * T.gap);
+    title := Caption {
+        x: T.inset;
+        width: parent.width - 2 * T.inset;
+        y: T.gap;
+        color: root.available ? T.accent : T.secondary;
+        text: root.label;
+    }
+    key := FocusScope {
+        enabled: root.available;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.activate();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    pointer := TouchArea {
+        enabled: root.available;
+        clicked => { key.focus(); root.activate(); }
+    }
+}

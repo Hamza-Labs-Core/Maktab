@@ -1,0 +1,83 @@
+import { Action, Caption } from "base.slint";
+import { CloudTokens as T } from "../tokens.slint";
+
+export struct ThreadRow { uid: string, summary: string, resolved: bool, orphaned: bool }
+export struct ReferenceRow { uid: string, label: string }
+export component CommentsDrawer inherits VerticalLayout {
+    in property <[ThreadRow]> threads;
+    in property <[ReferenceRow]> anchors;
+    in property <[ReferenceRow]> candidates;
+    in property <bool> muted;
+    in property <bool> can-comment;
+    in property <bool> can-edit;
+    callback reply(string);
+    callback mention(string);
+    callback resolve(string);
+    callback reopen(string);
+    callback mute();
+    callback reattach(string);
+    Action { label: root.muted ? (T.arabic ? "إلغاء الكتم" : "Unmute") : (T.arabic ? "كتم" : "Mute"); activate => { root.mute(); } }
+    if root.threads.length == 0: Caption { text: T.arabic ? "لا تعليقات" : "No comments"; }
+    for thread in root.threads: VerticalLayout {
+        Caption { text: thread.summary; }
+        if thread.orphaned: Action {
+            label: T.arabic ? "إعادة الربط" : "Reattach";
+            available: root.can-edit && root.anchors.length > 0;
+            activate => { root.reattach(thread.uid); }
+        }
+        Action { label: T.arabic ? "رد" : "Reply"; available: root.can-comment; activate => { root.reply(thread.uid); } }
+        Action {
+            label: thread.resolved ? (T.arabic ? "إعادة الفتح" : "Reopen") : (T.arabic ? "حل" : "Resolve");
+            available: root.can-comment;
+            activate => { if (thread.resolved) { root.reopen(thread.uid); } else { root.resolve(thread.uid); } }
+        }
+    }
+    for candidate in root.candidates: Action {
+        label: "@" + candidate.label; available: root.can-comment;
+        activate => { root.mention(candidate.uid); }
+    }
+}
+
+export enum CompareMode { inline, side-by-side }
+export struct VersionPair { first: string, second: string }
+export component HistoryPanel inherits VerticalLayout {
+    in property <[ReferenceRow]> versions;
+    in property <CompareMode> compare-mode;
+    in property <VersionPair> selected-pair;
+    in property <bool> can-edit;
+    private property <string> confirming;
+    callback name-version(string);
+    callback compare(string, string);
+    callback restore-as-head(string);
+    Action {
+        label: root.compare-mode == CompareMode.inline ? (T.arabic ? "مقارنة مضمّنة" : "Compare inline") : (T.arabic ? "مقارنة جنبًا إلى جنب" : "Compare side by side");
+        available: root.selected-pair.first != "" && root.selected-pair.second != "" && root.selected-pair.first != root.selected-pair.second;
+        activate => { root.compare(root.selected-pair.first, root.selected-pair.second); }
+    }
+    for version in root.versions: VerticalLayout {
+        Caption { text: version.label; }
+        Action { label: T.arabic ? "تسمية الإصدار" : "Name version"; available: root.can-edit; activate => { root.name-version(version.uid); } }
+        Action { label: T.arabic ? "استعادة" : "Restore"; available: root.can-edit; activate => { root.confirming = version.uid; } }
+        if root.confirming != "" && root.confirming == version.uid: VerticalLayout {
+            Action { label: T.arabic ? "تأكيد الاستعادة كإصدار جديد" : "Confirm restore as new head"; available: root.can-edit; activate => { root.confirming = ""; root.restore-as-head(version.uid); } }
+            Action { label: T.arabic ? "إلغاء" : "Cancel"; activate => { root.confirming = ""; } }
+        }
+    }
+}
+
+export enum Assurance { acceptance, regulated }
+export component RequestSignaturesButton inherits VerticalLayout {
+    in property <string> version-id;
+    in property <bool> allowed;
+    in property <bool> synced;
+    in property <Assurance> assurance;
+    in property <bool> busy;
+    callback request(string);
+    Action {
+        available: root.allowed && root.synced && !root.busy && root.version-id != "";
+        label: root.assurance == Assurance.regulated ? (T.arabic ? "طلب توقيع منظّم عبر نفاذ" : "Request regulated signing via Nafath")
+            : (T.arabic ? "طلب قبول إلكتروني" : "Request electronic acceptance");
+        activate => { root.request(root.version-id); }
+    }
+    if !root.allowed || !root.synced: Caption { color: T.warning; text: T.arabic ? "يلزم إصدار متزامن ومصرّح به" : "Requires an authorized synced version"; }
+}

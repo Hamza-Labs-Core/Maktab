@@ -51,3 +51,22 @@ fn bounded_deduplication() {
     assert!(router.accept(&frame(&json), 100).is_ok());
     assert!(router.accept(&frame(&json), 100).is_err());
 }
+
+#[test]
+fn only_matching_live_status_can_supply_a_count() {
+    let id = Uuid::parse_str(ID).unwrap();
+    let scope = Uuid::from_u128(11);
+    let request = || PendingStatus::new(id, scope, 100).unwrap();
+    let valid = reply(id, Outcome::Accepted, Some(0)).unwrap();
+    assert_eq!(request().complete(scope, 99, &valid).unwrap(), 0);
+    assert!(request().complete(id, 99, &valid).is_err());
+    assert!(request().complete(scope, 100, &valid).is_err());
+    for bytes in [
+        reply(scope, Outcome::Accepted, Some(1)).unwrap(),
+        reply(id, Outcome::Accepted, None).unwrap(),
+        reply(id, Outcome::Busy, Some(0)).unwrap(),
+        valid[1..].to_vec(),
+    ] {
+        assert!(request().complete(scope, 99, &bytes).is_err());
+    }
+}

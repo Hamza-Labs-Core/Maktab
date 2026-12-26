@@ -1,0 +1,31 @@
+import { Action, Caption } from "base.slint";
+import { CloudTokens as T } from "../tokens.slint";
+
+export struct AccountRow { uid: string, name: string }
+export component AccountSwitcher inherits VerticalLayout {
+    in property <[AccountRow]> accounts;
+    in property <string> active-id;
+    in property <bool> locked;
+    in property <bool> busy;
+    in property <bool> dirty;
+    callback sign-in();
+    callback resume(string);
+    callback switch-to(string);
+    callback sign-out(string);
+    callback confirm-dirty(string);
+    spacing: T.gap;
+    Action { label: T.arabic ? "تسجيل الدخول" : "Sign in"; available: !root.busy; activate => { root.sign-in(); } }
+    for row in root.accounts: VerticalLayout {
+        Caption { text: row.name; }
+        Action {
+            label: root.locked ? (T.arabic ? "استئناف" : "Resume") : (T.arabic ? "تبديل الحساب" : "Switch account");
+            available: !root.busy && (root.locked || row.uid != root.active-id);
+            activate => {
+                if (root.locked) { root.resume(row.uid); }
+                else if (root.dirty) { root.confirm-dirty(row.uid); }
+                else { root.switch-to(row.uid); }
+            }
+        }
+        Action { label: T.arabic ? "تسجيل الخروج" : "Sign out"; available: !root.busy; activate => { root.sign-out(row.uid); } }
+    }
+}

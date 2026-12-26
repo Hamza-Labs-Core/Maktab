@@ -1,0 +1,151 @@
+msgid ""
+msgstr ""
+"Language: ar\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Anyone"
+msgstr "أي شخص"
+
+msgid "Cancel"
+msgstr "إلغاء"
+
+msgid "Change role"
+msgstr "تغيير الدور"
+
+msgid "Commenter"
+msgstr "معلّق"
+
+msgid "Compare inline"
+msgstr "مقارنة مضمّنة"
+
+msgid "Compare side by side"
+msgstr "مقارنة جنبًا إلى جنب"
+
+msgid "Confirm restore as new head"
+msgstr "تأكيد الاستعادة كإصدار جديد"
+
+msgid "Editor"
+msgstr "محرر"
+
+msgid "Expiry "
+msgstr "الانتهاء "
+
+msgid "Follow"
+msgstr "متابعة"
+
+msgid "Invite"
+msgstr "دعوة"
+
+msgid "Locked"
+msgstr "مقفل"
+
+msgid "More "
+msgstr "المزيد "
+
+msgid "Mute"
+msgstr "كتم"
+
+msgid "Name version"
+msgstr "تسمية الإصدار"
+
+msgid "No comments"
+msgstr "لا تعليقات"
+
+msgid "Offline"
+msgstr "غير متصل"
+
+msgid "One-time code"
+msgstr "رمز لمرة واحدة"
+
+msgid "Owner"
+msgstr "مالك"
+
+msgid "Passcode"
+msgstr "رمز المرور"
+
+msgid "Pending "
+msgstr "قيد الانتظار "
+
+msgid "Reattach"
+msgstr "إعادة الربط"
+
+msgid "Recovery needed"
+msgstr "يلزم الاسترداد"
+
+msgid "Reopen"
+msgstr "إعادة الفتح"
+
+msgid "Reply"
+msgstr "رد"
+
+msgid "Request electronic acceptance"
+msgstr "طلب قبول إلكتروني"
+
+msgid "Request regulated signing via Nafath"
+msgstr "طلب توقيع منظّم عبر نفاذ"
+
+msgid "Requires an authorized synced version"
+msgstr "يلزم إصدار متزامن ومصرّح به"
+
+msgid "Resolve"
+msgstr "حل"
+
+msgid "Restore"
+msgstr "استعادة"
+
+msgid "Restricted"
+msgstr "مقيّد"
+
+msgid "Resume"
+msgstr "استئناف"
+
+msgid "Retry"
+msgstr "إعادة المحاولة"
+
+msgid "Revoke link"
+msgstr "إلغاء الرابط"
+
+msgid "Save link policy"
+msgstr "حفظ إعدادات الرابط"
+
+msgid "Saved on this device"
+msgstr "محفوظ على هذا الجهاز"
+
+msgid "Share"
+msgstr "مشاركة"
+
+msgid "Sign in"
+msgstr "تسجيل الدخول"
+
+msgid "Sign out"
+msgstr "تسجيل الخروج"
+
+msgid "Signer"
+msgstr "موقّع"
+
+msgid "Stop following"
+msgstr "إيقاف المتابعة"
+
+msgid "Switch account"
+msgstr "تبديل الحساب"
+
+msgid "Synced"
+msgstr "تمّت المزامنة"
+
+msgid "Syncing"
+msgstr "جارٍ التزامن"
+
+msgid "Unmute"
+msgstr "إلغاء الكتم"
+
+msgid "Unsaved changes"
+msgstr "تغييرات غير محفوظة"
+
+msgid "Viewer"
+msgstr "مشاهد"
+
+msgid "Watermarked view only"
+msgstr "عرض فقط بعلامة مائية"
+
+msgid "Workspace"
+msgstr "مساحة العمل"

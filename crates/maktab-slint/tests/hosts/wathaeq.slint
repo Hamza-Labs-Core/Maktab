@@ -1,0 +1,25 @@
+import { ConnectedChrome } from "chrome.slint";
+import { CloudTheme, Phase, CloudTokens } from "@maktab/maktab.slint";
+
+component PdfViewer inherits Rectangle { }
+
+export component Host inherits Window {
+    public function configure(language: bool, palette: CloudTheme, factor: float) {
+        CloudTokens.arabic = language;
+        CloudTokens.theme = palette;
+        CloudTokens.text-scale = factor;
+    }
+    in property <Phase> phase;
+    in property <string> long-name;
+    in-out property <int> inspections;
+    width: 900px;
+    height: 720px;
+    PdfViewer { }
+    public function show-page(page: int) -> bool { return chrome.show-page(page); }
+    public function focus-status() { chrome.focus(); }
+    chrome := ConnectedChrome {
+        phase: root.phase;
+        long-name: root.long-name;
+        inspect => { root.inspections += 1; }
+    }
+}

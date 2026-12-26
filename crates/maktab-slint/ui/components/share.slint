@@ -1,0 +1,86 @@
+import { Action, Caption } from "base.slint";
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import { CloudTokens as T } from "../tokens.slint";
+
+export enum LinkAudience { restricted, workspace, anyone }
+export enum AccessRole { owner, editor, commenter, viewer }
+export struct LinkPolicy { audience: LinkAudience, expiry: string, otp: bool, watermarked-view-only: bool, requires-passcode: bool }
+
+export component ShareDialog inherits Rectangle {
+    in property <AccessRole> role;
+    in property <bool> signer;
+    in property <LinkPolicy> policy;
+    in property <int> generation;
+    in property <bool> busy;
+    in property <bool> authorized;
+    callback invite();
+    callback change-role();
+    callback set-link-policy(int, LinkPolicy, string);
+    callback revoke(int);
+    callback edit-policy();
+    callback dismissed();
+    forward-focus: launch;
+    launch := Action {
+        label: T.arabic ? "مشاركة" : "Share";
+        available: root.authorized && !root.busy;
+        activate => { modal.show(); }
+    }
+    min-height: launch.min-height;
+    modal := PopupWindow {
+        width: min(420px, root.width);
+        height: 400px;
+        close-policy: no-auto-close;
+        Rectangle { background: T.surface; }
+        init => { cancel.focus(); }
+        FocusScope {
+            key-pressed(event) => {
+                if (event.text == Key.Escape) { cancel.activate(); return accept; }
+                return reject;
+            }
+            ScrollView {
+                VerticalLayout {
+                    spacing: T.gap;
+                    padding: T.gap;
+                    cancel := Action {
+                        label: T.arabic ? "إلغاء" : "Cancel";
+                        activate => { secret.text = ""; modal.close(); launch.focus(); root.dismissed(); }
+                    }
+                    Caption {
+                        text: root.role == AccessRole.owner ? (T.arabic ? "مالك" : "Owner")
+                            : root.role == AccessRole.editor ? (T.arabic ? "محرر" : "Editor")
+                            : root.role == AccessRole.commenter ? (T.arabic ? "معلّق" : "Commenter")
+                            : (T.arabic ? "مشاهد" : "Viewer");
+                    }
+                    if root.signer: Caption { text: T.arabic ? "موقّع" : "Signer"; }
+                    Action { label: T.arabic ? "دعوة" : "Invite"; available: root.authorized && !root.busy; activate => { root.invite(); } }
+                    Action { label: T.arabic ? "تغيير الدور" : "Change role"; available: root.authorized && !root.busy; activate => { root.change-role(); } }
+                    Action {
+                        label: root.policy.audience == LinkAudience.anyone ? (T.arabic ? "أي شخص" : "Anyone")
+                            : root.policy.audience == LinkAudience.workspace ? (T.arabic ? "مساحة العمل" : "Workspace")
+                            : (T.arabic ? "مقيّد" : "Restricted");
+                        available: root.authorized && !root.busy;
+                        activate => { root.edit-policy(); }
+                    }
+                    Caption { text: (T.arabic ? "الانتهاء " : "Expiry ") + root.policy.expiry; }
+                    if root.policy.otp: Caption { text: T.arabic ? "رمز لمرة واحدة" : "One-time code"; }
+                    if root.policy.watermarked-view-only: Caption { text: T.arabic ? "عرض فقط بعلامة مائية" : "Watermarked view only"; }
+                    secret := LineEdit {
+                        visible: root.policy.requires-passcode;
+                        input-type: password;
+                        accessible-label: T.arabic ? "رمز المرور" : "Passcode";
+                    }
+                    Action {
+                        label: T.arabic ? "حفظ إعدادات الرابط" : "Save link policy";
+                        available: root.authorized && !root.busy && (!root.policy.requires-passcode || secret.text != "");
+                        activate => { root.set-link-policy(root.generation, root.policy, secret.text); secret.text = ""; }
+                    }
+                    Action {
+                        label: T.arabic ? "إلغاء الرابط" : "Revoke link";
+                        available: root.authorized && !root.busy;
+                        activate => { secret.text = ""; root.revoke(root.generation); }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -20,6 +20,7 @@ const REQUEST_SPAN: &str = "maktab.request";
 struct SafeFields<const SERVER: bool> {
     fields: Map<String, Value>,
     allow_native: bool,
+    allow_ui: bool,
     allow_desktop: bool,
     allow_drive: bool,
     allow_storage: bool,
@@ -131,6 +132,7 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
     fn record_bool(&mut self, field: &Field, value: bool) {
         // S06-01 Drive diagnostics allow only the `dedup` flag.
         if field.name() == "dedup"
+            || (self.allow_ui && field.name() == "accepted")
             || (self.allow_envelope
                 && matches!(field.name(), "allowed" | "xlsx" | "retry" | "requested"))
             || (self.allow_desktop && matches!(field.name(), "accepted" | "revoked"))
@@ -194,6 +196,25 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
             || (self.allow_text && text_code(field.name(), value))
             || (SERVER && (auth_code(field.name(), value) || sign_code(field.name(), value)))
             || (self.allow_drive && drive_code(field.name(), value, self.allow_drive_gateway))
+            || (self.allow_ui
+                && matches!(
+                    (field.name(), value),
+                    ("component", "controller" | "overlay")
+                        | ("action", "refresh" | "render")
+                        | (
+                            "reason",
+                            "wheel"
+                                | "pan"
+                                | "zoom"
+                                | "edit"
+                                | "escape"
+                                | "expired"
+                                | "disconnected"
+                                | "permission"
+                                | "missing"
+                                | "budget"
+                        )
+                ))
             || (self.allow_storage && storage_code(field.name(), value))
             || (self.allow_upload && upload_code(field.name(), value))
             || (self.allow_share && share_code(field.name(), value))
@@ -686,6 +707,16 @@ pub(crate) fn event_line<const SERVER: bool>(
     let allow_drive_gateway = SERVER && is_drive_gateway_event(event_name);
     let mut own = SafeFields::<SERVER> {
         fields: Map::new(),
+        allow_ui: SERVER
+            && matches!(
+                event_name,
+                "ui.intent"
+                    | "ui.transition"
+                    | "ui.drain"
+                    | "overlay.drop"
+                    | "follow.start"
+                    | "follow.stop"
+            ),
         allow_desktop: SERVER
             && matches!(
                 event_name,

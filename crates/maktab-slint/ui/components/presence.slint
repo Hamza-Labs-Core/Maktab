@@ -1,0 +1,35 @@
+import { Action, Caption } from "base.slint";
+import { CloudTokens as T } from "../tokens.slint";
+
+export struct PeerRow { uid: string, name: string, color-name: string, platform: string, location: string, seed: int }
+export struct Marker { left: length, top: length, w: length, h: length, tint: color, seed: int, version: int }
+export component CollaboratorStack inherits VerticalLayout {
+    in property <[PeerRow]> peers;
+    in property <string> followed-id;
+    in property <int> overflow;
+    callback follow(string);
+    callback stop();
+    callback expand();
+    for peer in root.peers: Action {
+        label: T.pattern(peer.seed) + " " + peer.name + " · " + peer.color-name + " · " + peer.platform + " · " + peer.location + " " + (T.arabic ? "متابعة" : "Follow");
+        activate => { root.follow(peer.uid); }
+    }
+    if root.overflow > 0: Action { label: (T.arabic ? "المزيد " : "More ") + root.overflow; activate => { root.expand(); } }
+    if root.followed-id != "": Action { label: T.arabic ? "إيقاف المتابعة" : "Stop following"; activate => { root.stop(); } }
+}
+
+// Coordinates are already in viewport pixels. Never mirror this subtree.
+export component PresenceOverlay inherits Rectangle {
+    in property <[Marker]> markers;
+    in property <int> transform-version;
+    in property <bool> following;
+    callback stop-follow();
+    clip: true;
+    for marker in root.markers: Rectangle {
+        visible: marker.version == root.transform-version;
+        x: marker.left; y: marker.top; width: marker.w; height: marker.h;
+        border-color: marker.tint; border-width: 2px;
+        clip: true;
+        Caption { text: T.pattern(marker.seed); color: marker.tint; }
+    }
+}

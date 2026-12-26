@@ -27,14 +27,20 @@ jobs:
   format-and-clippy:
     runs-on: ubuntu-latest
     steps:
+      - name: Install font discovery dependencies for headless Slint fixtures
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: ${{ env.STABLE_RUST }}
           components: rustfmt, clippy
       - run: cargo fmt --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy --workspace --exclude maktab-slint --all-targets -- -D warnings -F unsafe_code
+      - run: cargo clippy -p maktab-slint --all-targets -- -D warnings
       - run: cargo clippy -p maktab-sdk --features cloud --lib --test desktop -- -D warnings
+      - run: cargo clippy -p maktab-slint --features fixtures --all-targets -- -D warnings
       - run: cargo clippy -p maktab-desktop --features cloud --all-targets -- -D warnings
       # `test-support` builds constructors that skip the Drive ACL (a blob store whose
       # access rows stand alone). Only tests may turn it on: no normal dependency edge of
@@ -70,6 +76,10 @@ jobs:
           --health-timeout=5s
           --health-retries=10
     steps:
+      - name: Install font discovery dependencies for headless Slint fixtures
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
@@ -81,6 +91,14 @@ jobs:
 
       - run: cargo test -p maktab-sdk --features cloud --lib --test desktop
       - run: cargo test -p maktab-desktop --features cloud
+      - name: Connected Slint host fixtures
+        shell: bash
+        env:
+          SLINT_EMIT_DEBUG_INFO: "1"
+        run: |
+          for host in jadawel wathaeq nosos shara2e7 rosoom; do
+            MAKTAB_HOST="$host" cargo test -p maktab-slint --features fixtures
+          done
 
   test-windows:
     runs-on: windows-latest
@@ -93,6 +111,14 @@ jobs:
 
       - run: cargo test -p maktab-sdk --features cloud --lib --test desktop
       - run: cargo test -p maktab-desktop --features cloud
+      - name: Connected Slint host fixtures
+        shell: bash
+        env:
+          SLINT_EMIT_DEBUG_INFO: "1"
+        run: |
+          for host in jadawel wathaeq nosos shara2e7 rosoom; do
+            MAKTAB_HOST="$host" cargo test -p maktab-slint --features fixtures
+          done
 
   test-macos:
     runs-on: macos-latest
@@ -105,6 +131,14 @@ jobs:
 
       - run: cargo test -p maktab-sdk --features cloud --lib --test desktop
       - run: cargo test -p maktab-desktop --features cloud
+      - name: Connected Slint host fixtures
+        shell: bash
+        env:
+          SLINT_EMIT_DEBUG_INFO: "1"
+        run: |
+          for host in jadawel wathaeq nosos shara2e7 rosoom; do
+            MAKTAB_HOST="$host" cargo test -p maktab-slint --features fixtures
+          done
 
   wasm32-check:
     runs-on: ubuntu-latest
@@ -201,6 +235,10 @@ jobs:
           --health-timeout=5s
           --health-retries=12
     steps:
+      - name: Install font discovery dependencies for headless Slint fixtures
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
