@@ -37,7 +37,7 @@ pub struct Request<'a> {
     pub now: u64,
 }
 impl Request<'_> {
-    fn guard(&self, method: Method, path: &str, csrf: &str) -> Result<Context, Error> {
+    pub(super) fn guard(&self, method: Method, path: &str, csrf: &str) -> Result<Context, Error> {
         if self.head.method != method
             || self.head.target != path
             || self.actor.scope.region != self.site.region()

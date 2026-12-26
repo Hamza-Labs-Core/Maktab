@@ -1,4 +1,5 @@
 use super::*;
+mod integrations;
 use maktab_crypto::CryptoError;
 use std::sync::atomic::{AtomicU8, Ordering};
 

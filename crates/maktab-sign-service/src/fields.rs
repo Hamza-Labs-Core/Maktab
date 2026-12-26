@@ -106,7 +106,15 @@ impl Envelope {
             }
             let v = match f.kind {
                 FieldKind::DateSigned => Value::Date(now),
-                FieldKind::Attachment | FieldKind::Payment { .. } => {
+                FieldKind::Payment { minor, currency } => Value::Verified(self.capture(
+                    i,
+                    crate::integrations::Fee {
+                        field: f.id,
+                        minor,
+                        currency,
+                    },
+                )?),
+                FieldKind::Attachment => {
                     Value::Verified(renderer.settled(c.scope, f).ok_or(Error::Verification)?)
                 }
                 _ => continue,
@@ -131,7 +139,7 @@ impl Envelope {
                 &plan,
                 &review.values,
             ))),
-            evidence: None,
+            evidence: self.witness_digest(slot),
         };
         let preview = renderer.render(c.scope, consent, &plan, &review.values)?;
         if preview == [0; 32] {

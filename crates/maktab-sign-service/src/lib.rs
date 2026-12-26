@@ -7,6 +7,7 @@ mod certificate;
 mod envelope;
 pub mod fields;
 pub mod guest;
+pub mod integrations;
 mod routing;
 pub use certificate::Certificate;
 use maktab_crypto::{
@@ -94,6 +95,7 @@ pub enum Proof {
     Revision {
         lease: Lease,
         identity: Uuid,
+        commitment: Option<Hash>,
         consent: Consent,
     },
     Agreement {
@@ -108,6 +110,7 @@ pub enum Proof {
 }
 #[derive(Clone)]
 pub struct Envelope {
+    integrations: integrations::Ledger,
     studio: fields::Studio,
     draft: Draft,
     policy: Policy,
@@ -126,6 +129,7 @@ impl Envelope {
         routing::validate(&draft, policy)?;
         Ok(Self {
             progress: vec![Progress::default(); draft.slots.len()],
+            integrations: integrations::Ledger::default(),
             studio: fields::Studio::default(),
             head: draft.original,
             draft,

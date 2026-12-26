@@ -24,6 +24,7 @@ pub mod mirror;
 pub mod runtime;
 pub mod search;
 pub mod sign {
+    pub mod card;
     pub use maktab_protocol::sign::{fields, geometry};
 }
 #[cfg(not(target_arch = "wasm32"))]

@@ -736,6 +736,11 @@ pub(crate) fn event_line<const SERVER: bool>(
                     | "field.evaluate"
                     | "preview.freeze"
                     | "guest.confirm"
+                    | "delivery.dispatch"
+                    | "idv.result"
+                    | "payment.reconcile"
+                    | "witness.bind"
+                    | "bareed.verify"
             ),
         allow_scene: matches!(
             event_name,
