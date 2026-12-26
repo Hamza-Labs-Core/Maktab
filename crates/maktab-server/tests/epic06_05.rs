@@ -212,4 +212,22 @@ fn restore_is_append_only_and_pages_reauthorize() {
     let cancel = request(Method::Delete, &format!("comparisons/{id}"));
     assert!(send(&cancel, b"").unwrap().is_empty());
     assert_eq!(send(&first, b""), Err(404));
+
+    // The failed attempts and idempotent replay must not append audit records.
+    let actions: Vec<String> = db
+        .query(
+            "SELECT event_code FROM drive_audit_events
+              WHERE tenant_id=$1 AND workspace_id=$2 AND doc_id=$3 AND actor_id=$4
+                AND event_code IN ('version_restore', 'diff_queued', 'diff_cancelled')
+              ORDER BY seq",
+            &[&w.sc.tenant_id.0, &w.sc.workspace_id.0, &item.0, &actor.0],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(
+        actions,
+        ["version_restore", "diff_queued", "diff_cancelled"]
+    );
 }
