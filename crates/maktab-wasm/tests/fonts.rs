@@ -771,6 +771,13 @@ fn worker_sources_respect_the_platform_guardrails() {
     let script = std::fs::read_to_string(repo.join("scripts/ci/nosos_fonts.py")).unwrap();
     font_source(&manifest, &workflow, &script).unwrap();
     assert_eq!(wathaeq_crates, 2);
+    // Only explicit PDF writing may bring the shaper into the viewer.
+    assert!(manifest
+        .lines()
+        .any(|line| line == r#"pdf-export = ["wathaeq", "dep:maktab-pdf"]"#));
+    assert!(manifest
+        .lines()
+        .any(|line| line == r#"maktab-pdf = { path = "../maktab-pdf", optional = true }"#));
     assert_eq!(jadawel_crates, 2);
     assert_eq!(rosoom_crates, 2);
     assert_eq!(shara2e7_crates, 2);

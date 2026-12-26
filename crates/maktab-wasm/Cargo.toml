@@ -12,6 +12,8 @@ workspace = true
 [features]
 nosos = ["dep:nosos-core", "dep:nosos-render", "dep:nosos-text", "dep:maktab-kit", "dep:unicode-segmentation"]
 wathaeq = ["dep:wathaeq-core", "dep:wathaeq-render"]
+# Writing text needs shaping. Keep it out of the standard viewer worker.
+pdf-export = ["wathaeq", "dep:maktab-pdf"]
 jadawel = ["dep:jadawel-core", "dep:jadawel-render"]
 # For tests only: Jadawel with the fonts of the desktop, to compare the web with. No worker has it.
 desktop-fonts = ["jadawel", "jadawel-render/bundled-fonts"]
@@ -19,6 +21,7 @@ rosoom = ["dep:rosoom-core", "dep:rosoom-render", "dep:roxmltree", "dep:flate2",
 shara2e7 = ["dep:shara2e7-core", "dep:shara2e7-render"]
 
 [dependencies]
+maktab-pdf = { path = "../maktab-pdf", optional = true }
 brotli-decompressor = "5"
 jadawel-core = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "705b6e4d364bc253562dc3d385324369269d0e29", default-features = false, optional = true }
 jadawel-render = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "705b6e4d364bc253562dc3d385324369269d0e29", default-features = false, optional = true }
