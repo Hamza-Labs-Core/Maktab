@@ -18,7 +18,8 @@ const ROOM: u32 = 2048;
 const CANVAS: u64 = 1 << 15;
 /// The engine draws so much more on every side of a canvas, which nobody sees.
 const MARGIN: u64 = 34;
-/// It draws a canvas with a longer side in two parts.
+/// It draws a canvas with a longer side in two parts. A copy of `SIDE` in rosoom-render, which
+/// does not tell it. If that changes, the pixels stay the same and it only takes longer.
 const LONGEST: u32 = 8000;
 
 /// Left, top, width and height in a picture.

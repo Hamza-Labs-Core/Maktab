@@ -12,7 +12,7 @@ import { chromium, firefox, webkit, type BrowserType, type Page } from "playwrig
 import { diagramRev, isDiagramRev, openApp, SCENE, serve } from "./diagram-kit.ts";
 import { holdAndMove } from "./drag-kit.ts";
 import { bentDrawio, chooseLine, handle } from "./line-kit.ts";
-import { openText } from "./scene-kit.ts";
+import { num, openText } from "./scene-kit.ts";
 
 const SHARP = "#engineSharp:not([hidden])";
 
@@ -313,6 +313,12 @@ const workerClock = (page: Page, how: "stands" | "late") => Promise.all(page.wor
   };
 }, how === "late" ? 1_000 : 0)));
 
+/** The usual picture took the place of the sharp one. */
+const isSoft = (page: Page) => page.waitForFunction(() => {
+  const { usual, gone } = (window as unknown as Watched).sharpWatch;
+  return usual > 0 && gone > 0;
+});
+
 const chooseShape = async (page: Page) => {
   await page.locator(SCENE.list).first().click();
   await page.locator(SCENE.box).waitFor();
@@ -405,10 +411,7 @@ test("chromium what is dragged on an 8K screen is sharp all the time", async t =
   await workerClock(page, "late");
   const rev = await diagramRev(page);
   await holdAndMove(page, SCENE.box, [90, 120], 5);
-  await page.waitForFunction(() => {
-    const { usual, gone } = (window as unknown as Watched).sharpWatch;
-    return usual > 0 && gone > 0;
-  });
+  await isSoft(page);
   await page.mouse.up();
   await isDiagramRev(page, rev + 1);
   await page.locator(SHARP).waitFor({ state: "attached" });
@@ -418,3 +421,51 @@ test("chromium what is dragged on an 8K screen is sharp all the time", async t =
   assert.equal(await picture(page), after, "it shows the diagram after the drag");
   assert.deepEqual(errors, []);
 });
+
+for (const engine of [chromium, firefox, webkit]) {
+  test(engine.name() + " who zooms in the middle of a sharp drag gets the right picture at the end", async t => {
+    const { page, errors } = await open(t, engine, 1200, 2);
+    await chooseShape(page);
+    const rest = await picture(page);
+    const rev = await diagramRev(page);
+    const zoom = () => num(page, "#rosoomEditor", "data-rosoom-zoom");
+    const before = await zoom();
+    await startAgain(page);
+    const box = (await page.locator(SCENE.box).boundingBox())!;
+    const pointer: [number, number] = [box.x + box.width / 2 + 60, box.y + box.height / 2 + 80];
+    // Alt keeps the grid from pulling at it.
+    await page.keyboard.down("Alt");
+    await holdAndMove(page, SCENE.box, [60, 80]);
+    await page.waitForFunction(() => (window as unknown as Watched).sharpWatch.last > 0);
+    staysSharp(await watched(page), "before the zoom");
+    await page.keyboard.up("Alt");
+
+    // Every pixel is another one now, so there is the usual picture until the drag is over.
+    await page.keyboard.down("Control");
+    await page.mouse.wheel(0, -100);
+    await page.keyboard.up("Control");
+    await page.waitForFunction(
+      was => Number(document.querySelector("#rosoomEditor")?.getAttribute("data-rosoom-zoom")) > was, before);
+    await isSoft(page);
+    await page.keyboard.down("Alt");
+    pointer[0] += 40;
+    pointer[1] += 30;
+    await page.mouse.move(...pointer, { steps: 6 });
+    assert.equal(await diagramRev(page), rev, "the document has nothing of it yet");
+    await page.mouse.up();
+    await page.keyboard.up("Alt");
+    await isDiagramRev(page, rev + 1);
+
+    await page.locator(SHARP).waitFor({ state: "attached" });
+    const after = await picture(page);
+    assert.notEqual(after, rest);
+    await drawAnew(page);
+    assert.equal(await picture(page), after, "all of it drawn anew is the same");
+    // It is zoomed around the pointer, and that still holds the middle of the shape.
+    const now = (await page.locator(SCENE.box).boundingBox())!;
+    const aside = [now.x + now.width / 2 - pointer[0], now.y + now.height / 2 - pointer[1]];
+    assert.ok(now.width > box.width, "it is larger");
+    assert.ok(aside.every(by => Math.abs(by) < 2), `the shape is where it was let go: ${aside}`);
+    assert.deepEqual(errors, []);
+  });
+}
