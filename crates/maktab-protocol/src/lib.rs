@@ -15,6 +15,7 @@ pub mod comments;
 pub mod drive;
 pub mod drive_gateway;
 pub mod export;
+pub mod history;
 pub mod native;
 pub mod objects;
 mod region;

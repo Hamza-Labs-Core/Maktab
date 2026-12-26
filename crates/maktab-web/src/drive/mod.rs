@@ -4,6 +4,7 @@
 //! isolation, formats quota counters and 30-day Trash countdowns in Arabic-Indic or ASCII
 //! digits, and maps Drive error codes to localized messages.
 
+pub mod history;
 pub mod sharing;
 
 use crate::locale::{format_localized_count, isolate_bidi_text, Direction, Locale, LocaleStrings};
