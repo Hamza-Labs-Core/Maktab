@@ -22,7 +22,7 @@ For more shapes, see [Shape library, cloud icons and templates](06-shapes-cloud-
 - Drag one of the handles around it to resize it. Hold <kbd>Shift</kbd> before you press to keep its proportions. Pictures keep theirs by themselves, and <kbd>Shift</kbd> frees them.
 - Type exact values in the inspector. See [Change properties](04-change-properties.md).
 
-While you drag, colored guides show which edges and centers line up with other shapes.
+While you drag, colored guides show which edges and centers line up with other shapes. You see the drawing as it will be when you let go. In a very large diagram, a see-through picture of the shape follows the pointer until the drawing catches up.
 
 ## Write a label
 
@@ -122,7 +122,7 @@ Click the line. The inspector shows its properties.
 - **Straight**, **Right-angled** and **Curved** choose how the line runs. The next connector you draw runs the same way.
 - **Rounded corners** rounds the corners of a line that is not curved.
 - **Line jumps** makes the line jump over the lines below it.
-- **Reset route** removes the bends you made.
+- **Reset route** removes the bends you made. It also lets a curve that an older version saved with fixed bends find its own way again.
 - Under **Arrowheads**, click **Start** or **End** and choose one of 35 heads. The numbers beside them set their size.
 - Under **Line**, pick a color and a kind of dash, and type a **Width** and an **Opacity %**.
 

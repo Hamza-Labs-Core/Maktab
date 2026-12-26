@@ -42,19 +42,28 @@ When you click **Close** with unsaved changes, Nosos asks whether to save them, 
 - **Keep editing**, or <kbd>Esc</kbd>, keeps the window open.
 - **Discard changes** closes the window without saving.
 
+What you changed in an open box, such as **Page setup**, or typed in a field without <kbd>Enter</kbd>, goes into the document first, so the question counts it and says so. If a value cannot be used, the window stays open and says why. A new **author name** is not part of the document, so the window stays open until you choose **Save** or **Cancel** there.
+
 ## Your work if Nosos closes unexpectedly
 
 While a document has unsaved changes, Nosos keeps a copy of it in its own folder, every 10 seconds. The next time Nosos opens that document, or starts with no document, a box says **Unsaved work was found**, with the name of the file, its folder and how long ago the copy was made.
-
-Nosos also makes the copy at once when the computer shuts down or restarts, or when you sign out. Shutting down does not wait for a question. On a Mac, **Quit** from the Dock asks about unsaved changes, as **Close** does.
-
-On Linux this depends on the desktop. Some close apps at sign-out without telling them first. Then the changes of the last 10 seconds can be missing.
 
 - **Restore** brings the work back. It is not saved until you save it.
 - **Delete the copy** throws the work away.
 - **Later** closes the box. The work is offered again next time.
 
 Saving or discarding removes the copy.
+
+## When the computer shuts down
+
+When the computer shuts down or restarts, or when you sign out, Nosos asks about unsaved changes as **Close** does, on Windows and on a Mac. An installer that closes open apps on Windows waits for the same question. A print job or a save that is still running holds up the shutdown too. Otherwise nothing is held up.
+
+- On Windows, the shutdown screen says that Nosos has unsaved changes. Choose Cancel there to get to the question. If you choose “Shut down anyway” instead, Nosos closes without an answer and offers a copy of your work the next time.
+- A Mac stops the shutdown. Answer the question, then shut down again.
+
+**Quit** from the Dock asks too.
+
+Nosos also makes its copy at once, in case you shut down anyway. On Linux there is only the copy, without a question, and it depends on the desktop. Some close apps at sign-out without telling them first. Then the changes of the last 10 seconds can be missing.
 
 ## If a save was cut short
 

@@ -102,7 +102,7 @@ Several selected shapes keep their own order.
 - Press <kbd>Ctrl+Z</kbd> to undo.
 - Press <kbd>Ctrl+Y</kbd> or <kbd>Ctrl+Shift+Z</kbd> to redo.
 
-Rosoom keeps the last 128 steps at most, and fewer in a very large diagram.
+Rosoom keeps the last 128 steps at most, and fewer in a very large diagram. Moving something with an arrow key held down is one step. A pause of more than three seconds starts a new one.
 
 ## Lock, hide and fold
 

@@ -103,7 +103,7 @@ When something is lost, Shara2e7 says so before it saves or exports, with the sl
 
 ## Get unsaved work back
 
-While you work, Shara2e7 keeps a copy of what is not saved yet. It makes the copy when you pause for a few seconds, and at once when the computer shuts down or restarts, or when you sign out. Shutting down does not wait for a question. A number you are still typing in the inspector is in the copy too.
+While you work, Shara2e7 keeps a copy of what is not saved yet. It makes the copy when you pause for a few seconds, and at once when the computer shuts down or restarts, or when you sign out, in case you shut down without an answer to its question. A number you are still typing in the inspector is in the copy too.
 
 The next time you start Shara2e7 without a file, or open the same file, it says **Unsaved work was found**, with the name of the file, the age of the copy and the folder of the file.
 
@@ -123,4 +123,13 @@ Shara2e7 asks whether to save your changes before the window closes.
 - **Keep editing**, <kbd>Esc</kbd> or a click beside the question goes back to the presentation.
 - **Discard changes** closes the window without saving.
 
+A number that you typed without <kbd>Enter</kbd>, in a menu or in the inspector, and a color that you picked but did not apply go into the presentation first, so the question counts them and says so. If one cannot be used, the window stays open and says why.
+
 On a Mac, **Quit Shara2e7** (<kbd>Cmd+Q</kbd>) and **Quit** in the Dock ask the same question.
+
+When the computer shuts down or restarts, or when you sign out, Shara2e7 asks about unsaved changes as it does when you close it, on Windows and on a Mac. An installer that closes open apps on Windows waits for the same question. A print job or a save that is still running holds up the shutdown too. Otherwise nothing is held up.
+
+- On Windows, the shutdown screen says that Shara2e7 has unsaved changes. Choose Cancel there to get to the question. If you choose “Shut down anyway” instead, Shara2e7 closes without an answer and offers a copy of your work the next time.
+- A Mac stops the shutdown. Answer the question, then shut down again.
+
+On Linux there is no question at a shutdown, only the copy of your work that comes back the next time.

@@ -241,7 +241,7 @@ In the inspector, click a color:
 
 - **Ink** changes the color of the text.
 - **Highlight** is the color behind the text. Click **No highlight** to remove it.
-- **Fill** and **Stroke** change the inside and the outline of a shape. Click **No color** to remove them.
+- **Fill** and **Stroke** change the inside and the outline of a shape. Click **No color** to remove them. For a connector from a PowerPoint file, **Line** changes the color of its line. Its dashes and arrowheads stay, and the arrowheads get the new color too.
 - **Slide background** changes the background of the slide.
 
 For any other color, click the palette button beside the heading. The box that opens has:

@@ -2,154 +2,154 @@
   "web": false,
   "apps": {
     "Nosos": {
-      "tag": "v0.1.64",
-      "checksums": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.64/SHA256SUMS.txt",
+      "tag": "v0.1.66",
+      "checksums": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.66/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.64/NososSetup-0.1.64-windows-x64.exe",
-          "bytes": 50499504,
-          "sha256": "80555e8ac7ba3508ed952c218e2d3596c1406a8f304dd2690f88fcb0e54543e1"
+          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.66/NososSetup-0.1.66-windows-x64.exe",
+          "bytes": 50627504,
+          "sha256": "7d99c3f37549ce270ee591936c8a087cbd019d170f7991d9f96aa258332e9c36"
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.64/Nosos-0.1.64-macos-arm64.tar.gz",
-          "bytes": 28783983,
-          "sha256": "d8db4c1c70b3f40edf784e5b3cd90ba2413ae79f879c7664520901e80d90710a"
+          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.66/Nosos-0.1.66-macos-arm64.tar.gz",
+          "bytes": 28815367,
+          "sha256": "ade9d68d5894357d152ebf67d0b0158774f95b0972b41e3b9d3c993605fe5229"
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.64/Nosos-0.1.64-linux-x64.tar.gz",
-          "bytes": 32880780,
-          "sha256": "a5cc877dd355dd999877b3a7a50ee9b4ff7dac19731e3a77ef8fe52fd2f80324"
+          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.66/Nosos-0.1.66-linux-x64.tar.gz",
+          "bytes": 32895231,
+          "sha256": "dec94a2f503c6983e64f52b14e502f16b4858ae1967160e306f0b133912c8dd0"
         }
       }
     },
     "Jadawel": {
-      "tag": "v0.1.85",
-      "checksums": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.85/SHA256SUMS.txt",
+      "tag": "v0.1.87",
+      "checksums": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.87/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.85/JadawelSetup-0.1.85-windows-x64.exe",
-          "bytes": 52487096,
-          "sha256": "45585b70bc71abace62858d0d04a4f653f78b98a6acfcb945b5f93e3ff34f40f"
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.87/JadawelSetup-0.1.87-windows-x64.exe",
+          "bytes": 52533176,
+          "sha256": "8296c27c5d81a6836172ef1df87dae3cb1883e9907680d6799b235494cbab5a8"
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.85/Jadawel-0.1.85-macos-arm64.tar.gz",
-          "bytes": 28584170,
-          "sha256": "6f5dd6d461373c89a677511c32e680516a13f13a390943bf66d564f2b21679a8"
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.87/Jadawel-0.1.87-macos-arm64.tar.gz",
+          "bytes": 28622471,
+          "sha256": "fbdeea9ceac096a2e6fb1222f75993b665f7db456198e4fdde435993641734a3"
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.85/Jadawel-0.1.85-linux-x64.tar.gz",
-          "bytes": 33195693,
-          "sha256": "575d8d64c87fd94a8255d0b4ac877ba48c3245907f610fb2a8e6e34dc2015865"
+          "url": "https://github.com/Hamza-Labs-Core/Jadawel/releases/download/v0.1.87/Jadawel-0.1.87-linux-x64.tar.gz",
+          "bytes": 33232289,
+          "sha256": "c59aa0887405fef17e0580e3682ece76cf1bfe01be5019de721cdcc9dc7482a7"
         }
       }
     },
     "Shara2e7": {
-      "tag": "v0.1.62",
-      "checksums": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.62/SHA256SUMS.txt",
+      "tag": "v0.1.66",
+      "checksums": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.66/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.62/Shara2e7Setup-0.1.62-windows-x64.exe",
-          "bytes": 51539904,
-          "sha256": "93957c4eb4bac5632e0b07d04ae2e18b090c08f23388a0636d44afce034dec64"
+          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.66/Shara2e7Setup-0.1.66-windows-x64.exe",
+          "bytes": 51599808,
+          "sha256": "304a1251c607170defbb1ca220a5a0f42fa1b16ed976aaa11f915d158c4dfaec"
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.62/Shara2e7-0.1.62-macos-arm64.tar.gz",
-          "bytes": 29620841,
-          "sha256": "6e324f71a8ed4025dba275fbdbdb9fb1232b017db870358bf42ce520c217fbf0"
+          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.66/Shara2e7-0.1.66-macos-arm64.tar.gz",
+          "bytes": 29693205,
+          "sha256": "01f3b4b90d0b9a18640fa1666809b49f38ae403f8925532c14a59c26408af93f"
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.62/Shara2e7-0.1.62-linux-x64.tar.gz",
-          "bytes": 33700338,
-          "sha256": "3a1527d95db66514d9385d119555b413321aad77bc92fff4aff9ade155e6a485"
+          "url": "https://github.com/Hamza-Labs-Core/Shara2e7/releases/download/v0.1.66/Shara2e7-0.1.66-linux-x64.tar.gz",
+          "bytes": 33733216,
+          "sha256": "3e1bf1cb90fbee19c91cd821a726771e2c12b39b30b184dde9bf95e0f89e9e42"
         }
       }
     },
     "Wathaeq": {
-      "tag": "v0.1.60",
-      "checksums": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.60/SHA256SUMS.txt",
+      "tag": "v0.1.62",
+      "checksums": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.62/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.60/WathaeqSetup-0.1.60-windows-x64.exe",
-          "bytes": 46229432,
-          "sha256": "6f693f0798a32245fa0f977fe698b6c423882fafd0d13330a3528dd03cb36e9e"
+          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.62/WathaeqSetup-0.1.62-windows-x64.exe",
+          "bytes": 46303160,
+          "sha256": "e65297db005b4ecff9aa283ea955265f89697434722be622f50cbb8cda2c5dd9"
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.60/Wathaeq-0.1.60-macos-arm64.tar.gz",
-          "bytes": 23423802,
-          "sha256": "209404fce4e2581952a1d0c7a0a68259145b9fef1174ba68dfb73d63ae3c08d9"
+          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.62/Wathaeq-0.1.62-macos-arm64.tar.gz",
+          "bytes": 23465417,
+          "sha256": "83360a7d92ea12a7ec7a87ec1911f5d5ac42b69dd8ded28f9df55a5c11eb8e5e"
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.60/Wathaeq-0.1.60-linux-x64.tar.gz",
-          "bytes": 28468645,
-          "sha256": "37e966109d508f84383595ffd99b4c28d110da967b6fa49a08317649073f797d"
+          "url": "https://github.com/Hamza-Labs-Core/Wathaeq/releases/download/v0.1.62/Wathaeq-0.1.62-linux-x64.tar.gz",
+          "bytes": 28611257,
+          "sha256": "70f040d5a36333f464eb551cdfde9e5c961cd713ad9af09cd5b2b7f1053e5ccf"
         }
       }
     },
     "Rosoom": {
-      "tag": "v0.1.79",
-      "checksums": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.79/SHA256SUMS.txt",
+      "tag": "v0.1.86",
+      "checksums": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.86/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.79/RosoomSetup-0.1.79-windows-x64.exe",
-          "bytes": 49407928,
-          "sha256": "8ded5f27566f5b739530f10dfcca9485d43a911e60707b7e80e32a6941cc3354"
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.86/RosoomSetup-0.1.86-windows-x64.exe",
+          "bytes": 49593784,
+          "sha256": "90cfbcc5cfe3b5fda7ec4451a0f3752fe309ae4022e39bd407b6c829d38f5825"
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.79/Rosoom-0.1.79-macos-arm64.tar.gz",
-          "bytes": 27494138,
-          "sha256": "dbdd42972acfdbb3c8b77c0496bcaafd135645c2bc8430a52a7b23400c374010"
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.86/Rosoom-0.1.86-macos-arm64.tar.gz",
+          "bytes": 27718567,
+          "sha256": "a1b225304ad96f56cd2131d775cc578009e97bca7c5994ac6d52ba47bd67d5d0"
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.79/Rosoom-0.1.79-linux-x64.tar.gz",
-          "bytes": 31962561,
-          "sha256": "877e206e0aacd07ad10dc204ccafa75f3bbd08a39dd6bf54c4464cebf293e914"
+          "url": "https://github.com/Hamza-Labs-Core/Rosoom/releases/download/v0.1.86/Rosoom-0.1.86-linux-x64.tar.gz",
+          "bytes": 32182505,
+          "sha256": "161e0237a35da8cc07ef4b534b221a3ed2191268f9df85bf986eb8291bfcded0"
         }
       }
     },
     "Bareed": {
-      "tag": "v0.6.85",
-      "checksums": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.85/SHA256SUMS.txt",
+      "tag": "v0.6.88",
+      "checksums": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.88/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.85/BareedSetup-0.6.85-windows-x64.exe",
-          "bytes": 62656416,
-          "sha256": "c2761614c56650530c07387f6484ee9bcbee26c2b3795322e75e0b03c6fac14a"
+          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.88/BareedSetup-0.6.88-windows-x64.exe",
+          "bytes": 62788512,
+          "sha256": "4a605cf837ef98349e173b7361239d5bfb5c4c8d312d1db2377b258098160a65"
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.85/BareedSetup-0.6.85-macos-arm64.tar.gz",
-          "bytes": 50057673,
-          "sha256": "cb43452c5dfaabdcb25a5f17b5c815b9ba4b3cacc45999eec1814b6977d7bc40"
+          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.88/BareedSetup-0.6.88-macos-arm64.tar.gz",
+          "bytes": 50248418,
+          "sha256": "c418150ae6922532b8bda5bab49f9f7fc1b596518930bbf9cad5e7c509f35627"
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.85/BareedSetup-0.6.85-linux-x64.tar.gz",
-          "bytes": 59708740,
-          "sha256": "61a5df66d1a128049aa5338faa79acad73c53b9ef2cda0d7f56eac57ad899cc1"
+          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.88/BareedSetup-0.6.88-linux-x64.tar.gz",
+          "bytes": 59638720,
+          "sha256": "fe879c1183bb03e5763eab2ce447dd703663a0cd4f991252537af542e2f62e6d"
         }
       }
     }
   },
   "setup": {
-    "tag": "v0.9.42",
+    "tag": "v0.9.44",
     "checksums": {
-      "windows": "https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/download/v0.9.42/MaktabSetup-SHA256SUMS.txt",
-      "macos": "https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/download/v0.9.42/MaktabSetup-unix-SHA256SUMS.txt",
-      "linux": "https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/download/v0.9.42/MaktabSetup-unix-SHA256SUMS.txt"
+      "windows": "https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/download/v0.9.44/MaktabSetup-SHA256SUMS.txt",
+      "macos": "https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/download/v0.9.44/MaktabSetup-unix-SHA256SUMS.txt",
+      "linux": "https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/download/v0.9.44/MaktabSetup-unix-SHA256SUMS.txt"
     },
     "files": {
       "windows": {
-        "url": "https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/download/v0.9.42/MaktabSetup-windows-x64.exe",
-        "bytes": 22157736,
-        "sha256": "bd7e6d791621184481a7bcbaf12c7970cb0c9e4a5bd7e29a5886c53a8a3d094b"
+        "url": "https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/download/v0.9.44/MaktabSetup-windows-x64.exe",
+        "bytes": 22184360,
+        "sha256": "76def6c8e77fb5c23fe25d366f890883b258f54ad74f87d9ab653c17d0d9bd59"
       },
       "macos": {
-        "url": "https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/download/v0.9.42/MaktabSetup-macos-arm64.zip",
-        "bytes": 10611824,
-        "sha256": "6e3f7befbaa86b22ba55453d3b5cb8f747458ac1a66a5075f4ddb717e3ceafdc"
+        "url": "https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/download/v0.9.44/MaktabSetup-macos-arm64.zip",
+        "bytes": 10631366,
+        "sha256": "92ac2a5010fdcfcb76ac567a0fd95bff30f9d767790f2df49285e69bf6c9310d"
       },
       "linux": {
-        "url": "https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/download/v0.9.42/MaktabSetup-linux-x64.tar.gz",
-        "bytes": 14300620,
-        "sha256": "b323d014e8cf75d45dbb5258c861b85008c0cbb858555e49d49b13da3a95eed4"
+        "url": "https://github.com/Hamza-Labs-Core/Maktab-Kit/releases/download/v0.9.44/MaktabSetup-linux-x64.tar.gz",
+        "bytes": 14321960,
+        "sha256": "bcfeaa443c14586cfdf7cf2ca41c9a3de1e47a979579929f4b196ab41034d1f1"
       }
     }
   }

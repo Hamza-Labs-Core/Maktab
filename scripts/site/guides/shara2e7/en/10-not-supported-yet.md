@@ -13,10 +13,12 @@ These things do not work in this version of Shara2e7.
 
 - **The parts of a slide that opens as a picture.** Every OpenDocument slide is one picture. You cannot change its parts one by one, here or in the saved file.
 - **The inside of charts, SmartArt, video and sound.** You can move, resize, copy and delete them. You cannot change what is in them, and video and sound do not play.
+- **Dashes and arrowheads of lines in OpenDocument files.** Such a line is drawn whole and without ends. In PowerPoint files they are drawn.
 - **Animations and transitions between slides.** The show goes from one slide to the next without them. They stay in the saved file, except [a few](07-save-and-export.md#what-a-saved-file-loses).
 
 ## Objects
 
+- **Changing the dashes and arrowheads of a line.** Those in a PowerPoint file are drawn and stay as they are.
 - **A table in a group.**
 - **Merging the cells of a table and splitting them.**
 - **The look of cells you paste from a spreadsheet.** Their text comes without colors, fonts and formulas.
