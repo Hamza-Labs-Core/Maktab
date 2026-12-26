@@ -3296,8 +3296,15 @@ fn a_sharp_picture_with_its_changes_is_the_one_drawn_anew() {
 }
 
 /// The same zoomed to 125 %: an edge at a whole unit can be between two pixels. The hatch in place
-/// of the picture that is not shown is smoothed then, so a few of its pixels may be one level
+/// of the picture that is not shown is smoothed then, so some of its pixels may be one level
 /// aside too. That is all: solid colors, edges, words and lines are the same here as well.
+///
+/// More pixels are one level aside here than at a whole scale. The picture of pixels has 18.75
+/// pixels of the screen to each of its own, and its colors go in even steps. Then about 2,000
+/// pixels are less than a thousandth of a level from the middle of two, or just on it, and the last
+/// bit decides. With 15 to each, as in the test above, none is that close.
+/// Working it out with the same 32 bits for each place of the two in these steps, and for canvases
+/// from every corner, gives at most 3.1 % of the picture and 0.35 % of the hatch.
 #[test]
 fn a_sharp_picture_with_its_changes_is_the_one_drawn_anew_between_whole_scales() {
     changes_are_drawn_as_anew(1800, 1200, 25 * Viewport::UNIT_SCALE / 4);
@@ -3332,6 +3339,8 @@ fn changes_are_drawn_as_anew(w: u32, h: u32, scale: u32) {
         seed % below
     };
     let mut undoable = 0;
+    // Of all steps, so that one run tells everything.
+    let (mut steps, mut faults) = (Vec::new(), Vec::new());
     for step in 0..60 {
         let target = SceneTarget::Node {
             page: 0,
@@ -3375,11 +3384,13 @@ fn changes_are_drawn_as_anew(w: u32, h: u32, scale: u32) {
             let node = summary.pages[0].nodes.iter().find(|n| n.id == id);
             node.map(|n| (n.bounds, n.angle.degrees())).unwrap()
         };
-        // The picture of pixels, and the hatch if it is smoothed.
-        let mut smooth = vec![place_of(ids[3])];
-        if !scale.is_multiple_of(Viewport::UNIT_SCALE) {
-            smooth.push(place_of(ids[4]));
-        }
+        // The picture of pixels, and the hatch if it is smoothed: which part of each may be one
+        // level aside.
+        let smooth = if scale.is_multiple_of(Viewport::UNIT_SCALE) {
+            vec![(place_of(ids[3]), 0.001)]
+        } else {
+            vec![(place_of(ids[3]), 0.04), (place_of(ids[4]), 0.005)]
+        };
         if is_trial {
             assert!(apply(&mut other, SceneOp::Undo));
         } else if is_undo {
@@ -3406,7 +3417,9 @@ fn changes_are_drawn_as_anew(w: u32, h: u32, scale: u32) {
             // Nearly all of it has changed.
             screen = anew(&mut h, number);
             base = number;
-            assert!(is_trial || screen == expected, "{step}: {op:?}");
+            if !is_trial && screen != expected {
+                faults.push(format!("{step}: {op:?}: drawn anew it is another one"));
+            }
             continue;
         };
         // The page was too late for some of them.
@@ -3442,16 +3455,18 @@ fn changes_are_drawn_as_anew(w: u32, h: u32, scale: u32) {
             // Turned back, and with the pixels its edges go through.
             (x * cos + y * sin).abs() < w + 0.3 && (y * cos - x * sin).abs() < h + 0.3
         };
-        let (mut rounded, mut others) = (vec![0u32; smooth.len()], Vec::new());
+        let (mut rounded, mut others, mut largest) = (vec![0u32; smooth.len()], Vec::new(), 0);
         assert_eq!(screen.len(), expected.len());
         let row = view.w as usize * 4;
         let rows = screen.chunks_exact(row).zip(expected.chunks_exact(row));
         for (y, (is, anew)) in (0u32..).zip(rows).filter(|(_, (is, anew))| is != anew) {
             let pixels = is.as_chunks::<4>().0.iter().zip(anew.as_chunks::<4>().0);
             for (x, (is, anew)) in (0u32..).zip(pixels).filter(|(_, (is, anew))| is != anew) {
-                let near = is.iter().zip(anew).all(|(a, b)| a.abs_diff(*b) <= 1);
-                let place = smooth.iter().position(|place| is_in(*place, x, y));
-                if let Some(place) = place.filter(|_| near) {
+                let levels = is.iter().zip(anew).map(|(a, b)| a.abs_diff(*b)).max();
+                let levels = levels.unwrap_or(0);
+                largest = largest.max(levels);
+                let place = smooth.iter().position(|(place, _)| is_in(*place, x, y));
+                if let Some(place) = place.filter(|_| levels <= 1) {
                     rounded[place] += 1;
                     continue;
                 }
@@ -3461,21 +3476,33 @@ fn changes_are_drawn_as_anew(w: u32, h: u32, scale: u32) {
                 others.push((x, y, *is, *anew, is_drawn));
             }
         }
-        assert!(
-            others.is_empty(),
-            "{step}: {op:?} in {areas:?}: {} pixels differ, and {rounded:?} by rounding in \
-             {smooth:?}; left, top, the color on screen and anew, and if it is in an area: {:?}",
-            others.len(),
-            &others[..others.len().min(24)]
-        );
-        for ((place, _), rounded) in smooth.iter().zip(rounded) {
-            let most = place.w() * place.h() * to_unit * to_unit / 1000.0;
-            assert!(
-                rounded as f32 <= most,
-                "{step}: {op:?}: {rounded} pixels in {place:?}"
-            );
+        if !others.is_empty() {
+            faults.push(format!(
+                "{step}: {op:?} in {areas:?}: {} pixels differ where none may, or by more than one \
+                 level; left, top, the color on screen and anew, and if it is in an area: {:?}",
+                others.len(),
+                &others[..others.len().min(24)]
+            ));
         }
+        for (((place, _), part), rounded) in smooth.iter().zip(&rounded) {
+            let most = place.w() * place.h() * to_unit * to_unit * part;
+            if *rounded as f32 > most {
+                faults.push(format!(
+                    "{step}: {op:?}: {rounded} pixels one level aside in {place:?}, more than {most}"
+                ));
+            }
+        }
+        steps.push(format!(
+            "{step}: {rounded:?} one level aside where that may be, {} others, by {largest} at most",
+            others.len()
+        ));
     }
+    assert!(
+        faults.is_empty(),
+        "{}\nAll steps:\n{}",
+        faults.join("\n"),
+        steps.join("\n")
+    );
     assert!(drawn_into > 25 && left_out > 3, "{drawn_into} {left_out}");
     // In some of them several areas shared a canvas.
     assert!(shared > 3, "{shared} of {drawn_into}");
