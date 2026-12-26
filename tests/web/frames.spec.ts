@@ -17,10 +17,22 @@ import { holdWorker } from "./scene-kit.ts";
 const active = (page: Page) => page.locator("#jadawelWorkspace").getAttribute("data-sheet-active");
 
 /** A place on the sheet, seen from the corner where the sheet starts. */
-async function clickFromStart(page: Page, x: number, y: number) {
+async function clickFromStart(page: Page, x: number, y: number): Promise<string> {
   const box = (await page.locator("#engineCanvas").boundingBox())!;
   const rtl = await page.locator("#jadawelWorkspace").getAttribute("data-sheet-rtl") === "true";
-  await page.mouse.click(rtl ? box.x + box.width - x : box.x + x, box.y + y);
+  const [left, top] = [rtl ? box.x + box.width - x : box.x + x, box.y + y];
+  await page.mouse.click(left, top);
+  return `clicked at ${left},${top} on ${JSON.stringify(box)}`;
+}
+
+/** The cell is chosen by the click, or the test says which one was instead. */
+async function chosen(page: Page, cell: string, clicked: string) {
+  try {
+    await page.locator(`#jadawelWorkspace[data-sheet-active="${cell}"]`).waitFor();
+  } catch (cause) {
+    const now = JSON.stringify(await page.locator("#engineCanvas").boundingBox());
+    throw new Error(`${await active(page)} is chosen, not ${cell}: ${clicked}, which is now ${now}`, { cause });
+  }
 }
 
 for (const engine of [chromium, firefox, webkit]) {
@@ -108,8 +120,24 @@ for (const engine of [chromium, firefox, webkit]) {
       for (const size of [{ width: 1100, height: 700 }, { width: 1440, height: 1000 }]) {
         await toFree();
         await page.setViewportSize(size);
-        await clickFromStart(page, 150, 120);
-        await page.locator(`#jadawelWorkspace[data-sheet-active="${there}"]`).waitFor();
+        await chosen(page, there, await clickFromStart(page, 150, 120));
+        await drawn(page);
+      }
+      // The same click before the page could see that the sheet is narrower, and wide again:
+      // both happen in one go, so nothing is measured or drawn between them.
+      for (const narrower of [340, 0]) {
+        await toFree();
+        const clicked = await page.locator("#engineCanvas").evaluate((el: HTMLCanvasElement, narrower) => {
+          const before = el.getBoundingClientRect().width;
+          el.style.width = narrower ? `${before - narrower}px` : "";
+          const { left, right, top, width } = el.getBoundingClientRect();
+          const rtl = document.querySelector("#jadawelWorkspace")!.getAttribute("data-sheet-rtl") === "true";
+          const [clientX, clientY] = [rtl ? right - 150 : left + 150, top + 120];
+          el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX, clientY }));
+          return { before, width, clientX, clientY };
+        }, narrower);
+        assert.ok(Math.abs(clicked.before - clicked.width) > 300, `the sheet has another width: ${JSON.stringify(clicked)}`);
+        await chosen(page, there, `clicked in one go with the new width, ${JSON.stringify(clicked)}`);
         await drawn(page);
       }
       await look("a window of another size");
@@ -130,14 +158,14 @@ for (const engine of [chromium, firefox, webkit]) {
         const coloured = Array.from({ length: el.width }, (_, x) => data[x * 4 + 3]! > 0);
         return { from: coloured.indexOf(true), to: coloured.lastIndexOf(true) + 1, width: el.width };
       });
-      await clickFromStart(page, 150, 120);
+      const clicked = await clickFromStart(page, 150, 120);
       await release();
       const wide = old.width * 1.25;
       const [from, to] = rtl === "true" ? [kept.width - wide, kept.width] : [0, wide];
       if (Math.abs(kept.from - from) > 2 || Math.abs(kept.to - to) > 2) {
         wrong.push(`the old picture at another zoom: ${JSON.stringify(kept)}, not ${from} to ${to}`);
       }
-      await page.locator(`#jadawelWorkspace[data-sheet-active="${there}"]`).waitFor();
+      await chosen(page, there, clicked);
       await drawn(page);
       await look("another zoom of the browser");
       await page.evaluate(() => Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 1 }));
