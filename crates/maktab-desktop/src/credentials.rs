@@ -282,6 +282,9 @@ impl<S: SecretStore> Grants<S> {
     fn record(&self) -> PathBuf {
         self.dir.join(format!("{}.sealed", self.key.label))
     }
+    fn context(&self) -> [&[u8]; 2] {
+        [b"maktab.desktop.grant.v1", self.key.label.as_bytes()]
+    }
     fn cipher(&self, create: bool) -> Result<RegionalKey, StoreError> {
         let root = match self.provider.unlock(&self.key) {
             Ok(key) => key,
@@ -295,7 +298,9 @@ impl<S: SecretStore> Grants<S> {
             }
             _ => return Err(StoreError::Unavailable),
         };
-        RegionalKey::derive(self.key.region, KeyPurpose::RefreshHandle, &root)
+        // RefreshHandle is MAC-only. Seal the token with the AEAD purpose
+        // and bind the record to the desktop format and credential scope.
+        RegionalKey::derive(self.key.region, KeyPurpose::UpstreamBox, &root)
             .map_err(|_| StoreError::Unavailable)
     }
 }
@@ -354,10 +359,7 @@ impl<S: SecretStore> CredentialLock for Locked<'_, S> {
         let clear = self
             .store
             .cipher(false)?
-            .open(
-                &[self.store.key.label.as_bytes()],
-                &SealedBox::from_bytes(data),
-            )
+            .open(&self.store.context(), &SealedBox::from_bytes(data))
             .map_err(|_| StoreError::Unavailable)?;
         let bytes = clear.expose();
         if bytes.len() <= 24 {
@@ -387,7 +389,7 @@ impl<S: SecretStore> CredentialLock for Locked<'_, S> {
         let sealed = self
             .store
             .cipher(true)?
-            .seal(&OsRandom, &[self.store.key.label.as_bytes()], &bytes)
+            .seal(&OsRandom, &self.store.context(), &bytes)
             .map_err(|_| StoreError::Unavailable)?;
         let mut tmp = tempfile::NamedTempFile::new_in(&self.store.dir).map_err(unavailable)?;
         tmp.write_all(sealed.as_bytes()).map_err(unavailable)?;

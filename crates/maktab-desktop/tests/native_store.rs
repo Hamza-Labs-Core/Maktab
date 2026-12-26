@@ -74,8 +74,8 @@ fn atomic_rotation_and_corruption() {
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     let store = Grants::new(Fake::default(), &scope(), dir.path().into()).unwrap();
-    let token = "secret-canary".repeat(1024);
     for generation in 1..=2 {
+        let token = format!("secret-canary-{generation}").repeat(1024);
         let guard = store.lock().unwrap();
         assert_eq!(
             guard
@@ -92,7 +92,11 @@ fn atomic_rotation_and_corruption() {
                 generation,
             })
             .unwrap();
-        assert_eq!(guard.load().unwrap().unwrap().refresh_token.expose(), token);
+        drop(guard);
+        let saved = store.lock().unwrap().load().unwrap().unwrap();
+        assert_eq!(saved.generation, generation);
+        assert_eq!(saved.device_id, DeviceId(Uuid::from_u128(1)));
+        assert_eq!(saved.refresh_token.expose(), token);
     }
     for file in std::fs::read_dir(dir.path()).unwrap() {
         let path = file.unwrap().path();
