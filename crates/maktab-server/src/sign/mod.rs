@@ -3,6 +3,9 @@
 //! `maktab-sign-pki`; signing keys stay with the external HSM/CSC custodian.
 
 pub mod archive;
+pub mod automation;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod automation_pg;
 pub mod guest;
 pub mod integrations;
 pub mod providers;

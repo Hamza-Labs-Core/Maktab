@@ -26,7 +26,8 @@ pub mod runtime;
 pub mod search;
 pub mod sign {
     pub mod card;
-    pub use maktab_protocol::sign::{fields, geometry};
+    pub mod embedded;
+    pub use maktab_protocol::sign::{automation, fields, geometry};
 }
 #[cfg(not(target_arch = "wasm32"))]
 pub mod shared_document;

@@ -61,6 +61,8 @@ fn transition_codes_survive_redaction_without_recipient_or_invite() {
         envelope
             .apply(sender, Action::Send, || 1, &OsRandom, &NoCustody)
             .unwrap();
+        tracing::info!(name:"hook.attempt",class=2_u64,attempt=1_u64,url="CANARY-PRIVATE",secret="CANARY-PRIVATE");
+        tracing::info!(name:"bulk.preview",cell="CANARY-PRIVATE",path="CANARY-PRIVATE");
         tracing::info!(name:"delivery.dispatch",outcome="ok",email="CANARY-PRIVATE",phone="CANARY-PRIVATE",card="CANARY-PRIVATE",subject="CANARY-PRIVATE",bytes="CANARY-PRIVATE");
         tracing::info!(name:"idv.result",outcome="ok",email="CANARY-PRIVATE",phone="CANARY-PRIVATE",card="CANARY-PRIVATE",subject="CANARY-PRIVATE",bytes="CANARY-PRIVATE");
         tracing::info!(name:"payment.reconcile",outcome="ok",email="CANARY-PRIVATE",phone="CANARY-PRIVATE",card="CANARY-PRIVATE",subject="CANARY-PRIVATE",bytes="CANARY-PRIVATE");
@@ -76,6 +78,8 @@ fn transition_codes_survive_redaction_without_recipient_or_invite() {
     assert!(logs.contains("env.transition") && logs.contains("draft") && logs.contains("sent"));
     for name in [
         "guest.confirm",
+        "bulk.preview",
+        "hook.attempt",
         "delivery.dispatch",
         "idv.result",
         "payment.reconcile",

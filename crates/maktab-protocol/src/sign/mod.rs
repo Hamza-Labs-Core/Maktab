@@ -6,6 +6,7 @@
 //! codes. They never carry certificate names, serial numbers, file names or other
 //! free text, so they are safe to log, cache and return across workspace boundaries.
 
+pub mod automation;
 pub mod commands;
 pub mod events;
 #[cfg(feature = "sign-fields")]

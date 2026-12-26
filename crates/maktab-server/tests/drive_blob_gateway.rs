@@ -281,6 +281,7 @@ fn ksa_and_ae_cannot_construct_r2_grant_issuer_or_authorizer() {
             "0613_history",
             "0614_history_audit",
             "0805_provider",
+            "0806_automation",
             "0807_integrations",
         ]
     );
