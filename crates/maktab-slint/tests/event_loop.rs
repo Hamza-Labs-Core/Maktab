@@ -1,7 +1,11 @@
 #![cfg(feature = "fixtures")]
 use maktab_slint::{bridge::Bridge, reducer::*};
 use slint::ComponentHandle;
-slint::slint! { export component Shell inherits Window {} }
+slint::slint! {
+    #[edition = "1.19"]
+    export component Shell inherits Window {}
+}
+
 #[test]
 fn dropped_window_cancels_pending_work() {
     i_slint_backend_testing::init_integration_test_with_system_time();

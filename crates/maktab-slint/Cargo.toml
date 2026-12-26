@@ -17,16 +17,16 @@ all = { level = "deny", priority = -1 }
 
 [features]
 cloud = ["dep:slint", "dep:tracing"]
-fixtures = ["cloud", "dep:slint-build", "dep:i-slint-backend-testing"]
+fixtures = ["cloud", "dep:slint-build"]
 
 [dependencies]
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2"], optional = true }
 tracing = { workspace = true, optional = true }
-i-slint-backend-testing = { version = "=1.19.1", optional = true }
 
 [build-dependencies]
 slint-build = { version = "=1.19.1", optional = true }
 
 [dev-dependencies]
+i-slint-backend-testing = "=1.19.1"
 maktab-telemetry.workspace = true
 tempfile = "3"
