@@ -470,6 +470,13 @@ fn is_collab_event(name: &str) -> bool {
             | "snapshot.verify"
             | "epoch.reset"
             | "recovery.branch"
+            | "mirror.commit"
+            | "lease.acquire"
+            | "lease.renew"
+            | "lease.lost"
+            | "outbox.replay"
+            | "sync.ack"
+            | "recovery.created"
     )
 }
 
