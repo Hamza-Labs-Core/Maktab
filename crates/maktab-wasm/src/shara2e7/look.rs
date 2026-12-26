@@ -61,12 +61,13 @@ fn painted([r, g, b]: Rgb, old: Option<[u8; 4]>) -> [u8; 4] {
     [r, g, b, alpha]
 }
 
-fn side_of(align: TextAlign) -> TextSide {
+/// The web protocol represents distributed alignment as justified.
+pub(super) fn side_of(align: TextAlign) -> TextSide {
     match align {
         TextAlign::Left => TextSide::Left,
         TextAlign::Center => TextSide::Center,
         TextAlign::Right => TextSide::Right,
-        TextAlign::Justify => TextSide::Justify,
+        TextAlign::Justify | TextAlign::Distribute => TextSide::Justify,
     }
 }
 
