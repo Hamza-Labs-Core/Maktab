@@ -305,6 +305,72 @@ mod discussions {
 #[cfg(not(target_arch = "wasm32"))]
 pub use discussions::handle_comments;
 
+/// For authenticated, CSRF-checked account sessions. Link principals cannot export.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn handle_pdf_exports(
+    service: &super::exports::Exports<'_>,
+    mut tx: super::pg::PgDriveTx<'_>,
+    site: &RegionalSite,
+    actor: maktab_protocol::ActorId,
+    head: &RequestHead,
+    body: &[u8],
+) -> Result<(ResponseHead, Vec<u8>), (ResponseHead, DriveApiError)> {
+    use super::exports::Request;
+    use maktab_protocol::drive::{ItemId, VersionId};
+    let scope = tx.scoped().scope();
+    let run = || -> Result<_, DriveError> {
+        if site.region() != scope.region || site.verify_host(head).is_err() {
+            return Err(DriveErrorCode::WrongRegion.into());
+        }
+        if head.method != Method::Get && site.verify_origin(head).is_err() {
+            return Err(DriveErrorCode::Forbidden.into());
+        }
+        if body.len() > 4096 || head.path().len() > 512 {
+            return Err(DriveErrorCode::PayloadTooLarge.into());
+        }
+        if head.query().is_some() || head.method != Method::Post && !body.is_empty() {
+            return Err(DriveErrorCode::InvalidInput.into());
+        }
+        let parts: Vec<_> = head.path().split('/').collect();
+        let missing = DriveError::new(DriveErrorCode::NotFound);
+        let parse = |v: &str| Uuid::parse_str(v).map_err(|_| missing);
+        let ["", "v1", "workspaces", w, tail @ ..] = parts.as_slice() else {
+            return Err(missing);
+        };
+        if parse(w)? != scope.workspace_id.0 {
+            return Err(missing);
+        }
+        let (status, progress) = match (head.method, tail) {
+            (Method::Post, ["items", i, "versions", v, "pdf-exports"]) => {
+                let r = Request {
+                    actor,
+                    source: ItemId(parse(i)?),
+                    version: VersionId(parse(v)?),
+                    op: parse_idempotency_key(head)?,
+                    body: serde_json::from_slice(body).map_err(|_| DriveErrorCode::InvalidInput)?,
+                };
+                (202, service.enqueue(tx, r)?)
+            }
+            (Method::Get, ["pdf-exports", id]) => (200, service.status(tx, actor, parse(id)?)?),
+            (Method::Delete, ["pdf-exports", id]) => {
+                service.cancel(tx, actor, parse(id)?, parse_idempotency_key(head)?)?;
+                return Ok((
+                    with_auth_security_headers(ResponseHead::new(204)),
+                    Vec::new(),
+                ));
+            }
+            _ => return Err(missing),
+        };
+        let bytes = serde_json::to_vec(&progress).map_err(|_| DriveErrorCode::Unavailable)?;
+        Ok((
+            with_auth_security_headers(ResponseHead::new(status))
+                .with_header("content-type", "application/json; charset=utf-8"),
+            bytes,
+        ))
+    };
+    run().map_err(bilingual_error_response)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

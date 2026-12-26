@@ -20,6 +20,7 @@ const REQUEST_SPAN: &str = "maktab.request";
 struct SafeFields<const SERVER: bool> {
     fields: Map<String, Value>,
     allow_native: bool,
+    allow_desktop: bool,
     allow_drive: bool,
     allow_storage: bool,
     allow_upload: bool,
@@ -35,6 +36,7 @@ struct SafeFields<const SERVER: bool> {
     /// Set only while recording exact S01-04 Wathaeq PDF events (`pdf.open`,
     /// `pdf.preflight`, `pdf.tile`, `pdf.organize`, `pdf.save`).
     allow_pdf: bool,
+    allow_export: bool,
     /// Set only while recording exact S01-05 Jadawel spreadsheet events (`grid.open`,
     /// `grid.paint`, `formula.recalc`, `clock.invalid`, `sheet.export`).
     allow_sheet: bool,
@@ -87,6 +89,7 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
             ))
             || (self.allow_collab && collab_u64(field.name()))
             || (self.allow_drive_gateway && matches!(field.name(), "epoch" | "chunks" | "bytes"))
+            || (self.allow_export && field.name() == "page_count" && value <= 1000)
             || (self.allow_pdf && matches!(field.name(), "tile_w" | "tile_h" | "page_count"))
             || (self.allow_sheet
                 && matches!(
@@ -119,7 +122,9 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
 
     fn record_bool(&mut self, field: &Field, value: bool) {
         // S06-01 Drive diagnostics allow only the `dedup` flag.
-        if field.name() == "dedup" {
+        if field.name() == "dedup"
+            || (self.allow_desktop && matches!(field.name(), "accepted" | "revoked"))
+        {
             self.fields.insert(field.name().into(), value.into());
         }
     }
@@ -182,8 +187,37 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
             || (self.allow_storage && storage_code(field.name(), value))
             || (self.allow_upload && upload_code(field.name(), value))
             || (self.allow_share && share_code(field.name(), value))
+            || (self.allow_desktop
+                && matches!(
+                    (field.name(), value),
+                    ("origin", "cli" | "selection" | "protocol")
+                        | ("flow", "loopback" | "device")
+                        | ("platform", "windows" | "macos" | "linux")
+                        | ("action", "begin" | "cancel" | "complete" | "logout")
+                        | ("operation", "unlock" | "replace" | "forget")
+                        | (
+                            "failure",
+                            "none"
+                                | "denied"
+                                | "locked"
+                                | "absent"
+                                | "invalid"
+                                | "too_large"
+                                | "unavailable"
+                                | "expired"
+                                | "policy"
+                                | "cancelled"
+                                | "use_device"
+                        )
+                ))
             || (self.allow_native && native_code(field.name(), value))
             || (self.allow_collab && collab_code(field.name(), value))
+            || (self.allow_export
+                && matches!(
+                    (field.name(), value),
+                    ("destination", "drive" | "wathaeq" | "sign")
+                        | ("engine_revision", maktab_protocol::export::print::RENDERER)
+                ))
             || (self.allow_pdf && pdf_code(field.name(), value))
             || (self.allow_sheet && sheet_code(field.name(), value))
             || (self.allow_search_templates && search_template_code(field.name(), value))
@@ -642,6 +676,16 @@ pub(crate) fn event_line<const SERVER: bool>(
     let allow_drive_gateway = SERVER && is_drive_gateway_event(event_name);
     let mut own = SafeFields::<SERVER> {
         fields: Map::new(),
+        allow_desktop: SERVER
+            && matches!(
+                event_name,
+                "activation.route"
+                    | "ipc.result"
+                    | "account.transition"
+                    | "oauth.flow"
+                    | "oauth.outcome"
+                    | "credentials.operation"
+            ),
         allow_native: SERVER && event_name.starts_with("native."),
         allow_drive: SERVER
             && (allow_drive_gateway
@@ -682,6 +726,12 @@ pub(crate) fn event_line<const SERVER: bool>(
             event_name,
             "nosos.open" | "nosos.layout" | "nosos.export" | "ime.commit" | "ime.conflict"
         ),
+        allow_export: event_name == "pdf.compose"
+            || SERVER
+                && matches!(
+                    event_name,
+                    "export.freeze" | "export.publish" | "sign.draft"
+                ),
         allow_pdf: matches!(
             event_name,
             "pdf.open" | "pdf.preflight" | "pdf.tile" | "pdf.organize" | "pdf.save"

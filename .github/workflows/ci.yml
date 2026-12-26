@@ -35,6 +35,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo clippy -p maktab-sdk --features cloud --lib --test desktop -- -D warnings
+      - run: cargo clippy -p maktab-desktop --features cloud --all-targets -- -D warnings
       # `test-support` builds constructors that skip the Drive ACL (a blob store whose
       # access rows stand alone). Only tests may turn it on: no normal dependency edge of
       # any shipped crate, on any target, may enable it. This reads Cargo.toml only: a
@@ -79,6 +80,7 @@ jobs:
           MAKTAB_REQUIRE_POSTGRES: "1"
 
       - run: cargo test -p maktab-sdk --features cloud --lib --test desktop
+      - run: cargo test -p maktab-desktop --features cloud
 
   test-windows:
     runs-on: windows-latest
@@ -90,6 +92,7 @@ jobs:
       - run: cargo test --workspace
 
       - run: cargo test -p maktab-sdk --features cloud --lib --test desktop
+      - run: cargo test -p maktab-desktop --features cloud
 
   test-macos:
     runs-on: macos-latest
@@ -101,6 +104,7 @@ jobs:
       - run: cargo test --workspace
 
       - run: cargo test -p maktab-sdk --features cloud --lib --test desktop
+      - run: cargo test -p maktab-desktop --features cloud
 
   wasm32-check:
     runs-on: ubuntu-latest

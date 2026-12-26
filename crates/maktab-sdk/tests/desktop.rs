@@ -209,15 +209,17 @@ fn concurrent_resume_and_shutdown_drain() {
 }
 
 #[test]
-fn logs_correlate_receipts_without_content_or_paths() {
-    let dir = tempfile::tempdir().unwrap();
-    let log_dir = dir.path().join("logs");
+fn mirror_log_child() {
+    let Some(root) = std::env::var_os("MAKTAB_TEST_MIRROR_LOG_ROOT") else {
+        return;
+    };
+    let root = Path::new(&root);
     let subscriber = maktab_telemetry::subscriber(maktab_telemetry::TelemetryConfig {
-        log_dir: log_dir.clone(),
+        log_dir: root.join("logs"),
     })
     .unwrap();
     tracing::subscriber::with_default(subscriber, || {
-        let mut db = open(&dir.path().join("secret-path-canary"));
+        let mut db = open(&root.join("secret-path-canary"));
         let mut b = edit(1);
         b.manifest = b"Bearer secret-token-canary".to_vec();
         db.commit(&b, 0).unwrap();
@@ -225,6 +227,21 @@ fn logs_correlate_receipts_without_content_or_paths() {
         db.claim(lease, 2).unwrap().unwrap();
         db.ack(lease, b.op, 3).unwrap();
     });
+}
+
+#[test]
+fn logs_correlate_receipts_without_content_or_paths() {
+    // Tracing caches callsite interest process-wide. Isolate the first mirror
+    // commit from parallel tests that commit without a subscriber, and wait
+    // for the writer to close before inspecting the files.
+    let dir = tempfile::tempdir().unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "mirror_log_child"])
+        .env("MAKTAB_TEST_MIRROR_LOG_ROOT", dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success(), "mirror log child exited with {status}");
+    let log_dir = dir.path().join("logs");
     let logs = std::fs::read_dir(log_dir)
         .unwrap()
         .map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap())

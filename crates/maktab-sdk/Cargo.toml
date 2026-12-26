@@ -12,6 +12,7 @@ cloud = ["dep:tokio", "dep:aes-gcm"]
 
 [dependencies]
 maktab-collab = { workspace = true, features = ["loro-engine", "yrs-engine"] }
+maktab-pdf = { path = "../maktab-pdf" }
 maktab-crypto.workspace = true
 maktab-protocol = { workspace = true, features = ["sign-fields"] }
 serde = { workspace = true, features = ["std"] }

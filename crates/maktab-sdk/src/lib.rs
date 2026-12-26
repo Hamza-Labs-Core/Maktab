@@ -16,6 +16,7 @@
 pub mod auth;
 pub mod collab;
 pub mod drive;
+pub mod export;
 pub mod journal;
 #[cfg(all(feature = "cloud", not(target_arch = "wasm32")))]
 pub mod mirror;

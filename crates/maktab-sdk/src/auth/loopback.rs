@@ -95,7 +95,10 @@ impl LoopbackReceiver {
                 return Err(LoopbackError::TimedOut);
             }
             match self.listener.accept() {
-                Ok((stream, _)) => {
+                Ok((stream, peer)) => {
+                    if !peer.ip().is_loopback() {
+                        continue;
+                    }
                     if let Some(result) =
                         self.handle(stream, attempt, issuer, deadline, cancel, locale)
                     {
@@ -175,7 +178,7 @@ impl LoopbackReceiver {
             return None;
         }
         let (path, query) = target.split_once('?')?;
-        if path != LOOPBACK_CALLBACK_PATH {
+        if path != LOOPBACK_CALLBACK_PATH || query.contains('#') {
             return None;
         }
         let authority = self.authority();
@@ -194,10 +197,10 @@ fn read_head(
     stream: &mut TcpStream,
     attempt_deadline: Instant,
     cancel: &AtomicBool,
-) -> Option<String> {
+) -> Option<zeroize::Zeroizing<String>> {
     let deadline = attempt_deadline.min(Instant::now() + CONNECTION_DEADLINE);
-    let mut buffer = Vec::with_capacity(1024);
-    let mut chunk = [0u8; 1024];
+    let mut buffer = zeroize::Zeroizing::new(Vec::with_capacity(MAX_REQUEST_BYTES));
+    let mut chunk = zeroize::Zeroizing::new([0u8; 1024]);
     while !buffer.windows(4).any(|window| window == b"\r\n\r\n") {
         if cancel.load(Ordering::Relaxed) {
             return None;
@@ -210,7 +213,7 @@ fn read_head(
         {
             return None;
         }
-        match stream.read(&mut chunk) {
+        match stream.read(&mut chunk[..]) {
             Ok(0) => return None,
             Ok(read) => {
                 if buffer.len() + read > MAX_REQUEST_BYTES {
@@ -228,7 +231,8 @@ fn read_head(
             Err(_) => return None,
         }
     }
-    String::from_utf8(buffer).ok()
+    let head = std::str::from_utf8(&buffer).ok()?.split_once("\r\n\r\n")?.0;
+    Some(zeroize::Zeroizing::new(head.to_owned()))
 }
 
 /// Bind the loopback socket. On Windows the socket takes `SO_EXCLUSIVEADDRUSE`, so no
