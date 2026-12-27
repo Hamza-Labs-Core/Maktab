@@ -78,6 +78,15 @@ With the keyboard, press <kbd>Tab</kbd> until the link on the page has a frame, 
 
 A link to another page of the PDF jumps to that page. Other links, such as ones that start a program, do nothing.
 
+## Add, change or remove a link
+
+1. Select words on one page. Press <kbd>Ctrl+K</kbd> and choose **Edit links**.
+2. Type a web address starting with `https://` or `http://`, a mail address starting with `mailto:`, or a page number. A page link follows the page if you move it.
+3. Leave the area blank for selected words. For a picture or another area, drag a rectangle on the page while the panel is open. You can also type four numbers separated by spaces. For example, `40 60 120 20` starts 40 points from the left and 60 from the top and covers 120 by 20 points.
+4. Press <kbd>Enter</kbd> or choose **Add link**, then [save](10-save.md). The words and pictures look the same.
+
+To edit a link, open **Edit links** on its page. Click the link or use <kbd>Tab</kbd> to reach **Next link** and press <kbd>Space</kbd> to go through the links. Replace the address or page number and choose **Change link**, or choose **Remove link** to keep just the words or picture. <kbd>Esc</kbd> closes the panel without applying the draft. <kbd>Ctrl+Z</kbd> undoes a change.
+
 ## Read with a screen reader
 
 A screen reader finds each page by its number, and after it the text of the page line by line. Links have a name with their words and the site they lead to.
@@ -86,6 +95,7 @@ A screen reader finds each page by its number, and after it the text of the page
 - The page says when its text is still being read, when it has no text, and when some of its text could not be read. A scanned page has no text.
 - The text you type in form fields and the text comments are not repeated in the lines of the page. The fields have names of their own, and the comments are in the side pane.
 - Some files do not say which letters they show, and Wathaeq then guesses some of them. The page says that some of its text may be wrong, but in rare files letters can be wrong without a message.
+- Wathaeq estimates the language of each line from its letters. A line with both Arabic and English gets one language. Voice switching depends on your screen reader and installed voices.
 - Headings are read as ordinary lines.
 
 This was checked on Windows with NVDA. Other screen readers have not been tried.
@@ -153,6 +163,6 @@ Limits of printing:
 - On macOS and Linux, a print job uses one paper size: that of the first page, or the usual paper of the printer if it does not have that size. A larger page becomes smaller to fit.
 - A PDF saved from the print window has no accessibility tags. A screen reader can read its words, but does not learn what is a heading, a list or a table.
 
-If you close the window while a print job is held back, Wathaeq first says that nothing was printed. Close it again to leave without printing.
+If you close the window while a print job is held back, Wathaeq asks first, because nothing was printed. **Go back** returns to the print window, and **Close without printing** leaves without it. If another question follows and you keep the window open, the print window comes back. If saving failed, a line above it says why.
 
 A document that does not allow printing is not printed, unless you opened it with its [owner password](19-file-password.md#good-to-know).

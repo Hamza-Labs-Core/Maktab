@@ -23,7 +23,7 @@ Under **Text**, choose how the letters look. It works for one shape or connector
 - **Text left**, **Text center** and **Text right**, and **Text at the top**, **in the middle** and **at the bottom**, place the text in its shape. They are not shown for text that has its own place, such as the name under an icon or the label of a connector.
 - A swatch colors the text.
 
-A change is for the whole label. Where the selected labels differ, the field is empty. With one connector selected, it changes the label you clicked. With several, it changes all their labels.
+Select words while writing on a shape to change their font, size, color or emphasis. With no words selected, the change applies to the whole label. Where the selected labels differ, the field is empty. With one connector selected, it changes the label you clicked. With several, it changes all their labels.
 
 ## Size and position
 
@@ -74,13 +74,23 @@ If you know draw.io, press <kbd>Ctrl+E</kbd> or choose **Edit style** to change 
 
 Pictures, icons and groups have no style to edit as text.
 
+## Descriptions and screen readers
+
+Select a shape, press <kbd>Ctrl+M</kbd>, choose **Description** and describe what the shape means. For example, “Rejects orders without a delivery address.” Choose **Page** then **Description** to explain the whole page. Press <kbd>Ctrl+Enter</kbd> to apply both. In draw.io these are custom fields named `description`. Clear a value to remove its description.
+
+Press <kbd>Shift+F9</kbd> to **Read diagram and check accessibility**. Each page lists visible shapes in rows, then connections with their source and destination. Arabic starts each row on the right. Use Up and Down to hear each item, Enter to go to it or Escape to close. Type **Missing description**, **Weak contrast** or **Small text** to filter the list.
+
+The check flags missing page and shape descriptions, labels below 12 px and contrast below 4.5 to 1 (3 to 1 at 24 px and above). It uses the main label style and solid fill, assuming white behind transparent pages. Check pictures, gradients and mixed formatting by eye too.
+
+SVG keeps separate descriptions. PNG stores a combined description in image metadata and PDF includes it as figure alternative text. Some viewers ignore these fields. Review descriptions before sharing a file.
+
 ## Data
 
 A shape, a connector, the page and the file can each hold data: names with values, such as `owner` and `Sara`. Press <kbd>Ctrl+M</kbd> or choose **Edit data**.
 
 - Choose **Shape**, **Page** or **File** at the top. For a connector the first one is **Connector**, or **Label** when you clicked one of its other labels. It works only with one shape or connector selected.
 - **Add entry** adds a row. <kbd>Enter</kbd> goes from the name to its value and on to the next row. <kbd>Shift+Enter</kbd> begins a new line in a value.
-- **Delete** removes the row.
+- Each delete button gives the row number. For example, **Delete entry 2** removes the second row.
 - Press <kbd>Ctrl+Enter</kbd> or **Apply** to use the changes, or <kbd>Esc</kbd> to leave everything as it was.
 
 A name has letters, digits, `_`, `-` and dots, in English or Arabic, without spaces, and begins with a letter. In the data of the file, a name can also have spaces and other signs, but labels cannot show those names. If a name or a value cannot be used, Rosoom tells you which one and changes nothing.
@@ -122,3 +132,11 @@ With two or more shapes selected, the inspector shows **N shapes selected**, **S
 ## When a value is refused
 
 A number that cannot be used shows **Invalid value**. The shape keeps its old value.
+
+## Comments on shapes and pages
+
+Select one shape and press **F8** or choose **Comments**. With no selection you start on **Page**. Switch between **Shape** and **Page** to choose where to post. Enter your name and comment. Press **Ctrl+Enter** to post or **Shift+Enter** for another line. The number beside a shape counts open discussions.
+
+Filter by **All**, **Open** or **Resolved**. Select a message or use **Previous** and **Next**. **Reply** reopens a resolved discussion. **Edit** keeps the original author and UTC creation time. **Resolve** hides the badge when no open discussions remain. **Reopen** brings it back. **Delete thread** removes the first comment and its replies. **Delete reply** removes just that reply. Tab moves between controls. Escape closes the window and discards unposted text. Use Undo or Redo after closing.
+
+Names and messages travel with the file. In draw.io they are custom data, visible in Edit data. Rosoom writes the `rosoomCommentsV1` attribute on the shape’s object or the page root object (cell 0). Its JSON is a list of `[resolved, messages]` pairs. Each message is `[name, UTC timestamp, plain text]`, oldest first. Keep this field intact when editing data. The limit is 16 KiB per shape or page, including JSON. In a Visio (.vsdx) drawing, press F8 to read page and shape comments by shape number.

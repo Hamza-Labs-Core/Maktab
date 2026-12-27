@@ -49,13 +49,13 @@ If the computer stops during a save, Rosoom tells you the next time you open the
 
 Rosoom writes your changes into the draw.io file you opened, and keeps everything else, also the parts it does not show.
 
-When you change the words of a label, their formatting stays: bold, italic, colors, sizes, links and lists. Only **a table, a picture or a line between two parts of a label** can be lost, when you join or replace its rows. The inspector says so under the label before you edit it. The words then stay as rows of text. <kbd>Ctrl+S</kbd> asks first: “The text you edited will lose part of its formatting.”
+When you correct words, their formatting stays. In a table inside a label, edit one cell at a time. Rosoom refuses changes that would remove the table. Joining sections separated by a line or replacing a label that contains a picture can still remove the line or picture. The inspector warns you before editing and <kbd>Ctrl+S</kbd> asks before saving.
 
 ## Export a copy
 
 1. Choose **Export** on the toolbar, or run **Export a copy (.drawio / .svg / .png)** from the command field.
 2. Type a path. The last part chooses what you get: `.drawio` writes the whole diagram, and `.svg` or `.png` writes the current page as a picture. What a save can lose, a `.drawio` copy can lose too.
-3. For a picture, choose the background: **Any background**, **Light**, **Dark** or **White**.
+3. For a picture, choose the background: **Any background**, **Light**, **Dark** or **White**. For a `.png`, also choose its size: **PNG as drawn**, **PNG in 4K** (3840 pixels on the longest side) or **PNG in 8K** (7680 pixels). Choosing a size changes the end of the path to `.png`. An `.svg` is sharp at any size.
 4. Choose **Export**.
 
 Exporting is not saving. If your diagram had unsaved changes, they are still unsaved.
@@ -69,12 +69,13 @@ Exporting is not saving. If your diagram had unsaved changes, they are still uns
 5. Choose the printer, copies, paper, margins, sides and color.
 6. Click **Print**, or click **Save as PDF** and choose a name.
 
+For posters, choose **Sheet labels** in English or Arabic and turn on **Cut marks** as needed. The letter names the row from the top and the number counts columns from the left. B2 is the second sheet in the second row. Set **Overlap for gluing** to none or 5, 10, 15 or 20 mm. Trim one edge at the marks and align the repeated strip before gluing. Labels and marks use only the margins, even with margins set to none. They appear in print and saved PDFs only when a drawing spans several sheets.
+
 The PDF keeps the text, so you can search and copy it, in Arabic too. Text inside a picture becomes shapes. The colors are those of the drawing, also when the page on screen is dark.
 
 Limits of printing:
 
 - A page that cannot be drawn is left out of **All pages**, and the window names it.
-- The sheets of a poster have no numbers and no cutting marks.
 - On Windows, each page goes to the printer as a picture of up to 600 dots per inch. A PDF you save keeps the text as text.
 - On macOS and Linux, a print job uses one paper size: that of the first page, or the usual paper of the printer if it does not have that size. A larger page becomes smaller to fit.
 - The PDF has no accessibility tags. A screen reader can read its words, but does not learn what is a shape and what is a line between shapes.
@@ -91,9 +92,18 @@ When you close the window with changes that are not saved, Rosoom asks: “Save 
 - **Keep editing** goes back to your diagram. <kbd>Esc</kbd> and a click beside the question do the same.
 - **Discard changes** closes the window without saving. The changes are lost.
 
+A name, an address or a number in the panel that you typed without <kbd>Enter</kbd>, and a design that you picked but did not apply, go into the diagram first, so the question counts them and says so. The same is true for what you changed in **Edit data** or **Edit style**. If one cannot be used, the window stays open and says why.
+
+When the computer shuts down or restarts, or when you sign out, Rosoom asks about unsaved changes as it does when you close it, on Windows and on a Mac. An installer that closes open apps on Windows waits for the same question. A print job or a save that is still running holds up the shutdown too. Otherwise nothing is held up.
+
+- On Windows, the shutdown screen says that Rosoom has unsaved changes. Choose Cancel there to get to the question. If you choose “Shut down anyway” instead, Rosoom closes without an answer and offers a copy of your work the next time.
+- A Mac stops the shutdown. Answer the question, then shut down again.
+
+On Linux there is no question at a shutdown, only the copy of your work that comes back the next time.
+
 ## Get unsaved work back
 
-While you work, Rosoom keeps a copy of what is not saved yet. It makes the copy when you pause for a few seconds, and at once when the computer shuts down or restarts, or when you sign out. Shutting down does not wait for a question. What you are still typing in a label, a table cell or a field of the panel is in the copy too.
+While you work, Rosoom keeps a copy of what is not saved yet. It makes the copy when you pause for a few seconds, and at once when the computer shuts down or restarts, or when you sign out, in case you shut down without an answer to its question. What you are still typing in a label, a table cell or a field of the panel is in the copy too.
 
 The next time you start Rosoom without a file, or open the same file, it says **Unsaved work was found**, with the name of the file, the age of the copy and the folder of the file.
 
@@ -110,3 +120,9 @@ Rosoom deletes the copy when you save, or when you choose **Discard changes**. T
 A drawing that opens view only cannot be saved or exported. To edit it, open it in draw.io, if draw.io can open it, and save it as `.drawio`.
 
 A draw.io file can also be marked as locked. The line at the top then says: “This file is locked for reading.” Choose **Edit** on the toolbar and confirm to edit it. The file stays locked after you save.
+
+## File variables and settings
+
+To change a value on every page, select a shape, press <kbd>Ctrl+M</kbd> and choose **File**. Add `project` with the value `مشروع A` and press <kbd>Ctrl+Enter</kbd>. Labels with **Show values in the label** turned on show that value wherever you wrote `%project%`, unless a closer value takes precedence. Exports show the value. The draw.io file keeps the placeholder. Undo and Redo apply to the whole change.
+
+Saving also keeps the print scale, embedded font settings, grid, page settings, math, shadows, theme and custom extensions for draw.io. Some settings only take effect when you reopen the file in draw.io.

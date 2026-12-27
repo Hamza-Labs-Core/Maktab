@@ -6,7 +6,9 @@ Press <kbd>Ctrl+N</kbd>, or choose **File** > **New workbook**. A blank workbook
 
 ## Open a file
 
-Press <kbd>Ctrl+O</kbd>, or choose **File** > **Open**, and pick one file or several. You can also double-click a file, or drop it on the Jadawel shortcut. Jadawel reads `.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.ods`, `.csv` and `.tsv` files.
+Press <kbd>Ctrl+O</kbd>, or choose **File** > **Open**, and pick one file or several. You can also double-click a file, or drop it on the Jadawel shortcut. Jadawel reads `.xls`, `.xlsb`, `.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.ods`, `.csv` and `.tsv` files.
+
+For an older Excel file (`.xls`) or a binary workbook (`.xlsb`), press <kbd>Ctrl+S</kbd> and choose **Save a copy**. Pick a new `.xlsx` name. The original stays unchanged. Check the copy before sharing it. Unsupported formulas keep only their saved results, and macros do not carry over.
 
 Each file you open from Jadawel gets a window of its own. A blank workbook you did not use closes.
 
@@ -39,9 +41,9 @@ When a workbook has hidden sheets, the sheets pane lists **Show hidden sheets…
 
 ## Save
 
-Press <kbd>Ctrl+S</kbd>, or click **Save** in the title bar. Jadawel writes to the open Excel file. It writes the new version beside the file, checks it, and only then puts it in place of the old one. The status bar then says **Saved on this device**.
+Press <kbd>Ctrl+S</kbd>, or click **Save** in the title bar. Jadawel writes to the open Excel or OpenDocument file. It writes the new version beside the file, checks it, and only then puts it in place of the old one. The status bar then says **Saved on this device**.
 
-A new workbook, a `.csv` file and a `.tsv` file have no Excel file yet, so Jadawel asks where to save it.
+For a new workbook or an imported CSV or TSV file, Jadawel asks where to save the workbook.
 
 A question opens first in these cases:
 
@@ -55,14 +57,16 @@ If the file cannot be replaced, a message says why. It can be read-only, open in
 
 ### Macros, templates and OpenDocument files
 
-A file with macros (`.xlsm`) keeps them, and a template (`.xltx`, `.xltm`) stays a template. Jadawel cannot save OpenDocument files (`.ods`), so such a file stays as it is and Jadawel offers **Save a copy**.
+A file with macros (`.xlsm`) keeps them, and a template (`.xltx`, `.xltm`) stays a template. Jadawel saves OpenDocument files (`.ods`), keeping the sheet direction, values, dates and OpenFormula formulas. Extra files in the package stay intact. Sheet formatting, charts, links and Excel features such as macros can be lost. Review the warning before replacing the original.
+
+Edit the numbers and save as `.xlsm` to keep the macros, buttons, ActiveX controls, embedded objects, sheet backgrounds and custom XML. Jadawel never runs macros or activates objects. When a preview is available, use **Next picture** in the command field to move to it and hear its description. If you choose `.xlsx`, Jadawel warns you before removing macros from the saved copy.
 
 Cells that use a function from the macros keep their last result. Jadawel cannot calculate them, so it tells you that results may be out of date. Excel calculates them again. If such a function has the name of an Excel function, for example `TextJoin`, the cells still use the one from the macros, also in formulas you type.
 
 ## Save as
 
 1. Press <kbd>Ctrl+Shift+S</kbd> or <kbd>F12</kbd>, or choose **File** > **Save as**.
-2. The save window of your system opens with a suggested name. Choose the folder, the name and the type: `.xlsx`, `.xlsm` (with macros), `.xltx` (template) or `.xltm` (template with macros).
+2. The save window of your system opens with a suggested name. Choose the folder, the name and the type: **OpenDocument Spreadsheet** (`.ods`), `.xlsx`, `.xlsm` (with macros), `.xltx` (template) or `.xltm` (template with macros).
 3. Choose **Save**.
 
 If you choose a file that is already there, the system asks before you replace it. If another program changes that file while Jadawel saves, Jadawel leaves it as it is and tells you. Save again to replace it. Some Linux desktops have no save window. There Jadawel asks for a path, and a path you type never replaces a file. After the save, the title bar shows the new file, and <kbd>Ctrl+S</kbd> saves there.
@@ -78,7 +82,7 @@ If the computer stops in the middle of a save, the file on the disk stays whole.
 
 ## Get unsaved work back
 
-While you work, Jadawel keeps a copy of what is not saved yet. It makes the copy when you pause for a few seconds, and at once when the computer shuts down or restarts, or when you sign out. Shutting down does not wait for a question. A formula you have not finished, and a field you are typing in for a chart, are in the copy too.
+While you work, Jadawel keeps a copy of what is not saved yet. It makes the copy when you pause for a few seconds, and at once when the computer shuts down or restarts, or when you sign out, in case you shut down without an answer to its question. A formula you have not finished, and a field you are typing in for a chart, are in the copy too.
 
 The next time you start Jadawel without a file, or open the same file, it says **Unsaved work was found**, with the name of the file, the age of the copy and the folder of the file.
 
@@ -90,9 +94,19 @@ If the copy does not have everything that was in the workbook, the question name
 
 Jadawel deletes the copy when you save, or when you choose **Discard changes**. The copies are on your computer only, in the `recovery` folder inside the [Jadawel data folder](11-fix-problems.md). On Linux that is `~/.local/state/Jadawel`. They do not replace saving: work from the last few seconds before a power cut can be missing, and so can text that a field does not accept.
 
+## Pivot tables, slicers and timelines
+
+Use the arrow keys to enter a pivot table. The status bar and screen reader give its range and say it is read only. You can edit the rest of the report. To change a result, edit the source data, save the workbook and refresh the pivot table in Excel.
+
+When you save in Excel format, Jadawel keeps the pivot table, its saved data, slicers, timelines and sheet direction. An ODS copy keeps the displayed results and sheet direction but loses the interactive pivot table, slicers and timelines. Insert or delete whole rows above the table or columns before it to move it. On a right-to-left sheet, earlier columns are on the right. If a change splits the table, undo it before saving.
+
 ## What a saved file loses
 
-Jadawel starts from the file you opened and changes only what you changed. What it cannot show, such as comments, pivot tables, sparklines and page setup, stays in the file. [Conditional formatting](06-sort-filter-and-charts.md#colors-bars-and-icons-from-rules) and [data validation](03-enter-and-edit.md#rules-for-what-may-be-typed) work here and stay in the file too. When you insert, delete, sort or move cells, or rename a sheet, these follow their cells.
+Point at a cell to read its note or discussion. You can also select the cell with the arrow keys. The text appears below the grid and is available to screen readers. For a long discussion, scroll there or use **Alt + Page Down** and **Alt + Page Up**. Arabic notes read from right to left.
+
+When you save as XLSX, the file keeps authors, times, replies and whether a discussion is resolved. Notes and replies follow their cells when you sort rows or insert or delete rows or columns. Deleting the cell itself removes its discussion.
+
+Jadawel starts from the file you opened and changes only what you changed. What it cannot show, such as pivot tables and page setup, stays in the file. [Conditional formatting](06-sort-filter-and-charts.md#colors-bars-and-icons-from-rules) and [data validation](03-enter-and-edit.md#rules-for-what-may-be-typed) work here and stay in the file too. When you insert, delete, sort or move cells, or rename a sheet, these follow their cells.
 
 Some things cannot stay. Jadawel names them before it saves, with their sheets:
 
@@ -115,6 +129,8 @@ Export writes a file and leaves the saved state of the workbook as it was.
 - **Excel** files (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`) hold the whole workbook, with the same limits as a save. See [What a saved file loses](02-open-and-save.md#what-a-saved-file-loses).
 - **CSV** and **TSV** write the active sheet only, as text, the way the cells show it. A CSV file separates values with commas. A TSV file separates them with tabs. Formulas, formatting and charts are not in these files. Text that starts with `=`, `+`, `-` or `@` gets a `'` in front of it, so that another program does not run it as a formula.
 
+In the File menu, turn on **Decimal comma in CSV and TSV** for files such as `1.234,50;12,5%`. CSV then uses semicolons between columns and TSV still uses tabs. Use the grouping sign set on your computer. The check mark applies to files you open or export from this window. Changing it leaves the current sheet alone. Turn it off before opening a comma-separated CSV. Files opened directly from the desktop use the default settings.
+
 ## Print or save as PDF
 
 1. Press <kbd>Ctrl+P</kbd>, click **Print** on the side rail, or press <kbd>Ctrl+K</kbd> and run **Print or save as PDF…**.
@@ -123,19 +139,22 @@ Export writes a file and leaves the saved state of the workbook as it was.
 4. Choose the paper and the scale. **Fit to width** puts all columns on one page. **Repeat headings** prints the heading rows on every page. **Gridlines** prints the lines between the cells.
 5. Click **Print**, or click **Save as PDF** and choose a name.
 
-If something will not look right on paper, a line above the pages says so: results that may be out of date, numbers that do not fit their column, headers and footers in the file, a print area made by a formula, or cells to print that are all hidden. A result that may be out of date has a small orange corner on paper too.
+If the file has **Headers and footers**, they appear in the preview, on paper and in the PDF. Clear **Headers and footers** to leave them out for this job. The file keeps its settings. Check the preview before sharing a PDF, since a field can show the folder path as well as the file name. The first page and even pages can have their own text and pictures. A header or footer can show a logo, the page number and total page count, the date and time, and the sheet name.
+
+If something will not look right on paper, a line above the pages says so: results that may be out of date, numbers that do not fit their column, a picture that could not be printed, a print area made by a formula, or cells to print that are all hidden. A result that may be out of date has a small orange corner on paper too.
 
 The PDF keeps the text, so you can search and copy it, in Arabic too. A right-to-left sheet starts on the right.
 
 Limits of printing:
 
 - Hidden sheets, rows and columns are not printed.
-- Headers and footers of the workbook are not printed yet. Shapes and text boxes are not printed.
 - On Windows, each page goes to the printer as a picture of up to 600 dots per inch. A PDF you save keeps the text as text.
 - On macOS and Linux, a print job uses one paper size: that of the first page, or the usual paper of the printer if it does not have that size. A larger page becomes smaller to fit.
 - The PDF has no accessibility tags. A screen reader can read its words, but does not learn the row and the column of a cell.
 
 To always print the same cells, select them and run **Set print area** from the command field. **Clear print area** removes it. Jadawel follows the page setup, the print area and the page breaks of an `.xlsx` file, and keeps them in the copy you save.
+
+When you save an `.xlsx` file, Jadawel keeps the paper size, orientation, margins, scaling, centring, gridlines and headings, along with the rows and columns repeated on each page. It also keeps separate headers and footers for the first, odd and even pages. A manual page break moves with the row or column that starts the next page. Deleting that row or column removes the break.
 
 ## Close with unsaved changes
 
@@ -145,8 +164,25 @@ When you close the window with changes that are not saved, Jadawel asks whether 
 - **Keep editing**, <kbd>Esc</kbd> or a click beside the question goes back to the workbook.
 - **Discard changes** closes the window without saving.
 
+What you changed in an open box or in a form beside the sheet, such as a formatting rule, goes into the workbook first, so the question counts it and says so. The same is true for a font or a size you typed without <kbd>Enter</kbd>, and for a chart series you did not add yet. If it cannot be used, the window stays open and says why. It also stays when you changed more than one part of a column filter, because a column uses only one.
+
 On a Mac, **Quit Jadawel** (<kbd>Cmd</kbd>+<kbd>Q</kbd>) and **Quit** in the Dock ask the same question.
+
+When the computer shuts down or restarts, or when you sign out, Jadawel asks about unsaved changes as it does when you close it, on Windows and on a Mac. An installer that closes open apps on Windows waits for the same question. A print job or a save that is still running holds up the shutdown too. Otherwise nothing is held up.
+
+- On Windows, the shutdown screen says that Jadawel has unsaved changes. Choose Cancel there to get to the question. If you choose “Shut down anyway” instead, Jadawel closes without an answer and offers a copy of your work the next time.
+- A Mac stops the shutdown. Answer the question, then shut down again.
+
+On Linux there is no question at a shutdown, only the copy of your work that comes back the next time.
 
 ## A file does not open
 
 A message box shows **Error opening**, the path of the file and the reason, in English. Jadawel does not open a window. The file may be damaged, too large (more than 64 MB without its pictures), or not a spreadsheet. Open it in the program that made it and save a copy as `.xlsx`. See [Fixing problems](11-fix-problems.md).
+
+## Passwords for Excel files
+
+Choose **File → Save with password** or press `Shift+F12`. Enter a new password, press `Enter`, then choose a new Excel file. Keep the password somewhere safe. Jadawel cannot recover it.
+
+Applying the password turns off automatic recovery and protects subsequent Excel saves in this window, even if you cancel the file picker. The original file remains unchanged until you replace it. Save frequently with `Ctrl+S`. While protection is on, choose an Excel format. Saving as ODS and exporting to CSV or TSV are unavailable.
+
+Open a protected workbook as usual. Type the password and press `Enter`. If it is incorrect, try again or press `Esc` to cancel. Jadawel opens Standard and Agile files and saves with Agile encryption.

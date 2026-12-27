@@ -1,11 +1,17 @@
 # Keyboard shortcuts
 
-On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>. In a view-only drawing, only <kbd>F1</kbd>, <kbd>Ctrl+,</kbd>, <kbd>Ctrl+K</kbd>, <kbd>Ctrl+F</kbd>, <kbd>Ctrl+N</kbd>, <kbd>Ctrl+O</kbd>, <kbd>Ctrl+P</kbd>, <kbd>Ctrl+0</kbd> and <kbd>Ctrl+Shift+9</kbd> work.
+On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>. In a view-only drawing, the map and full-screen shortcuts below also work alongside <kbd>F1</kbd>, <kbd>Ctrl+,</kbd>, <kbd>Ctrl+K</kbd>, <kbd>Ctrl+F</kbd>, <kbd>Ctrl+N</kbd>, <kbd>Ctrl+O</kbd>, <kbd>Ctrl+P</kbd>, <kbd>Ctrl+0</kbd> and <kbd>Ctrl+Shift+9</kbd>.
 
 ## Anywhere in the window
 
 | Keys | What it does |
 | --- | --- |
+| <kbd>F7</kbd> | Show or hide the overview map |
+| <kbd>Alt+Arrow</kbd> | Pan with the map open |
+| <kbd>F9</kbd> | Search the shape outline in an editable diagram |
+| <kbd>Shift+F9</kbd> | Read diagram and check accessibility in an editable drawing |
+| <kbd>F11</kbd> | Toggle full screen. Esc exits |
+| <kbd>Page Up</kbd> / <kbd>Page Down</kbd> | Previous or next page in full screen |
 | <kbd>Ctrl+K</kbd> | Open the command field |
 | <kbd>F1</kbd> | Open help |
 | <kbd>Ctrl+,</kbd> | Open Settings |
@@ -26,7 +32,10 @@ On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>. In a view-only drawi
 | <kbd>Ctrl+K</kbd> | While writing on a shape, make the selected words a link |
 | <kbd>Ctrl+G</kbd> | Group |
 | <kbd>Ctrl+Shift+G</kbd> | Ungroup |
-| <kbd>Ctrl+A</kbd> | Select all |
+| <kbd>Ctrl+A</kbd> | Select all shapes |
+| <kbd>Ctrl+Shift+J</kbd> | Select connected |
+| <kbd>Ctrl+Shift+K</kbd> | Select same kind |
+| <kbd>Ctrl+Shift+N</kbd> | Add next shape in reading order |
 | <kbd>Ctrl+Shift+E</kbd> | Select all connectors |
 | <kbd>Ctrl+Shift+L</kbd> | Lock or unlock the selection |
 | <kbd>Ctrl+Shift+C</kbd>, <kbd>Ctrl+Shift+V</kbd> | Copy the style, paste the style |
@@ -158,3 +167,28 @@ These keys work in cells, labels and every other text field.
 | <kbd>↑</kbd>, <kbd>↓</kbd> | Move through the results |
 | <kbd>Enter</kbd> | Add the result to the page |
 | <kbd>Esc</kbd> | Close the shape library |
+
+## Mind maps by keyboard
+
+Focus the drawing and press **F4** on an empty page to start. Type a title, press **Tab**, type the first idea, then press **Enter** for the next idea at the same level. Press **Esc** to finish typing without adding another idea. Use **F2** to edit a title later.
+
+Press **F4** again to leave mind map mode. To continue a saved map or the Mind map template, select one idea and press **F4**. Use a tree with one incoming connector per idea except the root. Editing the tree rearranges its shapes and replaces manual connector bends. In Arabic the root starts on the right.
+
+| Keys | What it does |
+| --- | --- |
+| Tab | Add a child, opening a folded branch |
+| Enter | Add a sibling immediately below this idea. The root has no siblings |
+| Shift+Tab | Go to the parent |
+| ← / → | Go to the parent or first child. Directions reverse in Arabic |
+| ↑ / ↓ | Go to the previous or next sibling |
+| Shift+↑ / Shift+↓ | Move a branch with all its children among its siblings |
+| Space | Fold or open the branch |
+| F5 | Cycle the outline and connector colour for the whole branch |
+| F3 | Copy the whole map as a tab-indented list, including folded ideas |
+| Shift+F3 | Create a map from clipboard text, even outside mind map mode |
+
+Write one title per line. Start with a single root and indent each level by two spaces or one tab.
+
+For example, type `Workshop` on the first line. Start the second line with two spaces followed by `Guests`, the third with four spaces followed by `Invitations`, and the fourth with two spaces followed by `Venue`. Copy the four lines, focus the drawing and press **Shift+F3**.
+
+The drawing’s accessible label includes the selected idea, level, number of children and fold state. Save as draw.io to keep the shapes, connectors, colours and hidden branches. Use Space in Rosoom to reopen a folded branch.

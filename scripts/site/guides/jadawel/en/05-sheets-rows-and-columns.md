@@ -26,7 +26,7 @@ Choose **Duplicate sheet** at the bottom of the pane. The copy comes right after
 
 The copy does not get:
 
-- notes and comments
+- threaded comments and notes that share a drawing with controls. Ordinary notes get independent copies.
 - pivot tables, slicers and timelines. The numbers of a pivot table stay as plain numbers.
 - buttons and other form controls, and files or objects from other programs
 - data connections. The numbers stay.
@@ -35,6 +35,20 @@ The copy does not get:
 If something is missing, Jadawel tells you right after it makes the copy. The original sheet does not change.
 
 A sheet with some kinds of styled charts or diagrams cannot be duplicated, and neither can one with a table that Jadawel cannot read. Jadawel says so and changes nothing.
+
+### Type on several sheets
+
+On January, press <kbd>Ctrl+K</kbd> and choose **Toggle sheet for group typing**. Open February and repeat. A check mark identifies each selected sheet. The status bar and screen reader tell you when typing affects more than one sheet.
+
+Type a value or formula on a selected sheet and press Enter. The same address changes on every selected sheet. On an unselected sheet you type there alone. Choose **Ungroup sheets** to finish. Undo reverses the whole entry together and clears the group.
+
+### Copy or move to another workbook
+
+1. Press <kbd>Ctrl+K</kbd> and choose **Copy sheet to another workbook**. This replaces the system clipboard with a single-sheet workbook.
+2. Switch to the other Jadawel window and run **Paste sheet**. Check formulas that refer to other sheets. Those sheets stay in the source workbook.
+3. To move the sheet, delete the original after checking the pasted copy. **Cut sheet to another workbook** also lets you confirm deletion immediately after copying. Paste before replacing the clipboard. Undo works separately in each window.
+
+Transfer is for standalone sheets. Sheets with notes, conditional formatting, unsupported drawings or external workbook links cannot transfer. Both files must use the same date system. Use **Duplicate sheet** within a workbook to keep ordinary notes and conditional formatting.
 
 ### Move a sheet
 

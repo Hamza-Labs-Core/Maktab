@@ -8,7 +8,16 @@ Speaker notes are the words that only you see while you present. Each slide has 
 2. Click the **Speaker notes** box under the slide.
 3. Type. Notes can hold up to 64 KB of text on a slide. A longer text is refused, and a line tells you.
 
-The notes are saved with the presentation. They show as plain text here. A line you do not change keeps the formatting it had in the original file. See [Save and export](07-save-and-export.md).
+The preview beside the box shows the formatting you will see in presenter view. Saving leaves untouched notes unchanged. See [Save and export](07-save-and-export.md).
+
+## Format notes
+
+Choose **Speaker notes** beside the box to show or hide the formatting buttons. The keyboard shortcuts work with the buttons hidden.
+
+- Select words and choose **Bold**, **Italic** or **Underline**. You can also press <kbd>Ctrl+B</kbd>, <kbd>Ctrl+I</kbd> or <kbd>Ctrl+U</kbd>. Repeat to remove the formatting.
+- Put the cursor in a paragraph or select several paragraphs. Choose **Bulleted list** or **Numbered list**. Choose the same button again to remove the list.
+- Choose **Right to left** or **Left to right** for the selected paragraphs. Use <kbd>Ctrl+R</kbd> or <kbd>Ctrl+L</kbd> to change direction without leaving the box.
+- Use <kbd>Shift+Tab</kbd> to reach the buttons above the box and <kbd>Enter</kbd> or <kbd>Space</kbd> to apply a choice.
 
 ## Notes in a presentation for reading only
 

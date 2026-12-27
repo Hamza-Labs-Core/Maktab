@@ -98,6 +98,21 @@ Run **Go to the format pane** from the command field. Press <kbd>Tab</kbd> to mo
 
 When a filter is on, a format changes only the rows that you see.
 
+## Formatting in an Excel file
+
+Press <kbd>Ctrl+S</kbd> to save the workbook as an Excel file. Changing a value or making text bold keeps the cell’s pattern or gradient, diagonal borders, dash styles, double or accounting underline, and raised or lowered text.
+
+Jadawel also keeps the font, reading direction, rotation, vertical text, indent, shrink to fit, center across selection and distributed alignment. Use the arrow keys to move between cells. A screen reader announces special formatting with the cell address. Some effects can look different in Excel, especially if a font is missing.
+
 ## Undo a format
 
 Press <kbd>Ctrl+Z</kbd>. Formatting steps are in the same history as edits.
+
+## Cell styles and workbook themes
+
+Select the cells, press <kbd>Ctrl+K</kbd>, and choose **Cell styles and workbook themes**. Use the arrow keys to pick **Input**, **Output**, a heading or another style. Choose **Apply style**. Use <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd> to move between controls or <kbd>Esc</kbd> to cancel.
+
+- To reuse a format, select a formatted cell, type a new style name and choose **Create**. Apply it by name wherever you need it.
+- To change a custom style throughout the workbook, select a cell with the new formatting, pick the custom style and choose **Update chosen style**. **Delete chosen style** removes its name and leaves existing cells formatted. Use **Undo** or **Redo** to reverse or repeat the change.
+- Choose a color palette and a heading, body and Arabic font combination. Check the sample, then choose **Apply workbook theme**. Accent styles and theme-linked colors follow the palette on every sheet. Explicit colors stay fixed.
+- Save as XLSX to keep the named styles and theme in Excel. The app’s light or dark appearance is a separate setting.

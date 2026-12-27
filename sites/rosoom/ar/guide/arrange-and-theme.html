@@ -182,7 +182,7 @@
   </header>
   <main id="main">
 
-    <div class="container guide-layout">
+    <div class="container guide-layout has-toc">
       <div class="guide-side">
       <form class="guide-search" role="search" data-none="لا توجد نتائج" data-one="نتيجة واحدة" data-many="عدد النتائج: {}" hidden>
         <input type="search" aria-label="ابحث في الدليل" placeholder="ابحث في الدليل" autocomplete="off" spellcheck="false" />
@@ -196,7 +196,7 @@
       </div>
       <div class="guide-main">
         <details class="guide-fold"><summary>المحتويات</summary><ol><li><a href="start-here">ابدأ من هنا</a></li><li><a href="open-and-save">الفتح والحفظ</a></li><li><a href="draw-and-connect">الرسم والتوصيل</a></li><li><a href="change-properties">تغيير الخصائص</a></li><li><a href="select-copy-and-align">التحديد والنسخ والمحاذاة</a></li><li><a href="shapes-cloud-and-templates">مكتبة الأشكال ورموز السحابة والطبقات والصفحات</a></li><li><a href="arrange-and-theme" aria-current="page">ترتيب الأشكال وألوان المخطط</a></li><li><a href="settings-and-themes">الإعدادات والعرض</a></li><li><a href="keyboard-shortcuts">اختصارات لوحة المفاتيح</a></li><li><a href="not-supported-yet">ميزات غير مدعومة بعد</a></li><li><a href="fix-problems">حل المشكلات</a></li></ol></details>
-        
+        <details class="guide-fold guide-fold-toc"><summary>في هذه الصفحة</summary><ul><li class="toc-2"><a href="#ترتيب-الأشكال">ترتيب الأشكال</a></li><li class="toc-2"><a href="#ألوان-المخطط">ألوان المخطط</a></li><li class="toc-2"><a href="#هيكل-تنظيمي-من-قائمة">هيكل تنظيمي من قائمة</a></li><li class="toc-2"><a href="#إعداد-الصفحة-والمسطرة">إعداد الصفحة والمسطرة</a></li></ul></details>
         <article class="guide-article">
           <p class="guide-crumb"><a href="./">دليل رسوم</a></p>
 <h1 id="ترتيب-الأشكال-وألوان-المخطط">ترتيب الأشكال وألوان المخطط</h1>
@@ -212,10 +212,20 @@
 <ol><li>اختر <strong>ألوان المخطط</strong>.</li><li>اختر <strong>فيروزي</strong> أو <strong>نيلي</strong> أو <strong>زمردي</strong>.</li><li>اختر <strong>فاتح</strong> أو <strong>داكن</strong> للخلفية. للتبديل اضغط <kbd>Space</kbd> أو <kbd>←</kbd> أو <kbd>→</kbd>.</li><li>اختر <strong>تطبيق</strong>، أو <strong>إلغاء</strong>.</li></ol>
 <p>تبقى ألوان الشعارات والصور كما هي.</p>
 <p>يكفي تراجع واحد لإرجاع التغيير كله.</p>
+<h2 id="هيكل-تنظيمي-من-قائمة">هيكل تنظيمي من قائمة <a class="guide-anchor" href="#هيكل-تنظيمي-من-قائمة" aria-label="رابط هذا القسم: هيكل تنظيمي من قائمة">#</a></h2>
+<p>اكتب بيانات كل شخص في صف مستقل في الورقة الأولى من ملف <bdi dir="ltr">XLSX</bdi> أو في ملف <bdi dir="ltr">CSV</bdi> بترميز <bdi dir="ltr">UTF-8</bdi>. ابدأ بالعناوين <code dir="ltr">الاسم,المسمى الوظيفي,المدير,الصورة</code>. مثال على صفّين هما <code dir="ltr">سارة,مديرة,,sara.jpg</code> و<code dir="ltr">علي,مصمم,سارة,</code>. يكفي عمودا <code dir="ltr">الاسم</code> و<code dir="ltr">المدير</code>. اجعل لكل شخص اسمًا فريدًا. اترك خانة المدير فارغة لرأس الهيكل واكتب اسم كل مدير كما ورد في صفّه.</p>
+<ol><li>ضع الصور في مجلد القائمة نفسه واكتب اسم الملف مثل <code dir="ltr">sara.jpg</code> أو اترك الخانة فارغة. يضمّن رسوم نسخًا مصغّرة من الصور في الرسم.</li><li>افتح <strong>ترتيب الأشكال</strong>. اختر <strong>من اليمين إلى اليسار</strong> أو <strong>من اليسار إلى اليمين</strong> بالأسهم، ثم اختر <strong>هيكل من قائمة</strong> أو اضغط <kbd>I</kbd>. اختر الملف ليفتح الهيكل في صفحات جديدة.</li><li>لنقل فرع، حدّد شخصًا وافتح <strong>ترتيب الأشكال</strong>. اختر <strong>تحديد الفريق</strong> أو اضغط <kbd>T</kbd>. اسحب التحديد أو حرّكه بالأسهم لينتقل الشخص مع كل من يتبعونه في الصفحة نفسها.</li><li>بعد تعديل القائمة افتح أي صفحة من الهيكل. اختر الاتجاه في <strong>ترتيب الأشكال</strong> ثم اختر <strong>تحديث</strong> أو اضغط <kbd>R</kbd>. اختر الملف من جديد. عند التأكيد يحل الهيكل الجديد محل كل صفحات هذا الهيكل بما فيها تعديلاتك اليدوية. يعيدها التراجع دفعة واحدة.</li></ol>
+<p>يمكنك إضافة الأعمدة التالية.</p>
+<ul><li><code dir="ltr">مساعد</code> — اكتب <code dir="ltr">نعم</code> لتمييز المساعد ووضعه قبل بقية الفريق.</li><li><code dir="ltr">إخفاء</code> — اكتب <code dir="ltr">نعم</code> في صف المدير لإخفاء كل من يتبعونه. امسح القيمة وحدّث الهيكل لإظهارهم.</li><li><code dir="ltr">الشكل</code> — اختر <code dir="ltr">مستدير</code> أو <code dir="ltr">مستطيل</code> أو <code dir="ltr">بيضاوي</code>.</li><li><code dir="ltr">الصفحة</code> — اكتب اسم الصفحة التي يبدأ فيها الفرع. ينتقل الفريق إليها ما لم تحدد صفحة أخرى. يبقى اسم المدير في بيانات الشكل إذا كان في صفحة أخرى ولا يُرسم خط بين الصفحتين.</li></ul>
+<p>احفظ الرسم بصيغة <code dir="ltr">.drawio</code> للاحتفاظ بالبيانات والصور. الحد الأقصى للقائمة ١٠٠٠ شخص و٦٤ عمودًا وحجمها ٨ ميبيبايت. وزّع الفروع الكبيرة على صفحات إذا تجاوزت مساحة الرسم.</p>
+<h2 id="إعداد-الصفحة-والمسطرة">إعداد الصفحة والمسطرة <a class="guide-anchor" href="#إعداد-الصفحة-والمسطرة" aria-label="رابط هذا القسم: إعداد الصفحة والمسطرة">#</a></h2>
+<p>اضغط <kbd>Ctrl+K</kbd> واختر <strong>إعداد الصفحة والمسطرة</strong>. تسري التغييرات على الصفحة الحالية.</p>
+<ol><li>لورقة <bdi dir="ltr">A3</bdi> أفقية، اختر <strong><bdi dir="ltr">A3</bdi></strong> ثم <strong>تبديل الاتجاه</strong>. يمكنك أيضًا اختيار <bdi dir="ltr">A4</bdi> أو <bdi dir="ltr">Letter</bdi> أو إدخال العرض والارتفاع بنفسك.</li><li>اختر <strong>الوحدة</strong> للتنقل بين المليمتر والسنتيمتر والبوصة والنقطة. تتحول القياسات معًا. أدخل <strong>الهامش لكل الجوانب</strong> لإظهار مسافة متساوية عند الحواف.</li><li>اضبط <strong>تباعد الشبكة</strong> وأدخل لون الشبكة أو الصفحة مثل <code dir="ltr">#E0F2FE</code>. امسح اللون لاستعادة اللون التلقائي. اضغط <kbd>G</kbd> على لوحة الرسم لإظهار الشبكة والمحاذاة إليها.</li><li>اختر <strong>عرض المسطرة</strong>. عند اختيار <strong>بدء القياس من اليمين</strong> يبدأ الصفر وقياس مواضع الأدلة الرأسية من اليمين. تُقاس الأدلة الأفقية من الأعلى. أدخل مواضع مثل <code dir="ltr">١٠، ٢٥، ٥٠</code> في أي من حقلي الأدلة. امسح الحقل لإزالة أدلته.</li><li>اختر <strong>استعراض</strong> لتضمين صورة محلية خلف الرسم بحجم الصفحة. اختر <strong>إزالة الصورة</strong> لحذفها. لا يُحفظ مسار الملف الأصلي.</li><li>تنقّل بين الحقول والأزرار بمفتاح <kbd>Tab</kbd>. اختر <strong>تطبيق</strong> أو اضغط <kbd>Ctrl+Enter</kbd>. للإلغاء اضغط <kbd>Esc</kbd>.</li></ol>
+<p>يطبّق <strong>ملاءمة الصفحة للرسم</strong> الإعدادات وينقل الرسم لتتسع الصفحة للمحتوى الظاهر والهامش. يعيد التراجع الصفحة والرسم معًا. لا تظهر المساطر والأدلة وخطوط الهوامش عند التصدير. احفظ بصيغة <code dir="ltr">.drawio</code> للاحتفاظ بالإعدادات. يحفظ رسوم مواضع الأدلة والهامش وتفضيلات المسطرة في خصائص إضافية للصفحة.</p>
         </article>
         <nav class="guide-steps" aria-label="السابق / التالي"><a class="guide-prev" rel="prev" href="shapes-cloud-and-templates"><span>السابق</span><strong>مكتبة الأشكال ورموز السحابة والطبقات والصفحات</strong></a><a class="guide-next" rel="next" href="settings-and-themes"><span>التالي</span><strong>الإعدادات والعرض</strong></a></nav>
       </div>
-      
+      <nav class="guide-toc" aria-label="في هذه الصفحة"><p>في هذه الصفحة</p><ul><li class="toc-2"><a href="#ترتيب-الأشكال">ترتيب الأشكال</a></li><li class="toc-2"><a href="#ألوان-المخطط">ألوان المخطط</a></li><li class="toc-2"><a href="#هيكل-تنظيمي-من-قائمة">هيكل تنظيمي من قائمة</a></li><li class="toc-2"><a href="#إعداد-الصفحة-والمسطرة">إعداد الصفحة والمسطرة</a></li></ul></nav>
     </div>
   </main>
 

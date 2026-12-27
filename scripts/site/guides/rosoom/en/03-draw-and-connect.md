@@ -22,7 +22,7 @@ For more shapes, see [Shape library, cloud icons and templates](06-shapes-cloud-
 - Drag one of the handles around it to resize it. Hold <kbd>Shift</kbd> before you press to keep its proportions. Pictures keep theirs by themselves, and <kbd>Shift</kbd> frees them.
 - Type exact values in the inspector. See [Change properties](04-change-properties.md).
 
-While you drag, colored guides show which edges and centers line up with other shapes.
+While you drag, colored guides show which edges and centers line up with other shapes. You see the drawing as it will be when you let go. In a very large diagram, a see-through picture of the shape follows the pointer until the drawing catches up.
 
 ## Write a label
 
@@ -44,7 +44,7 @@ The labels of connectors and the cells of a table are formatted as a whole.
 
 ### Labels from draw.io
 
-A label from draw.io can have bold words, colors, sizes and links. The words that you leave alone keep how they look, and new words look like the ones they replace. <kbd>Ctrl+Z</kbd> takes back all that you typed in one step. A table inside a label can still be lost. See [What can be lost](02-open-and-save.md#what-can-be-lost).
+Press <kbd>F2</kbd> on a shape and select just the word to correct. The replacement keeps the font, size, color, bold, italic, underline and link of that word. Other lines and mixed Arabic and English text keep their order. In a table, edit one cell at a time. Rosoom rejects changes that would remove the table. <kbd>Ctrl+Z</kbd> undoes the typing in one step.
 
 A list stays a list:
 
@@ -54,7 +54,7 @@ A list stays a list:
 
 The numbers always follow the order of the rows. A line, a picture or a table in the same label stays.
 
-A draw.io file can fill in parts of a label. Where the label has `%project%`, for example, the page shows the value from the shape, the page or the file. The inspector shows the name itself, and saving keeps it. The date, the time and the file name are not filled in yet.
+A draw.io file can fill in parts of a label. Where the label has `%project%`, for example, the page shows the value from the shape, the page or the file. The inspector shows the name itself, and saving keeps it. See [Show data in a label](04-change-properties.md#show-data-in-a-label) for file names, dates and times.
 
 ## Connect two shapes
 
@@ -91,6 +91,8 @@ Click one of the arrows around the selected shape. A copy of the shape without i
 
 The new shape takes no [data](04-change-properties.md#data) and no links from the first one. A shape that you copy and paste keeps its data.
 
+Select a shape and press <kbd>Ctrl+Shift+N</kbd> (**Add next shape**) to continue to the right in English or to the left in Arabic. Rosoom saves the shape and connector as ordinary drawing objects.
+
 With the keyboard, press <kbd>Ctrl</kbd> and an arrow key. Add <kbd>Shift</kbd> to choose the shape from the row with <kbd>←</kbd>, <kbd>→</kbd> and <kbd>Enter</kbd>. The shape and its connector are one step to undo.
 
 ## Attach, detach and reverse
@@ -122,7 +124,7 @@ Click the line. The inspector shows its properties.
 - **Straight**, **Right-angled** and **Curved** choose how the line runs. The next connector you draw runs the same way.
 - **Rounded corners** rounds the corners of a line that is not curved.
 - **Line jumps** makes the line jump over the lines below it.
-- **Reset route** removes the bends you made.
+- **Reset route** removes the bends you made. It also lets a curve that an older version saved with fixed bends find its own way again.
 - Under **Arrowheads**, click **Start** or **End** and choose one of 35 heads. The numbers beside them set their size.
 - Under **Line**, pick a color and a kind of dash, and type a **Width** and an **Opacity %**.
 
@@ -158,3 +160,38 @@ Select a shape or a line and press <kbd>Delete</kbd>, or choose **Delete** on th
 ## A value is refused
 
 When a number cannot be used, Rosoom shows **Invalid value** and the shape stays as it was.
+
+## Draw and change an outline
+
+Press <kbd>Ctrl+K</kbd> (on Mac, <kbd>Cmd+K</kbd>) and search for a command.
+
+- Choose **Draw polyline**, **Draw polygon** or **Draw curve**. Click to place points. For a curve, the inner points pull the line toward them. A polygon needs at least three points and closes automatically. Choose **Finish** or press <kbd>Enter</kbd>.
+- Choose **Freehand pen** and drag. Release to keep the stroke. Long strokes use fewer points.
+- For keyboard drawing, start at the page center. Move with the arrow keys and press <kbd>Space</kbd> to place the first point. Press it again to add a point after the current one, then move it with the arrows. Hold <kbd>Shift</kbd> for steps of ten. The screen reader announces point numbers and coordinates.
+- Select an outline by clicking it or pressing <kbd>Tab</kbd>. Choose **Edit path points**. Click a point or use <kbd>Page Up</kbd> and <kbd>Page Down</kbd>. Drag it or use the arrows. Click elsewhere to insert a point after it, or press <kbd>Space</kbd> for a midpoint. Press <kbd>Delete</kbd> to remove it. Press <kbd>Enter</kbd> to apply the edits together or <kbd>Esc</kbd> to discard them.
+- In point editing, **Close outline** joins the ends. **Cut at point** opens a polygon by removing the side just before the point, or splits an open line at an interior point.
+- To join two open lines on one layer, select one and <kbd>Shift</kbd>+click the other, or repeat **Select next outline to join** until the second line is selected. Choose **Join outlines**. The nearest ends meet and the first style stays.
+
+Join and cut work on straight segments, including pen strokes. Use plain lines without labels or custom data. Finish before saving. Each finished change takes one undo step. In draw.io these are unfilled lines with editable points.
+
+## Diagram from text
+
+Press <kbd>Ctrl+K</kbd> (<kbd>Cmd+K</kbd> on Mac), search for **Diagram from text** or **SQL**, then press Enter. Paste a script and choose **Generate** with <kbd>Ctrl+Enter</kbd>. Escape cancels. Try these two tables in either order.
+
+- `CREATE TABLE customers (id INT PRIMARY KEY);`
+- `CREATE TABLE orders (id INT PRIMARY KEY, customer_id INT, FOREIGN KEY (customer_id) REFERENCES customers(id));`
+
+Rosoom also reads inline `REFERENCES`, quoted names and composite keys. Each table becomes a shape with its columns. Connectors point to the referenced tables. Arabic names or an Arabic interface put the first table on the right.
+
+For a Mermaid flowchart, try `flowchart LR; A[Order] -->|pay| B[Receipt]`. Basic `sequenceDiagram` and `classDiagram` statements work too. For PlantUML, put one statement per line between `@startuml` and `@enduml`. Use classes with members and associations, actors and use cases, participant messages, or activities with `start`, `:Action;`, `if`, `else`, `endif` and `stop`.
+
+- `@startuml`
+- `participant Shop`
+- `participant Warehouse`
+- `Shop -> Warehouse: Reserve`
+- `Warehouse --> Shop: Confirmed`
+- `@enduml`
+
+Generation works offline. Rosoom reads a subset of each language, executes no SQL and loads no includes. Use up to 12 KiB of source, 128 declared shapes and 256 links. Remove secrets before sharing. The draw.io file contains the original text, including comments.
+
+The first generation adds a page. Save as `.drawio`, reopen that page and run **Diagram from text** again to edit the source. **Regenerate** replaces all shapes and manual edits on that page. Moving shapes leaves the text unchanged. Undo and redo restore the page and source together. To keep both versions, run the command from a page without source.

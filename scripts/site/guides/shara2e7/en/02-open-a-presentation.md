@@ -3,7 +3,7 @@
 ## Open a file
 
 - Press <kbd>Ctrl+O</kbd>, or click **File** and then **Open…**. The window of your system for opening files appears, in the folder you used last. Choose one file, or several.
-- Double-click a `.pptx` or `.odp` file that opens with Shara2e7.
+- Double-click a `.pptx`, `.pptm` or `.odp` file that opens with Shara2e7.
 - From a terminal: `shara2e7 deck.pptx`.
 
 Every presentation opens in a window of its own. The one you had open stays as it is.
@@ -32,6 +32,12 @@ The list stays on your computer. It holds names and folders only. **Delete my da
 2. Shara2e7 prepares the slides for editing in the background. The status bar says **Preparing for editing…**. Until it ends, nothing can be edited, and saving says **The presentation is still loading. Try again in a moment.**
 3. A moment later the slides are editable.
 
+## Read-only objects on an editable slide
+
+A notice lists the kinds of content you cannot edit on the current slide, such as charts, SmartArt, embedded OLE objects and 3D models. Press <kbd>F6</kbd> to focus the notice and <kbd>Esc</kbd> to dismiss it. Select an object to see its details in the Inspector.
+
+You can still edit text, shapes, tables, pictures and groups around these objects. If only an outline or effect is read-only, you can still edit the text of the shape. An object may appear as a placeholder. Leave it in place and save as PowerPoint to keep the original content.
+
 ## If the slides cannot be edited
 
 Some presentations stay open for reading only. A line says why:
@@ -41,13 +47,19 @@ Some presentations stay open for reading only. A line says why:
 
 In such a presentation, you can read, show the slides and follow links. You cannot edit or save.
 
+## OpenDocument presentations
+
+In an OpenDocument presentation, select a text box, shape, picture or table with <kbd>Tab</kbd> or <kbd>Shift+Tab</kbd>. Press <kbd>F8</kbd> to inspect its name and alternative text with a screen reader. You can edit speaker notes and solid backgrounds too. Arabic paragraphs and lists keep their right-to-left direction.
+
+Save as `.odp` to retain the original data for unchanged objects, or save a `.pptx` copy for PowerPoint. An unsupported object may appear as a picture or placeholder. You can still edit the objects around it.
+
 ## Slides that open as pictures
 
-Every OpenDocument slide opens as one picture. So does a slide of a PowerPoint file that is built in an unusual way. A line says **Some slides opened as images, so individual elements can't be edited.** Click **Dismiss** to close the line.
+A slide that exceeds editing limits may open as one picture. A line says **Some slides opened as images, so individual elements can't be edited.** Click **Dismiss** to close the line.
 
 You can still write the speaker notes of such a slide, and place new objects on top of its picture.
 
-**When the slides are written again, such a slide becomes a picture in the file.** Shara2e7 asks first. Its text and objects cannot be edited in any program, and its links do not work. Keep the original file.
+If saving would replace an original PowerPoint slide with its picture, Shara2e7 offers **Save a copy**. The original stays intact. In a flattened copy, you cannot edit the pictured objects or follow their links.
 
 ## Follow a link
 
@@ -58,7 +70,7 @@ A web or mail link opens only after you check the address and click **Open in br
 
 ## If the file does not open
 
-An empty window opens and a line names the file. Check that the file is a `.pptx` or `.odp` presentation, that it has no password and that it is not damaged. See [A file does not open](11-fix-problems.md#a-file-does-not-open).
+An empty window opens and a line names the file. Check that the file is a `.pptx`, `.pptm` or `.odp` presentation, that it has no password and that it is not damaged. See [A file does not open](11-fix-problems.md#a-file-does-not-open).
 
 ## Close a presentation
 

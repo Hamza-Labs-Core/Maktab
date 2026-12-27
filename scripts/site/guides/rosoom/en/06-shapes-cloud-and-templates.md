@@ -12,6 +12,49 @@ The shapes are in groups, such as **General**, **Arrows**, **Basic**, **Flowchar
 
 With the keyboard, use <kbd>↑</kbd> and <kbd>↓</kbd> in the search field and press <kbd>Enter</kbd> to add the result. The six shapes you used most recently are listed first under **Recent**. When nothing matches, choose **Clear search**. To go back, press <kbd>Esc</kbd> or choose **Close library**.
 
+## Draw a server rack
+
+1. In **All shapes**, search for **Rack**. Choose **Rack 8U (123)** for numbers on the left or **Rack 8U (١٢٣)** for Arabic digits on the right. Unit 1 is at the bottom.
+2. Search for **Network switch**, **Router**, **Firewall** or **Server**. Drag a device over the rack on the same layer. Its center picks the nearest free unit. Each device fills one unit.
+3. With the keyboard, use the search arrows and press **Enter** to insert a device. Move it into the rack with the arrow keys. Inside the rack, Up and Down move by one unit. Left or Right takes it out. A screen reader announces the device and unit.
+4. Move the rack to move its devices together. If all eight units are occupied, take one device out before adding another.
+
+Search for **Wireless**, **Phone**, **Printer** or **Cloud** to finish the network diagram. The new network and rack drawings are original Rosoom artwork under MPL 2.0. They travel with the draw.io file. Downloadable sets such as Cisco have separate terms shown with each set.
+
+## Sketch a screen
+
+In **All shapes**, search for **Mockups**. Start with a desktop window, web page or phone frame. Enlarge it and add a button, text field, dropdown field, item list, tab strip, data table or menu bar on top.
+
+Use the arrow keys in the search field to hear each result’s name with a screen reader. Press <kbd>Enter</kbd> to insert it. Return to the drawing and press <kbd>F2</kbd> to replace its label. Each mockup has one editable label. Add separate text boxes for additional rows or tabs.
+
+The Arabic interface mirrors new controls and keeps the text readable. Save as `.drawio` to keep the outlines and editable labels, or export SVG to share a picture.
+
+## Describe a software system
+
+- In **All shapes**, search for **C4**. Use the arrow keys to hear the result names and press <kbd>Enter</kbd> to add one. Start with a person and a system. Add a relation and drag its ends onto the two shapes.
+- For a closer view, add a boundary first, then place containers and components inside its dashed outline. Resize the boundary to leave room for its heading.
+- Select a shape or line and press <kbd>Ctrl+M</kbd> for **Edit data**. Change `title`, `description` and, where present, `technology`. For example, name a container “Orders API” and describe it as “Receives orders from the shop”. The label shows the values on separate lines. Keep the placeholders when editing the label.
+- Search for **Data flow** to connect an external entity, a process and a store. Use **Threat model** to mark trust boundaries and threats. Under **Integration patterns**, follow a message through a queue, router and translator.
+- Arabic templates wrap descriptions and align them to the right. Save as **.drawio** to keep the editable shapes, connectors and data.
+
+## My libraries and scratch pad
+
+1. Select shapes on the canvas. Choose **All shapes**, then **My libraries**, or press <kbd>Ctrl+K</kbd> and run **My libraries and scratch pad**.
+2. The first library is the **Scratch pad**. Type an optional shape name and drag the selection into the pane, or choose **Drop here or add selection**. The original stays on the canvas.
+3. Type a title in **Search saved shapes**. Use <kbd>↑</kbd> and <kbd>↓</kbd> to hear each result and its position. Press <kbd>Enter</kbd> to insert a copy. Use <kbd>Tab</kbd> to reach the other controls.
+
+Enter a library name and choose **Create**. Use **Previous library** and **Next library** to switch. Enter a new name and choose **Rename**, change the order with **Move earlier** or **Move later**, or choose **Delete** and confirm. The scratch pad stays first. **Remove shape** removes only the current entry.
+
+Rosoom keeps libraries locally. Choose **Save a copy** to share the current library as a draw.io library file. In draw.io, choose **File** then **Open Library from** and **Device**. In Rosoom, **Open file** imports a copy of an XML or mxlibrary file. Changes stay separate from the shared file.
+
+## Make a three-step poster
+
+- In **All shapes**, search for **Step ribbon** under **Infographics**. Add one and type the first step. Press **Ctrl+D** twice, move the copies into a row and edit their labels.
+- Select one ribbon. Press **Ctrl+K** and choose **Adjust shape handles**. Drag a yellow diamond on the ribbon, or drag **Notch depth** or **Point depth** in the inspector, or use **Left** and **Right**. Press **Tab** for the next slider. Releasing the handle commits one change. Use **Undo** or **Redo** to revisit it.
+- For an Arabic poster, put the first step on the right. Select the ribbons and press **Ctrl+H** to flip them horizontally. The labels stay readable.
+- Try a **Feathered arrow** from **Arrows**, a **Flag** from **Infographics**, or a **T shape** from **Advanced**. Each has its own controls. **Signs** such as **Fragile** have fixed outlines. Resize them with the selection box.
+- Save as **.drawio** to keep the shapes, direction and adjustments editable.
+
 ## Tables
 
 A table shows an entity of a database: a name, and a row for each field with its key, its name and its type. Tables from draw.io work the same way, and draw.io can edit the tables you save.
@@ -29,6 +72,14 @@ To add one, choose **All shapes**, search for **Table** and click it or drag it 
 To connect two tables from row to row, choose the **Connect** tool and drag from a row to a row of the other table. The line moves with its row. For the usual ends, such as **Exactly one** and **Zero or more**, see [Draw and connect](03-draw-and-connect.md).
 
 With the keyboard, press <kbd>Enter</kbd> to go into a selected table and into its row. The arrow keys move between cells. The other keys are under [Keyboard shortcuts](09-keyboard-shortcuts.md#in-a-table).
+
+## Chen diagrams
+
+In **All shapes**, search for **Chen**. Select **Entity** for a rectangle, **Weak entity** for a double rectangle, **Attribute** for an oval or **Relationship** for a diamond. Use the arrow keys and <kbd>Enter</kbd> to place a shape. The inspector and the screen reader identify its role even before you type a name.
+
+For example, connect **Customer** to **Places** and **Places** to **Order**. Under **Arrowheads**, choose **None** at both ends for plain Chen lines. Add **1** and **N** as connector labels near the corresponding ends. For a crow’s-foot diagram, connect the rows instead and choose **Exactly one** at Customer and **Zero or more** at Order.
+
+In the key column, type **PK** for a primary key or **FK** for a foreign key. In an Arabic table the key is on the right. Field names such as `customer_id` keep their left-to-right spelling.
 
 ## Pools and lanes
 
@@ -106,3 +157,14 @@ A diagram has at least one page and at most 64.
 ## Run a command by name
 
 Press <kbd>Ctrl+K</kbd>. The command field also has **Insert rounded rectangle**, **Insert cylinder**, **Insert parallelogram**, **Add page**, **Delete current page**, **Show or hide grid** and more.
+
+## UML diagrams
+
+Search **UML** in Shapes. Each entry has an English and Arabic name. Select a shape and press **Enter** to go into its rows. Use **Esc** to return to its parent.
+
+- **Class** starts with a field and a method. Use **Ctrl+Enter** to add a row. Select a row and press **Up** or **Down** to move it. Choose **Sort members** in the inspector or with **Ctrl+K** to alphabetize fields and then methods. A separator in an imported list keeps the sections apart.
+- **Sequence diagram** inserts a client, a service, two activation bars and a call and reply. In Arabic the client starts on the right. Move a lifeline by its head to carry its activation. **Lifeline** adds one participant with an activation.
+- For a **use case**, put ovals inside a system boundary and actors outside. For an **activity**, connect actions through a choice, fork or join. For a **state machine**, connect an initial node, states and a final node.
+- For **components**, use ports and provided or required interfaces. For **deployment**, use deployment nodes, artifacts and communication paths.
+
+Select a connector, press **Ctrl+K**, type **UML** and choose a relationship. Aggregation puts a hollow diamond at the source and composition fills it. Generalization points a hollow triangle at the parent. Realization uses a dashed line. Use **Undo** or **Redo** to change the whole relationship in one step. Save as **.drawio** to keep the shapes, member rows and message ends editable.

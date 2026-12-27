@@ -62,3 +62,9 @@ Press <kbd>Ctrl+K</kbd>. The command field lists the commands, with a shortcut w
 ## About Jadawel
 
 Choose **File** > **About Jadawel**, or run **About Jadawel** from the command field. The window shows the version, the license and **Check for updates**. Choose **Close**.
+
+## Reopen an Excel sheet
+
+Jadawel opens the sheet at its saved zoom (50% to 200%) and position. On a right-to-left sheet, columns count from the right. Use the arrow keys to move from the active cell. The sheet list shows the tab color beside the sheet name.
+
+Saving an XLSX file keeps Excel’s zoom, selection, split panes, page view, hidden headings and zeros. Jadawel shows one grid. Freezing rows or columns replaces the split. Row and column groups keep their levels, closed groups and summary positions. Widths, formats and hidden columns can extend to the last column, XFD.

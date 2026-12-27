@@ -6,11 +6,14 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 
 | Keys | Action |
 | --- | --- |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> | Open slide numbers, dates and footers |
 | <kbd>→</kbd>, <kbd>↓</kbd>, <kbd>Enter</kbd>, <kbd>Space</kbd>, <kbd>N</kbd> | Next slide, with nothing selected |
 | <kbd>←</kbd>, <kbd>↑</kbd>, <kbd>P</kbd> | Previous slide, with nothing selected |
 | <kbd>Page Down</kbd>, <kbd>Page Up</kbd> | Next slide, previous slide |
 | <kbd>Home</kbd>, <kbd>End</kbd> | First slide, last slide, with nothing selected |
 | <kbd>Ctrl</kbd> + click | Follow a link on a slide you have not changed |
+| <kbd>F8</kbd> | Open Object name and Alt text in the inspector for the selected object or group |
+| <kbd>Shift</kbd>+<kbd>F8</kbd> | Open Sections for the current slide |
 | <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | Select the next object, the previous object |
 | <kbd>→</kbd>, <kbd>←</kbd>, <kbd>↑</kbd>, <kbd>↓</kbd> | Move the selected object by 8 pixels |
 | <kbd>Ctrl</kbd> + arrow | Move the selected object by 1 pixel |

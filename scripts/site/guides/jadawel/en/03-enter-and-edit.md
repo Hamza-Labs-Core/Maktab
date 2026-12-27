@@ -8,7 +8,15 @@
 
 Pressing <kbd>Enter</kbd> moves down one row. Pressing <kbd>Tab</kbd> moves to the next column. Hold <kbd>Shift</kbd> to go the other way. An arrow key keeps what you typed too, and goes to the next cell on that side. With <kbd>Shift</kbd> it keeps the text and extends the selection. If a formula is not finished, the arrow key stays in the text.
 
+On a right-to-left sheet, the left arrow moves from A1 to B1, even with English menus. In a cell formatted as text or a table header, typing a new label such as `=A1+` and pressing an arrow keeps the label exactly as typed.
+
 To leave a cell without keeping what you typed, press <kbd>Esc</kbd>. <kbd>Ctrl+Z</kbd> does the same: it drops everything you typed since you opened the cell.
+
+## Fill in a protected form
+
+Use the arrow keys to reach an unlocked cell, type your answer and press <kbd>Enter</kbd>. If Jadawel says the cell is locked, press <kbd>Esc</kbd> and choose another cell. A hidden formula shows its result in the grid and leaves the formula bar empty while the sheet is protected.
+
+Saving as `.xlsx` keeps the sheet and workbook protection, unlocked cells, hidden formulas and ranges with special permissions. Use Excel to edit a locked range that requires permission or a password. When the workbook structure is protected, you cannot add, remove, move, rename, copy, hide or show sheets.
 
 ## Select several areas
 
@@ -45,6 +53,8 @@ You do not have to type `B2` yourself. Type `=`, and then point at the cell:
 - Click the header of a column or a row for all of it, as in `=SUM(B:B)`.
 - After <kbd>F2</kbd>, a double-click or a click in the formula bar, the mouse picks cells and the arrows move through the text. Press <kbd>F2</kbd> again to pick with the arrows.
 - For a cell of another sheet, click that sheet in the list, or press <kbd>Ctrl+Page Up</kbd> or <kbd>Ctrl+Page Down</kbd>. The formula stays open in the formula bar. Pick the cell there, and it gets the name of the sheet: `=Prices!B2`.
+- Drag from B2 to C4 on **My Sheet** to insert `='My Sheet'!B2:C4`. Jadawel adds the quotes for you. Type `+` before picking on another sheet to keep the first reference. Without the operator, the new pick replaces it.
+- The status bar and screen reader identify the picked cells and their sheet. If the formula is complete and the caret is after the last value, choosing a sheet saves the formula and opens that sheet.
 - <kbd>Enter</kbd> keeps the formula and <kbd>Esc</kbd> drops it. Both bring you back to its cell. The status bar says which cell that is while you are on another sheet.
 
 If something is missing in a formula, <kbd>Enter</kbd> does not store it. The cell stays open, the caret goes to that place, and a line at the bottom of the grid says what is missing. Brackets that are only missing at the end are added for you: `=SUM(A1:A5` becomes `=SUM(A1:A5)`. After a comma, a value comes first. To leave without the formula, press <kbd>Esc</kbd>.
@@ -65,6 +75,14 @@ You do not have to know the names of the functions. Type `=` and the first lette
 To look for a function, click **Insert function** beside the formula bar, or press <kbd>Shift+F3</kbd>. Type a name, or what you want to do, such as `average`. For each function there is a note and an example with its result. **Insert** writes it in the formula.
 
 The list has only functions that Jadawel can work out.
+
+## Web data and pictures
+
+`=ENCODEURL("a b")` gives `a%20b`. It encodes text locally, including Arabic letters. If A1 contains XML, `=FILTERXML(A1,"//item")` lists the matching values down the column. You can use child paths, a leading `//`, `*`, positions such as `[2]`, attribute tests such as `[@id='a']`, and a final `/@id` or `/text()`. Invalid XML or no matches gives `#VALUE!`. Other XPath features may need Excel.
+
+For `=IMAGE(A1,"Photo")`, put an HTTPS picture address in A1 on the same sheet or use a quoted address. Select the formula cell and press <kbd>F9</kbd> or choose **View link**. Review the address. Press <kbd>Esc</kbd> to cancel, or <kbd>Tab</kbd> then <kbd>Enter</kbd> to open it in your browser. Only open sites you trust. Opening or recalculating the workbook makes no request.
+
+`CUBEVALUE` and the other `CUBE` functions, `WEBSERVICE`, `STOCKHISTORY`, `RTD`, `CALL` and `TRANSLATE` keep the result saved in the file. Select the cell to read or hear the explanation. The value can be out of date. Refresh it in Excel with access to the required service or internet connection. Jadawel never runs a program named in a formula.
 
 ## Add up numbers
 
@@ -111,7 +129,7 @@ In many regions `1,5` is one and a half, for example in Morocco, Algeria, Tunisi
 - In a condition in quotes, write a point: `=COUNTIF(A1:A9;">1.5")`. Or use a cell: `">"&B1`. With `">1,5"` the formula shows `#UNKNOWN!`.
 - Number format codes stay the same everywhere: `#,##0.00` shows `1.234,50`.
 - The file does not change. Somebody in another region sees `1.5` and `=ROUND(1.25,1)`.
-- A text that a formula makes, such as `=A1&" kg"` or `=TEXT(A1,"0.0")`, still has a point. So do CSV and TSV files that you open or export.
+- A text that a formula makes, such as `=A1&" kg"` or `=TEXT(A1,"0.0")`, still has a point. CSV and TSV use a point by default. For decimal commas, turn on **Decimal comma in CSV and TSV** in the File menu before opening or exporting a file.
 
 ## Formulas that fill more than one cell
 
@@ -136,6 +154,25 @@ How the result behaves:
 
 Excel 2021 and later, and Excel for Microsoft 365, open these formulas the same way.
 
+## Write your own function
+
+Type `=LAMBDA(x,x*2)(4)` and press Enter. The result is 8. In Excel’s Name Manager, save `=LAMBDA(عدد,عدد*2)` as `ضعف`. When you open that workbook here, use `=ضعف(B2)`. A function can call itself. Give it a stopping condition. Deep or repeated calls can return `#NUM!`.
+
+Use brackets for an optional argument. In `=LAMBDA(x,[y],IF(ISOMITTED(y),x,x+y))(5)`, leaving out y gives 5.
+
+Leave adjacent cells free for results that fill several cells.
+
+- `=MAP(B2:B6,LAMBDA(x,x*2))` doubles each number.
+- `=REDUCE(0,B2:B6,LAMBDA(a,x,a+x))` gives the final sum. Replace REDUCE with SCAN to see each running sum.
+- `=BYROW(B2:D6,SUM)` totals each row. `=BYCOL(B2:D6,AVERAGE)` averages each column.
+- `=MAKEARRAY(3,4,LAMBDA(i,j,i*j))` makes a multiplication table.
+
+## Summarize rows
+
+With cities in A, sales in B and months in C, enter `=GROUPBY(A2:A20,B2:B20,SUM,0,0)` for sales by city. The two zeros mean no headings in the data and no grand total. Use COUNT to count numbers or AVERAGE for the mean.
+
+Use `=PIVOTBY(A2:A20,C2:C20,B2:B20,SUM)` for one column per month. Format `=PERCENTOF(B2,B2:B20)` as a percentage to see the first sale’s share.
+
 ## Look values up
 
 - `=XLOOKUP("Fig",A2:A20,C2:C20)`: finds Fig in column A and gives the value beside it in column C. It works across a row too.
@@ -145,7 +182,9 @@ Excel 2021 and later, and Excel for Microsoft 365, open these formulas the same 
 - `=INDIRECT("'"&A1&"'!B2")`: cell B2 of the sheet whose name is in A1. Sheet names in Arabic work too.
 - `=SUM(OFFSET(B1,1,0,COUNT(B:B)))`: a total that grows with the list in column B.
 
-Jadawel does not read other workbooks. A formula with a link to one, such as `=[Prices.xlsx]Data!B2*A1`, keeps the result that Excel saved in the file, also after you change other cells. In a file from Excel, the formula bar shows a number in place of the name of the workbook: `[1]Data!B2`. The same goes for `INDIRECT` when it names another workbook. The formula stays in the file you save, and Excel works it out when you open it there. If the file has no result, or you type such a formula yourself, the cell shows `#UNKNOWN!`.
+A formula such as `=[1]Data!B2*A1` uses the value stored for B2 in the first linked workbook’s cache. Changing A1 recalculates the result without opening another file. If a value is missing or the reference is unsupported, Jadawel keeps the saved result or shows `#UNKNOWN!` when there is none.
+
+Press **Ctrl+K** and choose **Linked workbooks** to see the numbered files. Use **Page Up** and **Page Down** to read the list or **Esc** to close it. To refresh existing cached cells, type the number, a space and the full path of the source workbook, then press **Enter**. Choose a trusted file with matching sheet names. Saving keeps the original link destination, even when you refresh from a local copy.
 
 Some functions say something about a cell. `=ISFORMULA(A1)` tells you whether A1 has a formula, `=FORMULATEXT(A1)` shows that formula, and `=SHEETS()` counts the sheets. `INFO`, and `CELL` with a word such as `"filename"`, depend on the computer that Excel runs on. Jadawel keeps the result of the file for them, or shows `#UNKNOWN!` if there is none.
 
@@ -179,13 +218,23 @@ A condition can be:
 
 All ranges have to be the same size. Otherwise the formula shows `#VALUE!`.
 
+## Filter records with database functions
+
+Put **City** and **Amount** in A1 and B1 and five records below. Copy the headings to D1 and E1. Type `Riyadh` in D2 and `>=100` in E2. Type `=DSUM(A1:B6,"Amount",D1:E2)` in a free cell and press <kbd>Enter</kbd>. This adds amounts of at least 100 for Riyadh. You can use `2` instead of `"Amount"` for the second column.
+
+- Conditions on one row must all hold. To include Cairo at any amount, put `Cairo` in D3, leave E3 empty and use `D1:E3`. A blank criteria row includes all records.
+- Repeat a heading for two limits. Use `>`, `>=`, `<`, `<=`, `<>` or `=`. Text matches the start of a value. Type `="=Riyadh"` for an exact match. Use `?` for one character, `*` for any number and `~` to escape a wildcard.
+- For a formula, leave G1 blank, enter `=B2>$H$1` in G2 and use `G1:G2` as criteria. B2 advances with each record and H1 stays fixed.
+
+`DCOUNT` counts numbers and `DCOUNTA` counts nonempty values. Omit the middle argument to count records. `DGET` returns one value, `#VALUE!` for no match or `#NUM!` for several. Use `DAVERAGE`, `DMIN`, `DMAX` and `DPRODUCT` for average, minimum, maximum and product. For standard deviation and variance use `DSTDEV` and `DVAR` for a sample or `DSTDEVP` and `DVARP` for a population. Too few numbers for these statistics or the average give `#DIV/0!`.
+
 ## Ranks, averages and trends
 
 - `=LARGE(B2:B20,3)`: the third largest number. `=SMALL(B2:B20,3)` gives the third smallest.
 - `=RANK.EQ(B2,B$2:B$20)`: the place of B2 in the list, the largest number first. Add `,1` for the smallest first. Equal numbers get the same place. With `RANK.AVG` they share the average of their places.
 - `=STDEV.S(B2:B20)`: how far the numbers are spread around their average, for a sample. Use `STDEV.P` when the list has everything. `VAR.S` and `VAR.P` give the variance.
 - `=PERCENTILE.INC(B2:B20,0.9)`: the number that 90% of the list does not go above. `=QUARTILE.INC(B2:B20,1)` does this for a quarter, and `=PERCENTRANK.INC(B2:B20,B2)` tells how high B2 is in the list, from 0 to 1.
-- `=MODE.SNGL(B2:B20)`: the number that is there most often. `=MODE.MULT(B2:B20)` lists all of them if there are several. With several, `MODE.SNGL` has a result only if the smallest one comes first in your list, and `MODE.MULT` only if they come from small to large. Otherwise the cell shows `#UNKNOWN!`, or keeps the result that Excel saved.
+- `=MODE.SNGL(B2:B20)`: the number that is there most often. When numbers tie, `MODE.SNGL` returns the first one in the list. `MODE.MULT` lists them in order of first appearance.
 - `=FREQUENCY(B2:B20,D2:D5)`: how many numbers there are up to each limit in D2:D5. One more cell counts those above the last limit.
 - `=TRIMMEAN(B2:B20,0.2)`: the average without the highest and lowest 10%.
 - `=CORREL(A2:A20,B2:B20)`: how closely two lists go together, from -1 to 1. `SLOPE`, `INTERCEPT` and `RSQ` describe the straight line through them.
@@ -193,7 +242,15 @@ All ranges have to be the same size. Otherwise the formula shows `#VALUE!`.
 
 There are also `AVERAGEA`, `MAXA`, `MINA`, `AVEDEV`, `DEVSQ`, `GEOMEAN`, `HARMEAN`, `COVARIANCE.S`, `COVARIANCE.P`, `PERCENTILE.EXC`, `QUARTILE.EXC` and `PERCENTRANK.EXC`. Older names such as `RANK`, `STDEV`, `STDEVP`, `PERCENTILE`, `QUARTILE`, `MODE` and `FORECAST` work too.
 
-Jadawel cannot work out `TREND` with several columns of known x values. The cell keeps the result of the file, or shows `#UNKNOWN!`.
+For probabilities, type `=NORM.S.DIST(1.96,TRUE)` and press Enter. The result is about 0.975. Use `FALSE` for density or, for a discrete distribution such as `BINOM.DIST`, the probability of one count. Use `=NORM.S.INV(0.975)` to go back. The older name `NORMSDIST` always gives a cumulative probability.
+
+- Compare two independent samples with `=T.TEST(A2:A11,B2:B11,2,3)`. The last two numbers select two tails and unequal variances. Use type 1 for paired observations or 2 for equal variances. Other tests include `Z.TEST`, `F.TEST` and `CHISQ.TEST`.
+- Leave room for `=LINEST(B2:B13,A2:A13,TRUE,TRUE)`. The slope and intercept come first, then four rows of statistics. Use `LOGEST` or `GROWTH` for exponential growth with positive values.
+- With equally spaced times in A and values in B, try `=FORECAST.ETS(A14,B2:B13,A2:A13,0)`. Use 0 for no seasonality, 1 for automatic detection or the number of steps in a cycle. `FORECAST.ETS.SEASONALITY` estimates that length, `FORECAST.ETS.CONFINT` gives the margin on each side and `FORECAST.ETS.STAT` reports model statistics. Fitted values and intervals can differ from Excel.
+
+Use the arrow keys and Tab to choose a suggested function. As you type, the screen reader announces the current argument.
+
+To forecast sales from both price and advertising spend, put past sales in C2:C13 and the two inputs in A2:B13. Enter the next three pairs in A14:B16 and type `=TREND(C2:C13,A2:B13,A14:B16)` in C14. Leave C15 and C16 empty for the other two forecasts.
 
 ## Work with text
 
@@ -215,7 +272,12 @@ Three functions look for a pattern, a regular expression:
 
 Excel has more kinds of patterns than Jadawel, such as `(?=a)`. Two groups at once with `REGEXEXTRACT` do not work either. Other results depend on the computer, such as `CODE("é")`, or on a setting of the workbook, such as how many letters an emoji has. In all of these cases the cell shows `#UNKNOWN!`, or keeps the result that Excel saved. Vowel marks in Arabic count as letters. In a text that has them, or signs such as `²`, Jadawel does not guess what `\w` and `\b` mean. Use a list such as `[a-z]` there.
 
-Not there: `DOLLAR`, `BAHTTEXT`, `PHONETIC` and `DBCS`. `TRANSLATE` and `DETECTLANGUAGE` need the internet, so Jadawel leaves them out.
+- `=DOLLAR(1234.567,2)` gives `$1,234.57` with US separators. The dollar sign stays the same when your region changes. Negative amounts use parentheses. For Thai words in baht and satang, use `=BAHTTEXT(42)`.
+- `=DBCS("ABC")` gives `ＡＢＣ`. Use `ASC` to go back. Both work with Japanese kana and leave Arabic letters alone.
+- `=PHONETIC(A2)` reads the pronunciation guide stored in an Excel cell. Without a guide it returns the original text. It does not guess a pronunciation.
+- `=LEFTB("مُدُن",2)` gives `مُ`. For Arabic, `LENB`, `LEFTB`, `RIGHTB`, `MIDB`, `FINDB`, `SEARCHB` and `REPLACEB` count each letter and vowel mark separately. Double-byte counts that depend on the computer's language may give `#UNKNOWN!`.
+
+`TRANSLATE` and `DETECTLANGUAGE` need the internet, so Jadawel leaves them out.
 
 ## Dates, times and working days
 
@@ -308,6 +370,7 @@ A cell with a list has a button beside it when you select it. Click the button, 
 
 - Type to look for an item. Items that begin with your text come first.
 - Use <kbd>↑</kbd> and <kbd>↓</kbd> to choose, and <kbd>Enter</kbd> or <kbd>Tab</kbd> to take the item. <kbd>Esc</kbd> closes the list, and the cell stays as it was.
+- With the search box empty, press <kbd>Home</kbd> for the first item or <kbd>End</kbd> for the last. Use <kbd>Page Up</kbd> and <kbd>Page Down</kbd> to move eight items at a time.
 - If you type a part of an item in the cell and then press <kbd>Alt+↓</kbd>, the list looks for it.
 
 ### When a value does not fit
@@ -333,7 +396,7 @@ When you paste or fill, Jadawel looks at all the new values first. If a rule ref
 | Allowed | What the cells take |
 | --- | --- |
 | **Any value** | Everything. Use it to show only a hint |
-| **List** | One of the items. Type them with commas between them, such as `Yes, No`. Put an item that has a comma in quotes, such as `Yes, "No, thanks"`. Or type the cells that have them, such as `=$F$1:$F$9` |
+| **List** | One of the items. Type them with commas between them, such as `Yes, No`. Put an item that has a comma in quotes, such as `Yes, "No, thanks"`. Quote a label that starts with an equals sign too, as in `"=A1", Other`. Picking it stores the text `=A1`. Or type the cells that have them, such as `=$F$1:$F$9` |
 | **Whole number** | Numbers without decimals |
 | **Number** | All numbers |
 | **Date** | Dates. Type the year first, such as `2026-12-31` |
@@ -367,3 +430,34 @@ A new rule does not change the values that are there already. Choose **Circle th
 - A cell can hold up to 32,767 characters.
 - You cannot change one cell of an array formula. Select the whole array.
 - When a change cannot be made, Jadawel shows a line at the bottom of the grid and changes nothing.
+
+## Checkboxes and linked controls
+
+Select blank cells or cells containing TRUE or FALSE. In the command field choose **Insert checkboxes**. Blank cells start unchecked. Click a box or move to it with the arrow keys and press <kbd>Space</kbd>. Formulas can use the resulting TRUE or FALSE directly. Choose **Remove checkboxes** to keep the values. Undo and redo work for both commands.
+
+On a sheet from Excel, move to the cell where a linked control begins. The screen reader announces its type and state. Click a drop-down or press <kbd>Alt+Down</kbd> to open its searchable list. Choose with the arrow keys and press <kbd>Enter</kbd>. Press <kbd>Space</kbd> to cycle through a drop-down list, select an option, toggle a box or increase a spin button. Use <kbd>Shift+Space</kbd> to go back or decrease the number. The linked cell receives the item number (starting at 1), a number or a Boolean value. Dependent formulas recalculate.
+
+Save as .xlsx or keep .xlsm if the file contains macros. Jadawel never runs scripts or assigned macros. Controls need direct links inside the workbook. Moving cells can cause Excel drawing controls to be omitted on save. Check the save warning.
+
+## Bonds and Treasury bills
+
+Type `=tbillp` and press <kbd>Tab</kbd> to insert `TBILLPRICE(`. The screen reader announces the current argument. Use cell references or `DATE` for dates. For example, `=TBILLPRICE(DATE(2008,3,31),DATE(2008,6,1),0.09)` gives 98.45 per 100 of face value. Use `TBILLYIELD` for the annual yield from a price or `TBILLEQ` for the bond-equivalent yield from a discount rate.
+
+For a coupon bond, enter `=PRICE(DATE(2008,2,15),DATE(2017,11,15),0.0575,0.065,100,2,0)`. The price rounds to 94.63. Settlement comes before maturity. The annual coupon is 5.75%, the annual yield is 6.5%, and the bond repays 100. Use frequency 1 for annual payments, 2 for half-yearly or 4 for quarterly. To find the yield instead, replace `PRICE` with `YIELD` and enter the price in place of 0.065.
+
+The optional basis selects how to count days. Use 0 (default) for US 30/360, 1 for actual/actual, 2 for actual/360, 3 for actual/365 or 4 for European 30/360. The depreciation functions exclude 2. Treasury bills use actual days and take no basis.
+
+- Use `COUPPCD`, `COUPNCD` and `COUPNUM` for payment dates and count. `COUPDAYBS`, `COUPDAYSNC` and `COUPDAYS` give elapsed, remaining and total days. `DURATION` and `MDURATION` measure duration in years.
+- Use `ACCRINT` for periodic interest or `ACCRINTM` for interest at maturity. Par defaults to 1,000. For an irregular first or last coupon use `ODDFPRICE`, `ODDFYIELD`, `ODDLPRICE` or `ODDLYIELD`.
+- For discounted securities use `DISC`, `PRICEDISC`, `YIELDDISC`, `INTRATE` or `RECEIVED`. For interest paid at maturity use `PRICEMAT` or `YIELDMAT`.
+- Convert quotes with `DOLLARDE` and `DOLLARFR`. Use `ISPMT` for equal principal payments, starting with period 0. Use `AMORLINC` or `AMORDEGRC` for straight-line or accelerated depreciation.
+
+## Engineering functions
+
+Type a formula in a cell and press <kbd>Enter</kbd>. Use the Engineering category in the function list to read the arguments and an example.
+
+- `=CONVERT(2,"km","m")` gives 2000. Unit symbols are case-sensitive. Use `cm^2` for square centimetres, `Mibyte` for mebibytes and `F` or `C` for temperatures. Incompatible units give `#N/A`.
+- Convert between binary, octal, decimal and hexadecimal with names such as `HEX2DEC` and `DEC2BIN`. `=DEC2BIN(12,5)` gives the text `01100`. Negative results use ten digits in two’s complement. For example, `=BIN2DEC(1111111111)` gives −1.
+- `BITAND`, `BITOR` and `BITXOR` compare bits in nonnegative integers below 2^48. `=BITLSHIFT(3,2)` gives 12. A negative shift reverses the direction of either `BITLSHIFT` or `BITRSHIFT`.
+- `=IMABS(COMPLEX(3,4))` gives 5. Use the same suffix, `i` or `j`, throughout a calculation. Use `IMSUM` or `IMPRODUCT` for a range, and `IMSIN` or `IMCOSH` for complex trigonometry.
+- `BESSELI`, `BESSELJ`, `BESSELK` and `BESSELY` take a value and an order. `ERF` accepts one or two limits. `ERFC` gives the complementary function. The `.PRECISE` forms take one value. `DELTA` tests equality and `GESTEP` tests whether a value reaches a threshold. Both give 1 for yes and 0 for no.

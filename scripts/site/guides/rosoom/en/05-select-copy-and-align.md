@@ -5,7 +5,9 @@
 - Click a shape.
 - Drag a box around shapes to select them all.
 - Hold <kbd>Shift</kbd> and click to add a shape, or to take it out of the selection.
-- Press <kbd>Ctrl+A</kbd> to select everything on the page.
+- Press <kbd>Ctrl+A</kbd> for all shapes or <kbd>Ctrl+Shift+E</kbd> for all connectors on the page.
+- **Select connected** (<kbd>Ctrl+Shift+J</kbd>) follows connectors in both directions from the selected shapes or lines. It includes the lines and stops at locked or hidden items.
+- **Select same kind** (<kbd>Ctrl+Shift+K</kbd>) matches the last selected shape, regardless of its color or label. From a connector it selects all connectors.
 
 Click an empty place to clear the selection.
 
@@ -42,7 +44,7 @@ Right-click the canvas to open the menu, or press <kbd>Shift+F10</kbd>.
 - **Duplicate** (<kbd>Ctrl+D</kbd>) makes a copy beside the selection.
 - **Group** (<kbd>Ctrl+G</kbd>) joins the selected shapes into one group.
 - **Ungroup** (<kbd>Ctrl+Shift+G</kbd>) takes a group apart.
-- **Select all** (<kbd>Ctrl+A</kbd>).
+- **Select all shapes** (<kbd>Ctrl+A</kbd>).
 - **Delete** (<kbd>Delete</kbd>).
 
 ## Align shapes
@@ -102,7 +104,7 @@ Several selected shapes keep their own order.
 - Press <kbd>Ctrl+Z</kbd> to undo.
 - Press <kbd>Ctrl+Y</kbd> or <kbd>Ctrl+Shift+Z</kbd> to redo.
 
-Rosoom keeps the last 128 steps at most, and fewer in a very large diagram.
+Rosoom keeps the last 128 steps at most, and fewer in a very large diagram. Moving something with an arrow key held down is one step. A pause of more than three seconds starts a new one.
 
 ## Lock, hide and fold
 

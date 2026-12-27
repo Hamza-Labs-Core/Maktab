@@ -33,12 +33,11 @@ Rosoom says: “Could not open ‘name’. The current diagram is unchanged.”
 
 The line at the top says: “View only: this diagram has parts Rosoom cannot edit.” You can look, zoom, search and change page.
 
-This also happens with a `.drawio` file, when it has:
+You can edit a draw.io page with 20,000 shapes and add more. The limit is 24,000 shapes, connectors and extra layers combined. Connector labels stored as separate cells also count. Long labels, complex artwork or many pages can reach a file limit sooner. Split the drawing into smaller files in draw.io if needed.
 
-- a shape tied to a connector,
-- more than about 5,000 shapes and connectors on one page.
+Locked, hidden and folded shapes leave the rest of the page editable. See [Select, copy and align](05-select-copy-and-align.md). Connector decorations can stay in the file even when Rosoom cannot display them. Use draw.io to edit those decorations.
 
-To edit such a file, detach the shape from the connector or split the page in draw.io, and save the file again. For another file type, open it in draw.io, if draw.io can open it, and save it as `.drawio`.
+For another file type, open it in draw.io, if draw.io can open it, and save it as `.drawio`.
 
 ## A page does not show
 

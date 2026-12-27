@@ -32,6 +32,8 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>Ctrl+Z</kbd> | Undo |
 | <kbd>Ctrl+Y</kbd> or <kbd>Ctrl+Shift+Z</kbd> | Redo |
 | <kbd>Ctrl+Shift+9</kbd> | White page or dark page, in the dark theme |
+| <kbd>F7</kbd> | Check spelling on the active sheet |
+| <kbd>F9</kbd> | Review the link in the selected `IMAGE` cell |
 | <kbd>F6</kbd> | Move the keyboard focus to the title bar |
 | <kbd>Shift+F6</kbd> or <kbd>Ctrl+Shift+U</kbd> | Move the keyboard focus to the update bar, when it is shown |
 

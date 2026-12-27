@@ -71,3 +71,23 @@ The list also shows comments made in other apps. Some of them can only be edited
 ## Save
 
 Comments are saved the same way as other changes. See [Save](10-save.md). Other PDF readers show them too.
+
+## Edit page content
+
+On the page you want, press **Ctrl+K** and run **Edit page content**. Use **Tab** to reach **Next item**. Items follow the order in which the PDF draws them. The panel gives the item number and the total.
+
+- For text, edit the whole field and press **Enter**. Arabic letters join automatically. The panel tells you when a substitute font was used. Check that longer text fits.
+- For a picture, choose **Replace picture** and select a PNG, JPEG, WebP or TIFF. The new picture fills the old frame. To move it, enter two percentages separated by a space and press **Enter**. For example, `10 -5` moves it right by a tenth of its width and down by a twentieth of its height along the picture’s axes.
+- **Remove** takes this occurrence off the page. Press **Esc** to close, check the result, then undo or save. For confidential information use [Black out](20-black-out.md). Removing an item can leave the original data in the file.
+
+The editor lists simple, separate text runs and individual picture references. It skips complex fonts and layouts, pictures inside groups and text within scans.
+
+## Find and share comments
+
+Open **Comments** and use **Tab** to reach **Find text or author**. Use @ before a name to search authors only, or enter part of a comment, then choose a kind. Use the arrow keys and **Enter** to sort by page, author, kind or newest first. Clear the search and choose **All kinds** to restore the list.
+
+- **Save summary** writes the visible list in its current order to an HTML file. Open it in a browser to print it. Check names and text before sharing.
+- **Export comments** saves visible top-level notes, highlights, underlines and strikethroughs. Keep .xfdf for Acrobat or change the ending to .fdf for basic FDF files. Replies, review decisions, text boxes, signatures and drawings are not transferred. Use the summary to read replies.
+- Open another copy with the same page order and choose **Import comments**. Clear filters to review the result. Matching comments are skipped. Undo reverses the batch. Save the PDF to keep the changes.
+
+The list shows up to 5,000 comments. Import accepts files up to 16 MiB.

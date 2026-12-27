@@ -33,7 +33,7 @@ Shara2e7 closes all its windows to update. Then it opens every saved presentatio
 
 An empty window opens, and a line says **Could not open “name”.** Check these things:
 
-- The file is still there, and it is a `.pptx` or `.odp` presentation.
+- The file is still there, and it is a `.pptx`, `.pptm` or `.odp` presentation.
 - It has no password. Remove the password in the program that set it, then open the file again.
 - It is not damaged, and it is under 32 MB.
 
@@ -49,7 +49,7 @@ You can still read and show the slides. To edit, make the file smaller, or use t
 
 ## Something is missing in the saved file
 
-Macros, digital signatures and the content of slides that opened as pictures are not in a saved file. Go back to the original file, and read [What a saved file loses](07-save-and-export.md#what-a-saved-file-loses).
+To keep macros, open the original `.pptm` and press <kbd>Ctrl+S</kbd>. A `.pptx` copy omits macros. Editing a signed file removes its digital signature.
 
 ## The fonts look different
 

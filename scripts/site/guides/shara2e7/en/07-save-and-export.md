@@ -1,12 +1,14 @@
 # Save and export
 
-Shara2e7 saves PowerPoint files only, as `.pptx`. When a save would lose part of the file you opened, Shara2e7 names it first. See [What a saved file loses](07-save-and-export.md#what-a-saved-file-loses).
+Shara2e7 saves PowerPoint (`.pptx`, `.pptm`) and OpenDocument presentations (`.odp`). When a save would lose part of the file you opened, Shara2e7 names it first. See [What a saved file loses](07-save-and-export.md#what-a-saved-file-loses).
 
 ## Save
 
 Press <kbd>Ctrl+S</kbd>, or click **Save** in the title bar. Shara2e7 writes to the open file. It writes the new version beside the file, checks it, and only then puts it in place of the old one.
 
-A new presentation has no file yet, and an OpenDocument file cannot be saved in its own format. For these, Shara2e7 asks where to save, as in [Save as](07-save-and-export.md#save-as).
+Correct a word and press <kbd>Ctrl+S</kbd>. The file keeps the other objects and slides, document properties, custom XML, custom shows, embedded fonts and unfamiliar parts. Arabic text keeps its right-to-left direction. In a warning, use <kbd>Tab</kbd> to move between choices, <kbd>Enter</kbd> to choose or <kbd>Esc</kbd> to cancel.
+
+For a new presentation, choose a location with **Save as**. Ctrl+S saves an opened OpenDocument presentation in its original format.
 
 A question opens first in these cases:
 
@@ -23,11 +25,11 @@ If the file cannot be replaced, a message says why. It can be read-only, open in
 2. The window of your system for saving files appears. It suggests the name and folder of the open file. For a new presentation, it suggests `Presentation.pptx` in the folder you used last.
 3. Choose the name and folder, then save.
 
-If a file of that name is there, your system asks before it is replaced. If you leave out `.pptx`, it is added.
+For LibreOffice Impress, choose **OpenDocument Presentation** and use a name ending in `.odp`. Review the list of features that may be lost, such as animations or picture effects. Press Escape to cancel or confirm to save. Arabic paragraphs keep their right-to-left direction.
 
 After a save, the name in the title bar is the name of the new file, and <kbd>Ctrl+S</kbd> saves there.
 
-Some Linux desktops have no such window. There, a box asks for the path. Type a name that ends in `.pptx` and is not taken yet: the box never replaces a file.
+Some Linux desktops have no such window. There, a box asks for the path. Type a name that ends in `.pptx` or `.odp` and is not taken yet: the box never replaces a file.
 
 ## If a save was cut short
 
@@ -60,12 +62,15 @@ What goes on the paper:
 - **Notes pages**: the slide with your notes below it. Long notes continue on the next page.
 - **Handouts**: 2, 3, 4, 6 or 9 slides on each page. With 3 slides there are lines to write on.
 
+Under **Handout direction**, choose **Left to right** or **Right to left**. **Automatic** starts on the right for mostly Arabic slides and on the left otherwise. With three slides, the writing lines switch sides too.
+
+Printing and PDF export update slide number fields and use today’s date and the current time for automatic date and time fields. Fixed text stays as typed.
+
 **Save as PDF…** makes pages as large as the slides. **Print…** starts with A4 paper. The PDF keeps the text, so you can search and copy it, in Arabic too. Web links work in it. Links from one slide to another do not.
 
 Limits of printing:
 
-- A picture that is not in the file is printed as a striped box. The print window tells you when part of a slide could not be drawn. An embedded object without a preview picture is left out, as on the screen.
-- Slide numbers and dates are printed as they are stored in the file.
+- A picture that is not in the file is printed as a striped box. The print window tells you when part of a slide could not be drawn. The print window also tells you when embedded objects are skipped because they have no preview picture.
 - On Windows, each page goes to the printer as a picture of up to 600 dots per inch. A PDF you save keeps the text as text.
 - On macOS and Linux, a print job uses one paper size: that of the first page, or the usual paper of the printer if it does not have that size. A larger page becomes smaller to fit.
 - The PDF has no accessibility tags. A screen reader can read its words, but does not learn what is a heading, a list or a table.
@@ -74,13 +79,17 @@ You can print a presentation that is open for reading only.
 
 ## What a saved file loses
 
-A PowerPoint file keeps what it has. Parts you did not edit are written back as they were: layouts, themes, fonts, charts, SmartArt, video, animations, transitions, comments, sections and the rest. An object you edit keeps the rest of its look, its links and its animation. When you delete an object, its own steps leave the animation, and so do the steps that start with a click on it. Slides you move or copy keep their transition, animations and timings. Speaker notes are shown without formatting, but bold words, lists, links and line breaks stay in the file when you edit the notes. A whole line that you move takes them along. Text keeps the names of its fonts for Latin, Arabic and East Asian letters, also when this computer does not have them.
+A PowerPoint file keeps what it has. Parts you did not edit are written back as they were: layouts, themes, fonts, charts, SmartArt, video, animations, transitions, comments, sections and the rest. An object you edit keeps the rest of its look, its links and its animation. When you delete an object, its own steps leave the animation, and so do the steps that start with a click on it. Slides you move or copy keep their transition, animations and timings. In speaker notes, bold words, lists, links and line breaks stay in the file when you edit the notes. A whole line that you move takes them along. Text keeps the names of its fonts for Latin, Arabic and East Asian letters, also when this computer does not have them.
 
-Comments stay with their slide, with their writers and answers. A slide you copy in the same presentation gets its own copy of them. When you delete an object that has a comment, the comment stays on the slide. When you change the words a comment is about, the comment stays on their object.
+A star below the slide number marks a transition, animation or automatic advance. Use `Page Up` and `Page Down` to move between slides. The slide status includes “Transition or animation” for screen readers. Switching to Arabic keeps the original direction of each effect. A push from the right still comes from the right. Use Undo to restore a deleted object and its steps, or Redo to remove them again. Open the saved file in PowerPoint to play the effects.
+
+When a slide has comments, the status bar shows their count, including replies and resolved comments. A screen reader can read the count. Open the saved file in PowerPoint to read the discussion.
+
+Saving keeps both older and threaded PowerPoint comments, including Arabic text and names, dates, times, positions and resolution status. Moving a slide moves its comments. Deleting the slide removes them. Undo restores both the slide and its comments. A slide you copy in the same presentation gets its own copy of them. When you delete an object that has a comment, the comment stays on the slide. When you change the words a comment is about, the comment stays on their object.
 
 These are lost:
 
-- **Macros.** The saved file is a `.pptx`, which cannot hold them.
+- **Macros in a .pptx or .odp copy.** Press <kbd>Ctrl+S</kbd> in the original `.pptm` to keep them. Shara2e7 does not run them.
 - **A digital signature.** It is only good for the file as it was.
 - **Animations of some edited paragraphs.** An animation stays with its paragraph when you add, delete or move other lines. When you join or replace paragraphs and Shara2e7 cannot tell which text the animation was for, it takes the animation away.
 - **The animation of a group you take apart, and of steps that start with a click on an object you delete.** The objects stay, without that animation.
@@ -89,9 +98,9 @@ These are lost:
 - **Comments, and some links, of slides you paste into another presentation.** Slides pasted together keep their links to each other. A link to a slide that was not pasted is taken away. A slide you cut and paste in the same presentation keeps everything, unless you paste it with the design of another slide. A slide you copy and paste with the design of another slide comes without its comments.
 - **The colors of some tables you paste from another presentation.** A table brings its style along. PowerPoint does not always write its own ready-made styles into the file, though, and such a table gets the colors of the presentation you paste it into. Colors you gave to single cells stay. A picture that belongs to the style and fills the space behind the table does not come along, and Shara2e7 tells you before it saves.
 - **Some "show slides 3 to 9" settings.** The show goes on to have the same slides when you add, delete or move slides. This is lost only when one range can no longer say which slides those are.
-- **Slides that opened as pictures.** They are saved as pictures. See [Slides that open as pictures](02-open-a-presentation.md#slides-that-open-as-pictures).
+- **Slides that opened as pictures.** If a save would replace the original slide with a picture, choose **Save a copy** or **Cancel**. See [Slides that open as pictures](02-open-a-presentation.md#slides-that-open-as-pictures).
 
-A PowerPoint file that is built in an unusual way, such as one saved as "Strict Open XML Presentation", and every OpenDocument file, loses more: its design, animations and comments, for example.
+A PowerPoint file that is built in an unusual way, such as one saved as "Strict Open XML Presentation", or an OpenDocument file converted to PowerPoint, loses more: its design, animations and comments, for example.
 
 When something is lost, Shara2e7 says so before it saves or exports, with the slides it is on. Keep the original file if you need any of it.
 
@@ -103,7 +112,7 @@ When something is lost, Shara2e7 says so before it saves or exports, with the sl
 
 ## Get unsaved work back
 
-While you work, Shara2e7 keeps a copy of what is not saved yet. It makes the copy when you pause for a few seconds, and at once when the computer shuts down or restarts, or when you sign out. Shutting down does not wait for a question. A number you are still typing in the inspector is in the copy too.
+While you work, Shara2e7 keeps a copy of what is not saved yet. It makes the copy when you pause for a few seconds, and at once when the computer shuts down or restarts, or when you sign out, in case you shut down without an answer to its question. A number you are still typing in the inspector is in the copy too.
 
 The next time you start Shara2e7 without a file, or open the same file, it says **Unsaved work was found**, with the name of the file, the age of the copy and the folder of the file.
 
@@ -123,4 +132,13 @@ Shara2e7 asks whether to save your changes before the window closes.
 - **Keep editing**, <kbd>Esc</kbd> or a click beside the question goes back to the presentation.
 - **Discard changes** closes the window without saving.
 
+A number that you typed without <kbd>Enter</kbd>, in a menu or in the inspector, and a color that you picked but did not apply go into the presentation first, so the question counts them and says so. If one cannot be used, the window stays open and says why.
+
 On a Mac, **Quit Shara2e7** (<kbd>Cmd+Q</kbd>) and **Quit** in the Dock ask the same question.
+
+When the computer shuts down or restarts, or when you sign out, Shara2e7 asks about unsaved changes as it does when you close it, on Windows and on a Mac. An installer that closes open apps on Windows waits for the same question. A print job or a save that is still running holds up the shutdown too. Otherwise nothing is held up.
+
+- On Windows, the shutdown screen says that Shara2e7 has unsaved changes. Choose Cancel there to get to the question. If you choose “Shut down anyway” instead, Shara2e7 closes without an answer and offers a copy of your work the next time.
+- A Mac stops the shutdown. Answer the question, then shut down again.
+
+On Linux there is no question at a shutdown, only the copy of your work that comes back the next time.
