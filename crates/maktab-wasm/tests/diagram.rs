@@ -25,6 +25,7 @@ use maktab_web::recovery::DocSource;
 use maktab_web::rosoom::RosoomEditorState;
 use maktab_web::scene::{DragInput, TextDraft};
 use maktab_web::supervisor::{HostAction, WorkerSupervisor};
+use rosoom_core::edit::{MAX_CELLS_PER_PAGE, MAX_LABEL_BYTES, MAX_SESSION_TEXT_BYTES};
 use rosoom_core::refusal::Refusal;
 use shell::{typed_text_outlives_its_worker, Editor, Shell};
 use support::drawn_base_pack;
@@ -580,8 +581,10 @@ fn render_page(h: &mut RosoomHarness, page: u32) -> Reply {
 #[test]
 fn a_diagram_too_large_to_edit_opens_for_viewing_and_keeps_its_bytes() {
     // More label text than the editor holds, but a viewer can still draw it whole.
-    let long = "x".repeat(1_700);
-    let cells: String = (0..80).map(|i| cell(i, &long)).collect();
+    let long = "x".repeat(MAX_LABEL_BYTES);
+    let cells: String = (0..=MAX_SESSION_TEXT_BYTES / long.len())
+        .map(|i| cell(i, &long))
+        .collect();
     let xml = format!(
         r#"<mxfile><diagram name="Big">{}</diagram></mxfile>"#,
         model(&cells)
@@ -630,11 +633,11 @@ fn a_diagram_too_large_to_view_whole_shows_every_page_and_what_fits() {
     let raw = miniz_oxide::deflate::compress_to_vec(packed.as_bytes(), 6);
     let page_one = base64::engine::general_purpose::STANDARD.encode(raw);
     // Page two has more shapes than one page may hold, with connectors between them.
-    let mut big: String = (0..5_200).map(|i| cell(i, "b")).collect();
+    let mut big: String = (0..=MAX_CELLS_PER_PAGE).map(|i| cell(i, "b")).collect();
     for i in 0..400 {
         big.push_str(&edge(i, i, i + 1));
     }
-    big.push_str(&edge(9_999, 0, 5_100));
+    big.push_str(&edge(9_999, 0, MAX_CELLS_PER_PAGE));
     let xml = format!(
         r#"<mxfile><diagram name="Small &amp; packed">{page_one}</diagram><diagram name="Huge">{}</diagram></mxfile>"#,
         model(&big)
@@ -660,7 +663,7 @@ fn a_diagram_with_no_readable_page_still_fails_cleanly() {
         r#"<mxfile><diagram name="Broken">{}</diagram></mxfile>"#,
         "%%%not-a-page%%%".repeat(10)
     );
-    let mut cells: String = (0..5_200).map(|i| cell(i, "b")).collect();
+    let mut cells: String = (0..=MAX_CELLS_PER_PAGE).map(|i| cell(i, "b")).collect();
     cells.push_str("<mxCell");
     let mut h = RosoomHarness::ready();
     assert!(matches!(
