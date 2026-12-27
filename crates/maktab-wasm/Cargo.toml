@@ -35,7 +35,7 @@ nosos-text = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "4f158c71
 # This line moves with the engine lines above: the tag is the one in the Cargo.toml of
 # Nosos and of Shara2e7, written as there. The kit links a native library, so Cargo takes
 # one source of it only, and a commit in place of the tag would be another source.
-maktab-kit = { git = "https://github.com/Hamza-Labs-Core/Maktab-Kit", tag = "v0.9.44", default-features = false, features = ["caret"], optional = true }
+maktab-kit = { version = "=0.9.45", git = "https://github.com/Hamza-Labs-Core/Maktab-Kit", tag = "v0.9.45", default-features = false, features = ["caret"], optional = true }
 unicode-segmentation = { version = "1", optional = true }
 maktab-protocol.workspace = true
 maktab-telemetry.workspace = true

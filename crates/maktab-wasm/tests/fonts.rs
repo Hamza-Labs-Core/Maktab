@@ -597,8 +597,8 @@ fn fonts_from_any_other_commit_are_refused() {
 
 /// The shared kit, for the caret rules of the desktop apps.
 const KIT: &str = "https://github.com/Hamza-Labs-Core/Maktab-Kit";
-const KIT_TAG: &str = "v0.9.44";
-const KIT_COMMIT: &str = "5be4b3139f6f9d7a8adde1299dc2369a39e58b5b";
+const KIT_TAG: &str = "v0.9.45";
+const KIT_COMMIT: &str = "5a54ed95b7a400417afc76cfae5c6f2e6564bac0";
 
 /// A tag can be moved. The lock file says which commit it stands for.
 #[test]
@@ -661,9 +661,10 @@ fn worker_sources_respect_the_platform_guardrails() {
             // The desktop apps' own rules for the caret, which need no toolkit and no
             // other feature. By the tag that the pinned Nosos and Shara2e7 name.
             kit_crates += 1;
+            let version = KIT_TAG.trim_start_matches('v');
             assert_eq!(
                 line,
-                format!("maktab-kit = {{ git = \"{KIT}\", tag = \"{KIT_TAG}\", default-features = false, features = [\"caret\"], optional = true }}")
+                format!("maktab-kit = {{ version = \"={version}\", git = \"{KIT}\", tag = \"{KIT_TAG}\", default-features = false, features = [\"caret\"], optional = true }}")
             );
         } else if line.starts_with("wathaeq-") {
             wathaeq_crates += 1;

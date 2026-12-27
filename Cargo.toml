@@ -48,3 +48,8 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# Shara2e7 core still pins the caret API to v0.9.44. Kit declares links,
+# so only one implementation can exist across the entire workspace.
+[patch."https://github.com/Hamza-Labs-Core/Maktab-Kit"]
+maktab-kit = { path = "crates/kit-caret-compat" }

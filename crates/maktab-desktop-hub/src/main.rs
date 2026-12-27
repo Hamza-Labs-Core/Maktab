@@ -24,6 +24,7 @@ struct State {
     generation: u64,
 }
 fn clear(ui: &Hub, state: &mut State) {
+    ui.invoke_disconnected();
     state.active = None;
     state.generation += 1;
     ui.set_account(Default::default());
@@ -70,6 +71,15 @@ fn main() -> Result<(), slint::PlatformError> {
         .ok()
         .and_then(|config| maktab_telemetry::init_desktop(config).ok());
     let ui = Hub::new()?;
+    let _updates = maktab_desktop_hub::update::install(&ui);
+    let weak = ui.as_weak();
+    ui.window().on_close_requested(move || {
+        if weak.upgrade().is_some_and(|ui| ui.get_installing()) {
+            slint::CloseRequestResponse::KeepWindowShown
+        } else {
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
     let state = Rc::new(RefCell::new(State::default()));
     let (tx, rx) = mpsc::channel();
     let weak = ui.as_weak();
@@ -77,6 +87,9 @@ fn main() -> Result<(), slint::PlatformError> {
         let state = state.clone();
         move |job: Job| {
             let Some(ui) = weak.upgrade() else { return };
+            if ui.get_installing() {
+                return;
+            }
             let mut state = state.borrow_mut();
             if matches!(job, Job::Clear) {
                 clear(&ui, &mut state);
@@ -120,7 +133,9 @@ fn main() -> Result<(), slint::PlatformError> {
     let weak = ui.as_weak();
     ui.on_launch(move |index| {
         if let (Some(ui), Some(&app)) = (weak.upgrade(), APPS.get(index as usize)) {
-            ui.set_failed(launch(app).is_err());
+            if !ui.get_installing() {
+                ui.set_failed(launch(app).is_err());
+            }
         }
     });
     let submit = request.clone();
