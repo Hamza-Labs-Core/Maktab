@@ -1,0 +1,23 @@
+# S07-05 connected distribution gates
+
+The baseline for Maktab is cb4a1fa690eb1984816bbbf8a78d1a9ba07d287a. Native PRs and signed package evidence remain required. Keep every integration opt-in until its gate passes. The Hub is optional and holds no credentials.
+
+## Downstream PRs in rollout order
+
+Apply [PILOTS](PILOTS.md) sections “Both host PRs” and “Evidence” to each repository. Forward the cloud feature through the binary and Slint crate. Implement pilot::rollout::Controller on a private editor handle, bind CloudDocumentAdapter after explicit regional authorization and use the pilot store lane, snapshot, Bridge and all eight PilotChrome controls. Apply remote projections with capture suppressed. Use the current window's generation, instance and sequence on UI delivery. Stop Follow on navigation, Escape, edit, disconnect and target loss. Keep snapshots, native undo and preservation manifests outside chrome.
+
+1. **Nosos c478dc8** — wire nosos/src/main.rs, nosos-slint/src/{lib,editor,cloud}.rs, ui/{editor,viewer}.slint, nosos-core/src/write.rs and tests/cloud.rs. Bind EditorController::attach and viewer Session. Resolve each StickyIndex after IME commit against current layout with explicit caret affinity. Author proposals from the authenticated peer and commit thread, delta and review decisions atomically. Recheck role server-side. Retain DOCX refusal and bilingual recovery for tracked changes until lossless w:ins, w:del and w:rPrChange fixtures pass.
+2. **Shara2e7 2053a6d** — wire viewer/src/main.rs and slint/src/{lib,editor,cloud}.rs plus Slint roots and editor/preview.rs. Capture validated DeckSession edits, stable shape IDs and normalized slide positions. Call presenting(true) before projecting. Pass only a pinned clean renderer to both Audience windows. Test both outputs against clean pixels and inspect focus and accessibility trees under remote changes, expiry and notifications on mock time and a second display. Keep import warnings.
+3. **Rosoom 85cd614** — wire rosoom-slint/src/{bin/rosoom,lib,editor,cloud}.rs, both Slint roots and tests/cloud.rs. Bind DiagramSession and viewer_from_session. Validate bounded drafts before native commit, resolve routes using current page endpoints, project through geometry::Transform and retain local pan/zoom. Cover invalid connectors, cancellation, deleted anchors, unchanged export and ephemeral 60 ms ghost sampling.
+
+## Host activation contract for all five PRs
+
+* Use activation::selection for OS item lists, one --open-one per grant. Handle exactly --open-ref and one RegionalRef separately from CLI files. Reject raw pairs. Use the platform account flow independently of Hub. Only the selected document handler registers maktab. Never send OAuth to it.
+* Implement three explicit private child modes before legacy CLI parsing. Validate parent package identity and OS user/grant before reading or responding. Inherited pipes carry one big-endian length plus at most 65536 bytes of UTF-8 JSON. Exit after reply, passing work to the owning host. Never grant authority based on arguments, request ID or handle.
+* --hub-select opens the native picker and returns the Hub launcher::Scope shape from current authorized metadata. Use Unix seconds, opaque UUIDs, one immutable region and workspace, at most 100 display rows and per-host local bookmark IDs. No paths or tokens. Denial exits unsuccessfully. Revoke handles on account replacement.
+* --hub-request uses ipc::Router::scoped per authorized scope in the long-lived receiver. Recheck identity, region, ACL and server type on every OpenRef. Wake is a hint only. Reply with ipc::reply and current pending count. --hub-recent accepts only v, request_id, expires, scope_handle and bookmark, revalidates local grant and resolves a single grant inside its owning host. Reject duplicates across child invocations. Report unavailable on sandbox denial.
+* A shared-root worker uses monitor::Lease with trusted milliseconds, tick every 5 seconds, StoreLane::replay_one, and conditional release. The Hub binary uses host-owned replicas by default. After loss, resume the same operation IDs after expiry. Do not share SQLite across independent sandboxes.
+
+## Before promotion
+
+Archive native suites in default and connected signed-out builds on three OSes, paired startup runs (30 or more per scenario, both median and p95 within 5%), zero signed-out cloud I/O, two-file hashes and mtimes, IME and bilingual screen reader results, rollback and account isolation, and the eight cross-epic checks in S07-05. Require meeting each preceding host gate before promotion. Hub ships independently. See [packaging](../../packaging/README.md).

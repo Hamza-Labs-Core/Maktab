@@ -70,3 +70,16 @@ fn only_matching_live_status_can_supply_a_count() {
         assert!(request().complete(scope, 99, &bytes).is_err());
     }
 }
+
+#[test]
+fn protocol_entry_accepts_exactly_one_reference() {
+    use maktab_desktop::activation::protocol;
+    let url = std::ffi::OsString::from(format!("maktab://open/me-ksa/{ID}/{ID}"));
+    assert!(protocol(&["--open-ref".into(), url.clone()]).is_ok());
+    assert!(protocol(&["--open-ref".into(), url, "other.svg".into()]).is_err());
+    assert!(protocol(&[
+        "--open-ref".into(),
+        "dev.hamzalabs.maktab:/auth/callback".into()
+    ])
+    .is_err());
+}

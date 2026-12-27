@@ -56,10 +56,13 @@ fn interrupted_pilot() {
     let Some(path) = std::env::var_os("MAKTAB_PILOT_CHILD") else {
         return;
     };
-    let host = if std::env::var_os("MAKTAB_PILOT_PDF").is_some() {
-        Host::Wathaeq
-    } else {
-        Host::Jadawel
+    let host = match std::env::var("MAKTAB_TEST_HOST").unwrap().as_str() {
+        "pdf" => Host::Wathaeq,
+        "sheet" => Host::Jadawel,
+        "text" => Host::Nosos,
+        "slides" => Host::Shara2e7,
+        "diagram" => Host::Rosoom,
+        _ => panic!(),
     };
     let mut db = open(std::path::Path::new(&path));
     let mut session = Session::attach(binding(host), Access::Editable, 0);
@@ -71,7 +74,13 @@ fn interrupted_pilot() {
 }
 #[test]
 fn offline_restart_and_review() {
-    for host in [Host::Jadawel, Host::Wathaeq] {
+    for host in [
+        Host::Jadawel,
+        Host::Wathaeq,
+        Host::Nosos,
+        Host::Shara2e7,
+        Host::Rosoom,
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("mirror");
         let b = binding(host);
@@ -89,9 +98,16 @@ fn offline_restart_and_review() {
         child
             .args(["--exact", "interrupted_pilot"])
             .env("MAKTAB_PILOT_CHILD", &path);
-        if host == Host::Wathaeq {
-            child.env("MAKTAB_PILOT_PDF", "1");
-        }
+        child.env(
+            "MAKTAB_TEST_HOST",
+            match host {
+                Host::Wathaeq => "pdf",
+                Host::Jadawel => "sheet",
+                Host::Nosos => "text",
+                Host::Shara2e7 => "slides",
+                Host::Rosoom => "diagram",
+            },
+        );
         assert_eq!(child.status().unwrap().code(), Some(17));
         let op = edit().op;
         let mut db = open(&path);
@@ -269,4 +285,76 @@ fn denied_windows_and_stale_callbacks() {
     assert!(!s.apply_remote(b, 1, vec![3]));
     assert!(s.can_close());
     assert_eq!(s.projection(), Some([2].as_slice()));
+}
+
+#[cfg(feature = "pilot")]
+#[test]
+fn private_controller_stops_follow_before_presentation_or_edit() {
+    use maktab_slint::geometry::*;
+    use rollout::Controller;
+    struct Native(Host);
+    impl GeometryPort for Native {
+        fn project(&self, anchor: StableAnchor) -> AnchorGeometry {
+            AnchorGeometry::Visible(anchor.bounds)
+        }
+        fn navigate(&mut self, _: Viewport, peer: u64) -> FollowResult {
+            assert_eq!(peer, 7);
+            FollowResult::MovedRemotely
+        }
+    }
+    impl rollout::Controller for Native {
+        type Selection = u64;
+        fn host(&self) -> Host {
+            self.0
+        }
+        fn anchor(&self, target: u64) -> Option<StableAnchor> {
+            Some(StableAnchor {
+                kind: MarkerKind::SlideGhost,
+                target,
+                bounds: [0., 0., 1., 1.],
+            })
+        }
+        fn viewport(&self) -> Viewport {
+            Viewport {
+                target: 1,
+                zoom: 1.,
+                scroll: [0., 0.],
+            }
+        }
+    }
+    for host in [Host::Nosos, Host::Shara2e7, Host::Rosoom] {
+        let b = binding(host);
+        let mut adapter = rollout::CloudDocumentAdapter::bind(
+            Session::attach(b, Access::Editable, 0),
+            Native(host),
+        )
+        .unwrap();
+        let ticket = adapter.start(7, 1000).unwrap();
+        let view = || Native(host).viewport();
+        assert!(matches!(
+            adapter.follow(ticket, 1, view()),
+            FollowResult::MovedRemotely
+        ));
+        assert_eq!(adapter.ghost(10), host != Host::Nosos);
+        assert!(!adapter.ghost(59));
+        assert_eq!(adapter.ghost(70), host != Host::Nosos);
+        adapter.presenting(true);
+        if host == Host::Shara2e7 {
+            assert!(adapter.start(7, 1000).is_none());
+            assert!(matches!(
+                adapter.follow(ticket, 2, view()),
+                FollowResult::Ignored
+            ));
+        }
+        assert!(adapter.apply_remote(b, 2, vec![1]));
+        assert!(!adapter.apply_remote(b, 2, vec![2]));
+        adapter.capture(edit()).unwrap();
+        assert!(matches!(
+            adapter.follow(ticket, 3, view()),
+            FollowResult::Ignored
+        ));
+        adapter.session().suspend();
+        assert!(adapter.viewport().is_none());
+        assert!(adapter.anchor(1).is_none());
+    }
 }

@@ -82,6 +82,7 @@ pub fn selection(items: impl IntoIterator<Item = OsString>) -> Result<Vec<FileGr
         .map(|item| FileGrant::new(&item))
         .collect();
     tracing::info!(name: "activation.route",origin="selection",accepted=result.is_ok());
+    tracing::info!(name:"installer.activation",origin="selection",accepted=result.is_ok());
     result
 }
 #[derive(Debug)]
@@ -133,4 +134,42 @@ pub fn parse(args: &[OsString]) -> Result<Command, OpenError> {
     };
     tracing::info!(name:"activation.route",origin="cli",accepted=result.is_ok());
     result
+}
+
+/// Handle only the dedicated protocol desktop entry, before local CLI parsing.
+/// The receiving host must authorize the reference against its live account.
+#[cfg(feature = "cloud")]
+pub fn protocol(args: &[OsString]) -> Result<crate::ipc::RegionalRef, OpenError> {
+    let result = match args {
+        [flag, url] if flag == "--open-ref" => url
+            .to_str()
+            .and_then(|s| crate::ipc::RegionalRef::parse(s).ok())
+            .ok_or(OpenError::Invalid),
+        _ => Err(OpenError::Invalid),
+    };
+    tracing::info!(name:"installer.activation",origin="protocol",accepted=result.is_ok());
+    result
+}
+
+/// Evidence supplied by the signed installer after quiescing the worker.
+/// A failed gate leaves the existing sealed store untouched.
+pub struct Upgrade {
+    pub verified_identity: bool,
+    pub verified_manifest: bool,
+    pub readable_schema: std::ops::RangeInclusive<u32>,
+    pub worker_stopped: bool,
+    pub backup_verified: bool,
+    pub recovery_tested: bool,
+}
+impl Upgrade {
+    pub fn compatible(&self, schema: u32) -> bool {
+        let allowed = self.verified_identity
+            && self.verified_manifest
+            && self.readable_schema.contains(&schema)
+            && self.worker_stopped
+            && self.backup_verified
+            && self.recovery_tested;
+        tracing::info!(name:"update.result",package=env!("CARGO_PKG_VERSION"),outcome=if allowed{"compatible"}else{"blocked"});
+        allowed
+    }
 }

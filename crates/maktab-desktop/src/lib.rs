@@ -12,5 +12,7 @@ pub mod oauth;
 pub mod pilot {
     pub use maktab_sdk::adapter::*;
     #[cfg(feature = "pilot")]
+    pub mod rollout;
+    #[cfg(feature = "pilot")]
     pub mod ui;
 }

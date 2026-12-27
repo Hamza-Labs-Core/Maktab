@@ -56,3 +56,23 @@ fn native_bytes_survive() {
     };
     assert_eq!(grant.path().as_os_str(), path);
 }
+
+#[test]
+fn rollback_requires_compatible_reader_and_verified_backup() {
+    use maktab_desktop::activation::Upgrade;
+    let mut plan = Upgrade {
+        verified_identity: true,
+        verified_manifest: true,
+        readable_schema: 2..=4,
+        worker_stopped: true,
+        backup_verified: true,
+        recovery_tested: true,
+    };
+    assert!(plan.compatible(4));
+    assert!(!plan.compatible(5));
+    plan.verified_manifest = false;
+    assert!(!plan.compatible(4));
+    plan.verified_manifest = true;
+    plan.backup_verified = false;
+    assert!(!plan.compatible(4));
+}

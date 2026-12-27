@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=@NAME@
+Name[ar]=@AR@
+Exec=@APP@@ARGS@
+Icon=dev.hamzalabs.@APP@
+Terminal=false
+Categories=Office;
+@MIME@
