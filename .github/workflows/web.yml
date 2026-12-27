@@ -146,7 +146,12 @@ jobs:
               FORBIDDEN+=(jadawel-core jadawel-render)
             fi
             if [ "$engine" != rosoom ] && [ "$engine" != shara2e7 ]; then
-              FORBIDDEN+=(rosoom-core rosoom-render fontdb)
+              FORBIDDEN+=(rosoom-core rosoom-render)
+            fi
+            # Embedded SVG rendering in nosos, rosoom and shara2e7 uses in-memory fontdb
+            # (checked below to carry no fs, memmap or system-fonts features).
+            if [ "$engine" != nosos ] && [ "$engine" != rosoom ] && [ "$engine" != shara2e7 ]; then
+              FORBIDDEN+=(fontdb)
             fi
             if [ "$engine" != shara2e7 ]; then
               FORBIDDEN+=(shara2e7-core shara2e7-render)
