@@ -56,6 +56,33 @@ The numbers always follow the order of the rows. A line, a picture or a table in
 
 A draw.io file can fill in parts of a label. Where the label has `%project%`, for example, the page shows the value from the shape, the page or the file. The inspector shows the name itself, and saving keeps it. See [Show data in a label](04-change-properties.md#show-data-in-a-label) for file names, dates and times.
 
+### Check the spelling
+
+A wavy red line marks words that may be misspelled in English and Arabic, including mixed Arabic and English in the same shape or connector label. A word you are still typing gets its line once you move past it. Placeholders such as `%owner%`, web addresses, and mathematical formulas when mathematical typesetting is on are skipped.
+
+- Right-click a marked word on the page to open the spelling card there.
+- Press <kbd>F7</kbd>, choose **Check spelling** in the status bar, or run **Check spelling** from the command field (<kbd>Ctrl+K</kbd>) to step through every page of the diagram, including shapes, table cells and connector labels.
+- Use <kbd>↑</kbd> and <kbd>↓</kbd> to choose a replacement or action, <kbd>Enter</kbd> to apply it and move to the next word, <kbd>F7</kbd> to pass over a word, and <kbd>Esc</kbd> to close the card.
+- **Ignore** skips this place. **Ignore all** skips every matching word while the window stays open.
+- **Add to my dictionary** saves names and terms in your shared `Maktab/Dictionary` word list so all Maktab apps recognize them. Words you added in Nosos are recognized too. Right-click an added word and choose **Remove from my dictionary** to take it out again.
+- Run **Hide spelling marks** or **Show spelling marks** from the command field (<kbd>Ctrl+K</kbd>) to hide or restore the wavy red lines on the canvas.
+
+Saving writes corrected words as ordinary text in `.drawio` files, keeping existing character formatting in formatted labels and plain text in plain labels.
+
+### Mathematical formulas in labels
+
+Turn on **Mathematical typesetting** for the current page in [Page setup and ruler](07-arrange-and-theme.md#page-setup-and-ruler), or press <kbd>Ctrl+K</kbd> and run **Mathematical typesetting**. Rosoom writes `math="1"` on the page in `.drawio` files, and also respects `math=1;` or `math=0;` in the style of a single shape or connector.
+
+When mathematical typesetting is on, Rosoom draws LaTeX and AsciiMath formulas inside shape and connector labels offline without network requests:
+
+- Write a display LaTeX formula between `$$` and `$$` or between `\[` and `\]`, such as `$$\frac{a + b}{c}$$` or `\[\sum_{i=1}^{n} x_i\]`.
+- Write an inline LaTeX formula between `\(` and `\)`, such as `\(\alpha + \beta\)`.
+- Write an AsciiMath formula between single grave accents, such as `sqrt(x^2 + y^2)` or `(a + b) / c` enclosed in grave accents.
+
+Fractions, square and nth roots, superscripts, subscripts, sums, products, integrals, limits, Greek letters, matrices, accents and extensible brackets are laid out on screen and in PNG, JPEG, WebP, SVG and PDF exports. Arabic words before and after an inline formula keep their natural right-to-left order.
+
+Double-click a label or press <kbd>F2</kbd> to edit the exact formula source text. Saving a `.drawio` file keeps the original LaTeX or AsciiMath text unchanged. When you select a shape or open <kbd>Shift+F9</kbd>, screen readers announce formulas in spoken English or Arabic.
+
 ## Connect two shapes
 
 1. Point at a shape. Its connection points show.
@@ -210,3 +237,13 @@ For a Mermaid flowchart, try `flowchart LR; A[Order] -->|pay| B[Receipt]`. Basic
 Generation works offline. Rosoom reads a subset of each language, executes no SQL and loads no includes. Use up to 12 KiB of source, 128 declared shapes and 256 links. Remove secrets before sharing. The draw.io file contains the original text, including comments.
 
 The first generation adds a page. Save as `.drawio`, reopen that page and run **Diagram from text** again to edit the source. **Regenerate** replaces all shapes and manual edits on that page. Moving shapes leaves the text unchanged. Undo and redo restore the page and source together. To keep both versions, run the command from a page without source.
+
+## Insert from Text or Table
+
+Choose **Insert from Text or Table…** above **Arrange**, or press <kbd>Ctrl+K</kbd>, type **CSV** and press <kbd>Enter</kbd>. Use <kbd>Tab</kbd> to move between the format, direction, example, source and buttons. **Example** replaces the field. Processing stays on your device.
+
+In **Mermaid**, try `flowchart RL; A[Order] -->|pay| B[(Ledger)]`. Use TD or TB for downward flow, BT for upward flow, LR for rightward flow and RL for leftward flow. Put a group of new shapes between `subgraph Sales` and `end`. Groups cannot nest. Basic class diagrams and sequence messages work too. Try `sequenceDiagram; actor A; participant B; A->>B: Hello; Note over B: Wait; B-->>A: OK`. Branch and loop headings appear as notes on the lifeline.
+
+For **CSV or table**, paste columns separated by commas, tabs or Markdown pipes. Start with `id,label,manager`, then put `1,Director,` and `2,Designer,1` on separate lines. Each ID must be unique. Leave the root manager blank. For links, use `from,to,label` and rows like `Sales,Shipping,Order`. Arabic headers also work. Quote CSV cells containing commas. Keep each record on one line.
+
+Automatic layout follows vertical flowchart directions and reads Arabic labels for horizontal flow. Choose a horizontal direction to override it. Check the counts or reported line before pressing <kbd>Ctrl+Enter</kbd> to insert a new editable page. <kbd>Escape</kbd> cancels. <kbd>Ctrl+Z</kbd> removes the page and <kbd>Ctrl+Y</kbd> restores it. Save the native shapes as `.drawio` or export to `.vsdx`. Keep your input separately. The limit is 12 KiB, 128 shapes including groups and notes, and 256 links.

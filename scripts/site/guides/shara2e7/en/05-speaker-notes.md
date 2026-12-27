@@ -34,3 +34,9 @@ Press <kbd>F7</kbd> in the notes box. The check goes on from the cursor, through
 ## See the notes while you present
 
 The presenter view shows the notes of the current slide. See [Present](06-present.md).
+
+## Edit and preview a notes page
+
+Press <kbd>Ctrl+Alt+4</kbd> to open **Notes Page**. Type below the slide preview. The notes also appear in Normal view. Use <kbd>Page Up</kbd> and <kbd>Page Down</kbd> to turn pages.
+
+Press <kbd>Ctrl+Alt+5</kbd> for **Greyscale** or <kbd>Ctrl+Alt+6</kbd> for **Black and White**. These previews leave the saved colours unchanged. Press <kbd>Esc</kbd> to return to Normal.

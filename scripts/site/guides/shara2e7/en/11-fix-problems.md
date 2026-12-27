@@ -33,8 +33,8 @@ Shara2e7 closes all its windows to update. Then it opens every saved presentatio
 
 An empty window opens, and a line says **Could not open “name”.** Check these things:
 
-- The file is still there, and it is a `.pptx`, `.pptm`, `.ppsx`, `.potx`, `.odp` or `.otp` presentation.
-- It has no password. Remove the password in the program that set it, then open the file again.
+- The file is still there, and it is a `.pptx`, `.ppt`, `.pptm`, `.ppsx`, `.potx`, `.odp` or `.otp` presentation.
+- For an encrypted `.pptx`, check the password and keyboard language. Encrypted binary `.ppt` files are unsupported.
 - It is not damaged, and it is under 32 MB.
 
 ## A presentation opens for reading only
@@ -81,5 +81,9 @@ See [Save and export](07-save-and-export.md).
 
 ## A link does not open
 
-- While you edit, hold <kbd>Ctrl</kbd> and click the link. It works only on a slide you have not changed.
-- Shara2e7 opens only web and mail links, and only after you click **Open in browser**. For other links it says **Shara2e7 opens only web and mail links.**
+- While you edit, hold <kbd>Ctrl</kbd> and click the link.
+- Check the address before confirming. For a relative link, save the presentation first and check that the document or image is still in its folder. Scripts and executable files cannot open.
+
+## A clip will not play
+
+Check that ffprobe, ffmpeg and ffplay are available on the system path. Shara2e7 uses these local FFmpeg tools for timing, video and sound. It never downloads software or streams a clip. Check the file in a local player, confirm the end is after the start and try a shorter clip. If the picture moves silently, check mute, volume and the sound output device.

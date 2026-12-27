@@ -8,7 +8,7 @@ Press <kbd>Ctrl+S</kbd>, or click **Save** in the title bar. Shara2e7 writes to 
 
 Correct a word and press <kbd>Ctrl+S</kbd>. The file keeps the other objects and slides, document properties, custom XML, custom shows, embedded fonts and unfamiliar parts. Arabic text keeps its right-to-left direction. In a warning, use <kbd>Tab</kbd> to move between choices, <kbd>Enter</kbd> to choose or <kbd>Esc</kbd> to cancel.
 
-For a new presentation, choose a location with **Save as**. Ctrl+S saves an opened OpenDocument presentation in its original format.
+For a new presentation, choose a location with **Save as**. <kbd>Ctrl+S</kbd> saves an opened OpenDocument presentation in its original format.
 
 A question opens first in these cases:
 
@@ -27,7 +27,7 @@ If the file cannot be replaced, a message says why. It can be read-only, open in
 
 Choose **PowerPoint Show** and end the name in `.ppsx` to start playback on open. Choose **PowerPoint Template** and end the name in `.potx` to reuse the slides as a starting point. Both copies omit macros. If you see a macro warning, press <kbd>Esc</kbd> and save the original `.pptm` with <kbd>Ctrl+S</kbd> to keep them.
 
-For LibreOffice Impress, choose **OpenDocument Presentation** and use a name ending in `.odp`. Review the list of features that may be lost, such as animations or picture effects. Press Escape to cancel or confirm to save. Arabic paragraphs keep their right-to-left direction.
+For LibreOffice Impress, choose **OpenDocument Presentation** and use a name ending in `.odp`. Review the list of features that may be lost, such as animations or picture effects. Press <kbd>Escape</kbd> to cancel or confirm to save. Arabic paragraphs keep their right-to-left direction.
 
 After a save, the name in the title bar is the name of the new file, and <kbd>Ctrl+S</kbd> saves there.
 
@@ -80,7 +80,7 @@ Under **Handout direction**, choose **Left to right** or **Right to left**. **Au
 
 Printing and PDF export update slide number fields and use today’s date and the current time for automatic date and time fields. Fixed text stays as typed.
 
-**Save as PDF…** makes pages as large as the slides. **Print…** starts with A4 paper. The PDF keeps the text, so you can search and copy it, in Arabic too. Web links work in it. Links from one slide to another do not.
+**Save as PDF…** makes pages as large as the slides. **Print…** starts with A4 paper. The PDF keeps the text, so you can search and copy it, in Arabic too. Web and mail links work. A link to another slide opens the sheet containing it, including in handouts and notes pages. Links to slides left out of the PDF are omitted.
 
 Limits of printing:
 
@@ -95,7 +95,7 @@ You can print a presentation that is open for reading only.
 
 A PowerPoint file keeps what it has. Parts you did not edit are written back as they were: layouts, themes, fonts, charts, SmartArt, video, animations, transitions, comments, sections and the rest. An object you edit keeps the rest of its look, its links and its animation. When you delete an object, its own steps leave the animation, and so do the steps that start with a click on it. Slides you move or copy keep their transition, animations and timings. In speaker notes, bold words, lists, links and line breaks stay in the file when you edit the notes. A whole line that you move takes them along. Text keeps the names of its fonts for Latin, Arabic and East Asian letters, also when this computer does not have them.
 
-A star below the slide number marks a transition, animation or automatic advance. Use `Page Up` and `Page Down` to move between slides. The slide status includes “Transition or animation” for screen readers. Switching to Arabic keeps the original direction of each effect. A push from the right still comes from the right. Use Undo to restore a deleted object and its steps, or Redo to remove them again. Open the saved file in PowerPoint to play the effects.
+A star below the slide number marks a transition, animation or automatic advance. Use <kbd>Page Up</kbd> and <kbd>Page Down</kbd> to move between slides. The slide status includes “Transition or animation” for screen readers. Switching to Arabic keeps the original direction of each effect. A push from the right still comes from the right. Use Undo to restore a deleted object and its steps, or Redo to remove them again.
 
 When a slide has comments, the status bar shows their count, including replies and resolved comments. A screen reader can read the count. Choose **Comments** or a numbered pin to read the discussion. A check mark means the thread is resolved.
 
@@ -162,3 +162,17 @@ When the computer shuts down or restarts, or when you sign out, Shara2e7 asks ab
 - A Mac stops the shutdown. Answer the question, then shut down again.
 
 On Linux there is no question at a shutdown, only the copy of your work that comes back the next time.
+
+## Send a video or animated GIF
+
+Choose **File** and **Save as MP4 video…** or **Save as animated GIF…**. You can also press <kbd>Ctrl+K</kbd> and search for the format. Choose a new file name. Wait for the export message before closing the presentation.
+
+The selected show plays once in the video and loops in the GIF. Timed slides use their saved durations. Other slides last five seconds, or longer for audio in a video. Click animations are spaced across the slide, and triggered ones follow them. A recorded audience clip takes the place of the slide during playback. Subtitles appear in both formats.
+
+MP4 uses Motion JPEG and uncompressed mono audio. Use a player that supports both. GIF is silent. You can export slides and WAV narration offline. Sounds keep their trim and volume. Video clips show their poster. To include compressed audio from another presentation, such as MP3 or AAC, install FFmpeg locally.
+
+## Save a presentation with media
+
+PowerPoint and OpenDocument files include the clip, poster and caption track. You can move the presentation without carrying the original files. Trimming keeps the full recording in the file, including the parts you skip. Use a separate edited recording to remove private material.
+
+Save as PPTX for PowerPoint playback settings and bookmarks. Shara2e7 saves SRT as WebVTT and reads its embedded track when you reopen the file. Other players may ignore the caption track or some OpenDocument settings. Print, PDF and still pictures show the poster.

@@ -6,7 +6,9 @@ Both commands are at the bottom of the inspector, and in the command field.
 
 Select two or more shapes to arrange only those shapes. Select a single group, container or swimlane to arrange its contents in place. With no selection or one ordinary shape, **Arrange** uses the whole page.
 
-1. Open **Arrange** and use <kbd>↑</kbd> and <kbd>↓</kbd> to preview a layout. Choose **Left to right**, **Right to left**, **Top to bottom**, **Tree** or **Organization chart** for a hierarchy.
+Press <kbd>Ctrl+Shift+A</kbd> or choose **Auto layout with layered flow** in the command field to apply it immediately. Flow starts on the right when the diagram or interface is Arabic.
+
+1. Open **Arrange** and use <kbd>↑</kbd> and <kbd>↓</kbd> to preview a layout. Choose **Tree** to center parents over their branches or **Layered flow** to group steps into ranks and reduce crossings. Press <kbd>D</kbd> to cycle through left to right, right to left, top to bottom and bottom to top.
 2. Try **Circle** for peers, **Concentric rings** for levels around a root, **Organic** for a network, **Mind map** for branches or **Compact grid** to pack shapes into rows.
 3. Press <kbd>S</kbd> to cycle through 16, 32 and 64 units of spacing. Press <kbd>D</kbd> to change direction. Arabic windows and diagrams start from the right. In **Mind map**, press <kbd>B</kbd> to switch between balanced branches and one direction.
 4. Press <kbd>C</kbd> to toggle **Arrange contents**. By default containers move as units. Turn this on to arrange each container separately before placing it. A container can grow to fit.
@@ -55,7 +57,9 @@ Press <kbd>Ctrl+K</kbd> and choose **Page setup and ruler**. The changes apply t
 2. Choose **Units** to cycle through millimetres, centimetres, inches and points. The measurements change units together. Set **Margin on all sides** to show the same inset on each edge.
 3. Set **Grid spacing** and enter a grid or page colour such as `#E0F2FE`. Clear the colour for the default. Press <kbd>G</kbd> on the canvas to show the grid and snap to it.
 4. Select **Show ruler**. With **Measure from the right**, zero and vertical guides start at the right edge. Horizontal guides start at the top. Enter positions such as `10, 25, 50` in either guide field. Clear the field to remove those guides.
-5. Choose **Browse** to embed a local picture behind the drawing at the page size. Use **Remove picture** to clear it. The original path is not saved.
-6. Use <kbd>Tab</kbd> to move between controls. Choose **Apply** or press <kbd>Ctrl+Enter</kbd>. Press <kbd>Esc</kbd> to cancel.
+5. For floor plans, set **Floor plan scale (px per m)** or a ratio such as `1:50`, choose **Plan unit** to cycle through `m`, `cm`, `ft` and `in`, and select **Arabic digits (٠–٩)** when dimension lines should display Eastern Arabic digits.
+6. Choose **Browse** to embed a local picture behind the drawing at the page size. Use **Remove picture** to clear it. The original path is not saved.
+7. Select **Mathematical typesetting** to draw LaTeX and AsciiMath formulas in labels on this page. See [Mathematical formulas in labels](03-draw-and-connect.md#mathematical-formulas-in-labels).
+8. Use <kbd>Tab</kbd> to move between controls. Choose **Apply** or press <kbd>Ctrl+Enter</kbd>. Press <kbd>Esc</kbd> to cancel.
 
 **Fit page to drawing** applies the settings and moves the drawing to fit the visible content and margin. Undo restores the previous sheet and drawing together. Rulers, guides and margin lines stay out of exports. Save as `.drawio` to keep the settings. Rosoom stores its guide positions, margin and ruler preferences as extra page attributes.

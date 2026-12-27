@@ -46,11 +46,35 @@ Drag from one page to the next. At the edge of the window, the pages move along 
 ## Follow a link
 
 1. Hold <kbd>Ctrl</kbd> and click the link. Or put the caret on it and run **Open the link at the cursor…** from the command field.
-2. A box shows the full address and asks **Open this link?**
+2. A link inside this document jumps straight to its destination. For a web or mail link, a box shows the full address and asks **Open this link?**
 3. Click **Open** to open it in your browser or mail program. Click **Cancel** or press <kbd>Esc</kbd> to stay in Nosos.
 
-Only web and mail addresses open. Other links stay closed, and Nosos tells you so.
+In read-only mode, click a link or press <kbd>Enter</kbd> on it. If a bookmark is missing, Nosos tells you and keeps you in the document.
+
+## Bookmarks
+
+1. Put the caret where you want to return. Press <kbd>Alt+Q</kbd> and choose **Bookmarks…**.
+2. Enter a name such as Chapter_2 or الباب_٢. Start with a letter and use up to 40 letters, digits or underscores. Choose **Add or replace**. Reusing a name moves that bookmark here.
+3. Sort **By name** or **By location**. Press <kbd>Tab</kbd> to reach the list, choose with the arrow keys and press <kbd>Enter</kbd> to jump. To rename a bookmark, select it, type the new name and choose **Rename**. **Delete** removes the bookmark and leaves the text. Press <kbd>Ctrl+Z</kbd> to undo.
+4. To link to a bookmark or heading, select the words to turn into a link, press <kbd>Ctrl+K</kbd> and choose the destination from the list. Press <kbd>Ctrl+K</kbd> on an existing link to change its destination.
 
 ## Page view on a dark theme
 
 In the dark theme, the page is dark by default. To change its shade, see [Settings and themes](08-settings-and-themes.md#dark-page).
+
+## Choose a view
+
+Open **More** and choose **Views and split window**. Changing the view leaves the saved document and print layout alone.
+
+- **Print** shows pages with their margins, headers and footers.
+- **Reading** enlarges the text and hides the ribbon. Use the arrow buttons or keys to turn pages. In an Arabic document press <kbd>Left</kbd> for the next page. Press <kbd>Esc</kbd> to return to print view.
+- **Web** fits the text to the window as you resize it.
+- **Draft** shows continuous text with rules at page and section breaks.
+
+Choose **Split horizontally** to see two places in the same document. Scroll over either pane and click in it to edit. Choose **Compare side by side** to put the panes beside each other. Open the view options again to turn **Sync scrolling** on or off. Choose **One pane** to close the split.
+
+## Listen to the document
+
+Choose **More**, then **Read aloud and dictate**. Leave both voice names blank for automatic selection, or enter the names of installed Arabic and English voices. Set the speed and choose **Read aloud**. The highlight follows each word from the current page. The voice changes with the language. Press **Stop speech** to finish.
+
+Reading uses local voices. Install an Arabic or English voice if one is missing. On Linux, use eSpeak NG or Speech Dispatcher with a local voice.

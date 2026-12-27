@@ -12,6 +12,16 @@ The shapes are in groups, such as **General**, **Arrows**, **Basic**, **Flowchar
 
 With the keyboard, use <kbd>↑</kbd> and <kbd>↓</kbd> in the search field and press <kbd>Enter</kbd> to add the result. The six shapes you used most recently are listed first under **Recent**. When nothing matches, choose **Clear search**. To go back, press <kbd>Esc</kbd> or choose **Close library**.
 
+## Visio stencils and templates
+
+1. Press <kbd>Ctrl+O</kbd> and choose a Visio stencil (`.vssx` or `.vssm`). Rosoom opens **All shapes** and places the stencil at the top as a reusable group while keeping your open diagram in place.
+2. Type in **Search shapes** in English or Arabic to filter masters by their localized Arabic title, universal English name, prompt or stencil name.
+3. Use <kbd>↑</kbd> and <kbd>↓</kbd> in the search box and press <kbd>Enter</kbd> to insert the highlighted shape or connector master, or press <kbd>Tab</kbd> to move across the shape tiles and press <kbd>Enter</kbd> or <kbd>Space</kbd>. You can also click or drag any stencil tile onto the canvas.
+4. To keep a stencil inside **My libraries**, open **My libraries**, choose **Open file** and pick the `.vssx` or `.vssm` file.
+5. Opening a Visio template (`.vstx` or `.vstm`) starts an untitled diagram so <kbd>Ctrl+S</kbd> opens **Save as** and never overwrites the template.
+
+Rosoom never runs VBA macros in `.vssm` or `.vstm` files and announces when unexecuted macros were skipped.
+
 ## Change shape
 
 Select one or more shapes and press <kbd>Shift+F7</kbd> or choose **Change shape** from the command palette. Search in English or Arabic, for example **Diamond** or **معين**. Use <kbd>↑</kbd> and <kbd>↓</kbd> to browse results or <kbd>Tab</kbd> to focus a tile. Press <kbd>Enter</kbd> to apply or <kbd>Esc</kbd> to cancel.
@@ -57,7 +67,7 @@ Rosoom keeps libraries locally. Choose **Save a copy** to share the current libr
 
 - In **All shapes**, search for **Step ribbon** under **Infographics**. Add one and type the first step. Press <kbd>Ctrl+D</kbd> twice, move the copies into a row and edit their labels.
 - Select one ribbon. Press <kbd>Ctrl+K</kbd> and choose **Adjust shape handles**. Drag a yellow diamond on the ribbon, or drag **Notch depth** or **Point depth** in the inspector, or use <kbd>Left</kbd> and <kbd>Right</kbd>. Press <kbd>Tab</kbd> for the next slider. Releasing the handle commits one change. Use **Undo** or **Redo** to revisit it.
-- For an Arabic poster, put the first step on the right. Select the ribbons and press <kbd>Ctrl+H</kbd> to flip them horizontally. The labels stay readable.
+- For an Arabic poster, put the first step on the right. Select the ribbons and press <kbd>Ctrl+Shift+H</kbd> to flip them horizontally. The labels stay readable.
 - Try a **Feathered arrow** from **Arrows**, a **Flag** from **Infographics**, or a **T shape** from **Advanced**. Each has its own controls. **Signs** such as **Fragile** have fixed outlines. Resize them with the selection box.
 - Save as **.drawio** to keep the shapes, direction and adjustments editable.
 
@@ -126,9 +136,17 @@ To get a provider's official icon set, choose **Get the official … set**. A wi
 - **Read the full terms** opens the provider's page in your browser.
 - Later, the same window offers **Load saved** and **Remove set**.
 
+Use **Frames** to place a region, network, subnet, security group, cluster or namespace on the active layer. Drag icons inside. Moving the frame moves its contents, and resizing it scales them together.
+
+Choose the star on a tile to add it to **Favourites**. Choose it again to remove it. **Recent** keeps the last 16 logos you placed, grouped by provider.
+
+Choose **+** to copy an SVG or PNG into **My logos**. Use a distinct file name for each logo. The library holds up to 32 logos. SVGs must be self-contained and no larger than 256 KiB. PNGs must be still images up to 2 MiB and 1,048,576 pixels, with neither side longer than 2,048 pixels.
+
 ## Pictures
 
 Choose **Insert picture** in the library pane and pick one or more files, drag them from a folder onto the canvas, or paste a copied picture. Rosoom takes PNG, JPEG, GIF, WebP, BMP and SVG.
+
+While pictures load, press <kbd>Escape</kbd> to cancel the whole batch. After insertion, one undo removes the batch.
 
 - The picture is stored in the diagram, so the file can be moved or deleted afterwards.
 - A large photo is made smaller, to at most 2048 pixels on its longer side. The place and the camera written in a photo are left out.
@@ -162,7 +180,7 @@ Under **Layers** in the library pane:
 - **Duplicate layer** copies shapes and connectors together. **Select all on layer** picks the editable contents. Choose another layer and press **Move selection here**.
 - To keep the contents, activate the destination and choose **Merge into active layer** on the source. To discard them, activate the source and choose **Delete layer and contents**. Unlock protected items first. One layer must remain. Undo with <kbd>Ctrl</kbd>+<kbd>Z</kbd>.
 - To protect one shape or connector, select it and choose **Lock**. Select it again and choose **Unlock** in the inspector.
-- Toggle **Export and print** on each layer for PNG, SVG, PDF and printing. The current page starts with visible layers included. Changing the layer list or switching pages resets the choices. Saving keeps the original visibility.
+- Toggle **Export and print** on each layer for PNG, SVG, JPEG, WebP, PDF and printing. The current page starts with visible layers included. Changing the layer list or switching pages resets the choices. Saving keeps the original visibility.
 - Use <kbd>Tab</kbd> to reach the controls and <kbd>Enter</kbd> or <kbd>Space</kbd> to activate them.
 
 ## Pages
@@ -170,6 +188,8 @@ Under **Layers** in the library pane:
 1. Choose **Pages** in the library pane. The list shows every page.
 2. Click a page to open it.
 3. Choose **New page** to add a page at the end, or **Delete page** to remove the open page. Rosoom does not ask first. Press <kbd>Ctrl+Z</kbd> to bring the page back.
+4. Choose **Rename**, enter a nonempty name and press <kbd>Enter</kbd>. Existing links still open the same page.
+5. Choose **Copy** to insert a copy immediately after the current page. Use **Move up** or **Move down** to change the saved page order. Undo each action with <kbd>Ctrl+Z</kbd> or redo it with <kbd>Ctrl+Y</kbd>.
 
 A diagram has at least one page and at most 64.
 
@@ -195,3 +215,32 @@ Search Shapes for **BPMN**. Add a start event, a user task, a gateway and an end
 Select a BPMN shape and press <kbd>Ctrl+E</kbd>. Press <kbd>Shift+Tab</kbd> from the style field to reach **BPMN kind**. Use the arrow keys to choose a kind, then <kbd>Ctrl+Enter</kbd> to apply or <kbd>Esc</kbd> to cancel. The label and connections stay in place. For a timer, choose **Non-interrupting boundary** and place it on the activity border. For a user task, choose **Toggle parallel instances**. Reopen the list to add a compensation mark.
 
 Select a connector and use the same list for sequence flow, message flow between participants, or an association with a data object. Save as draw.io to keep the editable settings. SVG exports the visible paths and marks.
+
+## Enterprise, systems and value streams
+
+In **All shapes**, search in English or Arabic for **ArchiMate**, **SysML** or **Value stream**.
+
+- **ArchiMate** covers strategy, business, application, technology, physical, motivation and implementation elements with their standard layer fills and corner badges, plus grouping, location and AND or OR junctions.
+- **SysML** includes blocks, interface and constraint blocks, requirements, packages, diagram frames, flow ports, item flows, activities and state boxes.
+- **Value stream** includes manufacturing and shared processes, data boxes, supplier or customer icons, inventory triangles, supermarkets, safety stock, FIFO lanes, kanban cards and posts, push and pull arrows, Kaizen bursts, Heijunka boxes and timeline ladders.
+
+Select an ArchiMate or SysML connector, or a flow port, and press <kbd>Ctrl+E</kbd>. Press <kbd>Shift+Tab</kbd> from the style field to choose a relationship or port direction, then press <kbd>Ctrl+Enter</kbd> to apply or <kbd>Esc</kbd> to cancel. Save as `.drawio` to keep the draw.io styles and relationship heads unchanged.
+
+## Draw a floor plan
+
+In **All shapes**, search for **Floor plan**.
+
+- Add **Wall**, **Corner wall**, **U wall** or **Room** shapes. When a wall meets another at a corner or T-junction, it snaps flush and hides the seam between them.
+- Move **Left door**, **Right door**, **Double door**, **Sliding door**, **Window** or **Bay window** onto a horizontal or vertical wall. The opening aligns with the wall thickness and shows the door swing arc. A screen reader announces when an opening sits on a wall.
+- Furnish rooms with **Desk**, **Workstation**, **Chair**, **Office chair**, **Table**, **Conference table**, **Sofa**, **Bookcase**, **Stairs**, **Spiral stairs**, **Elevator** and **Plant**.
+- Add **Dimension line** or **Bottom dimension line** with an empty label to show live physical measurements as you resize it. Set the scale, unit and digits in [Page setup and ruler](07-arrange-and-theme.md#page-setup-and-ruler). Press <kbd>F2</kbd> to type a fixed label, or clear the label to return to automatic measurement.
+
+## Circuits, pipes and fluid power
+
+In **All shapes**, search for **Electrical**, **Pipes and P&ID** or **Fluid power**.
+
+- **Electrical** provides resistors, capacitors, inductors, transformers, diodes, Zener diodes, LEDs, NPN, PNP and MOSFET transistors, operational amplifiers, AC, DC and battery sources, earth and chassis grounds, switches, fuses and logic gates.
+- **Pipes and P&ID** provides flanged pipes, reducers, gate, globe, ball, check and diaphragm control valves, centrifugal and gear pumps, compressors, pressure vessels, storage tanks, distillation columns, shell-and-tube heat exchangers, condensers and field, control-room and PLC instruments.
+- **Fluid power** provides ISO 1219 directional valves, hydraulic check, relief and throttle valves, single-acting and double-acting cylinders, fixed and variable hydraulic pumps, pneumatic compressors, hydraulic motors, filters, reservoirs and accumulators.
+
+Every symbol exposes fixed perimeter terminal points and starts new connectors at right angles. When a wire or pipe ends on another wire or pipe in a T-junction, or three or more branches meet at one point, Rosoom draws a filled junction dot automatically and leaves plain four-way crossings unmarked. Select a logic gate or process valve and press <kbd>Ctrl+E</kbd> to switch its variant while keeping attached lines. Save as `.drawio` to preserve ports, orthogonal routes and junction dots in draw.io.

@@ -7,11 +7,10 @@ These things do not work in this version of Wathaeq.
 - **Complex page text.** [Edit page content](13-highlights-and-notes.md#edit-page-content) lists only runs it can isolate.
 - **Replace.** The search finds text. There is no Replace.
 - **Totals in a form.** You can [fill in a form](14-fill-in-a-form.md), but Wathaeq does not work out its totals.
-- **Search in scanned pages.** A scan is a picture. Its words cannot be found or copied.
 
 ## Signatures and attached files
 
-- **PFX and encrypted private keys.** Use [PEM certificates](15-sign-with-a-picture.md) for offline signing.
+- **Signing with a PFX or encrypted private key.** Use [PEM certificates](15-sign-with-a-picture.md) for offline signing.
 - **Open an attached file.** You can only [save it](03-read-a-pdf.md#save-an-attached-file).
 
 ## Files

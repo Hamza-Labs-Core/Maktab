@@ -15,7 +15,7 @@ If the update fails, the bar says **Update failed.** Choose **Try again**.
 
 On Windows, open **Settings** > **Apps** > **Installed apps**, choose Rosoom and uninstall it. Your drawings stay where you saved them.
 
-The cloud icon sets you added, the style you copied last and the copies of unsaved work also stay on your computer. To delete them too, tick **Delete my data** in the window that opens when you uninstall. It is off at first. It deletes the whole folder `%LOCALAPPDATA%\Rosoom` and everything in it, and you cannot undo that. The language, the theme and the dark page stay, because they belong to all Maktab apps that use the shared Settings.
+The cloud icon sets you added, the style you copied last and the copies of unsaved work also stay on your computer. To delete them too, tick **Delete my data** in the window that opens when you uninstall. It is off at first. It deletes the whole folder `%LOCALAPPDATA%\Rosoom` and everything in it, and you cannot undo that. The language, the theme, the dark page and the words in your personal dictionary stay, because they belong to all Maktab apps.
 
 ## The app warns before it opens
 
@@ -25,7 +25,7 @@ On macOS, the system may warn before the first launch. The archive is not signed
 
 Rosoom says: “Could not open ‘name’. The current diagram is unchanged.”
 
-- Check that the file is a `.drawio`, `.dio`, `.xml`, `.svg`, `.png`, `.vsdx` or `.odg` file.
+- Check that the file is a `.drawio`, `.dio`, `.xml`, `.svg`, `.png`, `.vsdx`, `.vsdm`, `.vsd`, `.vstx`, `.vstm`, `.vssx`, `.vssm`, `.odg`, `.html`, `.excalidraw`, `.graphml`, `.gliffy`, `.gon`, `.lucid`, `.rtb` or supported diagram `.json` file.
 - A file larger than 80 MB is not opened.
 - A damaged file is not opened.
 
@@ -47,13 +47,13 @@ The message **Could not display the selected page.** means that the page could n
 
 The status bar says **Partial preview: this drawing is very complex.** Rosoom shows what it could draw of a very complex view-only drawing.
 
-## A part of a Visio drawing is missing
+## A part of a Visio or OpenDocument drawing is missing
 
-The status bar starts with **Not shown:** and lists what this page leaves out, such as pictures in EMF format or objects of other programs. One or two parts are named, more are counted. The rest of the page is shown. A page with more than 32 MB of data is left out and named too.
+The status bar starts with **Not shown:** and lists what this page leaves out, such as unexecuted macros, pictures in EMF, WMF or SVM format, external pictures, 3D scenes, animations, form controls, custom shape formulas, skewed transforms, objects of other programs or unreadable legacy binary records in `.vsd` files. One or two parts are named, more are counted. The rest of the page remains editable. A page with more than 32 MB of data is left out and named too.
 
-- To see everything, open the file in Visio.
+- To see every omitted part, open the original file in Visio or LibreOffice Draw. Rosoom never modifies your original `.vsd`, `.vstx`, `.vstm`, `.vssx`, `.vssm` or `.odg` file when you save to `.drawio`.
 - If **theme colors** are missing, the file names a theme that is not in it, and the shapes are white. Save the file again in Visio.
-- If a picture is missing, replace it in Visio with a PNG or JPEG picture and save the file again.
+- If a picture is missing, embed a PNG or JPEG picture in the source program and save the file again.
 
 ## A save or export is refused
 
@@ -63,6 +63,14 @@ The message is: “Could not complete the action. Check the values or choose a n
 - Rosoom does not save inside its own program folder. Choose a folder such as Documents.
 - An SVG or PNG path works in **Export** only, not in **Save as**.
 - Check that the folder exists and that you may write in it.
+
+## A file mentions plug-ins or macros
+
+A notice under the title bar says that the file includes draw.io plug-ins, embedded scripts or Visio VBA macros. Rosoom never runs code from diagram files and never fetches remote plug-ins. You can safely view, compare, edit and save the diagram; the original plug-in attributes and VBA macro streams stay untouched in the saved file. See [Plug-ins, macros and safe automation](02-open-and-save.md#plug-ins-macros-and-safe-automation).
+
+## Some widgets were skipped during import
+
+When you import a file from Excalidraw, GraphML, Gliffy, Lucidchart or Miro, the status bar lists any unsupported vendor-specific widgets such as web embeds, hosted videos or external images. Rosoom never downloads external links. Replace any omitted embed with a standard shape or local picture, then save as `.drawio`.
 
 ## Nothing helps
 

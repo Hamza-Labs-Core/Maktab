@@ -21,7 +21,7 @@ Jadawel starts in the language and theme of your computer. You can choose others
 
 ## Run a command by name
 
-Press <kbd>Ctrl+K</kbd> or click the field in the title bar. Type part of a command, such as `freeze`. Use the arrow keys and press <kbd>Enter</kbd>, or click the command. Press <kbd>Esc</kbd> to close the list.
+Press <kbd>Ctrl+Shift+K</kbd> or click the field in the title bar. Type part of a command, such as `freeze`. Use the arrow keys and press <kbd>Enter</kbd>, or click the command. Press <kbd>Esc</kbd> to close the list.
 
 ## Move around
 

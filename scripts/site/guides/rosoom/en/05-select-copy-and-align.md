@@ -24,7 +24,13 @@ Press <kbd>Ctrl+F</kbd> again to go on with the same words, or <kbd>Esc</kbd> to
 - A shape on a locked layer is found, but not selected. Unlock the layer first.
 - A locked shape in a group or a table selects that group or table.
 
-In a [view-only drawing](11-fix-problems.md#a-file-opens-view-only), such as a Visio drawing, <kbd>Ctrl+F</kbd> or **Find** on the toolbar searches the text on the pages, not the data. A box marks the result until you press <kbd>Esc</kbd>.
+In a [view-only drawing](11-fix-problems.md#a-file-opens-view-only), <kbd>Ctrl+F</kbd> or **Find** on the toolbar searches the text on the pages, not the data. A box marks the result until you press <kbd>Esc</kbd>.
+
+## Find and replace
+
+Press <kbd>Ctrl+H</kbd> or choose **Find and replace** in Find. Rosoom searches literal text in shape and connector labels, pool and lane headings and table cells across all pages. Choose **Current page only** to narrow the search. Use **Whole word**, **Match case** or **Match Arabic marks** to refine it. Arabic vowel marks are ignored by default.
+
+Use <kbd>F3</kbd> and <kbd>Shift+F3</kbd> to visit matches. Enter the new text and choose **Replace** for the selected occurrence or **Replace all**. Leave the replacement empty to delete the text. Rosoom reports skipped matches in locked or unsafe labels and counts labels whose formatting was simplified. Press <kbd>Esc</kbd> then <kbd>Ctrl+Z</kbd> to undo the entire operation.
 
 ## Move a selection
 
@@ -86,7 +92,7 @@ While you resize, a side also stops at the width or height of another shape. Tur
 
 The buttons are under **Geometry** in the inspector:
 
-- **Flip horizontally** (<kbd>Ctrl+H</kbd>) and **Flip vertically** (<kbd>Ctrl+J</kbd>).
+- **Flip horizontally** (<kbd>Ctrl+Shift+H</kbd>) and **Flip vertically** (<kbd>Ctrl+J</kbd>).
 - **Turn left** (<kbd>Ctrl+L</kbd>) and **Turn right** (<kbd>Ctrl+R</kbd>), by 90° each time.
 
 A group flips and turns with everything in it. Labels stay readable. A text box and an official logo cannot be flipped, and an official logo cannot be turned.
@@ -123,3 +129,9 @@ To change them back:
 A container without **Fold** is marked in the file as one that does not fold. Pools that you drew with Rosoom before version 0.1.53 are, too.
 
 draw.io shows the same shapes locked, hidden or folded, and Rosoom opens them that way from a draw.io file.
+
+## Tags across layers
+
+Select shapes or connectors and open **File** then **Tags**. Type one word such as فريق and press <kbd>Enter</kbd> to assign it. Pick an existing tag to assign or remove it. **Selected** means at least one selected item has that tag.
+
+Choose **Hide** or **Show** to filter the current page across layers. An item stays hidden while any of its tags is hidden. Showing a tag leaves hidden layers and individually hidden items alone. Use **Select shapes** or **Select connectors** for visible editable matches. Press <kbd>Esc</kbd> to close. Undo and Redo apply to assignments and filters. The drawing saves tag names. The filter is a viewing choice.

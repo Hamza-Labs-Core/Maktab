@@ -1,6 +1,16 @@
 # Work with objects
 
-An object is a text box, a shape, a table or a picture on the slide.
+An object is a text box, a shape, a table, a chart or a picture on the slide.
+
+## Insert and edit a chart
+
+With no object or text selected, press <kbd>Ctrl+K</kbd> and choose **Insert Chart**. Start with the sample data and choose **Column**, **Bar**, **Line**, **Pie**, **Doughnut**, **Area** or **Scatter**. To change a chart already on the slide, select it and choose **Edit Chart Data** in the inspector. The shortcut <kbd>Ctrl+Alt+C</kbd> edits a selected chart or starts a new one.
+
+In **Chart Data**, enter a title and use <kbd>Tab</kbd> to move through the grid. Rename series in the top row and categories in the first column. Enter numeric values in the other cells. Scatter charts also need numbers in the first column. Pie charts display the first series. The preview changes as you type.
+
+Turn on **Legend**, **Data labels**, **Stacked** or **Right to left** as needed. Press <kbd>Ctrl+Enter</kbd> to apply the whole edit or <kbd>Esc</kbd> to discard it. Use <kbd>Ctrl+Z</kbd> to undo and <kbd>Ctrl+Y</kbd> to redo.
+
+Save as PPTX to include an editable workbook. The slide show, thumbnails and exports use the chart on the slide. ODP charts with a local data table can also be opened.
 
 ## Turn a list into a diagram
 
@@ -55,13 +65,29 @@ Some shapes have yellow handles that change their form, such as how round a corn
 
 An arrow keeps its direction when you work in Arabic. To turn it around, [flip it](04-work-with-objects.md#flip-objects).
 
+## Insert video or sound
+
+1. Choose **Video or sound** in **More**, or run **Insert video or sound** from the command field.
+2. Choose a local MP4, WebM, animated GIF, WAV, MP3, OGG, FLAC or M4A file. You can also type its path. Each clip can be up to 16 MiB. Pictures, captions and clips together have 24 MiB per presentation.
+3. Set **Start** and **End** in milliseconds from the beginning of the original file. For a five-second clip, enter 1200 and 4100 to play 2.9 seconds. Leave the end empty to use the rest. The original stays intact.
+4. Enter the sound fade times in milliseconds and the volume as a percentage. Choose **Start automatically** to play on entry. Otherwise click the poster during the show. You can loop the trimmed range until stopped, continue the sound across slides or hide the icon during the show.
+5. Choose a poster picture or use the first frame at the start of the trim. Choose **Apply** or press <kbd>Ctrl+Enter</kbd>. Press <kbd>Esc</kbd> to cancel.
+
+Select the poster to move or resize it and add alt text. Choose **Trim, captions and playback** in the inspector to change settings later. Press <kbd>V</kbd> on the canvas to preview or pause.
+
+### Captions and bookmarks
+
+Choose **Choose captions** and a UTF-8 WebVTT or SRT file up to 256 KiB. Times refer to the original clip. Arabic lines read from right to left, even with an English interface. To clear the track, select **Remove captions** and apply.
+
+Enter bookmark times and labels separated by a vertical bar, for example 2000=Introduction | 8000=Results. Press <kbd>F</kbd> to move to the next bookmark in the selected range.
+
 ## Insert a picture
 
 - In the **More** row, click **Picture** and choose a file.
 - Or drag a picture file onto the window.
 - Or copy a picture, or a picture file, and press <kbd>Ctrl+V</kbd>.
 
-You can insert PNG, JPEG, GIF, BMP, WebP, TIFF, SVG, EMF and WMF pictures. Animated GIFs appear still. For a raster picture over 2933 pixels on either side or a file over 4 MB, choose **Make smaller** to store a reduced copy or **Cancel** to skip it. The original file stays unchanged. To recover full resolution later, replace the picture from that file.
+You can insert PNG, JPEG, GIF, BMP, WebP, TIFF, SVG, EMF and WMF pictures. A GIF shows its first frame while you edit and moves during the show and in movie exports. GIFs up to 8 MB and 2933 pixels on each side can keep their original bytes. Larger GIFs are reduced frame by frame, keeping the delays and loop count. If a damaged or unusually complex animation cannot fit safely, a message tells you it was inserted as a still picture. For other raster pictures over 2933 pixels on either side or files over 4 MB, choose **Make smaller** to store a reduced copy or **Cancel** to skip it. The original file stays unchanged. To recover full resolution later, replace the picture from that file.
 
 ## Select an object
 
@@ -80,7 +106,7 @@ To select several objects:
 - Press <kbd>Ctrl+C</kbd> to copy the selected objects, <kbd>Ctrl+X</kbd> to cut them, and <kbd>Ctrl+V</kbd> to paste them. This also works between two Shara2e7 windows.
 - With no formatting sample, press <kbd>Ctrl+Shift+V</kbd> to paste with the colors and font of the current slide.
 - Cells copied from a spreadsheet, such as Excel, become a table. See **Paste cells from a spreadsheet** below.
-- A title or list of a PowerPoint file becomes an ordinary text box when you duplicate it with Ctrl+D, paste a copy of it on any slide, or put it in a group. It keeps its line spacing, margins and position in the box.
+- A title or list of a PowerPoint file becomes an ordinary text box when you duplicate it with <kbd>Ctrl+D</kbd>, paste a copy of it on any slide, or put it in a group. It keeps its line spacing, margins and position in the box.
 - Press <kbd>Ctrl+D</kbd> to duplicate the selected objects.
 
 With no object selected, these keys work on the slide. Text you copied in another app becomes a text box.
@@ -101,7 +127,7 @@ Type an angle in degrees under **Rotation**. Press <kbd>Enter</kbd> or leave the
 
 Select two or more objects and press <kbd>Ctrl+G</kbd>, or click **Group** in the inspector. The group moves, resizes and turns as one. To work on one object inside it, click that object a second time. To take the group apart, press <kbd>Ctrl+Shift+G</kbd> or click **Ungroup**. A table cannot be in a group.
 
-Select the group and choose **Enter group** (Alt+↓) to select its first visible object. Repeat for a nested group. Tab and Shift+Tab move between siblings. Use **Select parent group** (Alt+↑) to go up one level. The inspector shows the current level. Edit text, use the arrow keys to move a child, drag a handle to resize it, or change its fill. The other objects stay together. Undo and redo work as usual.
+Select the group and choose **Enter group** (<kbd>Alt+↓</kbd>) to select its first visible object. Repeat for a nested group. <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd> move between siblings. Use **Select parent group** (<kbd>Alt+↑</kbd>) to go up one level. The inspector shows the current level. Edit text, use the arrow keys to move a child, drag a handle to resize it, or change its fill. The other objects stay together. Undo and redo work as usual.
 
 To adapt the layout for right-to-left reading, select an object and choose **Mirror positions on all slides** under **Align & group**. This swaps left and right positions throughout the presentation in one undo step. A logo moves as one group and its lettering stays readable. Save as PPTX to keep nested groups, rotations and flips.
 
@@ -177,13 +203,13 @@ A merged cell stays merged when you add or delete rows and columns inside it. <k
 
 ## Merge and format table cells
 
-Choose a cell, then hold `Shift` and click another cell to select a rectangle. You can also choose **Whole row**, **Whole column** or **Whole table** in the inspector.
+Choose a cell, then hold <kbd>Shift</kbd> and click another cell to select a rectangle. You can also choose **Whole row**, **Whole column** or **Whole table** in the inspector.
 
-- Choose **Merge cells** or press `Ctrl+Alt+M` with the slide focused. The first cell stays visible. Choose **Split cell** or press `Ctrl+Alt+S` to see the other cells and their text again.
+- Choose **Merge cells** or press <kbd>Ctrl+Alt+M</kbd> with the slide focused. The first cell stays visible. Choose **Split cell** or press <kbd>Ctrl+Alt+S</kbd> to see the other cells and their text again.
 - Under **Table styles**, pick an accent or keep the original PowerPoint style. The style stays linked when you save. Turn the header, total, first or last column and alternating row or column colors on or off. In a right-to-left table, **First column** is on the right.
 - Under **Borders and shading**, add or remove borders and choose a fill. Direct cell formatting takes precedence over the style.
 - Choose **Top**, **Middle** or **Bottom** for vertical alignment. Use the text toolbar for horizontal alignment. Under **Cell margins**, choose how much space to leave around the text.
-- Press `Tab` to move between controls and `Space` or `Enter` to activate one. Use Undo or Redo to reverse or repeat a change.
+- Press <kbd>Tab</kbd> to move between controls and <kbd>Space</kbd> or <kbd>Enter</kbd> to activate one. Use Undo or Redo to reverse or repeat a change.
 
 ## Paste cells from a spreadsheet
 
@@ -219,6 +245,9 @@ A row becomes higher when its text needs more room. When a table is selected tog
 - **Superscript** puts the text above the line and makes it smaller, and **Subscript** puts it below the line. Click the same button again to go back. For a small 2 beside a word, select only the 2.
 - **Change case** makes Latin letters small or capital: **Sentence case**, **lowercase**, **UPPERCASE**, **Capitalize Each Word** and **tOGGLE cASE**. Arabic letters do not change. With only the cursor in a word, that word changes.
 - **Letter spacing** moves the letters closer together or further apart: **Very tight**, **Tight**, **Normal**, **Loose** and **Very loose**. Arabic letters are joined, so the slide shows them as they are.
+- For an exact value, open **Letter spacing** or press <kbd>Ctrl+K</kbd> and choose **Exact letter spacing**. Enter points with up to two decimal places. Use 1.35 to expand, -0.8 to condense, or 0 for normal spacing. You can also type ٢٫٢٥ or ۲٫۲۵ pt. Press <kbd>Enter</kbd> or choose **Apply**. Press <kbd>Escape</kbd> to cancel.
+- The field shows the value from the file. A dash (—) means the selection has different values. They stay separate until you apply a value. Press <kbd>Ctrl+Z</kbd> once to restore them or <kbd>Ctrl+Y</kbd> to redo.
+- Non-zero spacing can break joined Arabic letters in other apps. Shara2e7 keeps Arabic words joined and spaces Latin letters and digits. Choose **Normal** before sharing if you need to preserve joining everywhere.
 - To set an exact size, click the number in the **More** row, type a size from 4 to 400, such as `10.5`, and press <kbd>Enter</kbd>. **Larger text** and **Smaller text** change the size by 2 pt.
 - Latin and Arabic letters each have their own font. Click the name under **Latin font** or **Arabic font** in the inspector. All the fonts of this computer are in the list. Type a part of the name to find one, then click it, or choose it with the arrow keys and press <kbd>Enter</kbd>. To use a name that is not in the list, type all of it and press <kbd>Enter</kbd>. A font for Chinese, Japanese or Korean text stays as it is.
 - Click **Text right to left** or **Text left to right** for the direction.
@@ -319,7 +348,7 @@ A line says **Could not apply edit. Check the values and slide limits.** For exa
 
 ## Fill and line styles
 
-Select a shape or connector, open the side pane and expand **Fill and line styles** below the color swatches. Each check mark applies the choice beside it to the selection. Press **Tab** to move between controls, use the arrow keys in a list, then press **Enter** on the apply button. Undo with **Ctrl+Z**.
+Select a shape or connector, open the side pane and expand **Fill and line styles** below the color swatches. Each check mark applies the choice beside it to the selection. Press <kbd>Tab</kbd> to move between controls, use the arrow keys in a list, then press <kbd>Enter</kbd> on the apply button. Undo with <kbd>Ctrl+Z</kbd>.
 
 - Enter a color such as `#3366AA`. Add two hex digits for opacity, from `00` (invisible) to `FF` (opaque). For a color that follows the theme use `accent1` through `accent6`, `bg1`, `bg2`, `tx1` or `tx2`. For example, `accent2@50` is the second accent at 50% opacity.
 - **Theme style** applies a matching fill and outline from the presentation. Choose it first, then customize individual properties.
@@ -333,19 +362,19 @@ Select a shape or text box and open **Effects and WordArt** at the bottom of the
 
 For a title, choose **WordArt style** for plain, blue or gold lettering. Choose **WordArt shape** for straight text, an upward or downward arch, or a wave. The whole Arabic word bends together. You can still edit the text.
 
-Use Tab or Shift+Tab to move between controls, arrow keys to choose an option, then Tab to the check mark and press Enter or Space. Its accessible name includes the effect and option. Undo and Redo also work for effects.
+Use <kbd>Tab</kbd> or <kbd>Shift+Tab</kbd> to move between controls, arrow keys to choose an option, then <kbd>Tab</kbd> to the check mark and press <kbd>Enter</kbd> or <kbd>Space</kbd>. Its accessible name includes the effect and option. Undo and Redo also work for effects.
 
 3-D effects appear flat in the preview. The Inspector flags them when you select the shape. Save as PPTX and open in PowerPoint to see the original 3-D settings. Custom warps and effects may look different in the preview.
 
 ## Check a deck for screen readers
 
-Open **Spelling and language → Check accessibility**, or press **Ctrl+K** and search for **Check accessibility**. Up and Down select a finding and take you to its slide and object. A screen reader announces your position and the issue. Use Tab or Shift+Tab to reach a control, Enter to apply a change and Esc to return to the slide.
+Open **Spelling and language → Check accessibility**, or press <kbd>Ctrl+K</kbd> and search for **Check accessibility**. <kbd>Up</kbd> and <kbd>Down</kbd> select a finding and take you to its slide and object. A screen reader announces your position and the issue. Use <kbd>Tab</kbd> or <kbd>Shift+Tab</kbd> to reach a control, <kbd>Enter</kbd> to apply a change and <kbd>Esc</kbd> to return to the slide.
 
 - Enter a short slide title or describe what a picture or shape communicates. For example, “Sales doubled in May” tells listeners more than “Chart”. Check the placement of a new title after closing the dialog.
 - For a table, confirm that the first row labels the columns before marking it as a header. For Arabic text, the fix sets the affected paragraphs to right-to-left and marks Arabic runs with the Arabic language.
 - The contrast fix switches hard-to-read text to black or white based on the fill, slide color or highlight. Check text over photos, gradients and overlapping objects yourself.
 
-Choose **Reading order** to review the current slide, or open it directly with **Ctrl+K**. Check for a title read late or a jump back up the slide. These are suggestions. Use Up and Down to select an object, then **Ctrl+Up** or **Ctrl+Down** to move it earlier or later. This also changes which overlapping object appears on top. Use **Undo** or **Redo** to check the effect. Saving as PowerPoint keeps the order and descriptions.
+Choose **Reading order** to review the current slide, or open it directly with <kbd>Ctrl+K</kbd>. Check for a title read late or a jump back up the slide. These are suggestions. Use <kbd>Up</kbd> and <kbd>Down</kbd> to select an object, then <kbd>Ctrl+Up</kbd> or <kbd>Ctrl+Down</kbd> to move it earlier or later. This also changes which overlapping object appears on top. Use **Undo** or **Redo** to check the effect. Saving as PowerPoint keeps the order and descriptions.
 
 ## Copy or clear formatting
 
@@ -372,3 +401,21 @@ To change a path or convert a preset, select the shape and choose **Shape → Ed
 Select two or more ungrouped shapes, then open **Shape**. **Union** keeps the whole area. **Combine** removes areas covered an even number of times. **Fragment** creates separate pieces along intersections. **Intersect** keeps only the shared area. **Subtract** cuts the other shapes out of the first selection.
 
 These operations use the first shape’s colors and replace the selected objects, including their text. Curves become short straight segments. Use <kbd>Ctrl+Z</kbd> to restore the originals or <kbd>Ctrl+Y</kbd> to redo the operation. Save as PowerPoint to continue with **Edit Points** in PowerPoint.
+
+## Save an embedded file
+
+Select the object with the pointer or <kbd>Tab</kbd>. Shara2e7 shows the preview stored in the slide when one is available. In **File** or the inspector, choose **Save embedded file**. Enter a new file path. Read the warning and check **I trust the source and want to save a copy** only if you trust the file. Choose **Save copy**. Press <kbd>Esc</kbd> to cancel.
+
+Embedded programs and macros can harm your computer. Saving a copy never launches it. A packaged workbook is extracted from its container when possible. Older workbooks retain their full compound file. Saving the presentation keeps the original embedded bytes.
+
+## Insert a symbol or equation
+
+Put the caret in text, select a range to replace, or clear the object selection to create a new text box. Choose **Symbol** in the inspector or use <kbd>Ctrl+K</kbd> and search for **Insert symbol**. Choose a Unicode category or **Recent**. Search by name in English or Arabic, paste a character, or enter its code, such as U+221E. Use <kbd>↑</kbd> and <kbd>↓</kbd> in the search field to hear the results, then press <kbd>Enter</kbd> to insert one.
+
+Choose **Equation** or press <kbd>Alt+=</kbd>. Try x^2, a/b, \frac{1}{2} or \sqrt{x_1}. Use braces for a group of terms. Turn on **Right-to-left math** for Arabic expressions such as س/٢. Check the preview and press <kbd>Enter</kbd>. To edit a formula, select its text box or place the caret in the formula and choose **Equation** again. Save as PPTX to keep equations editable in PowerPoint.
+
+## Draw and erase on a slide
+
+In the inspector, choose **Pen** or **Highlighter** and drag on the slide. Choose **Erase stroke** to remove a whole stroke or **Erase point** to remove only the part you touch. With the keyboard, use the arrows to move the pen, hold <kbd>Shift</kbd> for smaller steps and press <kbd>Space</kbd> to start and stop. Press <kbd>Esc</kbd> to put the tool away.
+
+Draw a rectangle, circle, ellipse, triangle, line or arrow in one stroke. Choose **Ink to shape** with the stroke selected. Use <kbd>Ctrl+Z</kbd> to undo or <kbd>Ctrl+Y</kbd> to redo. A PPTX keeps pen strokes as ink and recognized shapes as editable shapes.

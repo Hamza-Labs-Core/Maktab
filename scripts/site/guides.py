@@ -240,7 +240,8 @@ MOVED = {
 class Page:
     def __init__(self, name: str, source: str):
         self.file = name
-        self.reference: Page | None = None
+        self.source = source
+        self.references: list[Page] = []
         slug = re.fullmatch(r"\d\d-([a-z0-9-]+)\.md", name)[1]
         self.slug = SAME_PAGE.get(slug, slug)
         self.nodes = parse(source.splitlines())
@@ -277,11 +278,23 @@ class Page:
 def page_text(source: bytes) -> str:
     text = source.decode("utf-8").replace("\r\n", "\n")
     digest = hashlib.sha256(source).hexdigest()
-    # Nosos 0.1.69 reverses the first two Arabic sections of "Open a document".
-    # Reorder only that exact page for paired anchors. Keep the Git copy intact.
+    # Nosos 0.1.69 and 0.1.70 reverse the "Open a document" and legacy ".doc" Arabic sections.
+    # Reorder only those exact pages for paired anchors. Keep the Git copy intact.
     if digest == "7c1d0a0bb22a54268f1825a101925d8612033e628f387b260e56cd7d4c27499b":
         intro, legacy, opening, rest = text.split("\n## ", 3)
         return "\n## ".join((intro, opening, legacy, rest))
+    if digest == "e679d3a3f40ad694eca378af2ceb698454b462c89bd4a32ce4636b3cd0e1b1e2":
+        intro, templates, legacy, opening, rest = text.split("\n## ", 4)
+        return "\n## ".join((intro, templates, opening, legacy, rest))
+    # Shara2e7 0.1.69 puts the Linux alsa-utils sentence of "Record a presentation"
+    # in its own Arabic paragraph instead of the opening paragraph as in English.
+    if digest == "56bba1dc7862b05ac8d0292bd3e2089eb38753d7e8c977703fc574ebbb71f946":
+        alsa = "على لينكس ثبّت حزمة alsa-utils للتسجيل من الميكروفون وتشغيل الصوت."
+        return text.replace("\n\n" + alsa + "\n\n", "\n\n").replace(
+            "واسمح باستخدام الميكروفون.",
+            "واسمح باستخدام الميكروفون. " + alsa,
+            1,
+        )
     # Jadawel 0.1.89 shipped question marks in place of two Arabic passages.
     # Match the damaged passages themselves as the surrounding guide evolves.
     if "???" in text:
@@ -326,6 +339,18 @@ class Guide:
         if slug == "jadawel":
             self.split_reference("enter-and-edit", "formulas", "formulas-that-fill-more-than-one-cell",
                                  "select-cells", "Formulas and functions", "الصيغ والدوال")
+            self.split_reference("enter-and-edit", "financial-and-auditing", "loans-savings-and-investments",
+                                 "insert-delete-or-clear-cells", "Financial functions and formula auditing",
+                                 "الدوال المالية وتدقيق الصيغ")
+            self.split_reference("sort-filter-and-charts", "charts-and-shapes", "insert-a-chart",
+                                 "sales-by-month-as-a-percentage-of-the-total",
+                                 "Charts, pictures and shapes", "المخططات والصور والأشكال")
+        elif slug == "nosos":
+            self.split_reference("write-and-format", "sections-and-review", "insert-and-update-a-field",
+                                 "charts-text-boxes-and-shapes", "Sections, review and layout",
+                                 "الأقسام والمراجعة والتخطيط")
+            self.split_reference("write-and-format", "references-and-tools", "charts-text-boxes-and-shapes",
+                                 None, "Drawings, references and tools", "الرسوم والمراجع والأدوات")
         elif slug == "shara2e7":
             self.split_reference("work-with-objects", "text-and-tables", "write-text",
                                  "colors", "Text and tables", "النصوص والجداول")
@@ -334,25 +359,27 @@ class Guide:
             for page in self.pages[lang]:
                 Renderer(self, lang, page).body()
 
-    def split_reference(self, source: str, slug: str, first: str, stop: str, en: str, ar: str) -> None:
+    def split_reference(self, source: str, slug: str, first: str, stop: str | None, en: str, ar: str) -> None:
         """Give a long reference section its own page in both languages."""
         for i, page in enumerate(self.pages["en"]):
             if page.slug != source:
                 continue
             headings = [anchor for level, anchor, _ in page.heads if level == 2]
-            if first not in headings or stop not in headings:
+            if first not in headings or (stop is not None and stop not in headings):
                 return
-            start, end = headings.index(first) + 1, headings.index(stop) + 1
+            start = headings.index(first) + 1
+            end = headings.index(stop) + 1 if stop is not None else len(headings) + 1
             if start >= end or any(p.slug == slug for p in self.pages["en"]):
                 return
             for lang, title in (("en", en), ("ar", ar)):
                 pages = self.pages[lang]
-                name = pages[i].file
-                parts = page_text(self.files[f"{lang}/{name}"]).split("\n## ")
+                current = pages[i]
+                name = current.file
+                parts = current.source.split("\n## ")
                 reference = Page(f"{name[:2]}-{slug}.md", "# " + title + "\n## " + "\n## ".join(parts[start:end]))
                 original = Page(name, "\n## ".join(parts[:start] + parts[end:]))
-                original.reference = reference
-                pages[i:i + 1] = [original, reference]
+                original.references = [*current.references, reference]
+                pages[i:i + 1 + len(current.references)] = [original, *original.references]
             return
 
     def picture(self, lang: str, src: str) -> tuple[dict[str, str], tuple[int, int]]:
@@ -423,8 +450,12 @@ class Renderer:
         page = pages.get(m[1]) if m and m[1] else self.page
         if not m or page is None:
             raise GuideError(f"{self.guide.slug}: {self.lang}/{self.page.file} links to {target}, which does not exist")
-        if m[2] and page.reference and fold_anchor(m[2]) in {h[1] for h in page.reference.heads}:
-            page = page.reference
+        if m[2]:
+            folded = fold_anchor(m[2])
+            for ref in page.references:
+                if folded in {h[1] for h in ref.heads}:
+                    page = ref
+                    break
         url = "" if page is self.page and m[2] else page.slug
         if m[2]:
             anchor = fold_anchor(m[2])
@@ -533,12 +564,14 @@ class Renderer:
     def body(self) -> str:
         body = self.blocks(self.page.nodes, iter(self.page.heads))
         # Existing bookmarks still land on a link to the requested section.
-        if ref := self.page.reference:
-            links = "".join(
-                f'<li id="{escape(a)}"><a href="{ref.slug}#{escape(a)}">{self.text(text)}</a></li>'
-                for _, a, text in ref.heads[1:]
-            )
-            body += f'<p><a href="{ref.slug}">{self.text(ref.title)}</a></p><ul>{links}</ul>'
+        own = {a for _, a, _ in self.page.heads}
+        for ref in self.page.references:
+            items = []
+            for _, a, text in ref.heads[1:]:
+                attr = "" if a in own else f' id="{escape(a)}"'
+                own.add(a)
+                items.append(f'<li{attr}><a href="{ref.slug}#{escape(a)}">{self.text(text)}</a></li>')
+            body += f'<p><a href="{ref.slug}">{self.text(ref.title)}</a></p><ul>{"".join(items)}</ul>'
         return body
 
 

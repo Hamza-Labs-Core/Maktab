@@ -3,7 +3,7 @@
 ## Open a file
 
 - Press <kbd>Ctrl+O</kbd>, or click **File** and then **Open…**. The window of your system for opening files appears, in the folder you used last. Choose one file, or several.
-- Double-click a `.pptx`, `.pptm`, `.ppsx`, `.potx`, `.odp` or `.otp` file that opens with Shara2e7.
+- Double-click a `.pptx`, `.ppt`, `.pptm`, `.ppsx`, `.potx`, `.odp` or `.otp` file that opens with Shara2e7.
 - From a terminal: `shara2e7 deck.pptx`.
 
 Every presentation opens in a window of its own. The one you had open stays as it is.
@@ -63,14 +63,14 @@ If saving would replace an original PowerPoint slide with its picture, Shara2e7 
 
 ## Follow a link
 
-- While you edit, hold <kbd>Ctrl</kbd> and click the link. This works on a slide you have not changed since you opened the file.
+- While you edit, hold <kbd>Ctrl</kbd> and click the link.
 - In a presentation that is open for reading only, click the link.
 
 A web or mail link opens only after you check the address and click **Open in browser**. A link to another slide goes to that slide.
 
 ## If the file does not open
 
-An empty window opens and a line names the file. Check that the file is a `.pptx`, `.pptm`, `.ppsx`, `.potx`, `.odp` or `.otp` presentation, that it has no password and that it is not damaged. See [A file does not open](11-fix-problems.md#a-file-does-not-open).
+An empty window opens and a line names the file. Check that the file is a `.pptx`, `.ppt`, `.pptm`, `.ppsx`, `.potx`, `.odp` or `.otp` presentation, and that it is not damaged. See [A file does not open](11-fix-problems.md#a-file-does-not-open).
 
 ## Close a presentation
 
@@ -84,3 +84,23 @@ Click **Close** in the title bar.
 A PowerPoint Show (`.ppsx`) starts playing when opened. Press <kbd>Esc</kbd> to edit it, then <kbd>F5</kbd> to play it again.
 
 A PowerPoint template (`.potx`) or OpenDocument template (`.otp`) opens as an untitled presentation. Press <kbd>Ctrl+S</kbd> to choose a new name. To replace a PowerPoint template, explicitly choose its `.potx` path in **Save as** and confirm replacement.
+
+## PowerPoint 97–2003
+
+Press <kbd>Ctrl+O</kbd> and choose a `.ppt` file. Check the text, pictures, tables and speaker notes. Master artwork becomes slide objects. Complex shapes and text formatting may look different. Arabic text can come from Unicode or older Windows Arabic fonts.
+
+Press <kbd>Ctrl+S</kbd> and choose a new `.pptx` name. Shara2e7 keeps the original `.ppt` unchanged.
+
+## Passwords and final presentations
+
+When prompted for a password to open a file, enter it and press <kbd>Enter</kbd>. Press <kbd>Esc</kbd> to cancel. The password stays in effect when you save a PowerPoint copy.
+
+To set or change it, choose **File** then **Protect presentation**. Type the new password twice, choose **Apply** and save as `.pptx`. To remove it, select **Remove password to open** and save again. Keep the password somewhere safe. Automatic recovery pauses for encrypted presentations.
+
+Select **Mark as final on save** to open the presentation for reading. To edit a final or read-only presentation, choose **Protect presentation** then **Enable editing**. A password to modify the file may be required. To clear the final mark, open **Protect presentation** again, clear the checkbox and save.
+
+## Compare presentations
+
+Choose **File** then **Compare presentations**. Enter the path of another `.pptx`, `.odp` or `.ppt`. Select **Ignore Arabic vowel marks** to skip differences in tashkeel. Choose **Compare**.
+
+Use <kbd>↑</kbd> or <kbd>↓</kbd> to review slides, objects, text, notes and slide properties. **Accept** applies the proposed change. **Reject** keeps the current version. Use **Undo** or **Redo** to revisit a decision. Press <kbd>Esc</kbd> to finish. Remaining proposals are discarded. Save as `.pptx` to share the result without review data.

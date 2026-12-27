@@ -5,7 +5,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 ## Slides
 
 | Keys | Action |
-| --- | --- |
+|---|---|
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> | Start a new slide comment |
 | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | Post a comment or reply, or save an edit |
 | <kbd>Alt</kbd>+<kbd>Page Down</kbd>, <kbd>Alt</kbd>+<kbd>Page Up</kbd> | Next or previous discussion in the comments drawer |
@@ -15,7 +15,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>←</kbd>, <kbd>↑</kbd>, <kbd>P</kbd> | Previous slide, with nothing selected |
 | <kbd>Page Down</kbd>, <kbd>Page Up</kbd> | Next slide, previous slide |
 | <kbd>Home</kbd>, <kbd>End</kbd> | First slide, last slide, with nothing selected |
-| <kbd>Ctrl</kbd> + click | Follow a link on a slide you have not changed |
+| <kbd>Ctrl</kbd> + click | Follow a link |
 | <kbd>F8</kbd> | Open Object name and Alt text in the inspector for the selected object or group |
 | <kbd>Shift</kbd>+<kbd>F8</kbd> | Open Sections for the current slide |
 | <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | Select the next object, the previous object |
@@ -32,7 +32,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 ## Text
 
 | Keys | Action |
-| --- | --- |
+|---|---|
 | <kbd>Enter</kbd> | New paragraph in the text, or the next line of a list |
 | <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | At the start of a line of a list: one level in, out |
 | <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | While you type in a cell of a table: next cell, previous cell. In the last cell: a new row |
@@ -44,7 +44,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 ## Edit
 
 | Keys | Action |
-| --- | --- |
+|---|---|
 | <kbd>Ctrl+Z</kbd> | Undo |
 | <kbd>Ctrl+Y</kbd>, <kbd>Ctrl+Shift+Z</kbd> | Redo |
 | <kbd>Ctrl+C</kbd>, <kbd>Ctrl+X</kbd>, <kbd>Ctrl+V</kbd> | Copy, cut, paste the selected objects or slides. Also paste cells from a spreadsheet |
@@ -72,7 +72,9 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 ## Present
 
 | Keys | Action |
-| --- | --- |
+|---|---|
+| <kbd>Ctrl+Shift+F5</kbd> | Open transitions and animations |
+| <kbd>Alt+Up</kbd> / <kbd>Alt+Down</kbd> | Move the selected animation earlier or later in the timing pane |
 | <kbd>F5</kbd> | Present from the beginning |
 | <kbd>Shift+F5</kbd> | Present from the current slide |
 | <kbd>→</kbd>, <kbd>↓</kbd>, <kbd>Page Down</kbd>, <kbd>Enter</kbd>, <kbd>Space</kbd> | Next slide |
@@ -84,11 +86,25 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 ## Window and commands
 
 | Keys | Action |
-| --- | --- |
-| <kbd>Ctrl+K</kbd> | Open the command field |
+|---|---|
+| <kbd>Ctrl+K</kbd> | Edit a link on selected words or an object, or open the command field with just a caret or no selection |
+| <kbd>Ctrl+Shift+K</kbd> | Change slide size |
 | <kbd>↑</kbd>, <kbd>↓</kbd> then <kbd>Enter</kbd> | Choose and run a command |
 | <kbd>Esc</kbd> | Close the command field |
 | <kbd>F1</kbd> | Open help |
 | <kbd>Ctrl+,</kbd> | Open Settings |
 | <kbd>Ctrl+Shift+9</kbd> | White page or dark page, in the dark theme |
 | <kbd>Shift+F6</kbd>, <kbd>Ctrl+Shift+U</kbd> | Go to the update notice, when there is one |
+
+## Video and sound
+
+| Keys | Action |
+|---|---|
+| <kbd>V</kbd> | Play or pause the selected clip |
+| <kbd>J</kbd>, <kbd>U</kbd> | Seek back or forward five seconds |
+| <kbd>M</kbd> | Mute or unmute |
+| <kbd>[</kbd>, <kbd>]</kbd> | Lower or raise volume |
+| <kbd>C</kbd> | Show or hide captions |
+| <kbd>F</kbd> | Go to the next bookmark |
+| <kbd>T</kbd> | Select the next clip during a show |
+| <kbd>Ctrl+Enter</kbd> | Apply media settings |

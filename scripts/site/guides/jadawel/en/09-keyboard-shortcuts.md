@@ -8,8 +8,13 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | --- | --- |
 | <kbd>F1</kbd> | Open this guide |
 | <kbd>Ctrl+,</kbd> | Open Settings |
-| <kbd>Ctrl+K</kbd> | Open the command field |
+| <kbd>Ctrl+Backtick</kbd> (grave accent key) | Toggle Show Formulas on this sheet |
+| <kbd>Ctrl+Shift+K</kbd> or <kbd>Alt+Q</kbd> | Open the command field |
+| <kbd>Ctrl+K</kbd> | Insert, edit, open or remove a cell hyperlink |
+| <kbd>Shift+F2</kbd> | Add, edit or remove a cell comment or note |
+| <kbd>Ctrl+Enter</kbd> | Save in the comment dialog |
 | <kbd>Ctrl+N</kbd> | New workbook |
+| <kbd>Ctrl+Shift+N</kbd> | New from Template |
 | <kbd>Ctrl+O</kbd> | Open files |
 | <kbd>Ctrl+S</kbd> | Save |
 | <kbd>Ctrl+Shift+S</kbd>, <kbd>F12</kbd> | Save as |
@@ -26,7 +31,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>Ctrl+I</kbd> | Italic |
 | <kbd>Ctrl+U</kbd> | Underline |
 | <kbd>Ctrl+5</kbd> | Strikethrough |
-| <kbd>Ctrl+1</kbd> | Custom number format |
+| <kbd>Ctrl+1</kbd> | Format Cells |
 | <kbd>Ctrl+Shift+7</kbd> | Outside borders |
 | <kbd>Ctrl+Shift+-</kbd> | No borders |
 | <kbd>Ctrl+Z</kbd> | Undo |
@@ -60,7 +65,9 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>Ctrl+X</kbd> | Cut the selected cells |
 | <kbd>Ctrl+V</kbd> | Paste |
 | <kbd>Ctrl+Shift+V</kbd> | Paste values only |
+| <kbd>Ctrl+E</kbd> | Flash Fill |
 | <kbd>Ctrl+D</kbd> | Fill down |
+| <kbd>Ctrl+Shift+D</kbd> | Fill Series |
 | <kbd>Ctrl+R</kbd> | Fill right, or left in a right-to-left sheet |
 | <kbd>Delete</kbd> or <kbd>Backspace</kbd> | Clear contents |
 | <kbd>Ctrl+A</kbd> | Select the whole sheet |
@@ -77,6 +84,19 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | Any character | Start typing in the cell |
 | <kbd>Esc</kbd> | Cancel what you typed, or cancel a cut |
 | <kbd>Ctrl</kbd> + mouse wheel | Zoom in or out |
+
+## When a picture over the cells is selected
+
+Use <kbd>Ctrl+Shift+K</kbd> and choose **Next picture**.
+
+| Key | Action |
+| --- | --- |
+| <kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> | Move the picture |
+| <kbd>Shift</kbd> with an arrow | Resize the picture |
+| <kbd>Ctrl</kbd> with either action | Adjust by one pixel |
+| <kbd>F2</kbd> | Edit picture alt text |
+| <kbd>Delete</kbd> | Delete the picture |
+| <kbd>Esc</kbd> | Return to the cells |
 
 ## When a chart is selected
 

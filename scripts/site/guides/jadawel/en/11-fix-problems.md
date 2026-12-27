@@ -65,7 +65,7 @@ When you report a problem, add the version from **About Jadawel**. Jadawel write
 
 ## Check accessibility
 
-Press <kbd>Ctrl+K</kbd>, search for **Check accessibility** and press <kbd>Enter</kbd>. The list opens beside the sheet. Use ↑ and ↓ to visit each finding. The screen reader announces its position, sheet, cell and problem. For a hidden sheet, unhide it to see the location.
+Press <kbd>Ctrl+Shift+K</kbd>, search for **Check accessibility** and press <kbd>Enter</kbd>. The list opens beside the sheet. Use ↑ and ↓ to visit each finding. The screen reader announces its position, sheet, cell and problem. For a hidden sheet, unhide it to see the location.
 
 Press <kbd>Enter</kbd> to reach the suggested fix. Type a meaningful sheet name or a description for a floating picture or chart, then press <kbd>Enter</kbd>. For example, describe the trend in a chart, such as “Sales doubled in March”. Save as XLSX to keep descriptions in Excel.
 

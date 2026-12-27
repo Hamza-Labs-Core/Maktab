@@ -22,8 +22,10 @@ const run = (command, args) => execFileSync(command, args, { stdio: "inherit" })
 // in a diagram or edits a sheet/slide/PDF waits on the engine's layout and raster path. Build
 // those hot crates for speed across all five workers, keeping everything else for size.
 const FAST = {
+  // The document worker also carries the vector, metafile, spreadsheet and compound-file
+  // readers. Keep shaping, rasterization and hashing at full speed and build the rest for size.
   nosos: [
-    "maktab-wasm", "nosos-core", "nosos-render", "nosos-text",
+    "nosos-render", "nosos-text",
     "rustybuzz", "tiny-skia", "tiny-skia-path", "ttf-parser", "sha2",
   ],
   rosoom: [
@@ -44,23 +46,29 @@ const FAST = {
 };
 const wasm = "target/wasm32-unknown-unknown/wasm-release/maktab-wasm.wasm";
 
-// Optimize the larger workers before staging computes their integrity pins.
+// Optimize every worker before staging computes its integrity pins.
 // Use the same WebAssembly features and gzip measurement as the launcher.
 function optimizeWorker(engine, path) {
   const packed = code => gzipSync(code, { level: 9 }).length;
-  const before = packed(readFileSync(path));
+  const original = readFileSync(path);
+  const before = packed(original);
   run(wasmOpt, ["-Oz", "--converge", "--one-caller-inline-max-function-size=40",
     "--merge-similar-functions", "--reorder-functions", "--optimize-stack-ir",
     "--strip-debug", "--strip-producers", "--strip-target-features",
     "--enable-bulk-memory", "--enable-mutable-globals", "--enable-nontrapping-float-to-int",
     "--enable-sign-ext", "--enable-reference-types", "--enable-multivalue", path, "-o", path]);
   const optimized = readFileSync(path);
-  // The slide module has many similar functions. The launcher sorter checks
+  const afterOpt = packed(optimized);
+  // Large engine modules have many similar functions. The launcher sorter checks
   // that the permutation is reversible and keeps it only if gzip gets smaller.
-  const code = engine === "shara2e7" ? sortFunctions(optimized) : optimized;
-  if (code !== optimized) writeFileSync(path, code);
-  console.log(engine + " gzip bytes: " + before + " before, " + packed(optimized) +
-    " after wasm-opt, " + packed(code) + " staged");
+  const sorted = sortFunctions(optimized);
+  const afterSort = packed(sorted);
+  const [best, bestSize] = afterSort <= before
+    ? [sorted, afterSort]
+    : [original, before];
+  writeFileSync(path, best);
+  console.log(engine + " gzip bytes: " + before + " before, " + afterOpt +
+    " after wasm-opt, " + bestSize + " staged");
 }
 
 for (const engine of ENGINES) {
@@ -69,7 +77,7 @@ for (const engine of ENGINES) {
     ...(FAST[engine] ?? []).flatMap(name => ["--config", `profile.wasm-release.package.${name}.opt-level=3`])]);
   run("wasm-bindgen", ["--target", "web", "--out-dir", out, "--out-name", "maktab-wasm-" + engine, wasm]);
   const path = join(out, `maktab-wasm-${engine}_bg.wasm`);
-  if (["jadawel", "rosoom", "shara2e7", "wathaeq"].includes(engine)) optimizeWorker(engine, path);
+  optimizeWorker(engine, path);
   const code = readFileSync(path);
   if (!WebAssembly.validate(code)) throw Error("Invalid worker WASM: " + engine);
   // Single-threaded MVP workers: no shared memory, so no cross-origin isolation.

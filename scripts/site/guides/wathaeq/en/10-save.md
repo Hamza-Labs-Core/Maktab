@@ -10,9 +10,11 @@ The status bar then says **Saved (incremental)** or **Saved (compact)**, with th
 
 ## Where the file goes
 
-Wathaeq never changes the file you opened. It writes a new file beside it, with `-edited` added to the name. For `report.pdf` it writes `report-edited.pdf`.
+For an original PDF, Wathaeq writes a new file beside it, with `-edited` added to the name. For `report.pdf` it writes `report-edited.pdf`.
 
 If a file with that name is already there, Wathaeq keeps it and picks a free name: `report-edited-2.pdf`, then `report-edited-3.pdf`, and so on. While the window stays open, each new save updates the file that this window made.
+
+If you reopen a copy on the same device, **Save** updates it in place when Wathaeq recognizes the path and the contents still match its last save. If another app changed it or the local record is gone, Wathaeq makes another copy.
 
 If the PDF is in the Wathaeq program folder, the new file goes to your Documents folder instead. The status bar shows the path.
 
@@ -55,10 +57,10 @@ Otherwise **Save** shows an error, in English, until you agree to a copy without
 
 ## What Wathaeq does not write over
 
-- The file you opened.
+- An original PDF or an unrecognized copy.
 - A file that you inserted or merged into the document.
 - A file that is open in another tab.
-- An edited copy from an earlier day, or one that another program changed since you saved it. In **Save As** you can choose to replace it.
+- A copy that another program changed since you saved it. In **Save As** you can choose to replace it.
 
 ## Close the file
 
@@ -122,3 +124,15 @@ Use <kbd>Tab</kbd> to move between choices and <kbd>Space</kbd> to toggle them. 
 Choose **Save New Copy…** and enter an unused filename. Even with every box cleared, the new file drops old revisions and unreachable objects. Digital signatures will no longer be valid. Your open file stays unchanged.
 
 Check the new file before sharing. To remove visible words or pictures, use **Black Out**.
+
+When **Save As** points to a symbolic link, Wathaeq updates its target and keeps the link. Choose another name if the target is missing or in use.
+
+## Check or save PDF/A
+
+Press <kbd>Ctrl+K</kbd> and choose **Check or save PDF/A**. Checking and conversion use Java and the local veraPDF 1.30.4 command-line validator. Set the environment variable `WATHAEQ_VERAPDF_JAR` to the full path of the trusted CLI JAR, then restart Wathaeq. The PDF stays on this computer.
+
+Choose **Check original PDF/A** to check the file as opened, before edits. The supported profiles are PDF/A-1b, 2b, 2u, 3b and 3u. A failed check lists the affected entries or rule numbers. An incomplete check means conformance is unknown.
+
+Choose **Save PDF/A-2b copy** to archive the current pages and edits in a new file. The copy has no encryption or valid digital signatures. If authorized, confirm saving an unencrypted Compact copy first. Keep the original if you need its signature, forms or attachments.
+
+Wathaeq tries to keep the page text and artwork. If the resources cannot pass validation, it may use fixed page images with a searchable layer for text it can read. Check the appearance and search results. Wathaeq saves the archive only after the entire copy passes validation.

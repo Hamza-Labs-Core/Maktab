@@ -5,7 +5,7 @@ Language, theme and dark page are in Settings. They are one choice for all Makta
 ## Open Settings
 
 - Click **Settings** in the title bar, or press <kbd>Ctrl+,</kbd>.
-- Or press <kbd>Ctrl+K</kbd>, type **Settings** and press <kbd>Enter</kbd>.
+- Or press <kbd>Ctrl+Shift+K</kbd>, type **Settings** and press <kbd>Enter</kbd>.
 
 A choice applies at once. You do not have to save it.
 
@@ -48,14 +48,14 @@ The commands **Show or hide the sheets pane** and **Show or hide the format pane
 
 ## Run a command by name
 
-Press <kbd>Ctrl+K</kbd>. The command field lists the commands, with a shortcut where there is one, such as **Sort and filter** <kbd>Ctrl+Shift+L</kbd>. You can type the name in Arabic or English.
+Press <kbd>Ctrl+Shift+K</kbd>. The command field lists the commands, with a shortcut where there is one, such as **Sort and filter** <kbd>Ctrl+Shift+L</kbd>. You can type the name in Arabic or English.
 
 ## Update Jadawel
 
 - Jadawel looks for a new version by itself. When one is ready, a bar under the title bar offers **Update now**.
 - To look yourself, run **Check for updates** from the command field, or choose **File** > **About Jadawel** and then **Check for updates**.
 - Nothing is installed until you choose **Update now**.
-- If a workbook has changes that are not saved, Jadawel asks whether to save them before updating. Choose **Save** or **Discard changes**. **Save** works like **Ctrl+S**, and a workbook without a file gets a name first. **Cancel update** stops the update, and every window stays open. The update also stops if what you are typing cannot be saved yet, such as an unfinished formula, and Jadawel says why.
+- If a workbook has changes that are not saved, Jadawel asks whether to save them before updating. Choose **Save** or **Discard changes**. **Save** works like <kbd>Ctrl+S</kbd>, and a workbook without a file gets a name first. **Cancel update** stops the update, and every window stays open. The update also stops if what you are typing cannot be saved yet, such as an unfinished formula, and Jadawel says why.
 - After the update, every workbook you had open comes back, on the same sheet and at the same place. This needs a saved file. A new workbook you never saved does not come back.
 - While Jadawel waits for its other windows, you can still stop the update with **Cancel the update** in the bar.
 

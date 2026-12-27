@@ -4,6 +4,14 @@
 
 Press <kbd>Ctrl+N</kbd>, or choose **File** > **New workbook**. A blank workbook opens in a window of its own. In Arabic, its sheet runs from right to left. The workbook you were in stays open as it was.
 
+## Start from a template
+
+Choose **File** > **New from Template** or press <kbd>Ctrl+Shift+N</kbd>. You can also find the command with <kbd>Ctrl+Shift+K</kbd>. The gallery starts in the window language. To switch between English and Arabic, press <kbd>Shift+Tab</kbd> from the first template and then <kbd>Enter</kbd>.
+
+Use the up and down arrows to choose Monthly Budget, Invoice, Project Tracker, Expense Report or Inventory. Press <kbd>Enter</kbd> to open a separate workbook or <kbd>Esc</kbd> to go back. Arabic sheets run from right to left and show amounts in Saudi riyals. English sheets run from left to right and use dollars.
+
+Replace the examples in column A and enter numbers in columns B and C on rows 4 through 15. Formulas calculate each result in column D and the totals in row 16. Project Tracker also shows each task's status in column E. Press <kbd>Ctrl+S</kbd> to give the file a name.
+
 ## Open a file
 
 Press <kbd>Ctrl+O</kbd>, or choose **File** > **Open**, and pick one file or several. You can also double-click a file, or drop it on the Jadawel shortcut. Jadawel reads `.xls`, `.xlsb`, `.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.ods`, `.csv` and `.tsv` files.
@@ -14,9 +22,24 @@ Each file you open from Jadawel gets a window of its own. A blank workbook you d
 
 Opening a file does not change it. It changes only when you save.
 
+## Import text
+
+Choose **File** > **Open** and select a CSV, TSV, TAB or TXT file. Check the first eight rows in **Import text**. To try other settings later, open the original file again. Direct desktop and command-line opens keep their automatic settings.
+
+Set **Start row** to the first line of the table. For example, enter 4 to skip three lines of bank details. Check the detected separator or choose a comma, semicolon, tab, pipe, space or one custom character. If Arabic looks wrong, try **Windows-1256 Arabic** or **ISO-8859-6 Arabic**. You can also choose UTF-8, UTF-16 in either byte order, Windows-1252 or Latin-1.
+
+Choose the number sample that matches the decimal and thousands signs. Jadawel also reads `١٬٢٣٤٫٥` and `۱۲۳۴٫۵`. Use **Next columns** to reach later fields.
+
+- **General** recognizes numbers and true or false values.
+- **Text** keeps `00123`, long account numbers and the original digits exactly as entered.
+- **Date** reads day first (DMY), month first (MDY) or year first (YMD). Invalid dates stay as text.
+- **Skip** dims the column and leaves it out of the sheet.
+
+Use <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd> to move between controls. Choose **Import** or press <kbd>Esc</kbd> to cancel.
+
 ## Open a recent file
 
-The **File** menu lists the last ten files you opened or saved under a new name. Click one to open it. The command field (<kbd>Ctrl+K</kbd>) finds them by name or folder too.
+The **File** menu lists the last ten files you opened or saved under a new name. Click one to open it. The command field (<kbd>Ctrl+Shift+K</kbd>) finds them by name or folder too.
 
 - **Keep a file in the list.** Click the pin beside it. Pinned files come first.
 - **Take a file off the list.** Go to it with the arrow keys and press <kbd>Delete</kbd>. The file itself stays where it is.
@@ -57,7 +80,7 @@ If the file cannot be replaced, a message says why. It can be read-only, open in
 
 ### Macros, templates and OpenDocument files
 
-A file with macros (`.xlsm`) keeps them, and a template (`.xltx`, `.xltm`) stays a template. Jadawel saves OpenDocument files (`.ods`), keeping the sheet direction, values, dates and OpenFormula formulas. Extra files in the package stay intact. Sheet formatting, charts, links and Excel features such as macros can be lost. Review the warning before replacing the original.
+A file with macros (`.xlsm`) keeps them, and a template (`.xltx`, `.xltm`) stays a template. Jadawel saves OpenDocument files (`.ods`), keeping the sheet direction, values, dates, cell links, notes and OpenFormula formulas. Extra files in the package stay intact. Sheet formatting, charts, threaded replies and Excel features such as macros can be lost. Review the warning before replacing the original.
 
 Edit the numbers and save as `.xlsm` to keep the macros, buttons, ActiveX controls, embedded objects, sheet backgrounds and custom XML. Jadawel never runs macros or activates objects. When a preview is available, use **Next picture** in the command field to move to it and hear its description. If you choose `.xlsx`, Jadawel warns you before removing macros from the saved copy.
 
@@ -102,7 +125,7 @@ When you save in Excel format, Jadawel keeps the pivot table, its saved data, sl
 
 ## What a saved file loses
 
-Point at a cell to read its note or discussion. You can also select the cell with the arrow keys. The text appears below the grid and is available to screen readers. For a long discussion, scroll there or use **Alt + Page Down** and **Alt + Page Up**. Arabic notes read from right to left.
+Point at a cell to read its note or discussion. You can also select the cell with the arrow keys. The text appears below the grid and is available to screen readers. For a long discussion, scroll there or use <kbd>Alt+Page Down</kbd> and <kbd>Alt+Page Up</kbd>. Arabic notes read from right to left.
 
 When you save as XLSX, the file keeps authors, times, replies and whether a discussion is resolved. Notes and replies follow their cells when you sort rows or insert or delete rows or columns. Deleting the cell itself removes its discussion.
 
@@ -122,18 +145,20 @@ Some things cannot stay. Jadawel names them before it saves, with their sheets:
 
 Export writes a file and leaves the saved state of the workbook as it was.
 
-1. Press <kbd>Ctrl+K</kbd> and run **Export workbook or active sheet**, choose **Export** on the side rail, or choose **File** > **Export workbook or active sheet**.
+1. Press <kbd>Ctrl+Shift+K</kbd> and run **Export workbook or active sheet**, choose **Export** on the side rail, or choose **File** > **Export workbook or active sheet**.
 2. The save window of your system opens. Choose the folder, the name and the type.
 3. Choose **Save**. You cannot export over the file that is open in the window. A file that another program changes meanwhile is not replaced, as with **Save as**.
 
 - **Excel** files (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`) hold the whole workbook, with the same limits as a save. See [What a saved file loses](02-open-and-save.md#what-a-saved-file-loses).
-- **CSV** and **TSV** write the active sheet only, as text, the way the cells show it. A CSV file separates values with commas. A TSV file separates them with tabs. Formulas, formatting and charts are not in these files. Text that starts with `=`, `+`, `-` or `@` gets a `'` in front of it, so that another program does not run it as a formula.
+- **CSV** and **TSV** write the active sheet only, as text, the way the cells show it. By default a CSV file separates values with commas. A TSV file separates them with tabs. Formulas, formatting and charts are not in these files. Text that starts with `=`, `+`, `-` or `@` gets a `'` in front of it, so that another program does not run it as a formula.
 
 In the File menu, turn on **Decimal comma in CSV and TSV** for files such as `1.234,50;12,5%`. CSV then uses semicolons between columns and TSV still uses tabs. Use the grouping sign set on your computer. The check mark applies to files you open or export from this window. Changing it leaves the current sheet alone. Turn it off before opening a comma-separated CSV. Files opened directly from the desktop use the default settings.
 
+When exporting CSV or TSV, choose the separator and encoding after choosing the destination. Use **UTF-8 BOM** for Excel, UTF-8 without a marker, UTF-16LE or Windows-1256. If a character cannot be written in Windows-1256, export again with UTF-8. For custom separators, select the same character when reopening. Text files do not store column types. Choose **Text** again for identifiers, or save as XLSX to keep every type.
+
 ## Print or save as PDF
 
-1. Press <kbd>Ctrl+P</kbd>, click **Print** on the side rail, or press <kbd>Ctrl+K</kbd> and run **Print or save as PDF…**.
+1. Press <kbd>Ctrl+P</kbd>, click **Print** on the side rail, or press <kbd>Ctrl+Shift+K</kbd> and run **Print or save as PDF…**.
 2. Look at the pages. They are the pages that will come out.
 3. Choose what to print: this sheet, the print area, the selection or every sheet. Each [selected area](03-enter-and-edit.md#select-several-areas) starts a new page.
 4. Choose the paper and the scale. **Fit to width** puts all columns on one page. **Repeat headings** prints the heading rows on every page. **Gridlines** prints the lines between the cells.
@@ -158,7 +183,7 @@ When you save an `.xlsx` file, Jadawel keeps the paper size, orientation, margin
 
 ## Page setup
 
-Press <kbd>Ctrl+K</kbd> and run **Page setup…**. Use <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd> to move between controls. Press <kbd>Space</kbd> to choose a button or toggle a box. **Apply** saves the choices for this sheet. <kbd>Esc</kbd> cancels them. Preview with <kbd>Ctrl+P</kbd>.
+Press <kbd>Ctrl+Shift+K</kbd> and run **Page setup…**. Use <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd> to move between controls. Press <kbd>Space</kbd> to choose a button or toggle a box. **Apply** saves the choices for this sheet. <kbd>Esc</kbd> cancels them. Preview with <kbd>Ctrl+P</kbd>.
 
 - **Page** sets paper size, orientation and page order. In a right-to-left sheet the first columns print on the right. Choose a percentage of normal size or fit to a number of pages wide and tall. For one page across and as many down as needed, enter 1 and 0.
 - **Margins** sets all six distances in inches. Header and footer distances start at the paper edges. You can center the cells horizontally, vertically or both.

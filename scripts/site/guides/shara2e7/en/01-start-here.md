@@ -17,7 +17,7 @@ Press <kbd>Ctrl+N</kbd>, or click **File** and then **New presentation**. A new 
 ## The window
 
 - **Title bar.** The app button, which lists the Maktab apps, **File**, **Save**, the name of the file, the saved state, the command field **Search or run a command…**, **Help**, **Settings**, and **Minimize**, **Maximize**, **Close**.
-- **Toolbar.** **Present**, **New slide**, **New slide layout**, **More** and **Export**. In the dark theme, also **White page** or **Dark page**.
+- **Toolbar.** **Present**, **New slide**, **Slide layout**, **More** and **Export**. In the dark theme, also **White page** or **Dark page**.
 - **Slides pane.** The slides as numbered thumbnails, with buttons to duplicate, move, hide and delete a slide.
 - **The slide.** You select and change objects here.
 - **Speaker notes.** A box under the slide.
