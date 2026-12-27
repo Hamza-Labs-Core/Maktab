@@ -78,10 +78,13 @@ export function nearlyFullDrawio(): Buffer {
       `<mxCell id="${name}${i}" value="${text}" style="rounded=0;html=1;" vertex="1" parent="1"><mxGeometry x="${40 + (i % 5) * 160}" y="${60 + Math.floor(i / 5) * 90}" width="120" height="60" as="geometry"/></mxCell>`);
     return `<diagram id="${name}" name="${name}"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>${cells.join("")}</root></mxGraphModel></diagram>`;
   };
+  // The web summary includes full labels for the first 512 nodes on each page.
+  // Keep the filler past that cutoff so the summary fits its 256 KiB frame.
+  const summaryNodes = Array<string>(512).fill("");
   const notes = MAX_SESSION_TEXT_BYTES - 2048;
   const texts = Array.from({ length: Math.ceil(notes / MAX_LABEL_BYTES) }, (_, i) =>
     "w".repeat(Math.min(MAX_LABEL_BYTES, notes - i * MAX_LABEL_BYTES)));
-  return Buffer.from(`<mxfile>${page("Plan", ["one", "two", "three"])}${page("Notes", texts)}</mxfile>`, "utf8");
+  return Buffer.from(`<mxfile>${page("Plan", ["one", "two", "three"])}${page("Notes", [...summaryNodes, ...texts])}</mxfile>`, "utf8");
 }
 
 /** One page with more boxes than the drawing tools read at once. */
