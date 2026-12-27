@@ -275,11 +275,26 @@ class Page:
 
 def page_text(source: bytes) -> str:
     text = source.decode("utf-8").replace("\r\n", "\n")
+    digest = hashlib.sha256(source).hexdigest()
     # Nosos 0.1.69 reverses the first two Arabic sections of "Open a document".
     # Reorder only that exact page for paired anchors. Keep the Git copy intact.
-    if hashlib.sha256(source).hexdigest() == "7c1d0a0bb22a54268f1825a101925d8612033e628f387b260e56cd7d4c27499b":
+    if digest == "7c1d0a0bb22a54268f1825a101925d8612033e628f387b260e56cd7d4c27499b":
         intro, legacy, opening, rest = text.split("\n## ", 3)
         return "\n## ".join((intro, opening, legacy, rest))
+    # Jadawel 0.1.89 shipped question marks in place of two Arabic passages.
+    # Translate the matching English passages only for this release page.
+    if digest == "f8c39f0072ad965ea5a866b6271a52ee8c3c1428269ece4c568a30f5c1892107":
+        lines = text.split("\n")
+        lines[236] = (
+            "- `=MODE.SNGL(B2:B20)`: الرقم الأكثر تكرارًا. إذا تساوت عدة أرقام في عدد مرات التكرار، "
+            "تعرض `MODE.SNGL` أولها في القائمة. وتسردها `MODE.MULT` بترتيب ظهورها الأول."
+        )
+        lines[252] = (
+            "للتنبؤ بالمبيعات بناءً على السعر والإنفاق الإعلاني معًا، ضع المبيعات السابقة في C2:C13 "
+            "والسعر والإنفاق الإعلاني في A2:B13. أدخل الأزواج الثلاثة التالية في A14:B16 "
+            "واكتب `=TREND(C2:C13,A2:B13,A14:B16)` في C14. اترك الخليتين C15 وC16 فارغتين للتوقعين الآخرين."
+        )
+        return "\n".join(lines)
     return text
 
 
