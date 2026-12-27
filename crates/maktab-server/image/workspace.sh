@@ -25,11 +25,6 @@ for crate in "${crates[@]}"; do
   cp -R "$repo/crates/maktab-$crate" "$to/crates/"
 done
 keep="$(IFS='|'; echo "${crates[*]}")"
-# The web-only Kit adapter isn't copied into the server workspace.
-awk -v keep="\"crates/maktab-($keep)\"," '
-  /^\[/ { skip = ($0 == "[patch.\"https://github.com/Hamza-Labs-Core/Maktab-Kit\"]") }
-  skip || (/^ *"crates\// && $0 !~ keep) { next }
-  { print }
-' \
+awk -v keep="\"crates/maktab-($keep)\"," '/^ *"crates\// && $0 !~ keep { next } { print }' \
   "$repo/Cargo.toml" > "$to/Cargo.toml"
 cp "$here/Cargo.lock" "$to/Cargo.lock"

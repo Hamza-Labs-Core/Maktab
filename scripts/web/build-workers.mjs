@@ -34,7 +34,7 @@ const FAST = {
   // workspace size profile for it except for rasterization and hashing.
   shara2e7: ["tiny-skia", "tiny-skia-path", "sha2"],
   jadawel: [
-    "maktab-wasm", "jadawel-render", "nosos-text",
+    "jadawel-render", "nosos-text",
     "rustybuzz", "tiny-skia", "tiny-skia-path", "ttf-parser", "sha2",
   ],
   wathaeq: [
@@ -44,7 +44,7 @@ const FAST = {
 };
 const wasm = "target/wasm32-unknown-unknown/wasm-release/maktab-wasm.wasm";
 
-// Optimize the two largest workers before staging computes their integrity pins.
+// Optimize the larger workers before staging computes their integrity pins.
 // Use the same WebAssembly features and gzip measurement as the launcher.
 function optimizeWorker(engine, path) {
   const packed = code => gzipSync(code, { level: 9 }).length;
@@ -69,7 +69,7 @@ for (const engine of ENGINES) {
     ...(FAST[engine] ?? []).flatMap(name => ["--config", `profile.wasm-release.package.${name}.opt-level=3`])]);
   run("wasm-bindgen", ["--target", "web", "--out-dir", out, "--out-name", "maktab-wasm-" + engine, wasm]);
   const path = join(out, `maktab-wasm-${engine}_bg.wasm`);
-  if (engine === "rosoom" || engine === "shara2e7") optimizeWorker(engine, path);
+  if (["jadawel", "rosoom", "shara2e7", "wathaeq"].includes(engine)) optimizeWorker(engine, path);
   const code = readFileSync(path);
   if (!WebAssembly.validate(code)) throw Error("Invalid worker WASM: " + engine);
   // Single-threaded MVP workers: no shared memory, so no cross-origin isolation.
