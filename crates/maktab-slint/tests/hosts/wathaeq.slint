@@ -19,6 +19,7 @@ export component Host inherits Window {
     public function focus-status() { chrome.focus(); }
     chrome := ConnectedChrome {
         phase: root.phase;
+        pdf: true;
         long-name: root.long-name;
         inspect => { root.inspections += 1; }
     }

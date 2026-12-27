@@ -2,6 +2,12 @@
 
 > **Changed 2026-12-22 — [sharing only](../../spec/03-sharing-only.md).** Opening a local file never uploads it. The cloud parts appear only for a shared document, starting with a Share button.
 
+## Implementation status • 2026-12-26
+
+**In progress.** The Maktab harness uses `maktab-desktop/pilot`, `maktab-sdk/cloud`, the collab projections and `PilotChrome`. The existing CI workflow runs the pilot and adapter tests on the three desktop platforms alongside all five synthetic Slint hosts. The pre-change baseline is `4c83c031b21f011c71d0e0be4b59eaa306ffdd58`. No pre-change failing CI run was captured. See the [native integration checklist](../../../crates/maktab-desktop/PILOTS.md).
+
+Keep rollout disabled until real regional ACL, CRDT, export and Sign transports, the two native host PRs and the release evidence below are in place. The harness uses supplied CRDT ordering, authenticated permissions and PDF bytes. It does not establish a workbook workload verdict, native preservation, verification, domestic deployment or a successful regional signing operation. Keep acceptance criteria open until verified.
+
 ## Metadata
 
 | Field | Plan |

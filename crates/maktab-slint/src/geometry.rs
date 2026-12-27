@@ -79,6 +79,15 @@ impl Transform {
         (left < right && top < bottom).then_some([left, top, right, bottom])
     }
 }
+/// One transform per frozen or scrolling pane. Pane clips must be disjoint
+/// and expressed in logical window units. All use the full sheet extent.
+pub fn project_panes(panes: &[Transform], bounds: Rect, version: u64) -> Vec<Rect> {
+    panes
+        .iter()
+        .take(4)
+        .filter_map(|pane| pane.project(bounds, version))
+        .collect()
+}
 #[derive(Default)]
 pub struct GhostBudget {
     next: u64,

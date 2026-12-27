@@ -1,0 +1,272 @@
+#![cfg(feature = "cloud")]
+#![deny(unsafe_code)]
+use maktab_desktop::pilot::*;
+use maktab_protocol::{
+    drive::{ItemId, VersionId},
+    DocumentId, HomeRegion, OperationId,
+};
+use maktab_sdk::mirror::{Error, Grant, Mirror, Scope, SyncState};
+use uuid::Uuid;
+
+fn scope() -> Scope {
+    Scope {
+        environment: "prod".into(),
+        domain: "shared".into(),
+        issuer: "issuer".into(),
+        account: Uuid::from_u128(1),
+        tenant: Uuid::nil(),
+        workspace: Uuid::from_u128(2),
+        region: HomeRegion::MeKsa,
+    }
+}
+fn open(path: &std::path::Path) -> Mirror {
+    Mirror::open(
+        path,
+        &scope(),
+        zeroize::Zeroizing::new([7; 32]),
+        Grant::SharedUntil(50000),
+        0,
+    )
+    .unwrap()
+}
+fn binding(host: Host) -> Binding {
+    Binding {
+        scope: scope_key(&scope()),
+        item: ItemId(Uuid::from_u128(5)),
+        host,
+        doc: DocumentId(Uuid::from_u128(3)),
+        account_gen: 1,
+        instance: 2,
+        epoch: 1,
+        acl: 1,
+        peer: 9,
+        region: HomeRegion::MeKsa,
+    }
+}
+fn edit() -> CommittedEdit {
+    CommittedEdit {
+        op: OperationId(Uuid::from_u128(4)),
+        delta: b"canary".to_vec(),
+        projection: vec![2],
+        manifest: vec![3],
+    }
+}
+#[test]
+fn interrupted_pilot() {
+    let Some(path) = std::env::var_os("MAKTAB_PILOT_CHILD") else {
+        return;
+    };
+    let host = if std::env::var_os("MAKTAB_PILOT_PDF").is_some() {
+        Host::Wathaeq
+    } else {
+        Host::Jadawel
+    };
+    let mut db = open(std::path::Path::new(&path));
+    let mut session = Session::attach(binding(host), Access::Editable, 0);
+    session.capture(edit()).unwrap();
+    session.flush(&mut db, 1).unwrap();
+    let lease = db.acquire(2).unwrap();
+    assert_eq!(db.claim(lease, 3).unwrap().unwrap().op, edit().op);
+    std::process::exit(17);
+}
+#[test]
+fn offline_restart_and_review() {
+    for host in [Host::Jadawel, Host::Wathaeq] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mirror");
+        let b = binding(host);
+        let mut db = open(&dir.path().join("failed-write"));
+        let mut session = Session::attach(b, Access::Editable, 0);
+        session.capture(edit()).unwrap();
+        assert!(!session.can_close());
+        assert_eq!(session.flush(&mut db, 50000), Err(Error::Locked));
+        assert!(!session.can_close());
+        assert!(session.capture(edit()).is_err());
+        session.flush(&mut db, 1).unwrap();
+        assert!(session.can_close());
+        drop(db);
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["--exact", "interrupted_pilot"])
+            .env("MAKTAB_PILOT_CHILD", &path);
+        if host == Host::Wathaeq {
+            child.env("MAKTAB_PILOT_PDF", "1");
+        }
+        assert_eq!(child.status().unwrap().code(), Some(17));
+        let op = edit().op;
+        let mut db = open(&path);
+        let mut session = Session::resume(b, Access::Editable, &db, 1, 16000).unwrap();
+        assert_eq!(session.projection(), Some([2].as_slice()));
+        assert_ne!(db.state(b.doc, 16000).unwrap(), SyncState::Synced);
+        session.suspend();
+        assert!(session.projection().is_none());
+        assert!(!session.can_edit());
+        assert!(
+            Session::resume(Binding { epoch: 2, ..b }, Access::Editable, &db, 1, 16000).is_err()
+        );
+        let mut session = Session::resume(b, Access::Editable, &db, 1, 16000).unwrap();
+        let lease = db.acquire(16001).unwrap();
+        assert_eq!(db.claim(lease, 16002).unwrap().unwrap().op, op);
+        assert_eq!(db.state(b.doc, 16003).unwrap(), SyncState::Syncing);
+        db.ack(lease, op, 16004).unwrap();
+        let pdf = b"%PDF-1.7\ncanary".to_vec();
+        let mut head = ReviewedHead::new(b, VersionId(Uuid::from_u128(8)), 8, &pdf);
+        let mut permit = SignPermit {
+            head,
+            online: true,
+            authorized: true,
+            modification_allowed: true,
+            assurance: Assurance::Acceptance,
+        };
+        let export = session.workbook_export(
+            &db,
+            16005,
+            permit,
+            ItemId(Uuid::from_u128(6)),
+            OperationId(Uuid::from_u128(7)),
+        );
+        if host == Host::Jadawel {
+            let request = export.unwrap();
+            assert_eq!(request.body.reviewed_version, head.version);
+            assert!(request.path.starts_with("/v1/workspaces/"));
+        } else {
+            assert!(export.is_err());
+        }
+        let preview = session.freeze(&db, 16005, permit, pdf).unwrap();
+        #[cfg(feature = "pilot")]
+        {
+            use maktab_slint::reducer::{Effect, Model, Phase, State};
+            let mut state = State::new(b.account_gen, b.instance);
+            let model = Model {
+                can_request: true,
+                ..Default::default()
+            };
+            assert_eq!(
+                state.apply(ui::snapshot(
+                    &session,
+                    1,
+                    model,
+                    db.state(b.doc, 16005),
+                    Some(&preview)
+                )),
+                Effect::Render
+            );
+            assert_eq!(state.model().phase, Phase::Synced);
+            assert_eq!(state.model().frozen_version, Some(8));
+            state.apply(ui::snapshot(
+                &session,
+                2,
+                Model::default(),
+                Err(Error::Storage),
+                Some(&preview),
+            ));
+            assert_eq!(state.model().phase, Phase::Recovery);
+            assert!(state.model().frozen_version.is_none());
+        }
+        assert_eq!(preview.bytes(), b"%PDF-1.7\ncanary");
+        permit.online = false;
+        assert!(session.confirm(&db, 16006, permit, &preview).is_err());
+        permit.online = true;
+        head.version = VersionId(Uuid::from_u128(9));
+        permit.head = head;
+        assert!(session.confirm(&db, 16006, permit, &preview).is_err());
+        permit.head.version = VersionId(Uuid::from_u128(8));
+        let draft = session.confirm(&db, 16007, permit, &preview).unwrap();
+        assert_eq!(draft.version, permit.head.version);
+        assert!(session.confirm(&db, 16008, permit, &preview).is_err());
+    }
+}
+#[test]
+fn lazy_worker_drains_the_owned_commit() {
+    use maktab_sdk::runtime::{CloudRuntime, StoreLane};
+    use std::{sync::mpsc, time::Duration};
+    let runtime = CloudRuntime::default();
+    assert!(!runtime.started());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mirror");
+    let (send, recv) = mpsc::channel();
+    assert!(runtime
+        .try_submit(async move {
+            let lane = StoreLane::open(move || {
+                Mirror::open(
+                    &path,
+                    &scope(),
+                    zeroize::Zeroizing::new([7; 32]),
+                    Grant::SharedUntil(i64::MAX),
+                    0,
+                )
+            })
+            .await
+            .unwrap();
+            assert!(send.send(lane).is_ok());
+        })
+        .is_ok());
+    let lane = recv.recv_timeout(Duration::from_secs(15)).unwrap();
+    let mut session = Session::attach(binding(Host::Jadawel), Access::Editable, 0);
+    session.capture(edit()).unwrap();
+    let (send, recv) = mpsc::channel();
+    session
+        .enqueue(&runtime, lane, move |completion| {
+            assert!(send.send(completion).is_ok())
+        })
+        .unwrap();
+    assert!(!session.can_close());
+    runtime.shutdown().unwrap();
+    session
+        .finish(recv.recv_timeout(Duration::from_secs(15)).unwrap())
+        .unwrap();
+    assert!(session.can_close());
+    assert_eq!(open(&dir.path().join("mirror")).pending().unwrap(), 1);
+}
+#[test]
+fn telemetry_excludes_content_and_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let sink = maktab_telemetry::subscriber(maktab_telemetry::TelemetryConfig {
+        log_dir: dir.path().into(),
+    })
+    .unwrap();
+    tracing::subscriber::with_default(sink, || {
+        let mut session = Session::attach(binding(Host::Jadawel), Access::Unsupported, 0);
+        assert!(session.capture(edit()).is_err());
+        tracing::info!(name:"pdf.anchor",password="canary",formula="canary",signer="canary",token="canary",url="canary",path="canary",cookie="canary",otp="canary",vault_key="canary",capability="canary");
+    });
+    let logs = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap())
+        .collect::<String>();
+    assert!(logs.contains("jadawel") && logs.contains("rejected"));
+    assert!(!logs.contains("canary"));
+}
+#[test]
+fn denied_windows_and_stale_callbacks() {
+    let b = binding(Host::Wathaeq);
+    for access in [
+        Access::Locked,
+        Access::Partial,
+        Access::TilesOnly,
+        Access::Unsupported,
+        Access::ReadOnly,
+    ] {
+        let mut s = Session::attach(b, access, 0);
+        assert!(s.capture(edit()).is_err());
+    }
+    let mut s = Session::attach(b, Access::Editable, 0);
+    for stale in [
+        Binding {
+            account_gen: 2,
+            ..b
+        },
+        Binding { instance: 3, ..b },
+        Binding {
+            region: HomeRegion::Eu,
+            ..b
+        },
+        Binding { epoch: 2, ..b },
+    ] {
+        assert!(!s.apply_remote(stale, 1, vec![1]));
+    }
+    assert!(s.apply_remote(b, 1, vec![2]));
+    assert!(!s.apply_remote(b, 1, vec![3]));
+    assert!(s.can_close());
+    assert_eq!(s.projection(), Some([2].as_slice()));
+}

@@ -13,6 +13,8 @@
 //! the secret out of logs and history, the gateway steps a visitor is asked for, and the
 //! controls a link session may show.
 
+#[cfg(all(feature = "cloud", not(target_arch = "wasm32")))]
+pub mod adapter;
 pub mod auth;
 pub mod collab;
 pub mod drive;

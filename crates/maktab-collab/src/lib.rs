@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod adapters;
 pub mod diff;
 pub mod engine;
 pub mod identity;

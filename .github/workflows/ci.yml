@@ -42,6 +42,7 @@ jobs:
       - run: cargo clippy -p maktab-sdk --features cloud --lib --test desktop -- -D warnings
       - run: cargo clippy -p maktab-slint --features fixtures --all-targets -- -D warnings
       - run: cargo clippy -p maktab-desktop --features cloud --all-targets -- -D warnings
+      - run: cargo clippy -p maktab-desktop --features pilot --all-targets -- -D warnings
       # `test-support` builds constructors that skip the Drive ACL (a blob store whose
       # access rows stand alone). Only tests may turn it on: no normal dependency edge of
       # any shipped crate, on any target, may enable it. This reads Cargo.toml only: a
@@ -91,6 +92,8 @@ jobs:
 
       - run: cargo test -p maktab-sdk --features cloud --lib --test desktop
       - run: cargo test -p maktab-desktop --features cloud
+      - run: cargo test -p maktab-desktop --features pilot --test pilot
+      - run: cargo test -p maktab-collab --test pilot_adapters
       - name: Connected Slint host fixtures
         shell: bash
         env:
@@ -111,6 +114,8 @@ jobs:
 
       - run: cargo test -p maktab-sdk --features cloud --lib --test desktop
       - run: cargo test -p maktab-desktop --features cloud
+      - run: cargo test -p maktab-desktop --features pilot --test pilot
+      - run: cargo test -p maktab-collab --test pilot_adapters
       - name: Connected Slint host fixtures
         shell: bash
         env:
@@ -131,6 +136,8 @@ jobs:
 
       - run: cargo test -p maktab-sdk --features cloud --lib --test desktop
       - run: cargo test -p maktab-desktop --features cloud
+      - run: cargo test -p maktab-desktop --features pilot --test pilot
+      - run: cargo test -p maktab-collab --test pilot_adapters
       - name: Connected Slint host fixtures
         shell: bash
         env:

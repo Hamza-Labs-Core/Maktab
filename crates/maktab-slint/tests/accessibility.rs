@@ -53,6 +53,12 @@ fn accessible_names_and_actions() {
                     ("More 2", "المزيد 2"),
                     (mixed.as_str(), mixed.as_str()),
                 ];
+                if option_env!("MAKTAB_HOST") == Some("wathaeq") {
+                    missing.push((
+                        "Signature verification unavailable",
+                        "التحقق من التوقيع غير متاح",
+                    ));
+                }
                 // Slint's testing backend visits only items intersecting the clip.
                 // Search every visible section, including the final partial page.
                 for page in 0.. {
