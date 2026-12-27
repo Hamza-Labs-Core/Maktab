@@ -973,6 +973,13 @@ fn a_fill_that_is_no_colour_is_named_and_can_be_replaced() {
     // Nothing twice is still nothing, and no step.
     let again = apply(&mut h, format(slide, picture, LookChange::Fill(None)));
     assert_eq!(again, none);
+    apply(&mut h, SceneOp::Undo);
+    assert_eq!(looks(&mut h)[0].1.fill, Some([1, 2, 3]));
+    apply(&mut h, SceneOp::Undo);
+    assert_eq!(looks(&mut h), start);
+    apply(&mut h, SceneOp::Redo);
+    apply(&mut h, SceneOp::Redo);
+    assert_eq!(looks(&mut h)[0].1.fill_kind, None);
 }
 
 /// The same fills in open shapes, whose outlines have ends. The engine draws an end as a filled

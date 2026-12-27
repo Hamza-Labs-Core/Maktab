@@ -973,6 +973,20 @@ impl Shara2e7Session {
             _ => return Err(WebErrorCode::Unsupported),
         };
 
+        // A picture and a cleared fill both have no colour. Editing the fill
+        // or restoring it from history can therefore reuse a stale cache key.
+        if matches!(
+            &op.command,
+            Command::SceneOp(
+                SceneOp::Format {
+                    change: maktab_protocol::web::look::LookChange::Fill(_),
+                    ..
+                } | SceneOp::Undo
+                    | SceneOp::Redo
+            )
+        ) {
+            self.fills = Mutex::default();
+        }
         self.rev = self.rev.saturating_add(match &op.command {
             Command::SceneOp(op) => op.steps(),
             _ => 1,
