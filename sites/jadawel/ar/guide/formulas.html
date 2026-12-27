@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>الصيغ والدوال — دليل جداول</title>
+  <meta name="description" content="جداول: نتيجة بعض الصيغ قائمة أو جدول صغير. اكتب الصيغة في خلية واحدة، ويملأ جداول الخلايا التي بجانبها وتحتها. =FILTER(A2:C20,B2:B20&gt;10): الصفوف التي يزيد…" />
+  <meta name="robots" content="max-image-preview:large" />
+  <link rel="canonical" href="https://jadawel.hamzalabs.dev/ar/guide/formulas" />
+  <link rel="alternate" hreflang="en" href="https://jadawel.hamzalabs.dev/guide/formulas" />
+  <link rel="alternate" hreflang="ar" href="https://jadawel.hamzalabs.dev/ar/guide/formulas" />
+  <link rel="alternate" hreflang="x-default" href="https://jadawel.hamzalabs.dev/guide/formulas" />
+  <meta property="og:url" content="https://jadawel.hamzalabs.dev/ar/guide/formulas" />
+  <meta property="og:locale" content="ar_AR" />
+  <meta property="og:locale:alternate" content="en_US" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="مكتب" />
+  <meta property="og:title" content="الصيغ والدوال — دليل جداول" />
+  <meta property="og:description" content="جداول: نتيجة بعض الصيغ قائمة أو جدول صغير. اكتب الصيغة في خلية واحدة، ويملأ جداول الخلايا التي بجانبها وتحتها. =FILTER(A2:C20,B2:B20&gt;10): الصفوف التي يزيد…" />
+  <meta property="og:image" content="https://jadawel.hamzalabs.dev/img/og-jadawel-ar.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="أيقونة جداول: أوراق عمل من اليمين مع تقويم أم القرى وشريط صيغ" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="الصيغ والدوال — دليل جداول" />
+  <meta name="twitter:description" content="جداول: نتيجة بعض الصيغ قائمة أو جدول صغير. اكتب الصيغة في خلية واحدة، ويملأ جداول الخلايا التي بجانبها وتحتها. =FILTER(A2:C20,B2:B20&gt;10): الصفوف التي يزيد…" />
+  <meta name="twitter:image" content="https://jadawel.hamzalabs.dev/img/og-jadawel-ar.png" />
+  <link rel="icon" type="image/svg+xml" href="../../img/jadawel.svg" />
+  <script>(function(){try{var p=new URLSearchParams(location.search);var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
+  <link rel="stylesheet" href="../../site.css" />
+  <link rel="stylesheet" href="../../guide.css" />
+  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"جداول","item":"https://jadawel.hamzalabs.dev/ar/"},{"@type":"ListItem","position":2,"name":"دليل جداول","item":"https://jadawel.hamzalabs.dev/ar/guide/"},{"@type":"ListItem","position":3,"name":"الصيغ والدوال","item":"https://jadawel.hamzalabs.dev/ar/guide/formulas"}]}]}</script>
+</head>
+<body class="app-jadawel guide" data-fixed-lang="ar" data-asset-prefix="../../" data-link-root="../../">
+
+  <a class="skip-link" href="#main">تخطّي إلى المحتوى</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand-cluster">
+        <a class="suite-back" href="https://maktab.hamzalabs.dev/">
+          <img src="../../img/maktab.svg" alt="" width="20" height="20" />
+          مكتب
+        </a>
+        <span class="brand-sep" aria-hidden="true">/</span>
+        <a class="brand" href="../">
+          <img src="../../img/jadawel.svg" alt="" width="32" height="32" />
+          جداول
+        </a>
+      </div>
+
+      <nav class="main-nav" aria-label="التنقل الرئيسي">
+        <div class="apps-menu-wrap">
+          <button type="button" class="nav-trigger" id="apps-menu-btn" aria-expanded="false" aria-controls="apps-dropdown">
+            <span>التطبيقات</span>
+            <svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          </button>
+          <div class="apps-dropdown" id="apps-dropdown" hidden>
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/ar/">
+              <img src="../../img/nosos.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>نصوص</strong>
+                <span class="drop-line">اكتب تقاريرك بالعربية والإنجليزية في صفحة واحدة</span>
+              </span>
+            </a><a class="dropdown-app" href="../">
+              <img src="../../img/jadawel.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>جداول</strong>
+                <span class="drop-line">أوراق عمل من اليمين مع تقويم أم القرى وشريط صيغ</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/ar/">
+              <img src="../../img/shara2e7.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>شرائح</strong>
+                <span class="drop-line">عروض عربية من اليمين وملاحظات متحدث في نافذة مستقلة</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/ar/">
+              <img src="../../img/rosoom.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>رسوم</strong>
+                <span class="drop-line">ارسم مسارات العمل والموافقات بأسهم وتسميات عربية</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/ar/">
+              <img src="../../img/wathaeq.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>وثائق</strong>
+                <span class="drop-line">اقرأ العقود وابحث فيها بالعربية وضع علامة مائية</span>
+              </span>
+            </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/bareed/">
+              <img src="../../img/bareed.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>بريد</strong>
+                <span class="drop-line">بريدك وتقويمك وقواعدك محفوظة مشفّرة على جهازك</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <a class="nav-link" href="./" aria-current="page">الدليل</a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/web/">
+          <span>مكتب على الويب</span>
+          <span class="nav-dev-tag">نسخة تجريبية</span>
+        </a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/downloads/">التنزيل</a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/help/">المساعدة</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="chip-btn" id="lang-toggle" href="../../guide/formulas" hreflang="en" lang="en" aria-label="Switch language to English">English</a>
+        <button type="button" class="chip-btn" id="theme-toggle" aria-pressed="false" aria-label="التبديل إلى المظهر الفاتح">
+          <svg id="theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <span id="theme-toggle-text">فاتح</span>
+        </button>
+        <button type="button" class="chip-btn mobile-menu-btn" id="mobile-menu-btn" aria-expanded="false" aria-controls="mobile-drawer" aria-label="فتح القائمة">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+          <span>القائمة</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-drawer" id="mobile-drawer" hidden>
+      <div class="container">
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">التطبيقات الستة</div>
+          <div class="mobile-apps-grid">
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/ar/">
+              <img src="../../img/nosos.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>نصوص</strong>
+                <span class="drop-line">المستندات</span>
+              </span>
+            </a><a class="dropdown-app" href="../">
+              <img src="../../img/jadawel.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>جداول</strong>
+                <span class="drop-line">الجداول الحسابية</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/ar/">
+              <img src="../../img/shara2e7.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>شرائح</strong>
+                <span class="drop-line">العروض التقديمية</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/ar/">
+              <img src="../../img/rosoom.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>رسوم</strong>
+                <span class="drop-line">المخططات</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/ar/">
+              <img src="../../img/wathaeq.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>وثائق</strong>
+                <span class="drop-line">ملفات PDF</span>
+              </span>
+            </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/bareed/">
+              <img src="../../img/bareed.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>بريد</strong>
+                <span class="drop-line">البريد والتقويم</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">المزيد</div>
+          <div class="mobile-links">
+            <a href="./" aria-current="page"><span>دليل جداول</span></a>
+            <a href="https://maktab.hamzalabs.dev/"><span>الرئيسية</span></a>
+            <a href="https://maktab.hamzalabs.dev/web/">
+              <span>مكتب على الويب</span>
+              <span class="nav-dev-tag">نسخة تجريبية</span>
+            </a>
+            <a href="https://maktab.hamzalabs.dev/downloads/"><span>التنزيل</span></a>
+            <a href="https://maktab.hamzalabs.dev/help/"><span>المساعدة</span></a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+
+    <div class="container guide-layout has-toc">
+      <div class="guide-side">
+      <form class="guide-search" role="search" data-none="لا توجد نتائج" data-one="نتيجة واحدة" data-many="عدد النتائج: {}" hidden>
+        <input type="search" aria-label="ابحث في الدليل" placeholder="ابحث في الدليل" autocomplete="off" spellcheck="false" />
+        <p class="sr-only" role="status"></p>
+        <ol class="guide-results" hidden></ol>
+      </form>
+      <nav class="guide-nav" aria-label="المحتويات">
+        <a class="guide-nav-title" href="./">دليل جداول</a>
+        <ol><li><a href="start-here">ابدأ من هنا</a></li><li><a href="open-and-save">الفتح والحفظ</a></li><li><a href="enter-and-edit">إدخال البيانات وتحريرها</a></li><li><a href="formulas" aria-current="page">الصيغ والدوال</a></li><li><a href="format-cells">تنسيق الخلايا</a></li><li><a href="sheets-rows-and-columns">الأوراق والصفوف والأعمدة</a></li><li><a href="sort-filter-and-charts">الفرز والتصفية والجداول والمخططات</a></li><li><a href="find-and-copy">البحث والاستبدال والنسخ واللصق</a></li><li><a href="settings-and-themes">الإعدادات واللوحات والتكبير</a></li><li><a href="keyboard-shortcuts">اختصارات لوحة المفاتيح</a></li><li><a href="not-supported-yet">ما غير مدعوم بعد</a></li><li><a href="fix-problems">حل المشكلات</a></li></ol>
+      </nav>
+      </div>
+      <div class="guide-main">
+        <details class="guide-fold"><summary>المحتويات</summary><ol><li><a href="start-here">ابدأ من هنا</a></li><li><a href="open-and-save">الفتح والحفظ</a></li><li><a href="enter-and-edit">إدخال البيانات وتحريرها</a></li><li><a href="formulas" aria-current="page">الصيغ والدوال</a></li><li><a href="format-cells">تنسيق الخلايا</a></li><li><a href="sheets-rows-and-columns">الأوراق والصفوف والأعمدة</a></li><li><a href="sort-filter-and-charts">الفرز والتصفية والجداول والمخططات</a></li><li><a href="find-and-copy">البحث والاستبدال والنسخ واللصق</a></li><li><a href="settings-and-themes">الإعدادات واللوحات والتكبير</a></li><li><a href="keyboard-shortcuts">اختصارات لوحة المفاتيح</a></li><li><a href="not-supported-yet">ما غير مدعوم بعد</a></li><li><a href="fix-problems">حل المشكلات</a></li></ol></details>
+        <details class="guide-fold guide-fold-toc"><summary>في هذه الصفحة</summary><ul><li class="toc-2"><a href="#صيغ-تملأ-أكثر-من-خلية">صيغ تملأ أكثر من خلية</a></li><li class="toc-2"><a href="#كتابة-دالة-خاصة-بك">كتابة دالة خاصة بك</a></li><li class="toc-2"><a href="#تلخيص-الصفوف">تلخيص الصفوف</a></li><li class="toc-2"><a href="#البحث-عن-القيم">البحث عن القيم</a></li><li class="toc-2"><a href="#جمع-عدة-أوراق">جمع عدة أوراق</a></li><li class="toc-2"><a href="#المجموع-والعدد-بشروط">المجموع والعدد بشروط</a></li><li class="toc-2"><a href="#تصفية-السجلات-بدوال-قواعد-البيانات">تصفية السجلات بدوال قواعد البيانات</a></li><li class="toc-2"><a href="#الترتيب-والمتوسطات-والاتجاهات">الترتيب والمتوسطات والاتجاهات</a></li><li class="toc-2"><a href="#العمل-بالنصوص">العمل بالنصوص</a></li><li class="toc-2"><a href="#التواريخ-والأوقات-وأيام-العمل">التواريخ والأوقات وأيام العمل</a></li><li class="toc-2"><a href="#عندما-لا-يستطيع-جداول-حساب-صيغة">عندما لا يستطيع جداول حساب صيغة</a></li><li class="toc-3"><a href="#نتائج-قد-تكون-قديمة">نتائج قد تكون قديمة</a></li></ul></details>
+        <article class="guide-article">
+          <p class="guide-crumb"><a href="./">دليل جداول</a></p>
+<h1 id="الصيغ-والدوال">الصيغ والدوال</h1>
+<h2 id="صيغ-تملأ-أكثر-من-خلية">صيغ تملأ أكثر من خلية <a class="guide-anchor" href="#صيغ-تملأ-أكثر-من-خلية" aria-label="رابط هذا القسم: صيغ تملأ أكثر من خلية">#</a></h2>
+<p>نتيجة بعض الصيغ قائمة أو جدول صغير. اكتب الصيغة في خلية واحدة، ويملأ جداول الخلايا التي بجانبها وتحتها.</p>
+<ul><li><code dir="ltr">=FILTER(A2:C20,B2:B20&gt;10)</code>: الصفوف التي يزيد فيها العمود <bdi dir="ltr">B</bdi> على 10.</li><li><code dir="ltr">=SORT(A2:C20,2,-1)</code>: الصفوف مرتبة حسب العمود الثاني، من الأكبر إلى الأصغر.</li><li><code dir="ltr">=SORTBY(A2:A20,B2:B20)</code>: أسماء العمود <bdi dir="ltr">A</bdi> بترتيب العمود <bdi dir="ltr">B</bdi>.</li><li><code dir="ltr">=UNIQUE(A2:A20)</code>: كل قيمة مرة واحدة.</li><li><code dir="ltr">=SEQUENCE(12)</code>: الأرقام من 1 إلى 12.</li><li><code dir="ltr">=XLOOKUP(&quot;تين&quot;,A2:A20,B2:C20)</code>: خليتا الصف الذي في عموده <bdi dir="ltr">A</bdi> كلمة «تين».</li><li><code dir="ltr">=LET(x,SUM(B2:B20),x+x*15%)</code>: المجموع مع زيادة 15%، و<code dir="ltr">x</code> اسم تختاره أنت.</li></ul>
+<p>وهكذا تتصرف النتيجة:</p>
+<ul><li>إذا تغيّر المصدر، كبرت النتيجة أو صغرت معه.</li><li><code dir="ltr">C1#</code> تعني نتيجة الصيغة التي في <bdi dir="ltr">C1</bdi> كاملة، مثل <code dir="ltr">=SUM(C1#)</code>.</li><li>حدد أي خلية من النتيجة ليظهر إطار حولها كلها. ويذكر شريط الحالة الخلية التي فيها الصيغة.</li><li>لتغيير النتيجة أو حذفها، غيّر الصيغة في خليتها الأولى أو احذفها.</li><li>إذا كان في طريقها شيء، ظهر <code dir="ltr">#SPILL!</code> ولم يُمسح ما كتبته. أفرغ الخلايا أو انقل الصيغة، فتظهر النتيجة. وتعترضها أيضًا الخلايا المدمجة والجداول.</li><li>تُظهر <code dir="ltr">FILTER</code> الخطأ <code dir="ltr">#CALC!</code> إذا لم يطابق أي صف. أضف نصًا لهذه الحالة: <code dir="ltr">=FILTER(A2:A20,B2:B20&gt;10,&quot;لا شيء&quot;)</code>.</li></ul>
+<p>تعمل هذه الصيغ بالطريقة نفسها في <bdi dir="ltr">Excel 2021</bdi> وما بعده وفي <bdi dir="ltr">Excel</bdi> ضمن <bdi dir="ltr">Microsoft 365</bdi>.</p>
+<h2 id="كتابة-دالة-خاصة-بك">كتابة دالة خاصة بك <a class="guide-anchor" href="#كتابة-دالة-خاصة-بك" aria-label="رابط هذا القسم: كتابة دالة خاصة بك">#</a></h2>
+<p>اكتب ‎<code dir="ltr">=LAMBDA(x,x*2)(4)</code>‎ واضغط <bdi dir="ltr">Enter</bdi>. الناتج 8. في مدير الأسماء في <bdi dir="ltr">Excel</bdi> احفظ ‎<code dir="ltr">=LAMBDA(عدد,عدد*2)</code>‎ باسم «ضعف». عند فتح المصنف هنا استخدم ‎<code dir="ltr">=ضعف(B2)</code>‎. يمكن للدالة أن تستدعي نفسها. ضع شرطًا للتوقف، فقد تؤدي كثرة الاستدعاءات أو تداخلها إلى الخطأ ‎<code dir="ltr">#NUM!</code>‎.</p>
+<p>ضع الوسيطة الاختيارية بين معقوفين. تعطي الصيغة ‎<code dir="ltr">=LAMBDA(x,[y],IF(ISOMITTED(y),x,x+y))(5)</code>‎ الناتج 5 لأنك لم تُدخل قيمة <bdi dir="ltr">y</bdi>.</p>
+<p>اترك الخلايا المجاورة فارغة للنتائج التي تملأ أكثر من خلية.</p>
+<ul><li>تضاعف ‎<code dir="ltr">=MAP(B2:B6,LAMBDA(x,x*2))</code>‎ كل عدد.</li><li>تعطي ‎<code dir="ltr">=REDUCE(0,B2:B6,LAMBDA(a,x,a+x))</code>‎ المجموع النهائي. استبدل <bdi dir="ltr">REDUCE</bdi> بالدالة <bdi dir="ltr">SCAN</bdi> لرؤية المجموع بعد كل خطوة.</li><li>تجمع ‎<code dir="ltr">=BYROW(B2:D6,SUM)</code>‎ كل صف وتحسب ‎<code dir="ltr">=BYCOL(B2:D6,AVERAGE)</code>‎ متوسط كل عمود.</li><li>تنشئ ‎<code dir="ltr">=MAKEARRAY(3,4,LAMBDA(i,j,i*j))</code>‎ جدول ضرب.</li></ul>
+<h2 id="تلخيص-الصفوف">تلخيص الصفوف <a class="guide-anchor" href="#تلخيص-الصفوف" aria-label="رابط هذا القسم: تلخيص الصفوف">#</a></h2>
+<p>إذا كانت المدن في <bdi dir="ltr">A</bdi> والمبيعات في <bdi dir="ltr">B</bdi> والشهور في <bdi dir="ltr">C</bdi>، فاكتب ‎<code dir="ltr">=GROUPBY(A2:A20,B2:B20,SUM,0,0)</code>‎ لجمع المبيعات حسب المدينة. يعني الصفران أن البيانات بلا عناوين وأنك لا تريد المجموع الكلي. استخدم <bdi dir="ltr">COUNT</bdi> لعد الأرقام أو <bdi dir="ltr">AVERAGE</bdi> لحساب المتوسط.</p>
+<p>استخدم ‎<code dir="ltr">=PIVOTBY(A2:A20,C2:C20,B2:B20,SUM)</code>‎ لعرض كل شهر في عمود. نسّق نتيجة ‎<code dir="ltr">=PERCENTOF(B2,B2:B20)</code>‎ كنسبة مئوية لمعرفة حصة البيع الأول من المجموع.</p>
+<h2 id="البحث-عن-القيم">البحث عن القيم <a class="guide-anchor" href="#البحث-عن-القيم" aria-label="رابط هذا القسم: البحث عن القيم">#</a></h2>
+<ul><li><code dir="ltr">=XLOOKUP(&quot;تين&quot;,A2:A20,C2:C20)</code>: تبحث عن «تين» في العمود <bdi dir="ltr">A</bdi> وتعطي ما يقابلها في العمود <bdi dir="ltr">C</bdi>. وتعمل على الصفوف أيضًا.</li><li><code dir="ltr">=VLOOKUP(&quot;تين&quot;,A2:C20,3,FALSE)</code>: مثلها، لكنك تكتب رقم العمود. أما <code dir="ltr">=HLOOKUP(&quot;مارس&quot;,A1:M5,3,FALSE)</code> فتبحث في الصف الأول وتنزل إلى الصف الثالث.</li><li><code dir="ltr">=LOOKUP(75,A2:A9,B2:B9)</code>: آخر درجة لا تتجاوز 75، كما في جدول التقديرات. ويجب أن يكون العمود <bdi dir="ltr">A</bdi> مرتبًا من الأصغر إلى الأكبر.</li><li><code dir="ltr">=LOOKUP(2,1/(A2:A99&lt;&gt;&quot;&quot;),A2:A99)</code>: آخر خلية غير فارغة في القائمة.</li><li><code dir="ltr">=INDIRECT(&quot;&#x27;&quot;&amp;A1&amp;&quot;&#x27;!B2&quot;)</code>: الخلية <bdi dir="ltr">B2</bdi> في الورقة المكتوب اسمها في <bdi dir="ltr">A1</bdi>، سواء كان الاسم بالعربية أو بغيرها.</li><li><code dir="ltr">=SUM(OFFSET(B1,1,0,COUNT(B:B)))</code>: مجموع يكبر مع القائمة التي في العمود <bdi dir="ltr">B</bdi>.</li></ul>
+<p>تستخدم الصيغة <code dir="ltr">=[1]Data!B2*A1</code> القيمة المخزنة للخلية <bdi dir="ltr">B2</bdi> من المصنف المرتبط الأول. عند تغيير <bdi dir="ltr">A1</bdi> تُحسب النتيجة من جديد دون فتح ملف آخر. إذا غابت القيمة أو تعذّر حساب المرجع، يحتفظ جداول بالنتيجة المحفوظة أو يعرض <code dir="ltr">#UNKNOWN!</code> إن لم توجد نتيجة.</p>
+<p>اضغط <strong><bdi dir="ltr">Ctrl+K</bdi></strong> واختر <strong>المصنفات المرتبطة</strong> لعرض قائمة الملفات المرقّمة. استخدم <strong><bdi dir="ltr">Page Up</bdi></strong> و<strong><bdi dir="ltr">Page Down</bdi></strong> للتنقل أو <strong><bdi dir="ltr">Esc</bdi></strong> للإغلاق. لتحديث قيم الخلايا المخزنة، اكتب رقم الارتباط ثم مسافة ثم المسار الكامل للمصنف المصدر واضغط <strong><bdi dir="ltr">Enter</bdi></strong>. اختر ملفًا موثوقًا تتطابق فيه أسماء الأوراق. يبقى الارتباط الأصلي عند الحفظ حتى إذا حدّثت القيم من نسخة محلية.</p>
+<p>وهناك دوال تصف الخلية نفسها: <code dir="ltr">=ISFORMULA(A1)</code> تخبرك هل في <bdi dir="ltr">A1</bdi> صيغة، و<code dir="ltr">=FORMULATEXT(A1)</code> تعرض تلك الصيغة، و<code dir="ltr">=SHEETS()</code> تعدّ الأوراق. أما <code dir="ltr">INFO</code>، و<code dir="ltr">CELL</code> مع كلمة مثل <code dir="ltr">&quot;filename&quot;</code>، فتعتمد نتيجتهما على الجهاز الذي يعمل عليه <bdi dir="ltr">Excel</bdi>، لذلك يُبقي جداول نتيجة الملف، أو يُظهر <code dir="ltr">#UNKNOWN!</code> إن لم تكن فيه نتيجة.</p>
+<h2 id="جمع-عدة-أوراق">جمع عدة أوراق <a class="guide-anchor" href="#جمع-عدة-أوراق" aria-label="رابط هذا القسم: جمع عدة أوراق">#</a></h2>
+<p>تجمع <code dir="ltr">=SUM(يناير:مارس!B2)</code> الخلية <bdi dir="ltr">B2</bdi> من ورقة «يناير» وورقة «مارس» وكل ورقة بينهما في القائمة. ويمكنك جمع نطاق أيضًا: <code dir="ltr">=SUM(يناير:مارس!B2:B20)</code>.</p>
+<ul><li>إذا كان في الاسم مسافة أو رمز، فضع الاسمين معًا بين علامتي اقتباس مفردتين: <code dir="ltr">=SUM(&#x27;يناير 2026:مارس 2026&#x27;!B2)</code>.</li><li>الدوال التي تعمل بهذه الطريقة هي <code dir="ltr">SUM</code> و<code dir="ltr">AVERAGE</code> و<code dir="ltr">COUNT</code> و<code dir="ltr">COUNTA</code> و<code dir="ltr">MAX</code> و<code dir="ltr">MIN</code> و<code dir="ltr">PRODUCT</code>، وكذلك <code dir="ltr">AVERAGEA</code> و<code dir="ltr">MAXA</code> و<code dir="ltr">MINA</code> و<code dir="ltr">STDEV</code> و<code dir="ltr">STDEVA</code> و<code dir="ltr">STDEVP</code> و<code dir="ltr">STDEVPA</code> و<code dir="ltr">VAR</code> و<code dir="ltr">VARA</code> و<code dir="ltr">VARP</code> و<code dir="ltr">VARPA</code>.</li><li>الورقة المخفية بين الورقتين محسوبة أيضًا.</li><li>الورقة التي تضيفها في آخر القائمة لا تدخل في الحساب حتى تنقلها إلى ما بين الورقتين. أما نسخة إحدى هذه الأوراق فتدخل فيه فورًا إذا كانت بينهما.</li><li>إذا غيّرت اسم الورقة الأولى أو الأخيرة، كُتب الاسم الجديد في الصيغة. وإذا حذفتها أو نقلتها إلى ما بعد الورقة الأخرى، حلّت محلها الورقة التالية.</li></ul>
+<p>أما مع دالة أخرى، أو اسم ورقة غير موجودة، فيظهر في الخلية <code dir="ltr">#UNKNOWN!</code>، أو تبقى النتيجة التي حفظها <bdi dir="ltr">Excel</bdi> في الملف. ويحدث ذلك أيضًا لبعض الصيغ إذا كثرت الصيغ التي تجمع أعمدة طويلة جدًا.</p>
+<h2 id="المجموع-والعدد-بشروط">المجموع والعدد بشروط <a class="guide-anchor" href="#المجموع-والعدد-بشروط" aria-label="رابط هذا القسم: المجموع والعدد بشروط">#</a></h2>
+<p>تحسب هذه الدوال الصفوف التي تتحقق فيها كل الشروط فقط. ويمكنك كتابة حتى 127 شرطًا.</p>
+<ul><li><code dir="ltr">=SUMIFS(C:C,A:A,&quot;تين&quot;,B:B,&quot;الرياض&quot;)</code>: تجمع من العمود <bdi dir="ltr">C</bdi> ما يقابل «تين» في <bdi dir="ltr">A</bdi> و«الرياض» في <bdi dir="ltr">B</bdi>.</li><li><code dir="ltr">=COUNTIFS(A:A,&quot;تين&quot;,C:C,&quot;&gt;10&quot;)</code>: عدد هذه الصفوف.</li><li><code dir="ltr">=AVERAGEIFS(C:C,A:A,&quot;تين&quot;)</code>: متوسطها.</li><li><code dir="ltr">=MAXIFS(C:C,A:A,&quot;تين&quot;)</code> و<code dir="ltr">=MINIFS(C:C,A:A,&quot;تين&quot;)</code>: أكبر رقم وأصغر رقم.</li></ul>
+<p>ويمكن أن يكون الشرط:</p>
+<ul><li>نصًا. لا فرق بين الأحرف اللاتينية الكبيرة والصغيرة. تعني <code dir="ltr">*</code> أي عدد من الحروف، و<code dir="ltr">?</code> حرفًا واحدًا، مثل <code dir="ltr">&quot;فرع*&quot;</code>.</li><li>مقارنة: <code dir="ltr">&quot;&gt;=10&quot;</code> أو <code dir="ltr">&quot;&lt;&gt;تين&quot;</code>، أو مع خلية: <code dir="ltr">&quot;&gt;&quot;&amp;E1</code>.</li><li>تاريخًا يبدأ بالسنة: <code dir="ltr">&quot;&gt;=2026-12-01&quot;</code>. أو اكتب <code dir="ltr">&quot;&gt;=&quot;&amp;DATE(2026,12,1)</code>.</li><li><code dir="ltr">&quot;=&quot;</code> للخلايا الفارغة، و<code dir="ltr">&quot;&lt;&gt;&quot;</code> للخلايا غير الفارغة.</li></ul>
+<p>يجب أن تتساوى أحجام النطاقات كلها، وإلا ظهر الخطأ <code dir="ltr">#VALUE!</code>.</p>
+<h2 id="تصفية-السجلات-بدوال-قواعد-البيانات">تصفية السجلات بدوال قواعد البيانات <a class="guide-anchor" href="#تصفية-السجلات-بدوال-قواعد-البيانات" aria-label="رابط هذا القسم: تصفية السجلات بدوال قواعد البيانات">#</a></h2>
+<p>اكتب <strong>المدينة</strong> و<strong>المبلغ</strong> في <bdi dir="ltr">A1</bdi> و<bdi dir="ltr">B1</bdi> وأدخل خمسة سجلات تحتهما. انسخ العنوانين إلى <bdi dir="ltr">D1</bdi> و<bdi dir="ltr">E1</bdi>. اكتب <code dir="ltr">الرياض</code> في <bdi dir="ltr">D2</bdi> و<code dir="ltr">&gt;=100</code> في <bdi dir="ltr">E2</bdi>. في خلية فارغة اكتب <code dir="ltr">=DSUM(A1:B6,&quot;المبلغ&quot;,D1:E2)</code> واضغط <kbd>Enter</kbd>. تجمع الصيغة مبالغ الرياض التي تبلغ 100 أو أكثر. يمكنك كتابة <code dir="ltr">2</code> مكان <code dir="ltr">&quot;المبلغ&quot;</code> لاختيار العمود الثاني.</p>
+<ul><li>يجب أن تتحقق شروط الصف الواحد معًا. لإضافة القاهرة بأي مبلغ اكتب <code dir="ltr">القاهرة</code> في <bdi dir="ltr">D3</bdi> واترك <bdi dir="ltr">E3</bdi> فارغة واستخدم <code dir="ltr">D1:E3</code>. صف شروط فارغ يشمل كل السجلات.</li><li>كرر العنوان لوضع حدين. استخدم <code dir="ltr">&gt;</code> أو <code dir="ltr">&gt;=</code> أو <code dir="ltr">&lt;</code> أو <code dir="ltr">&lt;=</code> أو <code dir="ltr">&lt;&gt;</code> أو <code dir="ltr">=</code>. يطابق النص بداية القيمة. للمطابقة التامة اكتب <code dir="ltr">=&quot;=الرياض&quot;</code>. يطابق <code dir="ltr">?</code> حرفًا واحدًا و<code dir="ltr">*</code> أي عدد من الأحرف. ضع <code dir="ltr">~</code> قبل الرمز للبحث عنه حرفيًا.</li><li>لاستخدام صيغة اترك <bdi dir="ltr">G1</bdi> فارغة واكتب <code dir="ltr">=B2&gt;$H$1</code> في <bdi dir="ltr">G2</bdi> واستخدم <code dir="ltr">G1:G2</code> نطاقًا للشروط. ينتقل <bdi dir="ltr">B2</bdi> إلى الصف التالي مع كل سجل ويبقى <bdi dir="ltr">H1</bdi> ثابتًا.</li></ul>
+<p>تعدّ <code dir="ltr">DCOUNT</code> الأرقام و<code dir="ltr">DCOUNTA</code> القيم غير الفارغة. اترك الوسيطة الوسطى فارغة لعدّ السجلات. تعيد <code dir="ltr">DGET</code> قيمة واحدة أو <code dir="ltr">#VALUE!</code> إذا لم يطابق أي سجل أو <code dir="ltr">#NUM!</code> إذا طابق أكثر من سجل. استخدم <code dir="ltr">DAVERAGE</code> للمتوسط و<code dir="ltr">DMIN</code> لأصغر رقم و<code dir="ltr">DMAX</code> لأكبر رقم و<code dir="ltr">DPRODUCT</code> لحاصل الضرب. لحساب الانحراف المعياري والتباين استخدم <code dir="ltr">DSTDEV</code> و<code dir="ltr">DVAR</code> للعينة أو <code dir="ltr">DSTDEVP</code> و<code dir="ltr">DVARP</code> للمجتمع كاملًا. إذا لم تكفِ الأرقام لهذه الحسابات أو للمتوسط ظهر <code dir="ltr">#DIV/0!</code>.</p>
+<h2 id="الترتيب-والمتوسطات-والاتجاهات">الترتيب والمتوسطات والاتجاهات <a class="guide-anchor" href="#الترتيب-والمتوسطات-والاتجاهات" aria-label="رابط هذا القسم: الترتيب والمتوسطات والاتجاهات">#</a></h2>
+<ul><li><code dir="ltr">=LARGE(B2:B20,3)</code>: ثالث أكبر رقم. وتعطي <code dir="ltr">=SMALL(B2:B20,3)</code> ثالث أصغر رقم.</li><li><code dir="ltr">=RANK.EQ(B2,B$2:B$20)</code>: ترتيب <bdi dir="ltr">B2</bdi> في القائمة بدءًا من أكبر رقم. أضف <code dir="ltr">,1</code> لتبدأ من الأصغر. وتأخذ الأرقام المتساوية الترتيب نفسه، أما مع <code dir="ltr">RANK.AVG</code> فتأخذ متوسط ترتيبها.</li><li><code dir="ltr">=STDEV.S(B2:B20)</code>: الانحراف المعياري لعيّنة، أي مدى تباعد الأرقام عن متوسطها. واستخدم <code dir="ltr">STDEV.P</code> إذا كانت القائمة تضم كل البيانات. ويعطي <code dir="ltr">VAR.S</code> و<code dir="ltr">VAR.P</code> التباين.</li><li><code dir="ltr">=PERCENTILE.INC(B2:B20,0.9)</code>: الرقم الذي لا يتجاوزه 90% من القائمة. وتفعل <code dir="ltr">=QUARTILE.INC(B2:B20,1)</code> ذلك للربع، وتبيّن <code dir="ltr">=PERCENTRANK.INC(B2:B20,B2)</code> موقع <bdi dir="ltr">B2</bdi> في القائمة من 0 إلى 1.</li><li><code dir="ltr">=MODE.SNGL(B2:B20)</code>: الرقم الأكثر تكرارًا. إذا تساوت عدة أرقام في عدد مرات التكرار، تعرض <code dir="ltr">MODE.SNGL</code> أولها في القائمة. وتسردها <code dir="ltr">MODE.MULT</code> بترتيب ظهورها الأول.</li><li><code dir="ltr">=FREQUENCY(B2:B20,D2:D5)</code>: عدد الأرقام حتى كل حد من الحدود في <bdi dir="ltr">D2:D5</bdi>. وتعدّ خلية إضافية ما فوق الحد الأخير.</li><li><code dir="ltr">=TRIMMEAN(B2:B20,0.2)</code>: المتوسط من دون أعلى 10% وأدنى 10%.</li><li><code dir="ltr">=CORREL(A2:A20,B2:B20)</code>: مدى ارتباط قائمتين، من -1 إلى 1. وتصف <code dir="ltr">SLOPE</code> و<code dir="ltr">INTERCEPT</code> و<code dir="ltr">RSQ</code> الخط المستقيم الذي يمر بينهما.</li><li><code dir="ltr">=FORECAST.LINEAR(13,B2:B13,A2:A13)</code>: قيمة هذا الخط عند 13. وتعطي <code dir="ltr">=TREND(B2:B13,A2:A13,A14:A16)</code> عدة قيم معًا.</li></ul>
+<p>وهناك أيضًا <code dir="ltr">AVERAGEA</code> و<code dir="ltr">MAXA</code> و<code dir="ltr">MINA</code> و<code dir="ltr">AVEDEV</code> و<code dir="ltr">DEVSQ</code> و<code dir="ltr">GEOMEAN</code> و<code dir="ltr">HARMEAN</code> و<code dir="ltr">COVARIANCE.S</code> و<code dir="ltr">COVARIANCE.P</code> و<code dir="ltr">PERCENTILE.EXC</code> و<code dir="ltr">QUARTILE.EXC</code> و<code dir="ltr">PERCENTRANK.EXC</code>. وتعمل الأسماء القديمة كذلك، مثل <code dir="ltr">RANK</code> و<code dir="ltr">STDEV</code> و<code dir="ltr">STDEVP</code> و<code dir="ltr">PERCENTILE</code> و<code dir="ltr">QUARTILE</code> و<code dir="ltr">MODE</code> و<code dir="ltr">FORECAST</code>.</p>
+<p>لحساب الاحتمال اكتب <code dir="ltr">=NORM.S.DIST(1.96,TRUE)</code> واضغط مفتاح الإدخال. الناتج نحو 0.975. استخدم <code dir="ltr">FALSE</code> للكثافة أو لاحتمال عدد محدد في توزيع متقطع مثل <code dir="ltr">BINOM.DIST</code>. وللعكس استخدم <code dir="ltr">=NORM.S.INV(0.975)</code>. يعطي الاسم القديم <code dir="ltr">NORMSDIST</code> الاحتمال التراكمي دائمًا.</p>
+<ul><li>لمقارنة عينتين مستقلتين استخدم <code dir="ltr">=T.TEST(A2:A11,B2:B11,2,3)</code>. يحدد الرقمان الأخيران اختبارًا بطرفين وتباينين غير متساويين. اختر النوع 1 للمشاهدات المقترنة أو 2 لتساوي التباين. تتوفر أيضًا اختبارات <code dir="ltr">Z.TEST</code> و<code dir="ltr">F.TEST</code> و<code dir="ltr">CHISQ.TEST</code>.</li><li>اترك مساحة لنتائج <code dir="ltr">=LINEST(B2:B13,A2:A13,TRUE,TRUE)</code>. يظهر الميل والتقاطع ثم أربعة صفوف من الإحصاءات. استخدم <code dir="ltr">LOGEST</code> أو <code dir="ltr">GROWTH</code> للنمو الأسي بقيم موجبة.</li><li>إذا كانت الأوقات متساوية الفواصل في العمود <bdi dir="ltr">A</bdi> والقيم في <bdi dir="ltr">B</bdi>، جرّب <code dir="ltr">=FORECAST.ETS(A14,B2:B13,A2:A13,0)</code>. اختر 0 دون موسمية أو 1 للكشف التلقائي أو عدد الفترات في الدورة. تقدّر <code dir="ltr">FORECAST.ETS.SEASONALITY</code> طول الدورة، وتعطي <code dir="ltr">FORECAST.ETS.CONFINT</code> هامش الثقة لكل جانب، وتعرض <code dir="ltr">FORECAST.ETS.STAT</code> إحصاءات النموذج. قد تختلف التقديرات وفترات الثقة عن إكسل.</li></ul>
+<p>استخدم الأسهم ومفتاح الجدولة لاختيار الدالة المقترحة. ينطق قارئ الشاشة اسم الوسيط الحالي أثناء الكتابة.</p>
+<p>للتنبؤ بالمبيعات بناءً على السعر والإنفاق الإعلاني معًا، ضع المبيعات السابقة في <bdi dir="ltr">C2:C13</bdi> والسعر والإنفاق الإعلاني في <bdi dir="ltr">A2:B13</bdi>. أدخل الأزواج الثلاثة التالية في <bdi dir="ltr">A14:B16</bdi> واكتب <code dir="ltr">=TREND(C2:C13,A2:B13,A14:B16)</code> في <bdi dir="ltr">C14</bdi>. اترك الخليتين <bdi dir="ltr">C15</bdi> و<bdi dir="ltr">C16</bdi> فارغتين للتوقعين الآخرين.</p>
+<h2 id="العمل-بالنصوص">العمل بالنصوص <a class="guide-anchor" href="#العمل-بالنصوص" aria-label="رابط هذا القسم: العمل بالنصوص">#</a></h2>
+<ul><li><code dir="ltr">=TEXTSPLIT(A1,&quot; &quot;)</code>: كلمات <bdi dir="ltr">A1</bdi>، كل كلمة في خلية. وتبدأ <code dir="ltr">=TEXTSPLIT(A1,&quot;,&quot;,&quot;;&quot;)</code> صفًا جديدًا عند كل <code dir="ltr">;</code>. وإذا كانت العلامات متعددة، فاكتبها في قائمة: <code dir="ltr">{&quot;,&quot;,&quot;-&quot;}</code>.</li><li><code dir="ltr">=TEXTBEFORE(A1,&quot;@&quot;)</code> و<code dir="ltr">=TEXTAFTER(A1,&quot;@&quot;)</code>: ما قبل العلامة وما بعدها. أضف <code dir="ltr">,2</code> للعلامة الثانية، أو <code dir="ltr">,-1</code> للأخيرة.</li><li><code dir="ltr">=REPLACE(A1,1,3,&quot;+&quot;)</code>: تضع نصًا آخر مكان أول ثلاثة أحرف. وتستبدل <code dir="ltr">=SUBSTITUTE(A1,&quot;-&quot;,&quot;&quot;,2)</code> العلامة <code dir="ltr">-</code> الثانية فقط.</li><li><code dir="ltr">=FIND(&quot;ع&quot;,A1)</code>: موضع الحرف في النص. أما <code dir="ltr">=SEARCH(&quot;ع?ر&quot;,A1)</code> فتعني فيها <code dir="ltr">?</code> أي حرف و<code dir="ltr">*</code> أي نص، ولا تفرّق بين الأحرف اللاتينية الكبيرة والصغيرة.</li><li><code dir="ltr">=PROPER(A1)</code>: تبدأ كل كلمة لاتينية بحرف كبير. ولا يتغير النص العربي.</li><li><code dir="ltr">=TRIM(A1)</code>: تحذف المسافات الزائدة. وتحذف <code dir="ltr">=CLEAN(A1)</code> فواصل الأسطر. وللمسافة الثابتة المنسوخة من صفحات الويب استخدم <code dir="ltr">=SUBSTITUTE(A1,CHAR(160),&quot; &quot;)</code>.</li><li><code dir="ltr">=VALUE(A1)</code>: تحوّل النص إلى رقم. وفي <code dir="ltr">=NUMBERVALUE(A1,&quot;,&quot;,&quot;.&quot;)</code> تحدد أنت علامة الكسور ثم علامة الآلاف. وإن لم تحددهما، فالعلامتان هما المستخدمتان في جهازك. وتحوّل <code dir="ltr">=FIXED(A1,1)</code> الرقم إلى نص بعلامتي جهازك.</li><li><code dir="ltr">=ARRAYTOTEXT(A1:B3)</code>: كل الخلايا في نص واحد.</li><li><code dir="ltr">=UNICHAR(1580)</code> تعطي الحرف «ج» من رقمه، و<code dir="ltr">=UNICODE(&quot;ج&quot;)</code> تعطي رقم الحرف.</li></ul>
+<p>وثلاث دوال تبحث عن نمط، أي تعبير نمطي (<bdi dir="ltr">regex</bdi>):</p>
+<ul><li><code dir="ltr">=REGEXTEST(A1,&quot;^[0-9]{5}$&quot;)</code>: النتيجة <code dir="ltr">TRUE</code> إذا كانت <bdi dir="ltr">A1</bdi> خمسة أرقام لا غير.</li><li><code dir="ltr">=REGEXEXTRACT(A1,&quot;[0-9]+&quot;)</code>: أول رقم في <bdi dir="ltr">A1</bdi>. أضف <code dir="ltr">,1</code> لتظهر الأرقام كلها، كل رقم في خلية بجانب الأخرى.</li><li><code dir="ltr">=REGEXREPLACE(A1,&quot;([ء-ي]+) ([ء-ي]+)&quot;,&quot;$2، $1&quot;)</code>: تبدّل موضعي كلمتين.</li></ul>
+<p>في <bdi dir="ltr">Excel</bdi> أنماط لا يعرفها جداول، مثل <code dir="ltr">(?=a)</code>. ولا تستخرج <code dir="ltr">REGEXEXTRACT</code> مجموعتين معًا. وهناك نتائج تعتمد على الجهاز، مثل <code dir="ltr">CODE(&quot;é&quot;)</code>، أو على إعداد في الملف، مثل عدد أحرف الرمز التعبيري. في هذه الحالات كلها يظهر <code dir="ltr">#UNKNOWN!</code>، أو تبقى النتيجة التي حفظها <bdi dir="ltr">Excel</bdi>. وتُحسب حركات التشكيل أحرفًا. وإذا كان في النص تشكيل أو علامات مثل <code dir="ltr">²</code>، فلا يخمّن جداول معنى <code dir="ltr">\w</code> و<code dir="ltr">\b</code>. استخدم حينها قائمة مثل <code dir="ltr">[ء-ي]</code>.</p>
+<ul><li>تعطي <code dir="ltr">=DOLLAR(1234.567,2)</code> المبلغ <code dir="ltr">$1,234.57</code> بالفواصل الأمريكية. يبقى رمز الدولار عند تغيير المنطقة، وتظهر المبالغ السالبة بين قوسين. لكتابة المبلغ بالكلمات التايلاندية بالبات والساتانغ، استخدم <code dir="ltr">=BAHTTEXT(42)</code>.</li><li>تعطي <code dir="ltr">=DBCS(&quot;ABC&quot;)</code> النص <code dir="ltr">ＡＢＣ</code>. استخدم <code dir="ltr">ASC</code> لعكس التحويل. تعمل الدالتان أيضًا مع الكانا اليابانية وتتركان الحروف العربية كما هي.</li><li>تقرأ <code dir="ltr">=PHONETIC(A2)</code> دليل النطق المحفوظ في خلية <bdi dir="ltr">Excel</bdi>. إن لم يوجد دليل، تُرجع النص الأصلي دون تخمين النطق.</li><li>تعطي <code dir="ltr">=LEFTB(&quot;مُدُن&quot;,2)</code> النص «مُ». تحسب الدوال <code dir="ltr">LENB</code> و<code dir="ltr">LEFTB</code> و<code dir="ltr">RIGHTB</code> و<code dir="ltr">MIDB</code> و<code dir="ltr">FINDB</code> و<code dir="ltr">SEARCHB</code> و<code dir="ltr">REPLACEB</code> كل حرف عربي وكل حركة على حدة. قد يظهر <code dir="ltr">#UNKNOWN!</code> إذا كان عدد البايتات يعتمد على لغة الجهاز.</li></ul>
+<p>تحتاج <code dir="ltr">TRANSLATE</code> و<code dir="ltr">DETECTLANGUAGE</code> إلى الإنترنت، لذلك لا يحسبهما جداول.</p>
+<h2 id="التواريخ-والأوقات-وأيام-العمل">التواريخ والأوقات وأيام العمل <a class="guide-anchor" href="#التواريخ-والأوقات-وأيام-العمل" aria-label="رابط هذا القسم: التواريخ والأوقات وأيام العمل">#</a></h2>
+<p>التاريخ في الجدول عدد أيام. إذا رأيت 46379 مكان التاريخ، فاختر تاريخًا من <strong>تنسيق الرقم</strong>.</p>
+<ul><li><code dir="ltr">=DATEDIF(A1,TODAY(),&quot;y&quot;)</code>: العمر بالسنوات الكاملة. و<code dir="ltr">&quot;m&quot;</code> للأشهر و<code dir="ltr">&quot;d&quot;</code> للأيام.</li><li><code dir="ltr">=EDATE(A1,3)</code>: اليوم نفسه بعد ثلاثة أشهر. و<code dir="ltr">=EOMONTH(A1,0)</code> آخر يوم في الشهر.</li><li><code dir="ltr">=WEEKDAY(A1)</code>: رقم اليوم في الأسبوع، من 1 للأحد إلى 7 للسبت.</li><li><code dir="ltr">=WEEKNUM(A1)</code>: رقم الأسبوع في السنة، والأسبوع يبدأ يوم الأحد. أما <code dir="ltr">=ISOWEEKNUM(A1)</code> فيبدأ أسبوعها يوم الإثنين.</li><li><code dir="ltr">=TIME(18,30,0)</code> تكوّن وقتًا، وتستخرج <code dir="ltr">=HOUR(A1)</code> و<code dir="ltr">=MINUTE(A1)</code> و<code dir="ltr">=SECOND(A1)</code> الساعة والدقيقة والثانية.</li><li><code dir="ltr">=DATEVALUE(&quot;2026-12-23&quot;)</code> و<code dir="ltr">=TIMEVALUE(&quot;18:30&quot;)</code> تحوّلان النص إلى تاريخ أو وقت.</li><li><code dir="ltr">=YEARFRAC(A1,B1)</code> و<code dir="ltr">=DAYS360(A1,B1)</code> تحسبان المدة لحساب الفوائد.</li></ul>
+<p>تعدّ <code dir="ltr">=NETWORKDAYS(A1,B1)</code> أيام العمل بين تاريخين، وتعطي <code dir="ltr">=WORKDAY(A1,10)</code> التاريخ بعد عشرة أيام عمل. والعطلة فيهما السبت والأحد. إذا كانت عطلتك غير ذلك، فاستخدم الدالتين المنتهيتين بـ<code dir="ltr">.INTL</code> مع رقم العطلة:</p>
+<div class="guide-table" tabindex="0" role="region" aria-label="التواريخ والأوقات وأيام العمل"><table><thead><tr><th scope="col">العطلة</th><th scope="col">الرقم</th><th scope="col">مثال</th></tr></thead><tbody>
+<tr><td>الجمعة والسبت</td><td>7</td><td><code dir="ltr">=NETWORKDAYS.INTL(<wbr />A1,<wbr />B1,<wbr />7)</code></td></tr>
+<tr><td>الخميس والجمعة</td><td>6</td><td><code dir="ltr">=WORKDAY.INTL(<wbr />A1,<wbr />10,<wbr />6)</code></td></tr>
+<tr><td>السبت والأحد</td><td>1</td><td><code dir="ltr">=NETWORKDAYS.INTL(<wbr />A1,<wbr />B1,<wbr />1)</code></td></tr>
+<tr><td>الجمعة فقط</td><td>16</td><td><code dir="ltr">=NETWORKDAYS.INTL(<wbr />A1,<wbr />B1,<wbr />16)</code></td></tr>
+<tr><td>الأحد فقط</td><td>11</td><td><code dir="ltr">=WORKDAY.INTL(<wbr />A1,<wbr />10,<wbr />11)</code></td></tr>
+</tbody></table></div>
+<p>ولاستثناء الإجازات أيضًا، اكتب تواريخها في خلايا وأضفها في آخر الصيغة: <code dir="ltr">=NETWORKDAYS.INTL(A1,B1,7,E1:E9)</code>.</p>
+<p>انتبه إلى ما يلي:</p>
+<ul><li>ابدأ التاريخ المكتوب نصًا بالسنة، مثل <code dir="ltr">&quot;2026-12-23&quot;</code>. أما <code dir="ltr">&quot;1/2/2026&quot;</code> فيختلف معناه من بلد إلى آخر، لذلك لا يخمّنه جداول ويُظهر <code dir="ltr">#UNKNOWN!</code>. وتبقى النتيجة التي حفظها <bdi dir="ltr">Excel</bdi> في الملف كما هي.</li><li>اليوم 60 هو 29 فبراير 1900 كما في <bdi dir="ltr">Excel</bdi>، وهو يوم لم يوجد أصلًا.</li><li>قد تعطي <code dir="ltr">DATEDIF</code> مع <code dir="ltr">&quot;md&quot;</code> رقمًا خاطئًا أو سالبًا، كما في <bdi dir="ltr">Excel</bdi>. استخدم الوحدات الأخرى.</li></ul>
+<h2 id="عندما-لا-يستطيع-جداول-حساب-صيغة">عندما لا يستطيع جداول حساب صيغة <a class="guide-anchor" href="#عندما-لا-يستطيع-جداول-حساب-صيغة" aria-label="رابط هذا القسم: عندما لا يستطيع جداول حساب صيغة">#</a></h2>
+<p>لا يعرض جداول رقمًا غير متأكد منه، بل يُظهر في الخلية أحد هذه الأخطاء:</p>
+<ul><li><code dir="ltr">#UNKNOWN!</code>: لا يستطيع جداول أن يجزم بما يعرضه <bdi dir="ltr">Excel</bdi>، كأن يكون في الخلايا نص يُقرأ تاريخًا في بلد دون آخر.</li><li><code dir="ltr">#LIMIT!</code>: الصيغة أكبر من اللازم، كأن تقرأ أكثر من 200,000 خلية مملوءة.</li><li><code dir="ltr">#NAME?</code>: في الصيغة دالة أو اسم لا يعرفه جداول. راجع كتابة الاسم.</li></ul>
+<p>حدد الخلية لتقرأ السبب أسفل الشبكة. وتبقى الصيغة في الملف الذي تحفظه، ويحسبها <bdi dir="ltr">Excel</bdi> عندما تفتح الملف فيه. وإذا فتح <bdi dir="ltr">Excel</bdi> الملف في طريقة العرض المحمية، ظهر في الخلية <code dir="ltr">#VALUE!</code> إلى أن تضغط <strong>تمكين التحرير</strong>. أما في جداول فيظهر الخطأ نفسه عندما تعيد فتح الملف.</p>
+<p>وإذا عُرّف اسم من دون <code dir="ltr">$</code>، مثل <code dir="ltr">B2</code> بدل <code dir="ltr">$B$2</code>، فإنه يعني خلية مختلفة في كل خلية تستخدمه. الصيغة التي فيها اسم كهذا تُبقي نتيجة الملف، ويظهر <code dir="ltr">#UNKNOWN!</code> عندما تكتبها أنت.</p>
+<h3 id="نتائج-قد-تكون-قديمة">نتائج قد تكون قديمة <a class="guide-anchor" href="#نتائج-قد-تكون-قديمة" aria-label="رابط هذا القسم: نتائج قد تكون قديمة">#</a></h3>
+<p>قد يكون في ملف <bdi dir="ltr">Excel</bdi> نتيجة لا يستطيع جداول حسابها من جديد بعد أن تغيّر رقمًا، كأن تستخدم الصيغة دالة لا يعرفها أو تقرأ من ملف آخر. تبقى نتيجة الملف، ويميّز ركن برتقالي خليتها، والخلايا التي تستخدمها أيضًا. أما النتيجة التي لا تعتمد على شيء غيّرته فما زالت صحيحة، ولا تُميَّز.</p>
+<ul><li>ضع المؤشر على الخلية أو حددها لتقرأ السبب واسم الدالة الناقصة. ويذكره قارئ الشاشة أيضًا.</li><li>اختر <strong>اعرضها</strong> أسفل الشبكة، أو شغّل <strong>نتائج قد تكون قديمة</strong> من حقل الأوامر، لترى هذه الخلايا كلها بجانب الورقة، ومع كل منها السبب. انقر واحدة للانتقال إليها، أو استخدم مفاتيح الأسهم و<kbd>Enter</kbd>.</li><li>تنقسم القائمة الطويلة إلى صفحات في كل منها 200 خلية. تنقّل بينها بالزرين أسفلها، أو بالمفتاحين <kbd>Page Up</kbd> و<kbd>Page Down</kbd>.</li><li>تُحفظ العلامات مع الملف، وتراها من جديد عندما تفتحه هنا.</li><li>يحسبها <bdi dir="ltr">Excel</bdi> كلها عندما تفتح الملف المحفوظ فيه. وبعد أن تحفظه في <bdi dir="ltr">Excel</bdi> تختفي العلامات.</li><li>لا تظهر أي علامة على المخططات والتنسيق الشرطي التي تستخدم نتيجة كهذه.</li></ul>
+<p>أما النتيجة التي حفظها <bdi dir="ltr">Excel</bdi> في الملف فتبقى في خليتها، إلى أن تغيّر شيئًا ويحسب جداول نتيجة جديدة.</p>
+        </article>
+        <nav class="guide-steps" aria-label="السابق / التالي"><a class="guide-prev" rel="prev" href="enter-and-edit"><span>السابق</span><strong>إدخال البيانات وتحريرها</strong></a><a class="guide-next" rel="next" href="format-cells"><span>التالي</span><strong>تنسيق الخلايا</strong></a></nav>
+      </div>
+      <nav class="guide-toc" aria-label="في هذه الصفحة"><p>في هذه الصفحة</p><ul><li class="toc-2"><a href="#صيغ-تملأ-أكثر-من-خلية">صيغ تملأ أكثر من خلية</a></li><li class="toc-2"><a href="#كتابة-دالة-خاصة-بك">كتابة دالة خاصة بك</a></li><li class="toc-2"><a href="#تلخيص-الصفوف">تلخيص الصفوف</a></li><li class="toc-2"><a href="#البحث-عن-القيم">البحث عن القيم</a></li><li class="toc-2"><a href="#جمع-عدة-أوراق">جمع عدة أوراق</a></li><li class="toc-2"><a href="#المجموع-والعدد-بشروط">المجموع والعدد بشروط</a></li><li class="toc-2"><a href="#تصفية-السجلات-بدوال-قواعد-البيانات">تصفية السجلات بدوال قواعد البيانات</a></li><li class="toc-2"><a href="#الترتيب-والمتوسطات-والاتجاهات">الترتيب والمتوسطات والاتجاهات</a></li><li class="toc-2"><a href="#العمل-بالنصوص">العمل بالنصوص</a></li><li class="toc-2"><a href="#التواريخ-والأوقات-وأيام-العمل">التواريخ والأوقات وأيام العمل</a></li><li class="toc-2"><a href="#عندما-لا-يستطيع-جداول-حساب-صيغة">عندما لا يستطيع جداول حساب صيغة</a></li><li class="toc-3"><a href="#نتائج-قد-تكون-قديمة">نتائج قد تكون قديمة</a></li></ul></nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="https://maktab.hamzalabs.dev/">
+            <img src="../../img/maktab.svg" alt="" width="32" height="32" />
+            مكتب
+          </a>
+          <p>ستة تطبيقات مكتبية من مختبرات حمزة بالعربية والإنجليزية، تعمل على جهازك لملفاتك وبريدك.</p>
+        </div>
+
+        <div class="footer-col">
+          <h2>التطبيقات</h2>
+          <ul>
+            <li><a href="https://nosos.hamzalabs.dev/ar/">نصوص — المستندات</a></li>
+            <li><a href="../">جداول — الجداول الحسابية</a></li>
+            <li><a href="https://shara2e7.hamzalabs.dev/ar/">شرائح — العروض التقديمية</a></li>
+            <li><a href="https://rosoom.hamzalabs.dev/ar/">رسوم — المخططات</a></li>
+            <li><a href="https://wathaeq.hamzalabs.dev/ar/"><span>وثائق — ملفات <bdi dir="ltr">PDF</bdi></span></a></li>
+            <li><a href="https://maktab.hamzalabs.dev/bareed/">بريد — البريد والتقويم</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h2>الويب والتنزيل</h2>
+          <ul>
+            <li><a href="https://maktab.hamzalabs.dev/web/">مكتب على الويب — نسخة تجريبية</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/downloads/">التنزيل لكل الأنظمة</a></li>
+            <li><a href="https://bareed.hamzalabs.dev/ar/" rel="noopener noreferrer">موقع تطبيق «بريد»</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h2>المساعدة والمصدر</h2>
+          <ul>
+            <li><a href="./">دليل جداول</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/help/">الأسئلة والاختصارات</a></li>
+            <li><a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer"><span>الشفرة المصدرية على <bdi dir="ltr">GitHub</bdi></span></a></li>
+            <li><span><span>رخصة <bdi dir="ltr">MPL-2.0</bdi> مفتوحة المصدر</span></span></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>مختبرات حمزة — حزمة «مكتب». لا ملفات تتبّع ولا إعلانات.</span>
+        <span class="mono">jadawel.hamzalabs.dev</span>
+      </div>
+    </div>
+  </footer>
+  <script src="../../site.js"></script>
+  <script src="../../guide.js"></script>
+</body>
+</html>

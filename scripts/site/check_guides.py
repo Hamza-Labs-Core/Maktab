@@ -237,6 +237,11 @@ def check_static(slug: str, folder: Path) -> None:
         index = folder / route.strip("/") / "search.json"
         assert index.stat().st_size <= MAX_SEARCH, index
         data = json.loads(index.read_text(encoding="utf-8"))
+        if "more" in data:
+            rest = index.with_name(data["more"])
+            assert rest.stat().st_size <= MAX_SEARCH, rest
+            data["sections"].extend(json.loads(rest.read_text(encoding="utf-8")))
+        assert data["sections"] == [[n, *s] for n, p in enumerate(guide.pages[lang]) for s in p.sections()]
         for number, heading, anchor, _ in data["sections"]:
             target = read(find_file(folder, route + data["pages"][number][1]))
             assert not anchor or anchor in target.ids, (slug, heading)

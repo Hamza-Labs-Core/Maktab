@@ -240,6 +240,7 @@ MOVED = {
 class Page:
     def __init__(self, name: str, source: str):
         self.file = name
+        self.reference: Page | None = None
         slug = re.fullmatch(r"\d\d-([a-z0-9-]+)\.md", name)[1]
         self.slug = SAME_PAGE.get(slug, slug)
         self.nodes = parse(source.splitlines())
@@ -317,10 +318,34 @@ class Guide:
         for a, b in zip(en, ar):
             if shape(a.nodes) != shape(b.nodes):
                 raise GuideError(f"{slug}: {a.file} is built differently in en and ar")
+        if slug == "jadawel":
+            self.split_formulas()
         self.pictures: dict[str, bytes] = {}
         for lang in LANGS:
             for page in self.pages[lang]:
                 Renderer(self, lang, page).body()
+
+    def split_formulas(self) -> None:
+        """Give the long formula reference its own page in both languages."""
+        for i, page in enumerate(self.pages["en"]):
+            if page.slug != "enter-and-edit":
+                continue
+            headings = [anchor for level, anchor, _ in page.heads if level == 2]
+            first = "formulas-that-fill-more-than-one-cell"
+            if first not in headings or "select-cells" not in headings:
+                return
+            start, end = headings.index(first) + 1, headings.index("select-cells") + 1
+            if start >= end or any(p.slug == "formulas" for p in self.pages["en"]):
+                return
+            for lang, title in (("en", "Formulas and functions"), ("ar", "الصيغ والدوال")):
+                pages = self.pages[lang]
+                name = pages[i].file
+                parts = page_text(self.files[f"{lang}/{name}"]).split("\n## ")
+                reference = Page("03-formulas.md", "# " + title + "\n## " + "\n## ".join(parts[start:end]))
+                original = Page(name, "\n## ".join(parts[:start] + parts[end:]))
+                original.reference = reference
+                pages[i:i + 1] = [original, reference]
+            return
 
     def picture(self, lang: str, src: str) -> tuple[dict[str, str], tuple[int, int]]:
         """Paths and size of a picture. It needs dark and light files, each at 1x and 2x:
@@ -346,13 +371,25 @@ class Guide:
             raise GuideError(f"{self.slug}: the four files of {m[1]} do not match in size: {sizes}")
         return paths, (w, h)
 
-    def search_index(self, lang: str) -> str:
+    def search_files(self, lang: str) -> dict[str, str]:
         pages = self.pages[lang]
         data = {
             "pages": [[p.title, p.slug] for p in pages],
             "sections": [[n, *s] for n, p in enumerate(pages) for s in p.sections()],
         }
-        return json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n"
+
+        def encode(value) -> str:
+            return json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n"
+
+        index = encode(data)
+        if len(index.encode()) <= 150_000:
+            return {"search.json": index}
+        # Keep each request bounded without dropping any searchable text.
+        sections = data["sections"]
+        middle = len(sections) // 2
+        data["sections"] = sections[:middle]
+        data["more"] = "search-more.json"
+        return {"search.json": encode(data), data["more"]: encode(sections[middle:])}
 
 
 class Renderer:
@@ -378,6 +415,8 @@ class Renderer:
         page = pages.get(m[1]) if m and m[1] else self.page
         if not m or page is None:
             raise GuideError(f"{self.guide.slug}: {self.lang}/{self.page.file} links to {target}, which does not exist")
+        if m[2] and page.reference and fold_anchor(m[2]) in {h[1] for h in page.reference.heads}:
+            page = page.reference
         url = "" if page is self.page and m[2] else page.slug
         if m[2]:
             anchor = fold_anchor(m[2])
@@ -484,7 +523,15 @@ class Renderer:
         )
 
     def body(self) -> str:
-        return self.blocks(self.page.nodes, iter(self.page.heads))
+        body = self.blocks(self.page.nodes, iter(self.page.heads))
+        # Existing bookmarks still land on a link to the requested section.
+        if ref := self.page.reference:
+            links = "".join(
+                f'<li id="{escape(a)}"><a href="{ref.slug}#{escape(a)}">{self.text(text)}</a></li>'
+                for _, a, text in ref.heads[1:]
+            )
+            body += f'<p><a href="{ref.slug}">{self.text(ref.title)}</a></p><ul>{links}</ul>'
+        return body
 
 
 # --- Recorded copies ----------------------------------------------------------
@@ -803,7 +850,8 @@ def site_files(slug: str, preview: bool = False) -> dict[str, "Path | str | byte
     guide, entry = load(slug), record()[slug]
     for lang, folder in (("en", "guide/"), ("ar", "ar/guide/")):
         files[folder + "index.html"] = render_contents(guide, lang, entry)
-        files[folder + "search.json"] = guide.search_index(lang)
+        for name, content in guide.search_files(lang).items():
+            files[folder + name] = content
         for n, page in enumerate(guide.pages[lang]):
             files[f"{folder}{page.slug}.html"] = render_page(guide, lang, n)
     for path, data in guide.pictures.items():
