@@ -6,6 +6,8 @@ use tracing::Subscriber;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod file;
+#[cfg(not(target_arch = "wasm32"))]
+pub use file::init_desktop;
 mod layer;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod page;

@@ -1,0 +1,31 @@
+[package]
+name = "maktab-desktop-hub"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints.rust]
+rust_2018_idioms = { level = "deny", priority = -1 }
+unsafe_code = "deny"
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+
+[dependencies]
+maktab-desktop = { path = "../maktab-desktop", features = ["cloud"] }
+maktab-sdk = { path = "../maktab-sdk", features = ["cloud"] }
+maktab-slint = { path = "../maktab-slint", features = ["cloud"] }
+maktab-telemetry.workspace = true
+maktab-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+tracing.workspace = true
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility"] }
+
+[build-dependencies]
+slint-build = "=1.19.1"
+
+[dev-dependencies]
+i-slint-backend-testing = "=1.19.1"
+tempfile = "3"
+zeroize = "1"

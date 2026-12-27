@@ -1,0 +1,94 @@
+name: Desktop packages
+on:
+  pull_request:
+    paths: ['packaging/**', '.github/workflows/desktop-release.yml']
+  workflow_dispatch:
+    inputs:
+      app:
+        required: true
+        type: choice
+        options: [jadawel, wathaeq, nosos, shara2e7, rosoom, maktab-desktop-hub]
+      version:
+        description: Four numeric components from the signed release manifest
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  manifests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: python3 packaging/test_configure.py
+  package:
+    needs: manifests
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    environment: desktop-release
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [windows, macos, linux]
+    runs-on: [self-hosted, desktop-signing, "${{ matrix.platform }}"]
+    env:
+      APP: ${{ inputs.app }}
+      VERSION: ${{ inputs.version }}
+      PLATFORM: ${{ matrix.platform }}
+      HANDLER: ${{ vars.MAKTAB_PROTOCOL_OWNER }}
+      MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+      MAKTAB_TEAM: ${{ vars.MAKTAB_TEAM }}
+      MAKTAB_FEED: ${{ vars.MAKTAB_FEED }}
+      MAKTAB_PUBLIC_KEY: ${{ vars.MAKTAB_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify signed inputs, native regression evidence and rollout ring
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$HANDLER" =~ ^(jadawel|wathaeq|nosos|shara2e7|rosoom)$ ]]
+          maktab-release stage --app "$APP" --version "$VERSION" --platform "$PLATFORM" --revision "$GITHUB_SHA" --require-evidence S07-05 --output payload
+          if [[ "$APP" == maktab-desktop-hub ]]; then
+            cargo build --release -p maktab-desktop-hub
+            suffix=""
+            if [[ "$PLATFORM" == windows ]]; then suffix=.exe; fi
+            cp "target/release/$APP$suffix" "payload/$APP$suffix"
+          fi
+      - name: Configure and sign with provisioned platform identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$HANDLER" == "$APP" ]]; then args+=(--handler); fi
+          python3 packaging/configure.py "$APP" payload "$VERSION" "$PLATFORM" "${args[@]}"
+          case "$PLATFORM" in
+            windows)
+              makeappx pack /d payload /p package.msix
+              maktab-release sign-msix package.msix
+              signtool verify /pa package.msix
+              ;;
+            macos)
+              mkdir -p "$APP.app/Contents/MacOS"
+              cp payload/Info.plist "$APP.app/Contents/"
+              cp "payload/$APP" "$APP.app/Contents/MacOS/"
+              cp payload/embedded.provisionprofile "$APP.app/Contents/"
+              codesign --force --timestamp --options runtime --entitlements payload/Maktab.entitlements --sign "$DEVELOPER_ID" "$APP.app"
+              codesign --verify --strict "$APP.app"
+              ditto -c -k --keepParent "$APP.app" submission.zip
+              xcrun notarytool submit submission.zip --keychain-profile maktab --wait
+              xcrun stapler staple "$APP.app"
+              xcrun stapler validate "$APP.app"
+              ditto -c -k --keepParent "$APP.app" package.zip
+              maktab-release sign-sparkle package.zip
+              ;;
+            linux)
+              flatpak-builder --repo=repo --gpg-sign="$FLATPAK_SIGNER" build-dir payload/maktab.yml
+              flatpak build-update-repo --gpg-sign="$FLATPAK_SIGNER" repo
+              ;;
+          esac
+          maktab-release verify-and-archive --app "$APP" --version "$VERSION" --platform "$PLATFORM" --revision "$GITHUB_SHA"

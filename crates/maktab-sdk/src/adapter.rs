@@ -5,7 +5,7 @@ use crate::{
     mirror::{Batch, Error, Mirror, Scope, SyncState},
     runtime::{CloudRuntime, StoreLane},
 };
-pub use maktab_collab::adapters::{jadawel, wathaeq};
+pub use maktab_collab::adapters::{jadawel, nosos, rosoom, shara2e7, wathaeq};
 use maktab_protocol::{
     drive::{ItemId, VersionId},
     export::{Destination, SharePdf},
@@ -18,10 +18,16 @@ use std::{sync::Arc, time::Instant};
 pub enum Host {
     Jadawel,
     Wathaeq,
+    Nosos,
+    Shara2e7,
+    Rosoom,
 }
 impl Host {
     fn name(self) -> &'static str {
         match self {
+            Self::Nosos => "nosos",
+            Self::Shara2e7 => "shara2e7",
+            Self::Rosoom => "rosoom",
             Self::Jadawel => "jadawel",
             Self::Wathaeq => "wathaeq",
         }
@@ -152,6 +158,7 @@ fn persist(b: Binding, db: &mut Mirror, batch: &Batch, now: i64) -> Result<i64, 
 impl Session {
     pub fn attach(binding: Binding, access: Access, revision: i64) -> Self {
         let start = Instant::now();
+        tracing::info!(name:"host.rollout",host=binding.host.name(),package=env!("CARGO_PKG_VERSION"),origin="shared",editable=access==Access::Editable);
         tracing::info!(name:"adapter.attach",engine=binding.host.name(),generation=binding.account_gen,capability=if access==Access::Editable{"edit"}else{"view"},outcome="ok",duration_ms=start.elapsed().as_millis() as u64);
         Self {
             binding,

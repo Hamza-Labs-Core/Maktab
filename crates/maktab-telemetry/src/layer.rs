@@ -136,7 +136,11 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
             || (self.allow_ui && field.name() == "accepted")
             || (self.allow_envelope
                 && matches!(field.name(), "allowed" | "xlsx" | "retry" | "requested"))
-            || (self.allow_desktop && matches!(field.name(), "accepted" | "revoked"))
+            || (self.allow_desktop
+                && matches!(
+                    field.name(),
+                    "accepted" | "revoked" | "allowed" | "bulk" | "editable" | "released"
+                ))
         {
             self.fields.insert(field.name().into(), value.into());
         }
@@ -223,7 +227,15 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
             || (self.allow_desktop
                 && matches!(
                     (field.name(), value),
-                    ("origin", "cli" | "selection" | "protocol")
+                    (
+                        "origin",
+                        "cli" | "selection" | "protocol" | "shared" | "viewer" | "preview"
+                    ) | (
+                        "host",
+                        "nosos" | "shara2e7" | "rosoom" | "jadawel" | "wathaeq" | "hub"
+                    ) | ("source", "clean")
+                        | ("package", env!("CARGO_PKG_VERSION"))
+                        | ("outcome", "acquired" | "compatible" | "blocked")
                         | ("flow", "loopback" | "device")
                         | ("platform", "windows" | "macos" | "linux")
                         | ("action", "begin" | "cancel" | "complete" | "logout")
@@ -731,6 +743,14 @@ pub(crate) fn event_line<const SERVER: bool>(
             && matches!(
                 event_name,
                 "activation.route"
+                    | "host.rollout"
+                    | "suggestion.guard"
+                    | "audience.frame_source"
+                    | "diagram.commit"
+                    | "hub.dispatch"
+                    | "lease.handoff"
+                    | "installer.activation"
+                    | "update.result"
                     | "ipc.result"
                     | "account.transition"
                     | "oauth.flow"

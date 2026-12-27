@@ -74,6 +74,8 @@ struct Request<'a> {
     target_app: AppType,
     kind: &'a str,
     reference: Option<&'a str>,
+    scope_handle: Option<&'a str>,
+    change_seq: Option<u64>,
 }
 #[derive(serde::Serialize, Deserialize)]
 pub enum Outcome {
@@ -112,18 +114,31 @@ pub fn reply(
 pub enum Action {
     OpenRef(RegionalRef),
     Wake,
+    ScopedWake(u64),
     Status,
 }
 pub struct Router {
     app: AppType,
+    scope: Option<Uuid>,
     seen: HashMap<Uuid, u64>,
 }
 impl Router {
     pub fn new(app: AppType) -> Self {
         Self {
             app,
+            scope: None,
             seen: HashMap::new(),
         }
+    }
+    /// Bind to a grant validated by the receiving host on its private channel.
+    pub fn scoped(app: AppType, scope: Uuid) -> Result<Self, Rejected> {
+        if scope.is_nil() {
+            return Err(Rejected);
+        }
+        Ok(Self {
+            scope: Some(scope),
+            ..Self::new(app)
+        })
     }
     /// One complete big-endian frame. Times are Unix seconds.
     pub fn accept(&mut self, frame: &[u8], now: u64) -> Result<(Uuid, Action), Rejected> {
@@ -142,9 +157,14 @@ impl Router {
             return Err(Rejected);
         }
         let request_id = id(req.request_id)?;
+        if req.scope_handle.map(id).transpose()? != self.scope
+            || (req.kind == "Wake" && self.scope.is_some()) != req.change_seq.is_some()
+        {
+            return Err(Rejected);
+        }
         let action = match (req.kind, req.reference) {
             ("OpenRef", Some(url)) => Action::OpenRef(RegionalRef::parse(url)?),
-            ("Wake", None) => Action::Wake,
+            ("Wake", None) => req.change_seq.map_or(Action::Wake, Action::ScopedWake),
             ("Status", None) => Action::Status,
             _ => return Err(Rejected),
         };
@@ -176,6 +196,14 @@ impl PendingStatus {
         })
     }
     pub fn complete(self, scope_handle: Uuid, now: u64, frame: &[u8]) -> Result<u32, Rejected> {
+        self.accepted(scope_handle, now, frame)?.ok_or(Rejected)
+    }
+    pub fn accepted(
+        self,
+        scope_handle: Uuid,
+        now: u64,
+        frame: &[u8],
+    ) -> Result<Option<u32>, Rejected> {
         let (prefix, body) = frame.split_first_chunk::<4>().ok_or(Rejected)?;
         if self.scope_handle != scope_handle
             || now >= self.expires
@@ -191,6 +219,6 @@ impl PendingStatus {
         {
             return Err(Rejected);
         }
-        reply.pending_count.ok_or(Rejected)
+        Ok(reply.pending_count)
     }
 }

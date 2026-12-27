@@ -1,0 +1,72 @@
+import { ScrollView } from "std-widgets.slint";
+import { CloudTokens as T } from "@maktab/maktab.slint";
+import { Action, Caption } from "@maktab/components/base.slint";
+
+export component Hub inherits Window {
+    title: T.arabic ? "مكتب" : "Maktab Hub";
+    background: T.surface;
+    preferred-width: 560px;
+    preferred-height: 760px;
+    min-width: 340px;
+    min-height: 360px;
+    out property <bool> arabic: T.arabic;
+    public function toggle-language() { T.arabic = !T.arabic; }
+    in property <bool> connected;
+    in property <bool> busy;
+    public function configure(ar: bool, factor: float) { T.arabic = ar; T.text-scale = factor; }
+    in property <bool> failed;
+    in property <int> pending: -1;
+    in property <string> account;
+    in property <[string]> shared;
+    in property <[string]> local-files;
+    callback launch(int);
+    callback choose(int);
+    callback clear-account();
+    callback refresh(bool);
+    callback open-recent(int, bool);
+    public function focus-language() { language.focus(); }
+    forward-focus: language;
+    ScrollView {
+        VerticalLayout {
+            padding: T.inset;
+            spacing: T.gap;
+            Caption { text: root.title; font-size: 26px; font-weight: 700; }
+            language := Action { label: T.arabic ? "English" : "العربية"; activate => { root.toggle-language(); } }
+            Caption {
+                accessible-live-region: polite;
+                text: root.busy ? (T.arabic ? "يرجى الانتظار…" : "Please wait…")
+                    : root.failed ? (T.arabic ? "غير متاح. ثبّت التطبيق من متجر النظام وتحقق من صلاحيات الوصول." : "Unavailable. Install the app from your system store and check access.")
+                    : root.connected ? root.account : (T.arabic ? "اختر حسابًا في أحد التطبيقات لعرض الملفات المشتركة." : "Choose an account in an app to see shared documents.");
+            }
+            if root.connected: VerticalLayout {
+                spacing: T.gap;
+                Action { label: T.arabic ? "إزالة الحساب من العرض" : "Disconnect from Hub"; activate => { root.clear-account(); } }
+                Caption {
+                    accessible-live-region: polite;
+                    text: root.pending < 0 ? (T.arabic ? "حالة المزامنة غير متاحة" : "Sync status unavailable")
+                        : (T.arabic ? "التغييرات المعلّقة " : "Pending changes ") + root.pending;
+                }
+                Action { label: T.arabic ? "تحديث الحالة" : "Refresh status"; available: !root.busy; activate => { root.refresh(false); } }
+                Action { label: T.arabic ? "إعادة المحاولة" : "Retry sync"; available: !root.busy; activate => { root.refresh(true); } }
+                Caption { text: T.arabic ? "المستندات المشتركة" : "Shared documents"; font-weight: 700; }
+                for document[index] in root.shared: Action {
+                    label: document; available: !root.busy; activate => { root.open-recent(index, false); }
+                }
+                Caption { text: T.arabic ? "الملفات المحلية الأخيرة" : "Recent local files"; font-weight: 700; }
+                for item[index] in root.local-files: Action {
+                    label: item; available: !root.busy; activate => { root.open-recent(index, true); }
+                }
+            }
+            Caption { text: T.arabic ? "التطبيقات" : "Applications"; font-weight: 700; }
+            for app[index] in [T.arabic ? "جداول" : "Jadawel", T.arabic ? "وثائق" : "Wathaeq", T.arabic ? "نصوص" : "Nosos", T.arabic ? "شرائح" : "Shara2e7", T.arabic ? "رسوم" : "Rosoom"]: VerticalLayout {
+                spacing: T.gap;
+                Action { label: (T.arabic ? "فتح " : "Open ") + app; activate => { root.launch(index); } }
+                Action {
+                    label: (T.arabic ? "اختيار حساب في " : "Choose account in ") + app;
+                    available: !root.busy;
+                    activate => { root.choose(index); }
+                }
+            }
+        }
+    }
+}
