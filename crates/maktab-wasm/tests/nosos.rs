@@ -188,7 +188,7 @@ fn oversized_picture() -> Vec<u8> {
         &format!("{}{drawing}", paragraph("Text above a picture", false)),
         &[
             ("word/_rels/document.xml.rels", rels.as_bytes()),
-            ("word/media/image1.png", png_declaring(4097, 1).as_slice()),
+            ("word/media/image1.png", png_declaring(8193, 1).as_slice()),
         ],
     )
 }
@@ -1117,7 +1117,7 @@ fn a_picture_the_renderer_leaves_out_makes_the_frame_partial() {
         .flatten()
         .filter_map(|run| run.picture.as_ref()?.data.as_deref())
         .collect::<Vec<_>>();
-    assert_eq!(pictures, [png_declaring(4097, 1).as_slice()]);
+    assert_eq!(pictures, [png_declaring(8193, 1).as_slice()]);
     // A whole document paints whole.
     let (mut whole, fonts) = opened(&two_pages());
     assert!(!whole.paint(view(0, 1), &limits, &fonts).unwrap().partial);
@@ -2289,7 +2289,22 @@ fn the_caret_is_told_after_enter_in_a_form_field_and_after_a_deletion_the_engine
                 "a footnote" => ("", false),
                 _ => continue,
             };
-            let (adapter, fonts) = opened(&hosting(sample, &guest, &parts));
+            // Number from 10 so the footnote mark spans two digits ("10") and erasing one
+            // trailing digit exercises whole-mark deletion and caret relocation.
+            let bytes = if name == "a footnote" {
+                let run =
+                    |text: &str| format!("<w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r>");
+                let body = format!(
+                    "<w:p>{}{guest}{}</w:p>{}<w:sectPr><w:footnotePr><w:numStart w:val=\"10\"/></w:footnotePr></w:sectPr>",
+                    run(sample.before),
+                    run(sample.after),
+                    paragraph("Next", false)
+                );
+                docx_parts(&body, &parts)
+            } else {
+                hosting(sample, &guest, &parts)
+            };
+            let (adapter, fonts) = opened(&bytes);
             let whole = adapter.paragraph_text(0).unwrap();
             let before = if stays {
                 find(&adapter, 0, taken).0

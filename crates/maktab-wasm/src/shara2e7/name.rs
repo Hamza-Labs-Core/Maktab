@@ -6,6 +6,7 @@ use shara2e7_core::edit::{families, ElementKind, KeptKind, ShapeKind, SlideEleme
 /// What `el` is, in English and Arabic. A ready shape has the name of the desktop app.
 pub(crate) fn name_of(el: &SlideElement) -> ObjectName {
     let (en, ar) = match &el.kind {
+        ElementKind::Chart(_) => ("Chart", "مخطط بياني"),
         ElementKind::Shape { shape, .. } => shape_name(shape),
         ElementKind::Image { .. } => ("Picture", "صورة"),
         ElementKind::Table { .. } => ("Table", "جدول"),
