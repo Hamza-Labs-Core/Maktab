@@ -273,6 +273,16 @@ class Page:
         return out
 
 
+def page_text(source: bytes) -> str:
+    text = source.decode("utf-8").replace("\r\n", "\n")
+    # Nosos 0.1.69 reverses the first two Arabic sections of "Open a document".
+    # Reorder only that exact page for paired anchors. Keep the Git copy intact.
+    if hashlib.sha256(source).hexdigest() == "7c1d0a0bb22a54268f1825a101925d8612033e628f387b260e56cd7d4c27499b":
+        intro, legacy, opening, rest = text.split("\n## ", 3)
+        return "\n## ".join((intro, opening, legacy, rest))
+    return text
+
+
 class Guide:
     """The guide of one app, from {path under docs/guide: bytes}."""
 
@@ -282,7 +292,7 @@ class Guide:
         self.pages: dict[str, list[Page]] = {}
         for lang in LANGS:
             names = sorted(p[3:] for p in files if re.fullmatch(lang + r"/\d\d-[a-z0-9-]+\.md", p))
-            self.pages[lang] = [Page(n, files[f"{lang}/{n}"].decode("utf-8").replace("\r\n", "\n")) for n in names]
+            self.pages[lang] = [Page(n, page_text(files[f"{lang}/{n}"])) for n in names]
         en, ar = (self.pages[lang] for lang in LANGS)
         if not en or [p.file for p in en] != [p.file for p in ar]:
             raise GuideError(f"{slug}: the pages differ between en and ar")

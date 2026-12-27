@@ -11,6 +11,14 @@ In the status bar, **Outline** shows or hides the side pane. **Thumbnails** open
 
 The status bar names the page in view. Scrolling leaves the caret where it is, and typing brings you back to it.
 
+## Go to a number and move chapters
+
+Press <kbd>Ctrl+G</kbd>. Type a page number such as **45** or **٤٥**, then press <kbd>Enter</kbd>. For another destination, press <kbd>Shift+Tab</kbd> to choose **Heading**, **Section**, **Comment**, **Table** or **Bookmark**, then return to the number field with <kbd>Tab</kbd>. Count from 1. Heading numbers skip the introductory text. Press <kbd>Esc</kbd> to cancel.
+
+In **Outline**, drag a heading onto another heading. Dragging up places the chapter before the target. Dragging down puts it after the target and its subheadings. The chapter includes the text, tables and subheadings up to the next heading of the same or a higher level.
+
+With the caret in a chapter, press <kbd>Alt+Q</kbd> and choose **Move chapter up** or **Move chapter down** to swap it with a sibling. **Raise heading level** and **Lower heading level** change just its heading, between levels 1 and 6. You can also focus an outline row and press <kbd>Alt+Shift+↑</kbd> or <kbd>Alt+Shift+↓</kbd> to move it. Press <kbd>Ctrl+Z</kbd> to undo.
+
 ## See pages side by side
 
 Click **Pages side by side** in the status bar. Two pages always fit: when they are too wide, Nosos makes them smaller. In a wide window, or at a small zoom, you see more of them.

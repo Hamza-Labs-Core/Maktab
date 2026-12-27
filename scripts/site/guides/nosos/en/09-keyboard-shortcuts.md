@@ -23,6 +23,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 | <kbd>Ctrl+X</kbd> | Cut |
 | <kbd>Ctrl+C</kbd> | Copy |
 | <kbd>Ctrl+V</kbd> | Paste |
+| <kbd>Ctrl+Shift+V</kbd> | Paste as plain text |
 | <kbd>Ctrl+Z</kbd> | Undo |
 | <kbd>Ctrl+Y</kbd>, <kbd>Ctrl+Shift+Z</kbd> | Redo |
 | <kbd>Esc</kbd> | Close a box or the header, or cancel text your input method has not finished |
@@ -77,6 +78,7 @@ On a Mac, press <kbd>Cmd+Option</kbd> instead of <kbd>Alt+Shift</kbd>.
 
 | Keys | Action |
 | --- | --- |
+| <kbd>Ctrl+G</kbd> | Go to a page, heading, section, comment, table or bookmark |
 | <kbd>Ctrl+F</kbd> | Find in the document |
 | <kbd>Ctrl+H</kbd> | Replace |
 | <kbd>Enter</kbd> in the search box, <kbd>F3</kbd> | Next match |
@@ -90,6 +92,7 @@ On a Mac, press <kbd>Cmd+Option</kbd> instead of <kbd>Alt+Shift</kbd>.
 | <kbd>Ctrl</kbd> + click | Open a link |
 | <kbd>Ctrl+,</kbd> | Open Settings |
 | <kbd>F1</kbd> | Open Help |
+| <kbd>Shift+F7</kbd> | Check accessibility |
 | <kbd>F7</kbd> | Go to the next word to check for spelling |
 | <kbd>Shift+F10</kbd> | Show spelling suggestions for the word at the caret |
 | <kbd>Alt+Q</kbd> | Open the command field |
@@ -97,3 +100,6 @@ On a Mac, press <kbd>Cmd+Option</kbd> instead of <kbd>Alt+Shift</kbd>.
 | <kbd>Esc</kbd> | Close the command field |
 | <kbd>Ctrl+Shift+9</kbd> | Dark page or White page (dark theme only) |
 | <kbd>F6</kbd>, <kbd>Alt+U</kbd> | Go to the update notice, when there is one |
+| <kbd>F9</kbd> | Update selected fields |
+| <kbd>Shift+F9</kbd> | Show field code |
+| <kbd>Alt+F9</kbd> | Protect document |

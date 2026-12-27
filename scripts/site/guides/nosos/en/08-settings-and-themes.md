@@ -48,3 +48,11 @@ The command **Author name for tracked changes…** sets the name shown with the 
 ## About Nosos
 
 Click **About Nosos** in the **More** row to see the version. The box shows the license and a notice about Slint. **Third-party licenses** shows where the dictionaries and some of the icons come from. Click **Close**.
+
+## Give a document a design
+
+Open **Styles** with **Ctrl+Alt+Shift+S**, then choose **Document design** or press **Tab** in the search box. Tab between the three lists and use the arrow keys to choose a style set, theme colors and fonts. The sample updates as you choose. **Keep current** leaves that category alone. The sample uses a neutral example for choices it cannot show.
+
+**Apply** changes the whole document in one undo step. Headings and Normal text use the selected sizes and fonts. Theme-linked text, borders and table fills follow the palette. Direct formatting takes precedence. The font list gives Latin fonts first, then Arabic fonts. A slash separates heading and body faces. Missing fonts may look different on another computer.
+
+**Save set** replaces your one saved combination on this computer. Use **Recall** in another document, then **Apply**. Save the document as DOCX to share the design with Word. For an ODT file, save and reopen a DOCX copy first.

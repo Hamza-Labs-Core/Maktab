@@ -49,3 +49,13 @@ A dark page prints in the real colors of the document.
 - A text export (`.md`, `.html`, `.txt`) does not save your work. The document still has unsaved changes. Use <kbd>Ctrl+S</kbd> to save. See [Save and Save As](04-save-and-save-as.md).
 - You cannot export into the Nosos program folder. Choose your Documents folder or another one.
 - The colors of the page are for the screen only. A dark page does not change what you export. See [Settings and themes](08-settings-and-themes.md#dark-page).
+
+## Mail merge
+
+1. Put one person on each row. Use unique column names on the first row. Save as UTF-8 CSV or TSV, or use the first sheet of an XLSX or ODS workbook. Store postal codes as text to keep leading zeros.
+2. Place the cursor in the letter. Press **Alt+Q**, find **Mail merge…** and press Enter. Paste the list path and choose **Load**. Use Tab or Shift+Tab to move between controls and Space to press a button.
+3. Choose a column and **Insert field**. Repeat for each field. **Greeting line** uses Name and Gender (male or female). **Address block** uses Name, Address, City, Postal Code and Country. Arabic headers work too. Select **Arabic greetings and digits** for Arabic forms and digits. Set the paragraph direction to right to left in the editor.
+4. Save the template as DOCX to keep Word fields. Leave each field together when formatting. The list is separate. Load it again when reopening the template.
+5. Open **Mail merge…** again. Type part of a value in **Filter rows** and choose **Preview**. Use **Previous**, **Next**, **Exclude** and **Include** to review the matching rows. Reload the list to reset exclusions.
+6. Enter a new output path. **DOCX** and **PDF** combine the included matches with a page break between people. **One file each** adds the record number to each DOCX name. Existing files are kept. If writing stops, check for files already created.
+7. For e-mail, include an Email column. Preview a person, enter a subject and choose **Open draft for this person…**. Confirm the link, review the plain text in your mail program and send it there. Repeat for each person. Long messages may exceed your mail program’s link length limit.

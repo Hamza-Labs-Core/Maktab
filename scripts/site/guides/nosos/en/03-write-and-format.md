@@ -12,8 +12,10 @@
 - <kbd>Enter</kbd> starts a new paragraph.
 - <kbd>Backspace</kbd> and <kbd>Delete</kbd> remove one character. The last character of a field, such as a cross-reference, is selected first, because the field goes with it. The next press deletes both. If you type over the selected character, your text replaces the field. At the start of a list item, <kbd>Backspace</kbd> removes the list from the paragraph and keeps its text.
 - <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd> move between the cells of a table. Outside a table they go to the next or the previous paragraph. They do not type a tab.
-- <kbd>Enter</kbd> inside a table adds a paragraph after the table.
-- <kbd>Ctrl+X</kbd>, <kbd>Ctrl+C</kbd> and <kbd>Ctrl+V</kbd> cut, copy and paste text. Copy puts plain text on the clipboard.
+- <kbd>Enter</kbd> starts a paragraph in the same cell. At the start of the new paragraph, <kbd>Backspace</kbd> joins it to the previous one.
+- <kbd>Ctrl+X</kbd> cuts and <kbd>Ctrl+C</kbd> copies. Press <kbd>Ctrl+V</kbd> to keep formatting, links, lists, tables and embedded pictures from Nosos or HTML copied from Word, Excel or a browser. Nosos does not download linked pictures.
+- Press <kbd>Ctrl+Shift+V</kbd> for text only. To change a rich paste before your next edit, press <kbd>Alt+Q</kbd>, type **Paste options**, choose **keep source formatting**, **match destination** or **text only** with the arrow keys, then press <kbd>Enter</kbd>. Matching uses the surrounding font and colour. <kbd>Ctrl+Z</kbd> undoes the paste.
+- To fill a table, place the caret in the first destination cell and paste copied cells. Leave enough unmerged cells below and across. Arabic and English stay in reading order when you copy a paragraph with its direction.
 - <kbd>Ctrl+Z</kbd> undoes your last change. <kbd>Ctrl+Y</kbd> or <kbd>Ctrl+Shift+Z</kbd> brings it back.
 
 ## Change the look of text
@@ -62,6 +64,15 @@ Click in a paragraph. A setting of the ribbon then applies to the whole paragrap
 - **Bulleted list** and **Numbered list** turn a list on or off. <kbd>Enter</kbd> in an item without text ends the list, and <kbd>Backspace</kbd> after the mark takes the item out of it. The mark has the color, size, bold and italic of its text.
 - **Line spacing** is in the format panel: 1, 1.15, 1.5, 1.9, 2 or 2.5.
 - <kbd>Ctrl+L</kbd>, <kbd>Ctrl+E</kbd> and <kbd>Ctrl+R</kbd> align the text to the left, the center and the right of the page, whichever way it runs. <kbd>Ctrl+J</kbd> justifies it.
+
+### List levels and numbering
+
+Press **F8** or choose **List levels and numbering** in the command palette (**Alt+Q**). Select the items to format first. Choose a number style, a bullet, or type a custom bullet of up to eight characters and press **Enter**. Arabic alphabet order, abjad and Arabic-Indic digits are separate choices.
+
+- **Tab** moves list items one level deeper. **Shift+Tab** moves them back. There are nine levels. In tables, Tab moves between cells, so use **Increase level** or **Decrease level** in the menu.
+- For clauses like **1.** and **1.1.**, choose **Outline**, then indent the subclauses. To number existing headings by their level, select the section and choose **Number selected headings**. Body text stays unchanged.
+- In the first item of a new sequence, enter a number in **Restart at** and press **Enter**. **Continue previous list** resumes the previous numbered list. The change includes following items up to a break or a shallower level.
+- Use **Tab** to move between controls, **Enter** to choose and **Esc** to close. Undo reverses the whole change.
 
 ## Use the styles of the document
 
@@ -141,7 +152,8 @@ While the caret is in a table, its tools are at the bottom of the window. They a
 - **Select with the keyboard.** Press <kbd>Alt+Shift+Home</kbd> for the row and <kbd>Alt+Shift+Page Up</kbd> for the column. Press <kbd>Ctrl+A</kbd> twice for the table. While cells are selected, <kbd>Shift</kbd> with an arrow key selects more. <kbd>Esc</kbd> goes back to the text.
 - **Move.** Drag the selected rows or columns. A line shows where they will go. With the keyboard, press <kbd>Alt+Shift</kbd> with an arrow key. On a Mac, press <kbd>Command+Option</kbd> with the same keys.
 - **Add several.** Select as many rows or columns as you want to add, then add.
-- **Format.** A font, a color, an alignment, a list or a style reaches all the selected cells that have text.
+- **Format.** Select words for bold or color, or press <kbd>Ctrl+K</kbd> to edit a link. Choose **Select cell** to format every paragraph in a cell. A list, direction, alignment or style applies across the selected cells. The paragraph dialog leaves mixed values blank. Press <kbd>Ctrl+Z</kbd> to undo the change across all cells.
+- In a right-to-left table, <kbd>Tab</kbd> moves left along the row. Changing a paragraph’s direction leaves the table order alone. Screen readers announce the row, column and, in a cell with several paragraphs, the paragraph number.
 - **Delete.** <kbd>Delete</kbd> takes the text out of the selected cells. <kbd>Backspace</kbd> takes the selected rows or columns away with it. So does <kbd>Ctrl+X</kbd>, which copies their text first. Cells with a picture, a chart, a note, a comment or another object are not cut.
 - **Merged cells** stay together. A row or column that is part of one moves with all of it.
 
@@ -193,7 +205,7 @@ To follow a link, hold <kbd>Ctrl</kbd> and click it. A link inside the document 
 
 A line under the ribbon tells you when an edit is not made:
 
-- A new picture goes in the text of the document, not in a table cell.
+- Pictures in cells stay in line with the text. Click in one paragraph before inserting a picture. You can resize, describe, replace or delete it.
 - A picture that is part of a group or a drawing stays as it is. You can only delete it.
 - Nosos shows a cropped picture whole. The crop stays in the file until you replace the picture.
 - Page numbers go in a header or a footer, not in one of its tables.
@@ -202,3 +214,52 @@ A line under the ribbon tells you when an edit is not made:
 - The first change to a digitally signed document is not made. Nosos tells you that saving removes the signature. Make the change again to go on.
 
 See [What is not supported yet](10-not-supported-yet.md).
+
+## Check accessibility before sharing
+
+Press **Shift+F7** or open **Alt+Q** and choose **Check accessibility**. Use the arrow keys to choose a problem. Press **Tab** to reach **Go to** or **Apply fix**. **Go to** closes the list and selects the text, picture or first cell. Press **Shift+F7** to check again. **Esc** closes the dialog.
+
+- For a picture, type what the reader needs to know in **Picture description** before applying the fix. To read or change it later, select the picture and choose **Picture: description…** in the command field.
+- Mark the first row as a header only if it names the columns. Save as **DOCX** to keep the header and picture descriptions in Word.
+- For a skipped heading level, check the suggested level against the outline. For weak contrast, the fix chooses black or white against the text background.
+- For Arabic text, review the paragraph direction and language separately. Check mixed-language passages before changing them.
+
+Each fix refreshes the list. Close it and press **Ctrl+Z** to undo one fix. The checker covers body paragraphs and table cells. It cannot judge whether a description is useful.
+
+## Insert and update a field
+
+In a paragraph, press **Alt+Q**, choose **Insert field…**, type a code and press **Enter**. Use **DATE** for today, **TIME** for local time, **FILENAME** for the file name, **AUTHOR** for the author or **TITLE** for the title. For a custom property, type `DOCPROPERTY "Case ID"`. Missing properties appear blank.
+
+Select the result or put the caret in it. **F9** updates the selected fields. After Save As, use it to show the new file name. **Shift+F9** opens the first code in a labeled, read-only box. Press **Esc** to return. To change the code, select the whole result and insert a new field. Unrecognized codes keep their saved results.
+
+Arabic and right-to-left text use Arabic month names. Use `DATE \h` for the civil Hijri calendar, which can differ from local moon sightings. **DATE** uses the Gregorian calendar.
+
+Try `SEQ Figure` to number captions, `REF City` for a bookmark in one paragraph, `STYLEREF "Heading 1"` for the closest preceding heading or `IF 3 > 2 "Yes" "No"` to compare two values. Save as DOCX to share the codes and results with Word.
+
+## Number figures and tables
+
+1. Place the cursor in the picture’s paragraph or a table cell. Press <kbd>Alt+Q</kbd>, search for **Insert figure caption below** or **Insert table caption above**, and press <kbd>Enter</kbd>. Both labels offer both positions. Type a space and a description after the number.
+2. To write “see Figure 3”, type “see ” and press <kbd>Ctrl+K</kbd> or run **Insert cross-reference…**. Leave the link text blank. Tab to the list, use the arrow keys to choose a caption, heading, note or bookmark, and confirm. Custom link text stays as you typed it. Use **Open the link at the cursor…** to jump there.
+3. Run **Insert list of figures** or **Insert list of tables** after the paragraph where you want the list. Each label has its own counter. The Arabic interface inserts **شكل ١** and **جدول ١**.
+4. Inserting a caption refreshes the numbers, references and lists. After editing descriptions or deleting captions, run **Update captions, references and lists**. Press <kbd>Ctrl+Z</kbd> to undo the update.
+
+Save as DOCX to keep Word fields. In Word, select the document and press <kbd>F9</kbd> to update them. ODT uses sequences, bookmark references and illustration indexes.
+
+## Review tracked changes
+
+Press **Alt+Q**, search for **Review tracked changes…** and press **Enter**. The review window is read-only. Use the arrow keys to choose a view.
+
+- **All changes** uses a colour for each author. Insertions are underlined and deletions are crossed out.
+- **Simple** shows the latest text and highlights changed passages.
+- **Final** shows the latest text without marks.
+- **Original** restores deleted text, hides insertions and uses earlier formatting where recorded.
+
+Hover over a marked passage to see the name and time as recorded in the file. Press **Tab** to reach the list of changes. Each entry includes the change type, author, time and a text sample for screen readers. Use **Previous** and **Next** to visit changes, including formatting and the two ends of a move. The list includes changes hidden by the current view. Choose **All changes** to locate them on the page.
+
+Press **Esc** to return to editing. Choosing a view does not accept or reject changes or alter the saved names and times.
+
+## Mark every page
+
+Open **More** and choose **Page setup**. Press <kbd>Tab</kbd> to reach **Watermark text**. Type DRAFT or CONFIDENTIAL, or leave the text empty and enter the full path of a local picture in **Or picture file path**. An asterisk means the picture is already embedded. Replace it with another path to change the picture.
+
+For **Page color** and **Border color**, type six hexadecimal digits, such as FFF4DF for cream or 24559A for blue. Clear a field to remove that decoration. Press <kbd>Enter</kbd> to apply or <kbd>Esc</kbd> to cancel. These fields affect every page, including printed pages and PDF exports, regardless of the section choice above.

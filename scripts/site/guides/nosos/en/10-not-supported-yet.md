@@ -4,7 +4,6 @@ These things do not work in this version of Nosos.
 
 ## Files
 
-- **Save over an OpenDocument file.** An `.odt` file is not written. Your work goes to a new Word file with **Save as**.
 - **Save an OpenDocument file that holds pictures, headers, footers, notes, comments or tracked changes as a Word file.** Nosos says so, and offers a copy that has all of your text and names what it lacks. You can also save the text with **Export** as `.md`, `.html` or `.txt`.
 - **Files over 64 MB.** They do not open.
 - **More than 10,000 pages.** A longer document opens for reading only, or not at all.

@@ -1,8 +1,8 @@
 {
   "nosos": {
-    "ref": "v0.1.64",
-    "commit": "f275730b714c967a1f49fbcb234473aa5e472b83",
-    "tree": "4ea0ed2bf4f49802d7c4b1b9770541623050e1d8"
+    "ref": "v0.1.69",
+    "commit": "0213123eba1df8acb79d90221f794f792cf95c73",
+    "tree": "43eed418c043cc243752adc17381739502e92c0f"
   },
   "jadawel": {
     "ref": "v0.1.89",

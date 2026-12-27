@@ -1,6 +1,8 @@
 # Open a document
 
-Nosos opens Word files (`.docx`, `.docm`) and OpenDocument text files (`.odt`). A file that is not one of these does not open, and the window tells you.
+Nosos opens Word documents (`.doc`, `.docx`, `.docm`), Word templates (`.dotx`, `.dotm`), Rich Text Format (`.rtf`) and OpenDocument text (`.odt`).
+
+Opening a template makes an untitled document. Press Ctrl+S to choose a new name. Nosos does not run macros. In RTF files it reads Unicode and legacy Arabic text, including Windows-1256.
 
 ## Open a file
 
@@ -8,6 +10,12 @@ Nosos opens Word files (`.docx`, `.docm`) and OpenDocument text files (`.odt`). 
 2. Your system's own window opens, in the folder you opened a file from last. It lists the files Nosos reads. Choose one or several, then click **Open**.
 
 On a Linux desktop that has no such window, Nosos asks for the path instead. Type it and press <kbd>Enter</kbd>, or click **Open**. A path that is wrapped in quotes, as a file manager's copy-as-path command gives, is accepted too.
+
+## Open a Word 97–2003 file
+
+Press <kbd>Ctrl+O</kbd>, choose the `.doc` file and press <kbd>Enter</kbd>. Nosos opens an editable copy. The older Word file notice offers **Save as**. Press <kbd>Ctrl+S</kbd> and choose a new `.docx` or `.odt` file. Your original stays unchanged.
+
+Check the copy before sharing it. Basic text formatting, lists, right-to-left tables, inline PNG and JPEG pictures, notes and the first section’s headers and footers can carry over. Custom styles, list numbering, complex tables and page layout can change. Floating objects and macros are skipped. For an encrypted file or an earlier Word version, save an unencrypted `.docx` copy in Word first.
 
 ## Start a new document
 
@@ -65,3 +73,9 @@ You can read, find and copy in these documents. To change them, use the program 
 ## Close a document
 
 Click **Close** in the title bar. If you have unsaved changes, Nosos asks **Save your changes?** See [Save and Save As](04-save-and-save-as.md).
+
+## Reading equations
+
+Use the Left and Right arrow keys to move across a formula. Each equation is one read-only object. At its edge, a screen reader can read its description in the interface language. For example, a stacked fraction may be read as “fraction one over two, end fraction”. Shift with an arrow selects the whole equation. Delete removes it, and Undo restores it.
+
+Word equations and OpenDocument MathML can appear within a sentence or on a separate line. Nosos displays fractions, roots, powers, sums, integrals, brackets and matrices. Direction and digit settings come from the file. Save in the original format to keep the equation. To change its contents, use the original formula editor.
