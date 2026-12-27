@@ -133,7 +133,7 @@ impl UpdateHost for Adapter {
         self.0
             .ui
             .upgrade()
-            .is_some_and(|ui| ui.global::<Tokens>().get_dark())
+            .is_some_and(|ui| ui.global::<Tokens<'_>>().get_dark())
     }
     fn render(&self, view: UpdateView) {
         self.0.render(view);

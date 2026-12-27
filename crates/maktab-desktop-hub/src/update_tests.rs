@@ -50,7 +50,7 @@ fn scheduler_obeys_account_and_preference_and_manual_retry_is_bilingual() {
     assert!(!ui.get_banner_shown());
     ui.invoke_configure(true, 1.);
     ui.invoke_check_for_updates();
-    assert!(ui.global::<Tokens>().get_rtl());
+    assert!(ui.global::<Tokens<'_>>().get_rtl());
     assert_ne!(ui.get_banner_message(), english);
     assert_eq!(ui.get_banner_message(), settings.get_hub_message());
     host.render(UpdateView {
