@@ -116,10 +116,10 @@ impl Host {
             ui.set_installing(view.installing);
         }
         if let Some(settings) = self.settings.borrow().upgrade() {
-            settings.set_update_phase(phase);
-            settings.set_update_message(view.message.into());
-            settings.set_available_version(view.version.into());
-            settings.set_update_busy(view.busy);
+            settings.set_hub_phase(phase);
+            settings.set_hub_message(view.message.into());
+            settings.set_hub_available_version(view.version.into());
+            settings.set_hub_busy(view.busy);
         }
     }
 }
@@ -212,8 +212,8 @@ impl Updates {
         if let Some(c) = &self.controller {
             c.refresh();
         } else if let Some(settings) = self.host.settings.borrow().upgrade() {
-            settings.set_update_busy(true);
-            settings.set_update_message(
+            settings.set_hub_busy(true);
+            settings.set_hub_message(
                 if self.host.ui.unwrap().get_arabic() {
                     "استخدم مصدر التثبيت لتحديث مكتب."
                 } else {
@@ -226,17 +226,17 @@ impl Updates {
 
     fn bind_settings(self: &Rc<Self>, settings: &HubSettings) {
         self.host.settings.replace(settings.as_weak());
-        settings.set_version(VERSION.into());
+        settings.set_hub_version(VERSION.into());
         settings.set_managed(self.controller.is_some());
         settings.set_automatic_updates(self.controller.is_some() && self.host.enabled.get());
         let weak = self.host.ui.clone();
-        settings.on_check_updates(move || {
+        settings.on_request_check(move || {
             if let Some(ui) = weak.upgrade() {
                 ui.invoke_check_for_updates();
             }
         });
         let weak = self.host.ui.clone();
-        settings.on_install_update(move || {
+        settings.on_request_install(move || {
             if let Some(ui) = weak.upgrade() {
                 ui.invoke_install_update();
             }

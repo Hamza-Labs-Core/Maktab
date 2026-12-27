@@ -19,7 +19,7 @@ fn scheduler_obeys_account_and_preference_and_manual_retry_is_bilingual() {
     let host = Rc::new(Host::new(&ui, pref.clone(), Connection::Offline));
     let updates = Updates::new(host.clone(), Some(config));
     updates.bind_settings(&settings);
-    assert!(settings.get_show_updates());
+    assert!(settings.get_updates_visible());
     assert!(!ui.get_banner_shown());
     settings.invoke_toggle_automatic_updates(false);
     assert!(!automatic(&pref));
@@ -41,18 +41,18 @@ fn scheduler_obeys_account_and_preference_and_manual_retry_is_bilingual() {
     assert!(!ui.get_banner_shown());
     updates.controller.as_ref().unwrap().poll();
     assert_eq!(host.checks.get(), before + 1);
-    settings.invoke_check_updates();
-    assert_eq!(settings.get_update_phase(), UpdatePhase::Failed);
+    settings.invoke_request_check();
+    assert_eq!(settings.get_hub_phase(), UpdatePhase::Failed);
     assert!(ui.get_banner_shown());
     let english = ui.get_banner_message();
-    assert_eq!(settings.get_update_message(), english);
+    assert_eq!(settings.get_hub_message(), english);
     ui.invoke_dismiss_update();
     assert!(!ui.get_banner_shown());
     ui.invoke_configure(true, 1.);
     ui.invoke_check_for_updates();
     assert!(ui.global::<Tokens>().get_rtl());
     assert_ne!(ui.get_banner_message(), english);
-    assert_eq!(ui.get_banner_message(), settings.get_update_message());
+    assert_eq!(ui.get_banner_message(), settings.get_hub_message());
     host.render(UpdateView {
         phase: Phase::Available,
         message: "يتوفر تحديث".into(),
@@ -61,7 +61,7 @@ fn scheduler_obeys_account_and_preference_and_manual_retry_is_bilingual() {
         installing: false,
         can_cancel: false,
     });
-    assert_eq!(settings.get_available_version(), "2.0.0");
+    assert_eq!(settings.get_hub_available_version(), "2.0.0");
     assert_eq!(ui.get_update_phase(), UpdatePhase::Available);
     assert!(ui.get_banner_shown());
 }
@@ -137,11 +137,11 @@ fn signed_background_check_pauses_then_manual_check_stages_and_reveals() {
     };
     poll_until(UpdatePhase::Paused);
     assert!(ui.get_banner_shown());
-    settings.invoke_check_updates();
-    assert!(settings.get_update_busy());
+    settings.invoke_request_check();
+    assert!(settings.get_hub_busy());
     poll_until(UpdatePhase::Available);
     server.join().unwrap();
-    assert_eq!(settings.get_available_version(), "2.0.0");
+    assert_eq!(settings.get_hub_available_version(), "2.0.0");
     ui.invoke_dismiss_update();
     assert!(!ui.get_banner_shown());
     ui.invoke_check_for_updates();
@@ -159,8 +159,8 @@ fn native_package_leaves_installation_to_its_provider() {
     );
     updates.bind_settings(&settings);
     assert!(!settings.get_managed());
-    assert!(settings.get_update_busy());
-    assert!(!settings.get_update_message().is_empty());
-    settings.invoke_check_updates();
+    assert!(settings.get_hub_busy());
+    assert!(!settings.get_hub_message().is_empty());
+    settings.invoke_request_check();
     assert!(!ui.get_banner_shown());
 }

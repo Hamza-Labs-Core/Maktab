@@ -7,7 +7,23 @@ import { SettingsWindow, SettingsSection, SettingsRow, SettingsSwitch, UpdatePha
 export { UpdatePhase, Tokens, MaktabSettings, PageView, PaletteItem, PageSample, CaretKeys }
 
 export component HubSettings inherits SettingsWindow {
+    // Slint exports only properties declared on this component to Rust.
+    in property <string> hub-version;
+    in property <UpdatePhase> hub-phase: UpdatePhase.idle;
+    in property <string> hub-message;
+    in property <string> hub-available-version;
+    in property <bool> hub-busy;
+    out property <bool> updates-visible: self.show-updates;
+    callback request-check();
+    callback request-install();
     show-updates: true;
+    version: root.hub-version;
+    update-phase: root.hub-phase;
+    update-message: root.hub-message;
+    available-version: root.hub-available-version;
+    update-busy: root.hub-busy;
+    check-updates => { root.request-check(); }
+    install-update => { root.request-install(); }
     in property <bool> automatic-updates;
     in property <bool> managed;
     in property <bool> save-failed;

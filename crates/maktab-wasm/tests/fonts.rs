@@ -661,9 +661,10 @@ fn worker_sources_respect_the_platform_guardrails() {
             // The desktop apps' own rules for the caret, which need no toolkit and no
             // other feature. By the tag that the pinned Nosos and Shara2e7 name.
             kit_crates += 1;
+            let version = KIT_TAG.trim_start_matches('v');
             assert_eq!(
                 line,
-                format!("maktab-kit = {{ git = \"{KIT}\", tag = \"{KIT_TAG}\", default-features = false, features = [\"caret\"], optional = true }}")
+                format!("maktab-kit = {{ version = \"={version}\", git = \"{KIT}\", tag = \"{KIT_TAG}\", default-features = false, features = [\"caret\"], optional = true }}")
             );
         } else if line.starts_with("wathaeq-") {
             wathaeq_crates += 1;
