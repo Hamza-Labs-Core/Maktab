@@ -12,11 +12,17 @@ The shapes are in groups, such as **General**, **Arrows**, **Basic**, **Flowchar
 
 With the keyboard, use <kbd>↑</kbd> and <kbd>↓</kbd> in the search field and press <kbd>Enter</kbd> to add the result. The six shapes you used most recently are listed first under **Recent**. When nothing matches, choose **Clear search**. To go back, press <kbd>Esc</kbd> or choose **Close library**.
 
+## Change shape
+
+Select one or more shapes and press <kbd>Shift+F7</kbd> or choose **Change shape** from the command palette. Search in English or Arabic, for example **Diamond** or **معين**. Use <kbd>↑</kbd> and <kbd>↓</kbd> to browse results or <kbd>Tab</kbd> to focus a tile. Press <kbd>Enter</kbd> to apply or <kbd>Esc</kbd> to cancel.
+
+The shapes keep their size, position, text, colours, links and data. Connectors stay attached and follow the new outline. Locked objects, groups, tables and connectors are skipped. Press <kbd>Ctrl+Z</kbd> once to undo the entire change.
+
 ## Draw a server rack
 
 1. In **All shapes**, search for **Rack**. Choose **Rack 8U (123)** for numbers on the left or **Rack 8U (١٢٣)** for Arabic digits on the right. Unit 1 is at the bottom.
 2. Search for **Network switch**, **Router**, **Firewall** or **Server**. Drag a device over the rack on the same layer. Its center picks the nearest free unit. Each device fills one unit.
-3. With the keyboard, use the search arrows and press **Enter** to insert a device. Move it into the rack with the arrow keys. Inside the rack, Up and Down move by one unit. Left or Right takes it out. A screen reader announces the device and unit.
+3. With the keyboard, use the search arrows and press <kbd>Enter</kbd> to insert a device. Move it into the rack with the arrow keys. Inside the rack, Up and Down move by one unit. Left or Right takes it out. A screen reader announces the device and unit.
 4. Move the rack to move its devices together. If all eight units are occupied, take one device out before adding another.
 
 Search for **Wireless**, **Phone**, **Printer** or **Cloud** to finish the network diagram. The new network and rack drawings are original Rosoom artwork under MPL 2.0. They travel with the draw.io file. Downloadable sets such as Cisco have separate terms shown with each set.
@@ -49,9 +55,9 @@ Rosoom keeps libraries locally. Choose **Save a copy** to share the current libr
 
 ## Make a three-step poster
 
-- In **All shapes**, search for **Step ribbon** under **Infographics**. Add one and type the first step. Press **Ctrl+D** twice, move the copies into a row and edit their labels.
-- Select one ribbon. Press **Ctrl+K** and choose **Adjust shape handles**. Drag a yellow diamond on the ribbon, or drag **Notch depth** or **Point depth** in the inspector, or use **Left** and **Right**. Press **Tab** for the next slider. Releasing the handle commits one change. Use **Undo** or **Redo** to revisit it.
-- For an Arabic poster, put the first step on the right. Select the ribbons and press **Ctrl+H** to flip them horizontally. The labels stay readable.
+- In **All shapes**, search for **Step ribbon** under **Infographics**. Add one and type the first step. Press <kbd>Ctrl+D</kbd> twice, move the copies into a row and edit their labels.
+- Select one ribbon. Press <kbd>Ctrl+K</kbd> and choose **Adjust shape handles**. Drag a yellow diamond on the ribbon, or drag **Notch depth** or **Point depth** in the inspector, or use <kbd>Left</kbd> and <kbd>Right</kbd>. Press <kbd>Tab</kbd> for the next slider. Releasing the handle commits one change. Use **Undo** or **Redo** to revisit it.
+- For an Arabic poster, put the first step on the right. Select the ribbons and press <kbd>Ctrl+H</kbd> to flip them horizontally. The labels stay readable.
 - Try a **Feathered arrow** from **Arrows**, a **Flag** from **Infographics**, or a **T shape** from **Advanced**. Each has its own controls. **Signs** such as **Fragile** have fixed outlines. Resize them with the selection box.
 - Save as **.drawio** to keep the shapes, direction and adjustments editable.
 
@@ -68,6 +74,13 @@ To add one, choose **All shapes**, search for **Table** and click it or drag it 
 - To copy a row, select it and press <kbd>Ctrl+C</kbd>, then select a row in this or another table with as many columns and press <kbd>Ctrl+V</kbd>. The copy goes below the selected row. In a selected cell, <kbd>Ctrl+V</kbd> puts the copied text in the cell. You can also hold <kbd>Alt</kbd> and drag a row to copy it.
 - When you remove a row, the lines connected to it are removed too. Undo brings them back.
 - Drag a handle of the table to resize it with its rows and columns. With a row selected, drag its handle to change its height.
+
+Select a cell to work with its column. Enter **W** for the column width or **H** for the row height in Properties. The screen reader announces the row and column, including whether the cell is merged or in a header.
+
+- **Add column** (<kbd>Alt+1</kbd>) inserts after the current column in reading order. **Remove column** (<kbd>Alt+2</kbd>) keeps at least one column. Move the column left or right with <kbd>Alt+3</kbd> or <kbd>Alt+4</kbd>.
+- **Merge with next** (<kbd>Alt+5</kbd>) joins two adjacent cells in the same row and keeps both texts together. **Split cell** (<kbd>Alt+6</kbd>) restores the width proportions and leaves the combined text in the first cell. Use Undo to recover the separate texts.
+- **Header row** (<kbd>Alt+7</kbd>) toggles bold headings. Repeat **Row colour** (<kbd>Alt+8</kbd>) or **Column colour** (<kbd>Alt+9</kbd>) to cycle through blue, yellow, green and no fill.
+- Split merged cells before changing columns or pasting a range. Copy a spreadsheet range, select the first destination cell and press <kbd>Ctrl+V</kbd>. Tabs separate columns and new lines start rows. The table grows as needed. In a new Arabic table, paste and <kbd>Tab</kbd> run from right to left, even after you switch the interface language.
 
 To connect two tables from row to row, choose the **Connect** tool and drag from a row to a row of the other table. The line moves with its row. For the usual ends, such as **Exactly one** and **Zero or more**, see [Draw and connect](03-draw-and-connect.md).
 
@@ -94,7 +107,7 @@ To add one, choose **All shapes**, search for **lanes**, and click **Horizontal 
 - Drag a selected lane to another place in its pool. Its shapes go along.
 - To copy a lane with its shapes, press <kbd>Ctrl+D</kbd>, or copy it and paste it with a lane of the same kind selected. You can also hold <kbd>Alt</kbd> and drag it.
 - When you remove a lane, the lines connected to its shapes are removed too. Undo brings everything back.
-- You can remove the last lane too. The pool stays, and **Add lane** puts a new lane in it. This does not work yet for a pool that lies in a lane of another pool.
+- You can remove the last lane too. The pool stays, and **Add lane** puts a new lane in it.
 - In some draw.io files, a shape lies in the pool but not in a lane. It stays in front of the lanes and moves with the lane under it. A locked one stays where it is. If it fills the pool like a lane, it keeps its place among the lanes.
 - Drag a handle of a lane or of the pool to resize it. The other lanes make room. A lane does not get smaller than the shapes in it.
 
@@ -145,6 +158,12 @@ Under **Layers** in the library pane:
 - Double-click a layer name, or select it and press <kbd>F2</kbd>, to rename it.
 - Choose **Hide layer** or **Show layer**.
 - Choose **Lock layer** or **Unlock layer**. A locked layer cannot be changed.
+- **Bring layer forward** moves the active layer above the next one. **Send layer backward** does the reverse. The last layer in the list is on top.
+- **Duplicate layer** copies shapes and connectors together. **Select all on layer** picks the editable contents. Choose another layer and press **Move selection here**.
+- To keep the contents, activate the destination and choose **Merge into active layer** on the source. To discard them, activate the source and choose **Delete layer and contents**. Unlock protected items first. One layer must remain. Undo with <kbd>Ctrl</kbd>+<kbd>Z</kbd>.
+- To protect one shape or connector, select it and choose **Lock**. Select it again and choose **Unlock** in the inspector.
+- Toggle **Export and print** on each layer for PNG, SVG, PDF and printing. The current page starts with visible layers included. Changing the layer list or switching pages resets the choices. Saving keeps the original visibility.
+- Use <kbd>Tab</kbd> to reach the controls and <kbd>Enter</kbd> or <kbd>Space</kbd> to activate them.
 
 ## Pages
 
@@ -160,11 +179,19 @@ Press <kbd>Ctrl+K</kbd>. The command field also has **Insert rounded rectangle**
 
 ## UML diagrams
 
-Search **UML** in Shapes. Each entry has an English and Arabic name. Select a shape and press **Enter** to go into its rows. Use **Esc** to return to its parent.
+Search **UML** in Shapes. Each entry has an English and Arabic name. Select a shape and press <kbd>Enter</kbd> to go into its rows. Use <kbd>Esc</kbd> to return to its parent.
 
-- **Class** starts with a field and a method. Use **Ctrl+Enter** to add a row. Select a row and press **Up** or **Down** to move it. Choose **Sort members** in the inspector or with **Ctrl+K** to alphabetize fields and then methods. A separator in an imported list keeps the sections apart.
+- **Class** starts with a field and a method. Use <kbd>Ctrl+Enter</kbd> to add a row. Select a row and press <kbd>Up</kbd> or <kbd>Down</kbd> to move it. Choose **Sort members** in the inspector or with <kbd>Ctrl+K</kbd> to alphabetize fields and then methods. A separator in an imported list keeps the sections apart.
 - **Sequence diagram** inserts a client, a service, two activation bars and a call and reply. In Arabic the client starts on the right. Move a lifeline by its head to carry its activation. **Lifeline** adds one participant with an activation.
 - For a **use case**, put ovals inside a system boundary and actors outside. For an **activity**, connect actions through a choice, fork or join. For a **state machine**, connect an initial node, states and a final node.
 - For **components**, use ports and provided or required interfaces. For **deployment**, use deployment nodes, artifacts and communication paths.
 
-Select a connector, press **Ctrl+K**, type **UML** and choose a relationship. Aggregation puts a hollow diamond at the source and composition fills it. Generalization points a hollow triangle at the parent. Realization uses a dashed line. Use **Undo** or **Redo** to change the whole relationship in one step. Save as **.drawio** to keep the shapes, member rows and message ends editable.
+Select a connector, press <kbd>Ctrl+K</kbd>, type **UML** and choose a relationship. Aggregation puts a hollow diamond at the source and composition fills it. Generalization points a hollow triangle at the parent. Realization uses a dashed line. Use **Undo** or **Redo** to change the whole relationship in one step. Save as **.drawio** to keep the shapes, member rows and message ends editable.
+
+## Draw a BPMN process
+
+Search Shapes for **BPMN**. Add a start event, a user task, a gateway and an end event. Use **Horizontal lanes** for participants in rows or **Vertical lanes** for columns. In Arabic the first column is on the right. Start your process there and draw toward the left. Event symbols keep their orientation.
+
+Select a BPMN shape and press <kbd>Ctrl+E</kbd>. Press <kbd>Shift+Tab</kbd> from the style field to reach **BPMN kind**. Use the arrow keys to choose a kind, then <kbd>Ctrl+Enter</kbd> to apply or <kbd>Esc</kbd> to cancel. The label and connections stay in place. For a timer, choose **Non-interrupting boundary** and place it on the activity border. For a user task, choose **Toggle parallel instances**. Reopen the list to add a compensation mark.
+
+Select a connector and use the same list for sequence flow, message flow between participants, or an association with a data object. Save as draw.io to keep the editable settings. SVG exports the visible paths and marks.

@@ -6,6 +6,10 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 
 | Keys | Action |
 | --- | --- |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> | Start a new slide comment |
+| <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | Post a comment or reply, or save an edit |
+| <kbd>Alt</kbd>+<kbd>Page Down</kbd>, <kbd>Alt</kbd>+<kbd>Page Up</kbd> | Next or previous discussion in the comments drawer |
+| <kbd>Esc</kbd> | Close the comments drawer |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> | Open slide numbers, dates and footers |
 | <kbd>→</kbd>, <kbd>↓</kbd>, <kbd>Enter</kbd>, <kbd>Space</kbd>, <kbd>N</kbd> | Next slide, with nothing selected |
 | <kbd>←</kbd>, <kbd>↑</kbd>, <kbd>P</kbd> | Previous slide, with nothing selected |
@@ -44,7 +48,8 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>Ctrl+Z</kbd> | Undo |
 | <kbd>Ctrl+Y</kbd>, <kbd>Ctrl+Shift+Z</kbd> | Redo |
 | <kbd>Ctrl+C</kbd>, <kbd>Ctrl+X</kbd>, <kbd>Ctrl+V</kbd> | Copy, cut, paste the selected objects or slides. Also paste cells from a spreadsheet |
-| <kbd>Ctrl+Shift+V</kbd> | Paste with the colors and font of the current slide |
+| <kbd>Ctrl+Shift+C</kbd> | Copy formatting from one selected object or its text. With no selection, copy the slide as a picture |
+| <kbd>Ctrl+Shift+V</kbd> | Apply copied formatting once. Without a sample, paste with the slide’s colors and font |
 | <kbd>Ctrl+D</kbd> | Duplicate the selected objects or slides |
 | <kbd>Ctrl+A</kbd> | Select all the objects on the slide |
 | <kbd>Ctrl+G</kbd>, <kbd>Ctrl+Shift+G</kbd> | Group, ungroup |

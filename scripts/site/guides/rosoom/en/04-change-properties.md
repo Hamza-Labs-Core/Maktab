@@ -74,11 +74,19 @@ If you know draw.io, press <kbd>Ctrl+E</kbd> or choose **Edit style** to change 
 
 Pictures, icons and groups have no style to edit as text.
 
+## Quick styles and effects
+
+Select one shape or connector. Under **Style**, choose **Ocean**, **Leaf** or **Pencil**. To use the keyboard, press <kbd>Ctrl+K</kbd>, search for **Quick styles** and press <kbd>Enter</kbd>. Move between presets with <kbd>Tab</kbd> and press <kbd>Enter</kbd> to apply one. Press <kbd>Ctrl+Z</kbd> once to undo the entire preset.
+
+For a shape, choose a fill first. Turn on **Gradient**, choose the second color and select the direction toward that color. Choose **Gradient** again to return to a solid fill. **Glass** adds a highlight. Use **Solid**, **Dashed** or **Dotted** for the border. For a connector use **Line pattern**.
+
+Use **Shadow** and **Rounded** independently. Choose a small or large arc for rectangle corners or connector bends. **Sketch** changes the strokes. Choose **Fine** or **Rough** and add **Hachure** to shade a shape with diagonal lines. Arabic letters keep their normal joining. To specify a different color, arc size or dash pattern, choose **Edit style** and change gradientColor, arcSize or dashPattern. Save as draw.io to keep the effects editable.
+
 ## Descriptions and screen readers
 
 Select a shape, press <kbd>Ctrl+M</kbd>, choose **Description** and describe what the shape means. For example, “Rejects orders without a delivery address.” Choose **Page** then **Description** to explain the whole page. Press <kbd>Ctrl+Enter</kbd> to apply both. In draw.io these are custom fields named `description`. Clear a value to remove its description.
 
-Press <kbd>Shift+F9</kbd> to **Read diagram and check accessibility**. Each page lists visible shapes in rows, then connections with their source and destination. Arabic starts each row on the right. Use Up and Down to hear each item, Enter to go to it or Escape to close. Type **Missing description**, **Weak contrast** or **Small text** to filter the list.
+Press <kbd>Shift+F9</kbd> to **Read diagram and check accessibility**. Each page lists visible shapes in rows, then connections with their source and destination. Arabic starts each row on the right. Use Up and Down to hear each item, <kbd>Enter</kbd> to go to it or <kbd>Escape</kbd> to close. Type **Missing description**, **Weak contrast** or **Small text** to filter the list.
 
 The check flags missing page and shape descriptions, labels below 12 px and contrast below 4.5 to 1 (3 to 1 at 24 px and above). It uses the main label style and solid fill, assuming white behind transparent pages. Check pictures, gradients and mixed formatting by eye too.
 
@@ -135,8 +143,18 @@ A number that cannot be used shows **Invalid value**. The shape keeps its old va
 
 ## Comments on shapes and pages
 
-Select one shape and press **F8** or choose **Comments**. With no selection you start on **Page**. Switch between **Shape** and **Page** to choose where to post. Enter your name and comment. Press **Ctrl+Enter** to post or **Shift+Enter** for another line. The number beside a shape counts open discussions.
+Select one shape and press <kbd>F8</kbd> or choose **Comments**. With no selection you start on **Page**. Switch between **Shape** and **Page** to choose where to post. Enter your name and comment. Press <kbd>Ctrl+Enter</kbd> to post or <kbd>Shift+Enter</kbd> for another line. The number beside a shape counts open discussions.
 
-Filter by **All**, **Open** or **Resolved**. Select a message or use **Previous** and **Next**. **Reply** reopens a resolved discussion. **Edit** keeps the original author and UTC creation time. **Resolve** hides the badge when no open discussions remain. **Reopen** brings it back. **Delete thread** removes the first comment and its replies. **Delete reply** removes just that reply. Tab moves between controls. Escape closes the window and discards unposted text. Use Undo or Redo after closing.
+Filter by **All**, **Open** or **Resolved**. Select a message or use **Previous** and **Next**. **Reply** reopens a resolved discussion. **Edit** keeps the original author and UTC creation time. **Resolve** hides the badge when no open discussions remain. **Reopen** brings it back. **Delete thread** removes the first comment and its replies. **Delete reply** removes just that reply. <kbd>Tab</kbd> moves between controls. <kbd>Escape</kbd> closes the window and discards unposted text. Use Undo or Redo after closing.
 
-Names and messages travel with the file. In draw.io they are custom data, visible in Edit data. Rosoom writes the `rosoomCommentsV1` attribute on the shape’s object or the page root object (cell 0). Its JSON is a list of `[resolved, messages]` pairs. Each message is `[name, UTC timestamp, plain text]`, oldest first. Keep this field intact when editing data. The limit is 16 KiB per shape or page, including JSON. In a Visio (.vsdx) drawing, press F8 to read page and shape comments by shape number.
+Names and messages travel with the file. In draw.io they are custom data, visible in Edit data. Rosoom writes the `rosoomCommentsV1` attribute on the shape’s object or the page root object (cell 0). Its JSON is a list of `[resolved, messages]` pairs. Each message is `[name, UTC timestamp, plain text]`, oldest first. Keep this field intact when editing data. The limit is 16 KiB per shape or page, including JSON. In a Visio (.vsdx) drawing, press <kbd>F8</kbd> to read page and shape comments by shape number.
+
+## Links, hints and sub-pages
+
+Select a shape or connector and press <kbd>Ctrl+M</kbd>. Choose **Link address** or **Hint**. Choose the same button again to edit the value, or delete its row to remove it. Press <kbd>Ctrl+Enter</kbd> to apply. Hover over the item or select it with the keyboard to read its hint. Arabic hints start on the right.
+
+Use a web address such as https://example.org, a mail address such as mailto:team@example.org, a document path such as notes/plan.pdf, or a local file URL. Save the drawing first to follow a relative path. For a draw.io page use «data:page/id,review» with its page ID. For a shape on this page use «#step2» with its cell ID.
+
+Press <kbd>Alt+Enter</kbd> on the selection or hold <kbd>Ctrl</kbd> and click the item. In a view-only drawing, click it or use <kbd>Alt+F8</kbd> to move between hints and links. Review the full destination before opening. Press <kbd>Esc</kbd> to cancel. Scripts and executable files are blocked.
+
+Select one or more shapes, press <kbd>Ctrl+K</kbd> and choose **Create sub-page**. Rosoom copies the selection and its internal connectors to a new page. The first selected shape links there, replacing its previous link. **Back to parent page** returns to the original page. Press <kbd>Ctrl+Z</kbd> once to undo the whole operation.

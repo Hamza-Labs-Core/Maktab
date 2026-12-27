@@ -6,6 +6,8 @@ On a Mac, press <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>.
 
 | Keys | Action |
 | --- | --- |
+| <kbd>F8</kbd> | Read aloud, pause or continue |
+| <kbd>Shift+F8</kbd> | Stop reading aloud |
 | <kbd>Page Down</kbd> | Next page |
 | <kbd>Page Up</kbd> | Previous page |
 | <kbd>Home</kbd> | First page |
@@ -80,10 +82,12 @@ In notes, form fields with several lines and text typed on a page, <kbd>Home</kb
 
 | Keys | Action |
 | --- | --- |
+| <kbd>Ctrl+N</kbd> | Start a blank PDF |
 | <kbd>Ctrl+O</kbd> | Open a file |
 | <kbd>Ctrl+Tab</kbd>, <kbd>Ctrl+Shift+Tab</kbd> | Next open file, or the one before |
 | <kbd>Ctrl+W</kbd> | Close this file |
 | <kbd>Ctrl+K</kbd> | Open the command field |
+| <kbd>Ctrl+D</kbd> | Document Properties |
 | <kbd>Ctrl+P</kbd> | Print or save as PDF |
 | <kbd>↑</kbd>, <kbd>↓</kbd> then <kbd>Enter</kbd> | Choose and run a command |
 | <kbd>Esc</kbd> | Close the command field |

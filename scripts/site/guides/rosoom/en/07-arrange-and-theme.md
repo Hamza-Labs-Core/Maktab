@@ -4,18 +4,17 @@ Both commands are at the bottom of the inspector, and in the command field.
 
 ## Arrange
 
-**Arrange** moves shapes into a tidy layout. It uses the selected shapes. With nothing selected, it uses the whole page.
+Select two or more shapes to arrange only those shapes. Select a single group, container or swimlane to arrange its contents in place. With no selection or one ordinary shape, **Arrange** uses the whole page.
 
-1. Choose **Arrange**.
-2. Choose a layout: **Left to right**, **Right to left**, **Top to bottom**, **Tree** or **Organization chart**.
-3. The preview shows the result. Use <kbd>↑</kbd> and <kbd>↓</kbd> to try another layout.
-4. Choose **Apply**, or **Cancel** to leave the diagram as it was.
+1. Open **Arrange** and use <kbd>↑</kbd> and <kbd>↓</kbd> to preview a layout. Choose **Left to right**, **Right to left**, **Top to bottom**, **Tree** or **Organization chart** for a hierarchy.
+2. Try **Circle** for peers, **Concentric rings** for levels around a root, **Organic** for a network, **Mind map** for branches or **Compact grid** to pack shapes into rows.
+3. Press <kbd>S</kbd> to cycle through 16, 32 and 64 units of spacing. Press <kbd>D</kbd> to change direction. Arabic windows and diagrams start from the right. In **Mind map**, press <kbd>B</kbd> to switch between balanced branches and one direction.
+4. Press <kbd>C</kbd> to toggle **Arrange contents**. By default containers move as units. Turn this on to arrange each container separately before placing it. A container can grow to fit.
+5. Choose **Apply** or press <kbd>Enter</kbd>. Press <kbd>Esc</kbd> to cancel.
 
-The window title says **Arrange selection** or **Arrange page**.
+To clear manual bends and recalculate routes without moving shapes, choose **Connectors only**. Select a connector to reset just that route, or select shapes to reset the links between them.
 
-When nothing can be arranged, the preview says: “Nothing to arrange. Select at least two editable shapes or try another layout.” If the text would be too small at page fit, the preview says: “Text may be hard to read at page fit. Try another layout.”
-
-One undo takes the whole change back.
+Use **Repeat last layout** or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> to reuse the last applied settings on the current selection. One undo restores positions and connector bends. Saving writes ordinary draw.io geometry.
 
 ## Diagram theme
 

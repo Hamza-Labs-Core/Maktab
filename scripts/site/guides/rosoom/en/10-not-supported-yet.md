@@ -8,7 +8,6 @@ Rosoom does not have these features in this version.
 - **Open FODG files** (`.fodg`). The **Open** dialog does not offer them.
 - **Open a file larger than 80 MB, or make more than 64 pages.**
 - **Rename or reorder pages.** You can add and delete them.
-- **Delete or reorder layers.** You can add, rename, hide and lock them.
 - **Format only a part of a label.** Changes under [Text](04-change-properties.md#text) are for the whole label.
 - **Replace text in the diagram.** You can [find](05-select-copy-and-align.md#find-a-shape-or-a-connector) it.
 - **Show the date in a form of your own**, such as `%date{dd.mm.yyyy}%`. It stays in the label as it is written.

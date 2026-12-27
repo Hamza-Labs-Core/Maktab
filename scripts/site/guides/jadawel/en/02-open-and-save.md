@@ -106,7 +106,7 @@ Point at a cell to read its note or discussion. You can also select the cell wit
 
 When you save as XLSX, the file keeps authors, times, replies and whether a discussion is resolved. Notes and replies follow their cells when you sort rows or insert or delete rows or columns. Deleting the cell itself removes its discussion.
 
-Jadawel starts from the file you opened and changes only what you changed. What it cannot show, such as pivot tables and page setup, stays in the file. [Conditional formatting](06-sort-filter-and-charts.md#colors-bars-and-icons-from-rules) and [data validation](03-enter-and-edit.md#rules-for-what-may-be-typed) work here and stay in the file too. When you insert, delete, sort or move cells, or rename a sheet, these follow their cells.
+Jadawel starts from the file you opened and changes only what you changed. What it cannot show, such as pivot tables, stays in the file. [Conditional formatting](06-sort-filter-and-charts.md#colors-bars-and-icons-from-rules) and [data validation](03-enter-and-edit.md#rules-for-what-may-be-typed) work here and stay in the file too. When you insert, delete, sort or move cells, or rename a sheet, these follow their cells.
 
 Some things cannot stay. Jadawel names them before it saves, with their sheets:
 
@@ -156,11 +156,23 @@ To always print the same cells, select them and run **Set print area** from the 
 
 When you save an `.xlsx` file, Jadawel keeps the paper size, orientation, margins, scaling, centring, gridlines and headings, along with the rows and columns repeated on each page. It also keeps separate headers and footers for the first, odd and even pages. A manual page break moves with the row or column that starts the next page. Deleting that row or column removes the break.
 
+## Page setup
+
+Press <kbd>Ctrl+K</kbd> and run **Page setup…**. Use <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd> to move between controls. Press <kbd>Space</kbd> to choose a button or toggle a box. **Apply** saves the choices for this sheet. <kbd>Esc</kbd> cancels them. Preview with <kbd>Ctrl+P</kbd>.
+
+- **Page** sets paper size, orientation and page order. In a right-to-left sheet the first columns print on the right. Choose a percentage of normal size or fit to a number of pages wide and tall. For one page across and as many down as needed, enter 1 and 0.
+- **Margins** sets all six distances in inches. Header and footer distances start at the paper edges. You can center the cells horizontally, vertically or both.
+- **Sheet** lets you use the current selection, type ranges such as A1:D30,F1:G8 or clear the print area. Enter 1:2 for repeated rows and A:B for repeated columns. Clear either field to stop repeating it. You can print gridlines and row and column headings separately.
+- To start a new page before row 20 or column D, select D20 before opening **Page setup…**. On **Sheet**, check the corresponding break. Uncheck it at the same cell to remove it. Fit to pages can override manual breaks.
+- In **Headers & footers**, type in the left, center or right section. Choose different first or even pages and edit their sections separately. The first page takes precedence. Choose **PNG** beside a section to insert a picture up to 4 MiB and 16 million pixels.
+
+Use &P for the page number, &N for the page count, &D for the date, &T for the time, &F for the file name and &A for the sheet name. For example, Page &P of &N updates as you print. Use && for a literal ampersand. Remove &G to hide a picture in that section. **Page digits ٠١٢٣٤٥٦٧٨٩** changes page numbers and totals in Jadawel previews and PDFs. Excel uses its own number display settings.
+
 ## Close with unsaved changes
 
 When you close the window with changes that are not saved, Jadawel asks whether to save them first.
 
-- **Save** saves the workbook, and then closes the window. A workbook without a file gets a name first, and you see what the file would lose, as with **Ctrl+S**. If you cancel the save, or it fails, the window stays open with your changes.
+- **Save** saves the workbook, and then closes the window. A workbook without a file gets a name first, and you see what the file would lose, as with <kbd>Ctrl+S</kbd>. If you cancel the save, or it fails, the window stays open with your changes.
 - **Keep editing**, <kbd>Esc</kbd> or a click beside the question goes back to the workbook.
 - **Discard changes** closes the window without saving.
 
@@ -181,8 +193,8 @@ A message box shows **Error opening**, the path of the file and the reason, in E
 
 ## Passwords for Excel files
 
-Choose **File → Save with password** or press `Shift+F12`. Enter a new password, press `Enter`, then choose a new Excel file. Keep the password somewhere safe. Jadawel cannot recover it.
+Choose **File → Save with password** or press <kbd>Shift+F12</kbd>. Enter a new password, press <kbd>Enter</kbd>, then choose a new Excel file. Keep the password somewhere safe. Jadawel cannot recover it.
 
-Applying the password turns off automatic recovery and protects subsequent Excel saves in this window, even if you cancel the file picker. The original file remains unchanged until you replace it. Save frequently with `Ctrl+S`. While protection is on, choose an Excel format. Saving as ODS and exporting to CSV or TSV are unavailable.
+Applying the password turns off automatic recovery and protects subsequent Excel saves in this window, even if you cancel the file picker. The original file remains unchanged until you replace it. Save frequently with <kbd>Ctrl+S</kbd>. While protection is on, choose an Excel format. Saving as ODS and exporting to CSV or TSV are unavailable.
 
-Open a protected workbook as usual. Type the password and press `Enter`. If it is incorrect, try again or press `Esc` to cancel. Jadawel opens Standard and Agile files and saves with Agile encryption.
+Open a protected workbook as usual. Type the password and press <kbd>Enter</kbd>. If it is incorrect, try again or press <kbd>Esc</kbd> to cancel. Jadawel opens Standard and Agile files and saves with Agile encryption.

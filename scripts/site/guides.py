@@ -283,18 +283,23 @@ def page_text(source: bytes) -> str:
         intro, legacy, opening, rest = text.split("\n## ", 3)
         return "\n## ".join((intro, opening, legacy, rest))
     # Jadawel 0.1.89 shipped question marks in place of two Arabic passages.
-    # Translate the matching English passages only for this release page.
-    if digest == "f8c39f0072ad965ea5a866b6271a52ee8c3c1428269ece4c568a30f5c1892107":
+    # Match the damaged passages themselves as the surrounding guide evolves.
+    if "???" in text:
         lines = text.split("\n")
-        lines[236] = (
-            "- `=MODE.SNGL(B2:B20)`: الرقم الأكثر تكرارًا. إذا تساوت عدة أرقام في عدد مرات التكرار، "
-            "تعرض `MODE.SNGL` أولها في القائمة. وتسردها `MODE.MULT` بترتيب ظهورها الأول."
-        )
-        lines[252] = (
-            "للتنبؤ بالمبيعات بناءً على السعر والإنفاق الإعلاني معًا، ضع المبيعات السابقة في C2:C13 "
-            "والسعر والإنفاق الإعلاني في A2:B13. أدخل الأزواج الثلاثة التالية في A14:B16 "
-            "واكتب `=TREND(C2:C13,A2:B13,A14:B16)` في C14. اترك الخليتين C15 وC16 فارغتين للتوقعين الآخرين."
-        )
+        for i, line in enumerate(lines):
+            if "???" not in line:
+                continue
+            if line.startswith("- `=MODE.SNGL(B2:B20)`"):
+                lines[i] = (
+                    "- `=MODE.SNGL(B2:B20)`: الرقم الأكثر تكرارًا. إذا تساوت عدة أرقام في عدد مرات التكرار، "
+                    "تعرض `MODE.SNGL` أولها في القائمة. وتسردها `MODE.MULT` بترتيب ظهورها الأول."
+                )
+            elif "`=TREND(C2:C13,A2:B13,A14:B16)`" in line:
+                lines[i] = (
+                    "للتنبؤ بالمبيعات بناءً على السعر والإنفاق الإعلاني معًا، ضع المبيعات السابقة في C2:C13 "
+                    "والسعر والإنفاق الإعلاني في A2:B13. أدخل الأزواج الثلاثة التالية في A14:B16 "
+                    "واكتب `=TREND(C2:C13,A2:B13,A14:B16)` في C14. اترك الخليتين C15 وC16 فارغتين للتوقعين الآخرين."
+                )
         return "\n".join(lines)
     return text
 
@@ -319,29 +324,32 @@ class Guide:
             if shape(a.nodes) != shape(b.nodes):
                 raise GuideError(f"{slug}: {a.file} is built differently in en and ar")
         if slug == "jadawel":
-            self.split_formulas()
+            self.split_reference("enter-and-edit", "formulas", "formulas-that-fill-more-than-one-cell",
+                                 "select-cells", "Formulas and functions", "الصيغ والدوال")
+        elif slug == "shara2e7":
+            self.split_reference("work-with-objects", "text-and-tables", "write-text",
+                                 "colors", "Text and tables", "النصوص والجداول")
         self.pictures: dict[str, bytes] = {}
         for lang in LANGS:
             for page in self.pages[lang]:
                 Renderer(self, lang, page).body()
 
-    def split_formulas(self) -> None:
-        """Give the long formula reference its own page in both languages."""
+    def split_reference(self, source: str, slug: str, first: str, stop: str, en: str, ar: str) -> None:
+        """Give a long reference section its own page in both languages."""
         for i, page in enumerate(self.pages["en"]):
-            if page.slug != "enter-and-edit":
+            if page.slug != source:
                 continue
             headings = [anchor for level, anchor, _ in page.heads if level == 2]
-            first = "formulas-that-fill-more-than-one-cell"
-            if first not in headings or "select-cells" not in headings:
+            if first not in headings or stop not in headings:
                 return
-            start, end = headings.index(first) + 1, headings.index("select-cells") + 1
-            if start >= end or any(p.slug == "formulas" for p in self.pages["en"]):
+            start, end = headings.index(first) + 1, headings.index(stop) + 1
+            if start >= end or any(p.slug == slug for p in self.pages["en"]):
                 return
-            for lang, title in (("en", "Formulas and functions"), ("ar", "الصيغ والدوال")):
+            for lang, title in (("en", en), ("ar", ar)):
                 pages = self.pages[lang]
                 name = pages[i].file
                 parts = page_text(self.files[f"{lang}/{name}"]).split("\n## ")
-                reference = Page("03-formulas.md", "# " + title + "\n## " + "\n## ".join(parts[start:end]))
+                reference = Page(f"{name[:2]}-{slug}.md", "# " + title + "\n## " + "\n## ".join(parts[start:end]))
                 original = Page(name, "\n## ".join(parts[:start] + parts[end:]))
                 original.reference = reference
                 pages[i:i + 1] = [original, reference]

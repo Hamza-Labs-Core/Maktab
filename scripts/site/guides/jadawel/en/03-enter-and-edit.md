@@ -12,6 +12,15 @@ On a right-to-left sheet, the left arrow moves from A1 to B1, even with English 
 
 To leave a cell without keeping what you typed, press <kbd>Esc</kbd>. <kbd>Ctrl+Z</kbd> does the same: it drops everything you typed since you opened the cell.
 
+## Protect a sheet or the workbook
+
+1. Select the input cells. Press <kbd>Ctrl+K</kbd> and choose **Unlock Cells**. Cells start locked. Use **Lock Cells** to reverse this choice.
+2. For formulas that should show only their results, select them and choose **Hide Formulas When Protected**. **Show Formulas When Protected** reverses this setting.
+3. Open the command palette again and choose **Protect Sheet**. Enter an optional password. Check the actions people may use. Leave **Select unlocked cells** checked for a form. Use <kbd>Tab</kbd> to move, <kbd>Space</kbd> to toggle a box, then choose **Apply**.
+4. To keep the sheet names, order and visibility fixed, choose **Protect Workbook Structure**. It can have its own password. Save as XLSX.
+
+Choose **Unprotect Sheet** or **Unprotect Workbook Structure** and enter the matching password if you set one. Changing protection clears undo history. Keep a copy of each password. To require a password to open the file, use **Save with password**.
+
 ## Fill in a protected form
 
 Use the arrow keys to reach an unlocked cell, type your answer and press <kbd>Enter</kbd>. If Jadawel says the cell is locked, press <kbd>Esc</kbd> and choose another cell. A hidden formula shows its result in the grid and leaves the formula bar empty while the sheet is protected.
@@ -156,7 +165,7 @@ Excel 2021 and later, and Excel for Microsoft 365, open these formulas the same 
 
 ## Write your own function
 
-Type `=LAMBDA(x,x*2)(4)` and press Enter. The result is 8. In Excel’s Name Manager, save `=LAMBDA(عدد,عدد*2)` as `ضعف`. When you open that workbook here, use `=ضعف(B2)`. A function can call itself. Give it a stopping condition. Deep or repeated calls can return `#NUM!`.
+Type `=LAMBDA(x,x*2)(4)` and press <kbd>Enter</kbd>. The result is 8. In Excel’s Name Manager, save `=LAMBDA(عدد,عدد*2)` as `ضعف`. When you open that workbook here, use `=ضعف(B2)`. A function can call itself. Give it a stopping condition. Deep or repeated calls can return `#NUM!`.
 
 Use brackets for an optional argument. In `=LAMBDA(x,[y],IF(ISOMITTED(y),x,x+y))(5)`, leaving out y gives 5.
 
@@ -184,7 +193,7 @@ Use `=PIVOTBY(A2:A20,C2:C20,B2:B20,SUM)` for one column per month. Format `=PERC
 
 A formula such as `=[1]Data!B2*A1` uses the value stored for B2 in the first linked workbook’s cache. Changing A1 recalculates the result without opening another file. If a value is missing or the reference is unsupported, Jadawel keeps the saved result or shows `#UNKNOWN!` when there is none.
 
-Press **Ctrl+K** and choose **Linked workbooks** to see the numbered files. Use **Page Up** and **Page Down** to read the list or **Esc** to close it. To refresh existing cached cells, type the number, a space and the full path of the source workbook, then press **Enter**. Choose a trusted file with matching sheet names. Saving keeps the original link destination, even when you refresh from a local copy.
+Press <kbd>Ctrl+K</kbd> and choose **Linked workbooks** to see the numbered files. Use <kbd>Page Up</kbd> and <kbd>Page Down</kbd> to read the list or <kbd>Esc</kbd> to close it. To refresh existing cached cells, type the number, a space and the full path of the source workbook, then press <kbd>Enter</kbd>. Choose a trusted file with matching sheet names. Saving keeps the original link destination, even when you refresh from a local copy.
 
 Some functions say something about a cell. `=ISFORMULA(A1)` tells you whether A1 has a formula, `=FORMULATEXT(A1)` shows that formula, and `=SHEETS()` counts the sheets. `INFO`, and `CELL` with a word such as `"filename"`, depend on the computer that Excel runs on. Jadawel keeps the result of the file for them, or shows `#UNKNOWN!` if there is none.
 
@@ -242,13 +251,13 @@ Put **City** and **Amount** in A1 and B1 and five records below. Copy the headin
 
 There are also `AVERAGEA`, `MAXA`, `MINA`, `AVEDEV`, `DEVSQ`, `GEOMEAN`, `HARMEAN`, `COVARIANCE.S`, `COVARIANCE.P`, `PERCENTILE.EXC`, `QUARTILE.EXC` and `PERCENTRANK.EXC`. Older names such as `RANK`, `STDEV`, `STDEVP`, `PERCENTILE`, `QUARTILE`, `MODE` and `FORECAST` work too.
 
-For probabilities, type `=NORM.S.DIST(1.96,TRUE)` and press Enter. The result is about 0.975. Use `FALSE` for density or, for a discrete distribution such as `BINOM.DIST`, the probability of one count. Use `=NORM.S.INV(0.975)` to go back. The older name `NORMSDIST` always gives a cumulative probability.
+For probabilities, type `=NORM.S.DIST(1.96,TRUE)` and press <kbd>Enter</kbd>. The result is about 0.975. Use `FALSE` for density or, for a discrete distribution such as `BINOM.DIST`, the probability of one count. Use `=NORM.S.INV(0.975)` to go back. The older name `NORMSDIST` always gives a cumulative probability.
 
 - Compare two independent samples with `=T.TEST(A2:A11,B2:B11,2,3)`. The last two numbers select two tails and unequal variances. Use type 1 for paired observations or 2 for equal variances. Other tests include `Z.TEST`, `F.TEST` and `CHISQ.TEST`.
 - Leave room for `=LINEST(B2:B13,A2:A13,TRUE,TRUE)`. The slope and intercept come first, then four rows of statistics. Use `LOGEST` or `GROWTH` for exponential growth with positive values.
 - With equally spaced times in A and values in B, try `=FORECAST.ETS(A14,B2:B13,A2:A13,0)`. Use 0 for no seasonality, 1 for automatic detection or the number of steps in a cycle. `FORECAST.ETS.SEASONALITY` estimates that length, `FORECAST.ETS.CONFINT` gives the margin on each side and `FORECAST.ETS.STAT` reports model statistics. Fitted values and intervals can differ from Excel.
 
-Use the arrow keys and Tab to choose a suggested function. As you type, the screen reader announces the current argument.
+Use the arrow keys and <kbd>Tab</kbd> to choose a suggested function. As you type, the screen reader announces the current argument.
 
 To forecast sales from both price and advertising spend, put past sales in C2:C13 and the two inputs in A2:B13. Enter the next three pairs in A14:B16 and type `=TREND(C2:C13,A2:B13,A14:B16)` in C14. Leave C15 and C16 empty for the other two forecasts.
 
@@ -461,3 +470,13 @@ Type a formula in a cell and press <kbd>Enter</kbd>. Use the Engineering categor
 - `BITAND`, `BITOR` and `BITXOR` compare bits in nonnegative integers below 2^48. `=BITLSHIFT(3,2)` gives 12. A negative shift reverses the direction of either `BITLSHIFT` or `BITRSHIFT`.
 - `=IMABS(COMPLEX(3,4))` gives 5. Use the same suffix, `i` or `j`, throughout a calculation. Use `IMSUM` or `IMPRODUCT` for a range, and `IMSIN` or `IMCOSH` for complex trigonometry.
 - `BESSELI`, `BESSELJ`, `BESSELK` and `BESSELY` take a value and an order. `ERF` accepts one or two limits. `ERFC` gives the complementary function. The `.PRECISE` forms take one value. `DELTA` tests equality and `GESTEP` tests whether a value reaches a threshold. Both give 1 for yes and 0 for no.
+
+## Calculation options
+
+Press <kbd>Ctrl+K</kbd> and choose **Calculation options**. Select the mode button to cycle through **Automatic**, **Automatic except data tables** and **Manual**, then choose **Apply**. Ordinary formulas update after edits in both automatic modes. Excel what-if data tables retain their cached results in Jadawel.
+
+In manual mode, **Calculate** means results may be stale. Press <kbd>Shift+F9</kbd> to update this sheet using cached values from other sheets. Press <kbd>F9</kbd> to update the workbook. On a linked picture, use **Calculate workbook** from the command list because <kbd>F9</kbd> reviews its link.
+
+A circular reference such as `A1 -> B1 -> A1` appears in the status bar and is announced. Correct one of the formulas, or enable **Iterative calculation** for an intentional loop. Calculation stops when no change exceeds **Maximum change** (default `0.001`) or after **Maximum iterations** (default `100`). Reaching the limit does not guarantee convergence.
+
+**Precision as displayed** rounds numbers to the displayed decimal places before dependent formulas use them. Save a copy first. Hidden digits can be lost permanently. XLSX keeps all these options. ODS stores iteration and precision settings.

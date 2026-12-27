@@ -60,7 +60,7 @@ A draw.io file can fill in parts of a label. Where the label has `%project%`, fo
 
 1. Point at a shape. Its connection points show.
 2. Drag from a point to the other shape.
-3. Let go on a point to fix the line there, or anywhere else on the shape to let the line find the best side.
+3. Let go on a point or along the border to fix the end there. Drop inside the shape away from the points to let the line choose the best side.
 
 The line stays attached when you move or resize a shape. The shape that the line will attach to is marked while you drag.
 
@@ -77,6 +77,16 @@ Choose **Connector** on the toolbar, or press <kbd>C</kbd>, to draw with two cli
 2. Press <kbd>C</kbd>.
 3. Choose the other shape with the arrow keys or <kbd>Tab</kbd>.
 4. Press <kbd>Enter</kbd>.
+
+### Choose an attachment and reroute lines
+
+Select a connector with <kbd>Tab</kbd>. Press <kbd>Ctrl+K</kbd>, search for **Next connector start point** or **Next connector end point** and press <kbd>Enter</kbd>. Repeat to visit each point and then **Automatic**. The screen reader announces the point number and position.
+
+For an exact position, select the connector and press <kbd>Ctrl+E</kbd>. Add `exitX=1;exitY=0.35;exitDx=0;exitDy=2;exitPerimeter=1;` for the start. This puts it 35% down the right edge with a two-pixel downward offset. Use `entryX`, `entryY`, `entryDx`, `entryDy` and `entryPerimeter` for the end. Use `0` for the perimeter flag to keep the exact point off the outline. Remove the end’s coordinates to restore automatic attachment.
+
+To replace a shape’s snap points, edit the shape style with <kbd>Ctrl+E</kbd> and add `points=[[0,0.25],[1,0.75]];`. Each pair measures from the left and top, from 0 to 1. Press <kbd>Ctrl+Enter</kbd> to apply. Points follow the shape when you flip it horizontally for a right-to-left diagram.
+
+Press <kbd>Ctrl+K</kbd> and choose **Reroute connectors** to replace manual bends on editable right-angled lines across the page. Lines go around shapes and separate where space permits. Locked lines stay put. Undo the whole change with <kbd>Ctrl+Z</kbd> or redo with <kbd>Ctrl+Y</kbd>.
 
 ## Add the next shape
 
@@ -124,6 +134,11 @@ Click the line. The inspector shows its properties.
 - **Straight**, **Right-angled** and **Curved** choose how the line runs. The next connector you draw runs the same way.
 - **Rounded corners** rounds the corners of a line that is not curved.
 - **Line jumps** makes the line jump over the lines below it.
+- Choose **Line jump** to show an arc, gap, sharp bridge or line at crossings. Choose **None** to remove jumps. **Jump size** accepts 2 to 64.
+- Use **Fill start** and **Fill end** for solid or hollow heads. Open heads stay open. The list includes half arrows, double triangles and crow’s feet for database relationships.
+- **Start gap** and **End gap** leave space between a line and a shape where the line attaches automatically. Fixed connection points keep their position.
+- In **Line type**, choose **Single**, **Double** or **Wide arrow**. **Body width** sets the distance between double lines or the width of the arrow shaft.
+- In **Dash pattern**, type alternating lengths of strokes and gaps, for example `1 3` for dots. Clear the field for a solid line. Turn on **Fixed dash lengths** to keep those lengths when you change the pen width.
 - **Reset route** removes the bends you made. It also lets a curve that an older version saved with fixed bends find its own way again.
 - Under **Arrowheads**, click **Start** or **End** and choose one of 35 heads. The numbers beside them set their size.
 - Under **Line**, pick a color and a kind of dash, and type a **Width** and an **Opacity %**.
@@ -176,7 +191,7 @@ Join and cut work on straight segments, including pen strokes. Use plain lines w
 
 ## Diagram from text
 
-Press <kbd>Ctrl+K</kbd> (<kbd>Cmd+K</kbd> on Mac), search for **Diagram from text** or **SQL**, then press Enter. Paste a script and choose **Generate** with <kbd>Ctrl+Enter</kbd>. Escape cancels. Try these two tables in either order.
+Press <kbd>Ctrl+K</kbd> (<kbd>Cmd+K</kbd> on Mac), search for **Diagram from text** or **SQL**, then press <kbd>Enter</kbd>. Paste a script and choose **Generate** with <kbd>Ctrl+Enter</kbd>. <kbd>Escape</kbd> cancels. Try these two tables in either order.
 
 - `CREATE TABLE customers (id INT PRIMARY KEY);`
 - `CREATE TABLE orders (id INT PRIMARY KEY, customer_id INT, FOREIGN KEY (customer_id) REFERENCES customers(id));`

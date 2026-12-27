@@ -3,7 +3,7 @@
 ## Open a file
 
 - Press <kbd>Ctrl+O</kbd>, or click **File** and then **Open…**. The window of your system for opening files appears, in the folder you used last. Choose one file, or several.
-- Double-click a `.pptx`, `.pptm` or `.odp` file that opens with Shara2e7.
+- Double-click a `.pptx`, `.pptm`, `.ppsx`, `.potx`, `.odp` or `.otp` file that opens with Shara2e7.
 - From a terminal: `shara2e7 deck.pptx`.
 
 Every presentation opens in a window of its own. The one you had open stays as it is.
@@ -70,7 +70,7 @@ A web or mail link opens only after you check the address and click **Open in br
 
 ## If the file does not open
 
-An empty window opens and a line names the file. Check that the file is a `.pptx`, `.pptm` or `.odp` presentation, that it has no password and that it is not damaged. See [A file does not open](11-fix-problems.md#a-file-does-not-open).
+An empty window opens and a line names the file. Check that the file is a `.pptx`, `.pptm`, `.ppsx`, `.potx`, `.odp` or `.otp` presentation, that it has no password and that it is not damaged. See [A file does not open](11-fix-problems.md#a-file-does-not-open).
 
 ## Close a presentation
 
@@ -78,3 +78,9 @@ Click **Close** in the title bar.
 
 - With no changes, the window closes at once. Nothing is saved and nothing is asked.
 - With unsaved changes, Shara2e7 asks whether to save them first. Click **Save** to save and close, **Keep editing** to stay, or **Discard changes** to close without saving. See [Save and export](07-save-and-export.md).
+
+## Shows and templates
+
+A PowerPoint Show (`.ppsx`) starts playing when opened. Press <kbd>Esc</kbd> to edit it, then <kbd>F5</kbd> to play it again.
+
+A PowerPoint template (`.potx`) or OpenDocument template (`.otp`) opens as an untitled presentation. Press <kbd>Ctrl+S</kbd> to choose a new name. To replace a PowerPoint template, explicitly choose its `.potx` path in **Save as** and confirm replacement.

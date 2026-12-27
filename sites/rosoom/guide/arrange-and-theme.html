@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Arrange and diagram theme — Rosoom guide</title>
-  <meta name="description" content="Rosoom: Both commands are at the bottom of the inspector, and in the command field. Arrange moves shapes into a tidy layout. It uses the selected shapes…" />
+  <meta name="description" content="Rosoom: Both commands are at the bottom of the inspector, and in the command field. Select two or more shapes to arrange only those shapes. Select a…" />
   <meta name="robots" content="max-image-preview:large" />
   <link rel="canonical" href="https://rosoom.hamzalabs.dev/guide/arrange-and-theme" />
   <link rel="alternate" hreflang="en" href="https://rosoom.hamzalabs.dev/guide/arrange-and-theme" />
@@ -16,14 +16,14 @@
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Maktab" />
   <meta property="og:title" content="Arrange and diagram theme — Rosoom guide" />
-  <meta property="og:description" content="Rosoom: Both commands are at the bottom of the inspector, and in the command field. Arrange moves shapes into a tidy layout. It uses the selected shapes…" />
+  <meta property="og:description" content="Rosoom: Both commands are at the bottom of the inspector, and in the command field. Select two or more shapes to arrange only those shapes. Select a…" />
   <meta property="og:image" content="https://rosoom.hamzalabs.dev/img/og-rosoom-en.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta property="og:image:alt" content="The Rosoom icon: Draw workflows and approvals with Arabic and English labels" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="Arrange and diagram theme — Rosoom guide" />
-  <meta name="twitter:description" content="Rosoom: Both commands are at the bottom of the inspector, and in the command field. Arrange moves shapes into a tidy layout. It uses the selected shapes…" />
+  <meta name="twitter:description" content="Rosoom: Both commands are at the bottom of the inspector, and in the command field. Select two or more shapes to arrange only those shapes. Select a…" />
   <meta name="twitter:image" content="https://rosoom.hamzalabs.dev/img/og-rosoom-en.png" />
   <link rel="icon" type="image/svg+xml" href="../img/rosoom.svg" />
   <script>(function(){try{var p=new URLSearchParams(location.search);var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
@@ -201,11 +201,10 @@
 <h1 id="arrange-and-diagram-theme">Arrange and diagram theme</h1>
 <p>Both commands are at the bottom of the inspector, and in the command field.</p>
 <h2 id="arrange">Arrange <a class="guide-anchor" href="#arrange" aria-label="Link to this section: Arrange">#</a></h2>
-<p><strong>Arrange</strong> moves shapes into a tidy layout. It uses the selected shapes. With nothing selected, it uses the whole page.</p>
-<ol><li>Choose <strong>Arrange</strong>.</li><li>Choose a layout: <strong>Left to right</strong>, <strong>Right to left</strong>, <strong>Top to bottom</strong>, <strong>Tree</strong> or <strong>Organization chart</strong>.</li><li>The preview shows the result. Use <kbd>↑</kbd> and <kbd>↓</kbd> to try another layout.</li><li>Choose <strong>Apply</strong>, or <strong>Cancel</strong> to leave the diagram as it was.</li></ol>
-<p>The window title says <strong>Arrange selection</strong> or <strong>Arrange page</strong>.</p>
-<p>When nothing can be arranged, the preview says: “Nothing to arrange. Select at least two editable shapes or try another layout.” If the text would be too small at page fit, the preview says: “Text may be hard to read at page fit. Try another layout.”</p>
-<p>One undo takes the whole change back.</p>
+<p>Select two or more shapes to arrange only those shapes. Select a single group, container or swimlane to arrange its contents in place. With no selection or one ordinary shape, <strong>Arrange</strong> uses the whole page.</p>
+<ol><li>Open <strong>Arrange</strong> and use <kbd>↑</kbd> and <kbd>↓</kbd> to preview a layout. Choose <strong>Left to right</strong>, <strong>Right to left</strong>, <strong>Top to bottom</strong>, <strong>Tree</strong> or <strong>Organization chart</strong> for a hierarchy.</li><li>Try <strong>Circle</strong> for peers, <strong>Concentric rings</strong> for levels around a root, <strong>Organic</strong> for a network, <strong>Mind map</strong> for branches or <strong>Compact grid</strong> to pack shapes into rows.</li><li>Press <kbd>S</kbd> to cycle through 16, 32 and 64 units of spacing. Press <kbd>D</kbd> to change direction. Arabic windows and diagrams start from the right. In <strong>Mind map</strong>, press <kbd>B</kbd> to switch between balanced branches and one direction.</li><li>Press <kbd>C</kbd> to toggle <strong>Arrange contents</strong>. By default containers move as units. Turn this on to arrange each container separately before placing it. A container can grow to fit.</li><li>Choose <strong>Apply</strong> or press <kbd>Enter</kbd>. Press <kbd>Esc</kbd> to cancel.</li></ol>
+<p>To clear manual bends and recalculate routes without moving shapes, choose <strong>Connectors only</strong>. Select a connector to reset just that route, or select shapes to reset the links between them.</p>
+<p>Use <strong>Repeat last layout</strong> or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> to reuse the last applied settings on the current selection. One undo restores positions and connector bends. Saving writes ordinary draw.io geometry.</p>
 <h2 id="diagram-theme">Diagram theme <a class="guide-anchor" href="#diagram-theme" aria-label="Link to this section: Diagram theme">#</a></h2>
 <p><strong>Diagram theme</strong> changes the colors of the open page.</p>
 <ol><li>Choose <strong>Diagram theme</strong>.</li><li>Choose <strong>Cyan</strong>, <strong>Indigo</strong> or <strong>Emerald</strong>.</li><li>Choose <strong>Light</strong> or <strong>Dark</strong> for the background. Press <kbd>Space</kbd>, <kbd>←</kbd> or <kbd>→</kbd> to switch.</li><li>Choose <strong>Apply</strong>, or <strong>Cancel</strong>.</li></ol>

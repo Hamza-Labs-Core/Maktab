@@ -2,6 +2,17 @@
 
 Read in **Reader mode**.
 
+## Present in full screen
+
+In Reader mode, press <kbd>F5</kbd> or <kbd>Ctrl+L</kbd>, or choose **Full screen presentation** in the command field. The current page fills the available space without toolbars or sidebars. A screen reader announces the page number and total as you move.
+
+- Click, or press <kbd>Space</kbd>, <kbd>Page Down</kbd> or <kbd>↓</kbd> for the next page.
+- Right-click, or press <kbd>Shift+Space</kbd>, <kbd>Page Up</kbd> or <kbd>↑</kbd> for the previous page.
+- In a right-to-left book, <kbd>←</kbd> goes forward and <kbd>→</kbd> goes back. In a left-to-right book the arrows work the other way round. The book sets the direction even when the menus are in another language.
+- Press <kbd>Home</kbd> or <kbd>End</kbd> for the first or last page.
+- Press <kbd>B</kbd> or <kbd>.</kbd> to black out the screen. Press again to show the page.
+- Press <kbd>Esc</kbd> at any time to return to the reader with your previous layout and zoom.
+
 ## Move from page to page
 
 - Scroll with the mouse wheel.
@@ -87,6 +98,14 @@ A link to another page of the PDF jumps to that page. Other links, such as ones 
 
 To edit a link, open **Edit links** on its page. Click the link or use <kbd>Tab</kbd> to reach **Next link** and press <kbd>Space</kbd> to go through the links. Replace the address or page number and choose **Change link**, or choose **Remove link** to keep just the words or picture. <kbd>Esc</kbd> closes the panel without applying the draft. <kbd>Ctrl+Z</kbd> undoes a change.
 
+## Read aloud
+
+Press <kbd>F8</kbd> or choose **Read aloud** from the command field (<kbd>Ctrl+K</kbd>). Wathaeq reads the selected text, or the current page if nothing is selected. Scans need a text layer.
+
+Press <kbd>F8</kbd> again to pause or continue, and <kbd>Shift+F8</kbd> to stop. **Previous** and **Next** move between short passages. **Slower** and **Faster** change the speed. Continuing or changing speed starts the current passage again.
+
+Speech stays on this computer. Wathaeq uses installed Windows desktop speech voices, **say** on macOS, or **espeak-ng** on Linux. It chooses Arabic or English by the letters on each line. If an Arabic voice is missing, install one for that speech engine and start again.
+
 ## Read with a screen reader
 
 A screen reader finds each page by its number, and after it the text of the page line by line. Links have a name with their words and the site they lead to.
@@ -118,6 +137,8 @@ Wathaeq never runs the scripts of a PDF.
 - **Signatures** lists the signatures of the file and whether each one was verified.
 
 ## Save an attached file
+
+The list also includes files attached to a page as comments, often marked with a paperclip. Each shows its page number, name, size and any description. Choose **Go to page** to see the page. Use <kbd>Tab</kbd> to reach the page or save button and <kbd>Enter</kbd> to activate it. The same warnings apply to both kinds of attachment.
 
 1. Press <kbd>Ctrl+K</kbd> and run **Attached files**.
 2. Click the save button next to the file. Or click **Save All Files** to save all of them in one folder.
@@ -166,3 +187,11 @@ Limits of printing:
 If you close the window while a print job is held back, Wathaeq asks first, because nothing was printed. **Go back** returns to the print window, and **Close without printing** leaves without it. If another question follows and you keep the window open, the print window comes back. If saving failed, a line above it says why.
 
 A document that does not allow printing is not printed, unless you opened it with its [owner password](19-file-password.md#good-to-know).
+
+## Document Properties
+
+Press <kbd>Ctrl+D</kbd> or choose **Document Properties** from the toolbar or command field. Scroll or use <kbd>Page Down</kbd> to review the current page size, file details, permissions, signatures and fonts. A subset contains only some of a font’s glyphs. A signature listed here has not been verified.
+
+When editing is allowed, change **Title**, **Author**, **Subject** or **Keywords**. Separate keywords with commas. Choose **Apply**, then save the file. This updates the PDF information and any existing XMP metadata together. Press <kbd>Esc</kbd> to discard changes before applying them.
+
+Changing properties invalidates existing digital signatures. Review the warning before enabling editing and save a separate copy to keep the signed original.

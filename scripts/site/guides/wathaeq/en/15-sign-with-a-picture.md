@@ -14,7 +14,7 @@ A picture can be a PNG, JPEG, WebP or TIFF file. If the handwriting font lacks a
 
 - Drag the signature to move it, and drag a corner to resize it.
 - With the keyboard, the arrow keys move the selected signature.
-- Click **Delete** to remove it. **Undo** and **Redo** work as usual.
+- Click <kbd>Delete</kbd> to remove it. **Undo** and **Redo** work as usual.
 
 ## Keep it for next time
 
@@ -23,3 +23,11 @@ Turn on **Keep it for next time, only on this computer** to find the same signat
 ## Save
 
 The signature is saved with your other changes. See [Save](10-save.md).
+
+## Sign or check with a certificate
+
+Open a saved, unencrypted PDF. In **Signatures**, choose **Check offline** for the byte range, SHA-256 digest, RSA or P-256 signature and current certificate dates. Choose **Check with CA bundle** and select a PEM file of roots you trust to check the chain too. Trust applies to this check only. Compare the subject, issuer and serial with the expected signer. A signature on an earlier revision does not cover later edits. Weak SHA-1 signatures are reported without verification. Trusted signing time and revocation (OCSP or CRL) are not checked.
+
+To sign, enter an optional reason and location. Select **Stamp first page** for a visible label at the upper left, or leave it off for a blank appearance. Choose **Sign a copy with PEM**, select the signer certificate followed by any intermediate certificates in one PEM file, then the matching unencrypted PKCS#8 PEM private key. Protect that file from other users. Choose a new output name. Open the copy to check it. If you edited the document, save and reopen it before signing.
+
+From a terminal use `wathaeq verify-cert input.pdf --ca roots.pem` or `wathaeq sign-cert input.pdf --cert chain.pem --key private.pem --output signed.pdf --visible --reason Review --location Office`. Omit `--ca` to check without trusted roots.

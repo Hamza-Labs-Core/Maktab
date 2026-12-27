@@ -67,12 +67,12 @@ Click in a paragraph. A setting of the ribbon then applies to the whole paragrap
 
 ### List levels and numbering
 
-Press **F8** or choose **List levels and numbering** in the command palette (**Alt+Q**). Select the items to format first. Choose a number style, a bullet, or type a custom bullet of up to eight characters and press **Enter**. Arabic alphabet order, abjad and Arabic-Indic digits are separate choices.
+Press <kbd>F8</kbd> or choose **List levels and numbering** in the command palette (<kbd>Alt+Q</kbd>). Select the items to format first. Choose a number style, a bullet, or type a custom bullet of up to eight characters and press <kbd>Enter</kbd>. Arabic alphabet order, abjad and Arabic-Indic digits are separate choices.
 
-- **Tab** moves list items one level deeper. **Shift+Tab** moves them back. There are nine levels. In tables, Tab moves between cells, so use **Increase level** or **Decrease level** in the menu.
+- <kbd>Tab</kbd> moves list items one level deeper. <kbd>Shift+Tab</kbd> moves them back. There are nine levels. In tables, <kbd>Tab</kbd> moves between cells, so use **Increase level** or **Decrease level** in the menu.
 - For clauses like **1.** and **1.1.**, choose **Outline**, then indent the subclauses. To number existing headings by their level, select the section and choose **Number selected headings**. Body text stays unchanged.
-- In the first item of a new sequence, enter a number in **Restart at** and press **Enter**. **Continue previous list** resumes the previous numbered list. The change includes following items up to a break or a shallower level.
-- Use **Tab** to move between controls, **Enter** to choose and **Esc** to close. Undo reverses the whole change.
+- In the first item of a new sequence, enter a number in **Restart at** and press <kbd>Enter</kbd>. **Continue previous list** resumes the previous numbered list. The change includes following items up to a break or a shallower level.
+- Use <kbd>Tab</kbd> to move between controls, <kbd>Enter</kbd> to choose and <kbd>Esc</kbd> to close. Undo reverses the whole change.
 
 ## Use the styles of the document
 
@@ -133,6 +133,12 @@ Nosos checks Arabic and English as you type, on this computer and without the in
 - A **non-breaking hyphen** and a **non-breaking space** keep the words beside them on one line. An **optional hyphen** shows only where a line ends at it.
 - Symbols a file has from Wingdings, Webdings and Symbol are shown, even on a computer without those fonts. They stay as they are in the file when you save.
 
+## Edit a table inside a cell
+
+In a DOCX or ODT file, an inner table has its own borders, column widths and reading order. An Arabic table can start on the right inside a table that starts on the left.
+
+Click the text or press <kbd>Tab</kbd> to move into the inner table. Type to edit. <kbd>Tab</kbd> follows the cells in reading order and moves on to the text after the table. <kbd>Shift+Tab</kbd> goes back. A screen reader announces the outer cell and the row and column inside it. Row and column commands and the <kbd>F4</kbd> formatting panel apply to the outer table. The inner table keeps its own direction and formatting.
+
 ## Insert a table
 
 1. Click **Insert table** in the **More** row.
@@ -158,6 +164,15 @@ While the caret is in a table, its tools are at the bottom of the window. They a
 - **Merged cells** stay together. A row or column that is part of one moves with all of it.
 
 Each of these is one step to undo. The commands are also in the command field: press <kbd>Alt+Q</kbd> and type **table**.
+
+### Format a table or selected cells
+
+Put the caret in a cell or select several cells. Press <kbd>F4</kbd> or choose **Format table** on the table toolbar. Use the arrow keys to hear and move between choices, <kbd>Enter</kbd> or <kbd>Space</kbd> to choose, and <kbd>Esc</kbd> to leave.
+
+- Choose **Ocean**, **Sage** or **Sand** for the whole table. Reopen the panel to toggle the header, total, banded rows or first column. **Right to left** puts the first column on the right. DOCX keeps the Word table style. ODT saves the visible colours of the cells.
+- Choose a fill, one of nine positions, or a text direction. **Horizontal** restores ordinary text.
+- Choose a line kind and ink, then an edge or **All edges**. To remove a single edge by keyboard, choose **Erase mode** and the edge. Choose a line kind to resume drawing.
+- **Pencil** and **Eraser** act on the edge nearest your next click inside a cell. Press <kbd>Esc</kbd> to cancel before clicking.
 
 ## Start a new page
 
@@ -217,20 +232,20 @@ See [What is not supported yet](10-not-supported-yet.md).
 
 ## Check accessibility before sharing
 
-Press **Shift+F7** or open **Alt+Q** and choose **Check accessibility**. Use the arrow keys to choose a problem. Press **Tab** to reach **Go to** or **Apply fix**. **Go to** closes the list and selects the text, picture or first cell. Press **Shift+F7** to check again. **Esc** closes the dialog.
+Press <kbd>Shift+F7</kbd> or open <kbd>Alt+Q</kbd> and choose **Check accessibility**. Use the arrow keys to choose a problem. Press <kbd>Tab</kbd> to reach **Go to** or **Apply fix**. **Go to** closes the list and selects the text, picture or first cell. Press <kbd>Shift+F7</kbd> to check again. <kbd>Esc</kbd> closes the dialog.
 
 - For a picture, type what the reader needs to know in **Picture description** before applying the fix. To read or change it later, select the picture and choose **Picture: description…** in the command field.
 - Mark the first row as a header only if it names the columns. Save as **DOCX** to keep the header and picture descriptions in Word.
 - For a skipped heading level, check the suggested level against the outline. For weak contrast, the fix chooses black or white against the text background.
 - For Arabic text, review the paragraph direction and language separately. Check mixed-language passages before changing them.
 
-Each fix refreshes the list. Close it and press **Ctrl+Z** to undo one fix. The checker covers body paragraphs and table cells. It cannot judge whether a description is useful.
+Each fix refreshes the list. Close it and press <kbd>Ctrl+Z</kbd> to undo one fix. The checker covers body paragraphs and table cells. It cannot judge whether a description is useful.
 
 ## Insert and update a field
 
-In a paragraph, press **Alt+Q**, choose **Insert field…**, type a code and press **Enter**. Use **DATE** for today, **TIME** for local time, **FILENAME** for the file name, **AUTHOR** for the author or **TITLE** for the title. For a custom property, type `DOCPROPERTY "Case ID"`. Missing properties appear blank.
+In a paragraph, press <kbd>Alt+Q</kbd>, choose **Insert field…**, type a code and press <kbd>Enter</kbd>. Use **DATE** for today, **TIME** for local time, **FILENAME** for the file name, **AUTHOR** for the author or **TITLE** for the title. For a custom property, type `DOCPROPERTY "Case ID"`. Missing properties appear blank.
 
-Select the result or put the caret in it. **F9** updates the selected fields. After Save As, use it to show the new file name. **Shift+F9** opens the first code in a labeled, read-only box. Press **Esc** to return. To change the code, select the whole result and insert a new field. Unrecognized codes keep their saved results.
+Select the result or put the caret in it. <kbd>F9</kbd> updates the selected fields. After Save As, use it to show the new file name. <kbd>Shift+F9</kbd> opens the first code in a labeled, read-only box. Press <kbd>Esc</kbd> to return. To change the code, select the whole result and insert a new field. Unrecognized codes keep their saved results.
 
 Arabic and right-to-left text use Arabic month names. Use `DATE \h` for the civil Hijri calendar, which can differ from local moon sightings. **DATE** uses the Gregorian calendar.
 
@@ -239,7 +254,7 @@ Try `SEQ Figure` to number captions, `REF City` for a bookmark in one paragraph,
 ## Number figures and tables
 
 1. Place the cursor in the picture’s paragraph or a table cell. Press <kbd>Alt+Q</kbd>, search for **Insert figure caption below** or **Insert table caption above**, and press <kbd>Enter</kbd>. Both labels offer both positions. Type a space and a description after the number.
-2. To write “see Figure 3”, type “see ” and press <kbd>Ctrl+K</kbd> or run **Insert cross-reference…**. Leave the link text blank. Tab to the list, use the arrow keys to choose a caption, heading, note or bookmark, and confirm. Custom link text stays as you typed it. Use **Open the link at the cursor…** to jump there.
+2. To write “see Figure 3”, type “see ” and press <kbd>Ctrl+K</kbd> or run **Insert cross-reference…**. Leave the link text blank. Press <kbd>Tab</kbd> to reach the list, use the arrow keys to choose a caption, heading, note or bookmark, and confirm. Custom link text stays as you typed it. Use **Open the link at the cursor…** to jump there.
 3. Run **Insert list of figures** or **Insert list of tables** after the paragraph where you want the list. Each label has its own counter. The Arabic interface inserts **شكل ١** and **جدول ١**.
 4. Inserting a caption refreshes the numbers, references and lists. After editing descriptions or deleting captions, run **Update captions, references and lists**. Press <kbd>Ctrl+Z</kbd> to undo the update.
 
@@ -247,16 +262,16 @@ Save as DOCX to keep Word fields. In Word, select the document and press <kbd>F9
 
 ## Review tracked changes
 
-Press **Alt+Q**, search for **Review tracked changes…** and press **Enter**. The review window is read-only. Use the arrow keys to choose a view.
+Press <kbd>Alt+Q</kbd>, search for **Review tracked changes…** and press <kbd>Enter</kbd>. The review window is read-only. Use the arrow keys to choose a view.
 
 - **All changes** uses a colour for each author. Insertions are underlined and deletions are crossed out.
 - **Simple** shows the latest text and highlights changed passages.
 - **Final** shows the latest text without marks.
 - **Original** restores deleted text, hides insertions and uses earlier formatting where recorded.
 
-Hover over a marked passage to see the name and time as recorded in the file. Press **Tab** to reach the list of changes. Each entry includes the change type, author, time and a text sample for screen readers. Use **Previous** and **Next** to visit changes, including formatting and the two ends of a move. The list includes changes hidden by the current view. Choose **All changes** to locate them on the page.
+Hover over a marked passage to see the name and time as recorded in the file. Press <kbd>Tab</kbd> to reach the list of changes. Each entry includes the change type, author, time and a text sample for screen readers. Use **Previous** and **Next** to visit changes, including formatting and the two ends of a move. The list includes changes hidden by the current view. Choose **All changes** to locate them on the page.
 
-Press **Esc** to return to editing. Choosing a view does not accept or reject changes or alter the saved names and times.
+Press <kbd>Esc</kbd> to return to editing. Choosing a view does not accept or reject changes or alter the saved names and times.
 
 ## Mark every page
 

@@ -10,13 +10,13 @@
 
 ## Reuse slides from another presentation
 
-Select the slide to insert after. In **File**, choose **Reuse slides with source formatting** to keep the original look or **Reuse slides with current theme** to use the selected slide’s design. You can also press **Ctrl+K**, search for the command and press **Enter**.
+Select the slide to insert after. In **File**, choose **Reuse slides with source formatting** to keep the original look or **Reuse slides with current theme** to use the selected slide’s design. You can also press <kbd>Ctrl+K</kbd>, search for the command and press <kbd>Enter</kbd>.
 
-Enter the path to a PPTX file and press **Enter**. The next field gives the slide count. Leave `*` for all slides or type numbers and ranges such as `1, 3-5`. Press **Enter** to insert in source order or **Esc** to cancel. Pictures, speaker notes and text direction travel with the slides. Undo removes the entire import in one step.
+Enter the path to a PPTX file and press <kbd>Enter</kbd>. The next field gives the slide count. Leave `*` for all slides or type numbers and ranges such as `1, 3-5`. Press <kbd>Enter</kbd> to insert in source order or <kbd>Esc</kbd> to cancel. Pictures, speaker notes and text direction travel with the slides. Undo removes the entire import in one step.
 
 ## Insert slides from an outline
 
-Choose **File → Insert slides from outline**, enter the DOCX or UTF-8 TXT path and press **Enter**. In Word, use **Heading 1** for each slide title, **Heading 2** for bullets and **Heading 3** for nested bullets. Ordinary paragraphs become bullets. Explicit paragraph direction takes precedence.
+Choose **File → Insert slides from outline**, enter the DOCX or UTF-8 TXT path and press <kbd>Enter</kbd>. In Word, use **Heading 1** for each slide title, **Heading 2** for bullets and **Heading 3** for nested bullets. Ordinary paragraphs become bullets. Explicit paragraph direction takes precedence.
 
 In text files, start each title at the left margin. Indent bullets with one tab or four spaces per level. You can also use `# Title`, `## Point` and `### Detail`. The first nonblank line starts a slide. Arabic and English lines can appear together.
 
@@ -57,13 +57,15 @@ Press <kbd>Ctrl+F</kbd>, or click **Find** in the toolbar, and type. Shara2e7 lo
 - Click **Match case** or **Whole words only** to find less.
 - Press <kbd>Esc</kbd> to close the search.
 
-To replace text, press <kbd>Ctrl+H</kbd> and type the new text. **Replace** changes the place you are at and goes to the next one. **Replace all** changes every place in the presentation. One <kbd>Ctrl+Z</kbd> brings them all back. The new text keeps the look of the text it replaces.
+To replace text, press <kbd>Ctrl+H</kbd> and type the new text. **Replace** changes the place you are at and goes to the next one. **Replace all** changes every editable match. One <kbd>Ctrl+Z</kbd> brings them all back. The new text keeps the look of the text it replaces.
+
+Find also looks in chart titles and labels, SmartArt, and text or descriptions stored with pictures. For slides that opened as pictures, it uses the original file’s text. It cannot read letters from pixels. The bar identifies read-only results, and the highlight may cover the whole object or slide. **Replace** skips a read-only result and moves on. **Replace all** reports how many matches changed and how many it skipped. Notes remain editable.
 
 ### Arabic text
 
 The search finds a word however it is written: with or without vowel marks or stretched letters, and with any hamza on the alef. So **احمد** also finds **أحمد**. To find only the same spelling, click **Match Arabic marks and letter forms**.
 
-Text on a slide that opened as a picture is not found. The notes of that slide are. A phrase that goes across a line break is not found.
+A phrase that goes across a line break is not found.
 
 ## Grid
 
@@ -78,11 +80,11 @@ Click **Grid** in the status bar to show a grid over the slide. It helps you lin
 
 ## Cross out a price or format a unit
 
-- Select the old price. Press **Ctrl+K**, type **Double strikethrough** and press **Enter**. Use **Strikethrough** to remove it.
+- Select the old price. Press <kbd>Ctrl+K</kbd>, type **Double strikethrough** and press <kbd>Enter</kbd>. Use **Strikethrough** to remove it.
 - For m², type m2, select the 2 and press **Ctrl+Shift+=**. For H₂O, select the 2 and choose **Subscript** in the command field.
 - Search for **underline** to choose a pattern, colour or width. **Words only underline** skips spaces. **Underline in text colour** restores the text colour.
 - **Display all caps** and **Display small caps** change how letters look. **Display original case** shows the spelling you typed.
-- Letter spacing changes the distance between Latin letters and digits. Joined Arabic letters stay connected. Use **Ctrl+Z** to undo and **Ctrl+Y** to redo.
+- Letter spacing changes the distance between Latin letters and digits. Joined Arabic letters stay connected. Use <kbd>Ctrl+Z</kbd> to undo and <kbd>Ctrl+Y</kbd> to redo.
 
 ## Slide numbers, dates and footers
 
@@ -95,3 +97,27 @@ Open **Slide number, date and footer** on the toolbar or press <kbd>Ctrl</kbd>+<
 - Choose **Apply to this slide** or **Apply to all**. Undo or redo changes for all affected slides in one step.
 
 The Arabic interface uses Arabic-Indic digits and the civil Hijri calendar for automatic dates. Local moon sightings can differ by a day. Use a fixed date if the exact wording matters.
+
+## Change the slide background
+
+Click an empty area of the slide to clear the selection. In the inspector, go to **Slide background**. Use Tab to move between controls and Enter or Space to activate a button.
+
+- Choose a solid colour or open **Background styles**. Enter two colours such as `#173B66` and `#FFFFFF`. For a gradient, enter the clockwise angle in degrees and choose **Gradient**. For a pattern, select a preset with the arrow keys and activate the check mark.
+- Set **Picture opacity** from 0% (transparent) to 100% (opaque). Choose **Stretch** to fit the slide, **Fill and crop** to preserve proportions and crop the edges, or **Tile** to repeat. Activate the check mark and choose a picture. Changing the writing direction never flips it.
+- **Fit current picture** changes the layout without reopening the image. **Change opacity only** updates its opacity. **Change angle only** keeps the gradient colours.
+- Changes affect this slide. **Apply background to all slides** copies the fill in one step. Undo restores each previous fill.
+- Toggle **Hide background graphics** to hide or show inherited artwork on this slide while keeping the fill.
+
+For the closest match, save as PowerPoint. OpenDocument uses the first and last gradient colours and supports basic hatches. Other patterns become a crosshatch. Fill and crop embeds a cropped picture in OpenDocument.
+
+## Edit a slide master and its layouts
+
+Open **New slide layout** and choose **Slide Master**. Use <kbd>Tab</kbd> or <kbd>Shift+Tab</kbd> to move between controls, the arrow keys to select an entry and <kbd>Enter</kbd> to activate a button. The list groups layouts under their master. The status line announces the selected design and changes.
+
+- Select a master to change shared artwork or a layout to change only slides using that layout. Enter a name and choose **New master**, **New layout**, **Rename** or **Duplicate**. A master copy includes its layouts.
+- Choose **New object**, select a placeholder or shape, and enter its left edge, top edge, width and height in pixels. Set the six-digit colour and font size, then choose **Add object**. **Two content** divides the box into columns. **Comparison** adds headings too. Select an existing object and choose **Update** or **Remove** to change it.
+- Enter a full picture path and choose **Add logo** to repeat an image. **Set background** uses the colour field. Individual slide formatting can override a design.
+- Choose **Mirror for RTL** on a layout to create a copy with reflected placeholders and right-to-left paragraphs. **Apply to slide** links the current slide to the layout. To start with its placeholders, close Master View and choose **Add slide with this layout** in **New slide layout**.
+- Reassign slides before deleting their layout or master. Each master needs at least one layout. Use **Undo** or **Redo** to reverse or repeat a change, then **Close Master View** to return to the slide.
+
+PowerPoint saves masters and layouts separately. OpenDocument uses a master page for each layout. Other editors may discard the extra information that groups those pages under one master.
