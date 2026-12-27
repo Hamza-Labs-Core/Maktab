@@ -186,7 +186,7 @@ jobs:
             fi
           done
       - name: Build the five independent engine workers
-        run: node scripts/web/build-workers.mjs target/worker-bindgen
+        run: node --max-old-space-size=6144 scripts/web/build-workers.mjs target/worker-bindgen target/binaryen/bin/wasm-opt
       - name: Show which engines were built
         run: python3 -B scripts/ci/engines.py built
       # The public Base pack is built from the fonts nosos-text ships, pinned by commit

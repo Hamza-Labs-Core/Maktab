@@ -4,14 +4,17 @@
 // one engine feature, followed by `wasm-bindgen --target web`. The outputs are staged,
 // content-addressed and pinned by `workers/edge-gateway/scripts/stage-release.ts`.
 //
-// Usage: node scripts/web/build-workers.mjs <out-dir>
+// Usage: node scripts/web/build-workers.mjs <out-dir> [path-to-wasm-opt]
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
+import { sortFunctions } from "./sort-functions.mjs";
 
 export const ENGINES = ["nosos", "wathaeq", "jadawel", "rosoom", "shara2e7"];
 
 const out = process.argv[2];
+const wasmOpt = process.argv[3] ?? "wasm-opt";
 if (!out) throw Error("Expected an output directory");
 mkdirSync(out, { recursive: true });
 const run = (command, args) => execFileSync(command, args, { stdio: "inherit" });
@@ -24,13 +27,12 @@ const FAST = {
     "rustybuzz", "tiny-skia", "tiny-skia-path", "ttf-parser", "sha2",
   ],
   rosoom: [
-    "maktab-wasm", "rosoom-core", "rosoom-render", "nosos-text",
+    "rosoom-render", "nosos-text",
     "rustybuzz", "tiny-skia", "tiny-skia-path", "ttf-parser", "sha2",
   ],
-  shara2e7: [
-    "maktab-wasm", "shara2e7-core", "shara2e7-render", "nosos-text",
-    "rustybuzz", "tiny-skia", "tiny-skia-path", "ttf-parser", "sha2",
-  ],
+  // The slide worker also carries the vector and metafile readers. Use the
+  // workspace size profile for it except for rasterization and hashing.
+  shara2e7: ["tiny-skia", "tiny-skia-path", "sha2"],
   jadawel: [
     "maktab-wasm", "jadawel-render", "nosos-text",
     "rustybuzz", "tiny-skia", "tiny-skia-path", "ttf-parser", "sha2",
@@ -42,12 +44,33 @@ const FAST = {
 };
 const wasm = "target/wasm32-unknown-unknown/wasm-release/maktab-wasm.wasm";
 
+// Optimize the two largest workers before staging computes their integrity pins.
+// Use the same WebAssembly features and gzip measurement as the launcher.
+function optimizeWorker(engine, path) {
+  const packed = code => gzipSync(code, { level: 9 }).length;
+  const before = packed(readFileSync(path));
+  run(wasmOpt, ["-Oz", "--converge", "--one-caller-inline-max-function-size=40",
+    "--merge-similar-functions", "--reorder-functions", "--optimize-stack-ir",
+    "--strip-debug", "--strip-producers", "--strip-target-features",
+    "--enable-bulk-memory", "--enable-mutable-globals", "--enable-nontrapping-float-to-int",
+    "--enable-sign-ext", "--enable-reference-types", "--enable-multivalue", path, "-o", path]);
+  const optimized = readFileSync(path);
+  // The slide module has many similar functions. The launcher sorter checks
+  // that the permutation is reversible and keeps it only if gzip gets smaller.
+  const code = engine === "shara2e7" ? sortFunctions(optimized) : optimized;
+  if (code !== optimized) writeFileSync(path, code);
+  console.log(engine + " gzip bytes: " + before + " before, " + packed(optimized) +
+    " after wasm-opt, " + packed(code) + " staged");
+}
+
 for (const engine of ENGINES) {
   run("cargo", ["build", "-p", "maktab-wasm", "--bin", "maktab-wasm", "--features", engine,
     "--profile", "wasm-release", "--target", "wasm32-unknown-unknown",
     ...(FAST[engine] ?? []).flatMap(name => ["--config", `profile.wasm-release.package.${name}.opt-level=3`])]);
   run("wasm-bindgen", ["--target", "web", "--out-dir", out, "--out-name", "maktab-wasm-" + engine, wasm]);
-  const code = readFileSync(join(out, `maktab-wasm-${engine}_bg.wasm`));
+  const path = join(out, `maktab-wasm-${engine}_bg.wasm`);
+  if (engine === "rosoom" || engine === "shara2e7") optimizeWorker(engine, path);
+  const code = readFileSync(path);
   if (!WebAssembly.validate(code)) throw Error("Invalid worker WASM: " + engine);
   // Single-threaded MVP workers: no shared memory, so no cross-origin isolation.
   const module = new WebAssembly.Module(code);
