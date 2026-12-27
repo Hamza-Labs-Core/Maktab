@@ -2,7 +2,44 @@ import { ScrollView } from "std-widgets.slint";
 import { CloudTokens as T } from "@maktab/maktab.slint";
 import { Action, Caption } from "@maktab/components/base.slint";
 
+import { SettingsWindow, SettingsSection, SettingsRow, SettingsSwitch, UpdatePhase, UpdateBanner,
+    MaktabSettings, Tokens, PageView, PaletteItem, PageSample, CaretKeys } from "@maktab-kit/kit.slint";
+export { UpdatePhase, Tokens, MaktabSettings, PageView, PaletteItem, PageSample, CaretKeys }
+
+export component HubSettings inherits SettingsWindow {
+    show-updates: true;
+    in property <bool> automatic-updates;
+    in property <bool> managed;
+    in property <bool> save-failed;
+    callback toggle-automatic-updates(bool);
+    SettingsSection {
+        title: Tokens.rtl ? "مكتب" : "Maktab Hub";
+        auto-row := SettingsRow {
+            label: Tokens.rtl ? "البحث تلقائيًا عن تحديثات" : "Check automatically for updates";
+            hint: root.save-failed ? (Tokens.rtl ? "تعذر حفظ الإعداد" : "Could not save preference") : "";
+            SettingsSwitch {
+                label: auto-row.label;
+                checked: root.automatic-updates;
+                enabled: root.managed;
+                toggled(value) => { root.toggle-automatic-updates(value); }
+            }
+        }
+    }
+}
+
 export component Hub inherits Window {
+    in property <UpdatePhase> update-phase: UpdatePhase.idle;
+    in property <string> update-message;
+    in property <string> update-version;
+    in property <bool> update-busy;
+    in property <bool> installing;
+    out property <bool> banner-shown: banner.shown;
+    out property <string> banner-message: banner.display-message;
+    callback check-for-updates();
+    callback install-update();
+    callback dismiss-update();
+    callback language-requested();
+    language-requested => { root.toggle-language(); }
     title: T.arabic ? "مكتب" : "Maktab Hub";
     background: T.surface;
     preferred-width: 560px;
@@ -13,7 +50,7 @@ export component Hub inherits Window {
     public function toggle-language() { T.arabic = !T.arabic; }
     in property <bool> connected;
     in property <bool> busy;
-    public function configure(ar: bool, factor: float) { T.arabic = ar; T.text-scale = factor; }
+    public function configure(ar: bool, factor: float) { T.arabic = ar; Tokens.rtl = ar; T.text-scale = factor; }
     in property <bool> failed;
     in property <int> pending: -1;
     in property <string> account;
@@ -22,6 +59,7 @@ export component Hub inherits Window {
     callback launch(int);
     callback choose(int);
     callback clear-account();
+    callback disconnected();
     callback refresh(bool);
     callback open-recent(int, bool);
     public function focus-language() { language.focus(); }
@@ -30,8 +68,24 @@ export component Hub inherits Window {
         VerticalLayout {
             padding: T.inset;
             spacing: T.gap;
+            banner := UpdateBanner {
+                phase: root.update-phase;
+                message: root.update-message;
+                available-version: root.update-version;
+                busy: root.update-busy;
+                accessible-role: text;
+                accessible-label: self.display-message;
+                accessible-live-region: polite;
+                check-updates => { root.check-for-updates(); }
+                install-update => { root.install-update(); }
+                dismiss => { root.dismiss-update(); }
+            }
+            Action {
+                label: T.arabic ? "الإعدادات" : "Settings";
+                activate => { MaktabSettings.open(); }
+            }
             Caption { text: root.title; font-size: 26px; font-weight: 700; }
-            language := Action { label: T.arabic ? "English" : "العربية"; activate => { root.toggle-language(); } }
+            language := Action { label: T.arabic ? "English" : "العربية"; activate => { root.language-requested(); } }
             Caption {
                 accessible-live-region: polite;
                 text: root.busy ? (T.arabic ? "يرجى الانتظار…" : "Please wait…")
