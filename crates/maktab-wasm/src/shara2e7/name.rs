@@ -17,6 +17,10 @@ pub(crate) fn name_of(el: &SlideElement) -> ObjectName {
             KeptKind::Picture => ("Picture", "صورة"),
             KeptKind::Group => ("Group", "مجموعة"),
             KeptKind::Ink => ("Ink", "حبر"),
+            KeptKind::Ole => ("OLE object", "كائن OLE"),
+            KeptKind::Model => ("3D model", "نموذج ثلاثي الأبعاد"),
+            KeptKind::Outline => ("Shape outline", "محيط الشكل"),
+            KeptKind::Effect => ("Visual effect", "تأثير مرئي"),
             KeptKind::Object => ("Object", "عنصر"),
         },
     };
