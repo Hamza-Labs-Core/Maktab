@@ -90,7 +90,7 @@ pub enum Delivery {
     Rejected,
 }
 
-fn now() -> Result<i64, Error> {
+pub(crate) fn now() -> Result<i64, Error> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| Error::Stale)?

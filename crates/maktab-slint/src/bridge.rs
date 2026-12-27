@@ -40,9 +40,25 @@ impl<W: ComponentHandle + 'static> Bridge<W> {
         q.pending.clear();
         q.state.dispose();
     }
+    /// Recheck the live model at dispatch time, including after an account swap.
+    pub fn submit(
+        &self,
+        intent: crate::reducer::CloudIntent,
+        port: &impl crate::reducer::UiPort,
+    ) -> Result<(), crate::reducer::UnsentIntent> {
+        let state = self.queue.lock().unwrap().state.clone();
+        state.submit(intent, port)
+    }
     pub fn push(&self, event: UiEvent) -> Result<(), Closed> {
         let mut q = self.queue.lock().unwrap();
         if q.closed {
+            return Err(Closed);
+        }
+        // A saturated window must be reattached with a fresh snapshot. Never
+        // silently drop an ACL update while leaving the old controls authorized.
+        if q.pending.len() >= 128 {
+            drop(q);
+            self.dispose();
             return Err(Closed);
         }
         q.pending.push_back(event);

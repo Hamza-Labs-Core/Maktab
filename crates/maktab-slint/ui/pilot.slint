@@ -1,0 +1,172 @@
+import { ScrollView } from "std-widgets.slint";
+import { CloudTokens as T } from "tokens.slint";
+import { Action, Caption } from "components/base.slint";
+import { AccountSwitcher, AccountRow } from "components/account.slint";
+import { Phase, SyncPill } from "components/sync.slint";
+import { CollaboratorStack, PresenceOverlay, PeerRow, Marker } from "components/presence.slint";
+import { ShareDialog, AccessRole, LinkPolicy } from "components/share.slint";
+import { CommentsDrawer, HistoryPanel, RequestSignaturesButton, ThreadRow, ReferenceRow, CompareMode, VersionPair, Assurance } from "components/review.slint";
+
+// Local files only expose an explicit Share entry point.
+export component ShareEntry inherits Action {
+    label: T.arabic ? "مشاركة" : "Share";
+}
+
+// Mount only after the shared document has been explicitly opened.
+export component PilotChrome inherits Rectangle {
+    in property <Phase> phase;
+    in property <int> pending;
+    in property <[AccountRow]> accounts;
+    in property <string> active-id;
+    in property <bool> locked;
+    in property <bool> busy;
+    in property <bool> dirty;
+    in property <[PeerRow]> peers;
+    in property <string> followed-id;
+    in property <int> overflow;
+    in property <AccessRole> role: AccessRole.viewer;
+    in property <bool> signer;
+    in property <LinkPolicy> policy;
+    in property <int> generation;
+    in property <bool> authorized;
+    in property <[ThreadRow]> threads;
+    in property <[ReferenceRow]> anchors;
+    in property <[ReferenceRow]> candidates;
+    in property <bool> muted;
+    in property <bool> can-comment;
+    in property <bool> can-edit;
+    in property <[ReferenceRow]> versions;
+    in property <CompareMode> compare-mode;
+    in property <VersionPair> selected-pair;
+    in property <string> version-id;
+    in property <bool> allowed;
+    in property <Assurance> assurance;
+    in property <bool> pdf;
+    in property <[Marker]> markers;
+    in property <int> transform-version;
+    callback retry();
+    callback inspect();
+    callback sign-in();
+    callback resume(string);
+    callback switch-to(string);
+    callback sign-out(string);
+    callback confirm-dirty(string);
+    callback follow(string);
+    callback stop();
+    callback expand();
+    callback invite();
+    callback change-role();
+    callback set-link-policy(int,LinkPolicy,string);
+    callback revoke(int);
+    callback edit-policy();
+    callback dismissed();
+    callback reply(string);
+    callback mention(string);
+    callback resolve(string);
+    callback reopen(string);
+    callback mute();
+    callback reattach(string);
+    callback name-version(string);
+    callback compare(string,string);
+    callback restore-as-head(string);
+    callback request(string);
+    forward-focus: pill;
+    public function show-page(page: int) -> bool {
+        let limit = max(0px, panel.content-height - panel.visible-height);
+        let offset = page * max(1px, panel.visible-height / 2);
+        panel.content-y = -min(offset, limit);
+        return offset < limit;
+    }
+    PresenceOverlay {
+        markers: root.markers;
+        transform-version: root.transform-version;
+        following: root.followed-id != "";
+        stop-follow => { root.stop(); }
+    }
+    Rectangle {
+        width: min(440px, parent.width);
+        x: T.rtl ? parent.width - self.width : 0px;
+        background: T.surface;
+        panel := ScrollView {
+            VerticalLayout {
+                padding: T.inset;
+                spacing: T.gap;
+                pill := SyncPill {
+                    phase: root.phase;
+                    pending: root.pending;
+                    retry => { root.retry(); }
+                    inspect => { root.inspect(); }
+                }
+                AccountSwitcher {
+                    accounts: root.accounts;
+                    active-id: root.active-id;
+                    locked: root.locked;
+                    busy: root.busy;
+                    dirty: root.dirty;
+                    sign-in => { root.sign-in(); }
+                    resume(arg0) => { root.resume(arg0); }
+                    switch-to(arg0) => { root.switch-to(arg0); }
+                    sign-out(arg0) => { root.sign-out(arg0); }
+                    confirm-dirty(arg0) => { root.confirm-dirty(arg0); }
+                }
+                CollaboratorStack {
+                    peers: root.peers;
+                    followed-id: root.followed-id;
+                    overflow: root.overflow;
+                    follow(arg0) => { root.follow(arg0); }
+                    stop => { root.stop(); }
+                    expand => { root.expand(); }
+                }
+                ShareDialog {
+                    role: root.role;
+                    signer: root.signer;
+                    policy: root.policy;
+                    generation: root.generation;
+                    busy: root.busy;
+                    authorized: root.authorized;
+                    invite => { root.invite(); }
+                    change-role => { root.change-role(); }
+                    set-link-policy(arg0, arg1, arg2) => { root.set-link-policy(arg0, arg1, arg2); }
+                    revoke(arg0) => { root.revoke(arg0); }
+                    edit-policy => { root.edit-policy(); }
+                    dismissed => { root.dismissed(); }
+                }
+                CommentsDrawer {
+                    threads: root.threads;
+                    anchors: root.anchors;
+                    candidates: root.candidates;
+                    muted: root.muted;
+                    can-comment: root.can-comment;
+                    can-edit: root.can-edit;
+                    reply(arg0) => { root.reply(arg0); }
+                    mention(arg0) => { root.mention(arg0); }
+                    resolve(arg0) => { root.resolve(arg0); }
+                    reopen(arg0) => { root.reopen(arg0); }
+                    mute => { root.mute(); }
+                    reattach(arg0) => { root.reattach(arg0); }
+                }
+                HistoryPanel {
+                    versions: root.versions;
+                    compare-mode: root.compare-mode;
+                    selected-pair: root.selected-pair;
+                    can-edit: root.can-edit;
+                    name-version(arg0) => { root.name-version(arg0); }
+                    compare(arg0, arg1) => { root.compare(arg0, arg1); }
+                    restore-as-head(arg0) => { root.restore-as-head(arg0); }
+                }
+                RequestSignaturesButton {
+                    version-id: root.version-id;
+                    allowed: root.allowed;
+                    assurance: root.assurance;
+                    busy: root.busy;
+                    request(arg0) => { root.request(arg0); }
+                    synced: root.phase == Phase.synced && root.pending == 0 && !root.dirty && !root.locked;
+                }
+                if root.pdf: Caption {
+                    color: T.warning;
+                    text: T.arabic ? "التحقق من التوقيع غير متاح" : "Signature verification unavailable";
+                }
+            }
+        }
+    }
+}

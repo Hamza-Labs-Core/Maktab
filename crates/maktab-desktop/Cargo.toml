@@ -8,9 +8,11 @@ publish.workspace = true
 workspace = true
 
 [features]
-cloud = ["dep:maktab-sdk", "dep:maktab-crypto", "dep:maktab-protocol", "dep:serde", "dep:serde_json", "dep:uuid", "dep:tempfile", "dep:zeroize", "dep:keyring-core", "dep:secret-service", "dep:windows-native-keyring-store", "dep:apple-native-keyring-store", "dep:zbus-secret-service-keyring-store"]
+pilot = ["cloud", "dep:maktab-slint"]
+cloud = ["maktab-sdk/cloud", "dep:maktab-sdk", "dep:maktab-crypto", "dep:maktab-protocol", "dep:serde", "dep:serde_json", "dep:uuid", "dep:tempfile", "dep:zeroize", "dep:keyring-core", "dep:secret-service", "dep:windows-native-keyring-store", "dep:apple-native-keyring-store", "dep:zbus-secret-service-keyring-store"]
 
 [dependencies]
+maktab-slint = { path = "../maktab-slint", features = ["cloud"], optional = true }
 tracing.workspace = true
 maktab-sdk = { path = "../maktab-sdk", optional = true }
 maktab-crypto = { workspace = true, optional = true }

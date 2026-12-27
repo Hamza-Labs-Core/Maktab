@@ -3,6 +3,9 @@ msgstr ""
 "Language: ar\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 
+msgid "Signature verification unavailable"
+msgstr "التحقق من التوقيع غير متاح"
+
 msgid "Anyone"
 msgstr "أي شخص"
 

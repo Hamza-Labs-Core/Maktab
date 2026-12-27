@@ -52,8 +52,20 @@ pub struct UnsentIntent(pub CloudIntent);
 pub trait UiPort {
     fn dispatch(&self, intent: CloudIntent) -> Result<(), UnsentIntent>;
 }
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Phase {
+    Dirty,
+    Saved,
+    Syncing,
+    Synced,
+    Offline,
+    #[default]
+    Locked,
+    Recovery,
+}
 #[derive(Clone, Default)]
 pub struct Model {
+    pub phase: Phase,
     pub role: Role,
     pub signer: bool,
     pub can_share: bool,

@@ -8,3 +8,9 @@ pub mod credentials;
 pub mod ipc;
 #[cfg(feature = "cloud")]
 pub mod oauth;
+#[cfg(feature = "cloud")]
+pub mod pilot {
+    pub use maktab_sdk::adapter::*;
+    #[cfg(feature = "pilot")]
+    pub mod ui;
+}

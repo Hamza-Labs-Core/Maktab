@@ -1,37 +1,19 @@
-import { ScrollView } from "std-widgets.slint";
-import { CloudTokens, Phase, AccountSwitcher, SyncPill, CollaboratorStack,
-    PresenceOverlay, ShareDialog, CommentsDrawer, HistoryPanel, RequestSignaturesButton
-} from "@maktab/maktab.slint";
+import { Phase, PilotChrome } from "@maktab/maktab.slint";
 
 export component ConnectedChrome inherits Rectangle {
     in property <Phase> phase;
     in property <string> long-name;
+    in property <bool> pdf;
     callback inspect();
-    // Page through the real scroll range with overlap for controls at the edge.
-    public function show-page(page: int) -> bool {
-        let limit = max(0px, panel.content-height - panel.visible-height);
-        let offset = page * max(1px, panel.visible-height / 2);
-        panel.content-y = -min(offset, limit);
-        return offset < limit;
-    }
-    forward-focus: pill;
-    PresenceOverlay { }
-    Rectangle {
-        width: 440px;
-        x: CloudTokens.rtl ? parent.width - self.width : 0px;
-        background: CloudTokens.surface;
-        panel := ScrollView {
-            VerticalLayout {
-                padding: CloudTokens.inset;
-                spacing: CloudTokens.gap;
-                pill := SyncPill { phase: root.phase; pending: 2; inspect => { root.inspect(); } }
-                AccountSwitcher { accounts: [{uid: "1", name: root.long-name}]; }
-                CollaboratorStack { overflow: 2; }
-                ShareDialog { authorized: true; }
-                CommentsDrawer { }
-                HistoryPanel { }
-                RequestSignaturesButton { }
-            }
-        }
+    forward-focus: pilot;
+    public function show-page(page: int) -> bool { return pilot.show-page(page); }
+    pilot := PilotChrome {
+        phase: root.phase;
+        pdf: root.pdf;
+        pending: 2;
+        accounts: [{uid: "1", name: root.long-name}];
+        overflow: 2;
+        authorized: true;
+        inspect => { root.inspect(); }
     }
 }

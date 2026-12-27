@@ -23,6 +23,27 @@ fn queued_motion_loses_to_local_input() {
     }
 }
 #[test]
+fn frozen_rtl_panes_clip_independently() {
+    let pane = |clip, scroll| Transform {
+        size: [100., 100.],
+        scroll,
+        zoom: 1.,
+        device_scale: 1.,
+        quarter_turns: 0,
+        reverse_axis: true,
+        clip,
+        version: 1,
+    };
+    let panes = [
+        pane([75., 0., 100., 100.], [0., 0.]),
+        pane([0., 0., 75., 100.], [10., 0.]),
+    ];
+    assert_eq!(
+        project_panes(&panes, [0., 0., 0.5, 0.5], 1),
+        vec![[75., 0., 100., 50.], [40., 0., 75., 50.]]
+    );
+}
+#[test]
 fn rotation_scale_axis_and_clip() {
     let mut t = Transform {
         size: [200., 100.],

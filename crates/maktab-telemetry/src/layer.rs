@@ -83,19 +83,20 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
                 | "generation"
                 | "byte_len"
                 | "replay_count"
-        ) || (self.allow_envelope
-            && matches!(
-                field.name(),
-                "class"
-                    | "attempt"
-                    | "fence"
-                    | "group"
-                    | "released"
-                    | "seq"
-                    | "version"
-                    | "rule_count"
-                    | "assurance"
-            ))
+        ) || (self.allow_ui && field.name() == "operation_count")
+            || (self.allow_envelope
+                && matches!(
+                    field.name(),
+                    "class"
+                        | "attempt"
+                        | "fence"
+                        | "group"
+                        | "released"
+                        | "seq"
+                        | "version"
+                        | "rule_count"
+                        | "assurance"
+                ))
             || (self.allow_collab && collab_u64(field.name()))
             || (self.allow_drive_gateway && matches!(field.name(), "epoch" | "chunks" | "bytes"))
             || (self.allow_export && field.name() == "page_count" && value <= 1000)
@@ -200,6 +201,7 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
                 && matches!(
                     (field.name(), value),
                     ("component", "controller" | "overlay")
+                        | ("capability", "edit" | "view")
                         | ("action", "refresh" | "render")
                         | (
                             "reason",
@@ -710,7 +712,15 @@ pub(crate) fn event_line<const SERVER: bool>(
         allow_ui: SERVER
             && matches!(
                 event_name,
-                "ui.intent"
+                "adapter.attach"
+                    | "sheet.rebind"
+                    | "formula.conflict"
+                    | "pdf.anchor"
+                    | "projection.apply"
+                    | "preservation.block"
+                    | "version.freeze"
+                    | "sign.handoff"
+                    | "ui.intent"
                     | "ui.transition"
                     | "ui.drain"
                     | "overlay.drop"

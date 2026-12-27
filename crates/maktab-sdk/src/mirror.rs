@@ -248,6 +248,19 @@ impl Mirror {
         tracing::info!(name:"mirror.commit",op_id=b.op.0.as_u128(),revision=version as u64,duration_ms=start.elapsed().as_millis() as u64);
         Ok(receipt)
     }
+    pub(crate) fn pilot_head(&self, doc: DocumentId) -> Result<Option<(i64, i64, i64)>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT epoch,acl,version FROM doc WHERE id=?",
+                [doc.0.as_bytes()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?)
+    }
+    pub(crate) fn scope_bytes(&self) -> &[u8] {
+        &self.cipher.scope
+    }
     pub fn pending(&self) -> Result<i64> {
         Ok(self.db.query_row(
             "SELECT count(*) FROM outbox WHERE state='pending'",

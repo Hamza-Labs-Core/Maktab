@@ -88,7 +88,7 @@
 - [S07-01 — `maktab-sdk` Offline SQLite WAL Outbox & Lazy Tokio Runtime](epic-07-desktop-hub/S07-01-maktab-sdk-offline-sqlite-outbox-and-lazy-runtime.md)
 - [S07-02 — Desktop Keyring, PKCE Protocol Router & Safe Single-File Activation](epic-07-desktop-hub/S07-02-desktop-keyring-pkce-protocol-router-and-safe-activation.md)
 - [S07-03 — Shared Slint 1.19.1 Cloud UI Kit & Semantic Theme Tokens](epic-07-desktop-hub/S07-03-shared-slint-cloud-ui-kit-and-semantic-tokens.md)
-- [S07-04 — Pilot Desktop Cloud Integration: Jadawel & Wathaeq](epic-07-desktop-hub/S07-04-pilot-cloud-integration-jadawel-and-wathaeq.md)
+- [S07-04 — Pilot Desktop Cloud Integration: Jadawel & Wathaeq](epic-07-desktop-hub/S07-04-pilot-cloud-integration-jadawel-and-wathaeq.md) — Maktab pilot harness, native integration pending
 - [S07-05 — Rollout to Nosos, Shara2e7, Rosoom, Desktop Hub & Signed Installers](epic-07-desktop-hub/S07-05-rollout-nosos-shara2e7-rosoom-hub-and-installers.md)
 
 ### Epic 8 — Maktab Sign (`توقيع` — Full DocuSign Parity) (7 Stories)
