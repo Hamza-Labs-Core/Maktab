@@ -30,6 +30,7 @@ exceptions = [
     { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "slint" },
     { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "i-slint-backend-winit" },
     { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "i-slint-renderer-software" },
+    { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "i-slint-renderer-skia" },
     { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "slint-build" },
     { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "slint-macros" },
     { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "i-slint-backend-selector" },

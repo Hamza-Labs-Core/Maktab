@@ -4,6 +4,7 @@ fn main() {
     println!("cargo:rerun-if-changed={}", kit.display());
     let config = slint_build::CompilerConfiguration::new()
         .with_edition((1, 19))
+        .with_debug_info(true)
         .with_library_paths([("maktab".into(), kit)].into());
     slint_build::compile_with_config("ui/hub.slint", config).unwrap();
 }
