@@ -2,6 +2,16 @@
 
 Language, theme and dark page are in Settings. They are one choice for all Maktab apps that use the shared Settings: change them in one app, and the others follow within a moment, also those that are open.
 
+## Presentation designs and templates
+
+Choose **File** then **Templates and themes**, or press <kbd>Ctrl+K</kbd> and search for a template or theme by name. Use <kbd>Tab</kbd> to move between choices and <kbd>Enter</kbd> to choose one. Press <kbd>Esc</kbd> to close the gallery.
+
+**New template** opens a separate window. Choose Classic pitch, Executive report, Project roadmap, Workshop, Product showcase or Quarterly review. Each starts with a cover, two columns and a closing slide. The window language sets the starting text and reading order. In Arabic the first column is on the right.
+
+**Apply theme** changes the current presentation. Choose Harbour, Slate, Grove, Saffron, Iris or Lagoon to change the background, accent colors and theme fonts together. Press <kbd>Ctrl+Z</kbd> to undo the change.
+
+Use **Heading Latin font**, **Heading Arabic font**, **Body Latin font** or **Body Arabic font** to change one family. Type a name or choose an installed font. To change only selected text or a shape, use **Latin font** or **Arabic font** in the inspector. Explicit font choices take priority over the theme.
+
 ## Open Settings
 
 - Click **Settings** in the title bar, or press <kbd>Ctrl+,</kbd>.

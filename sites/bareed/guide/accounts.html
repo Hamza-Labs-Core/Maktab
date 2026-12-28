@@ -36,7 +36,6 @@
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="site-header">
     <div class="container header-inner">
-      
       <div class="brand-cluster">
         <a class="suite-back" href="https://maktab.hamzalabs.dev/en/">
           <img src="../guide/assets/img/maktab.svg" alt="" width="20" height="20" />
@@ -208,6 +207,9 @@
 <p>Some providers, such as iCloud and Yahoo, need an app password instead of your usual one. The form says so.</p>
 <h3 id="advanced-setup">Advanced setup <a class="guide-anchor" href="#advanced-setup" aria-label="Link to this section: Advanced setup">#</a></h3>
 <p>Choose <strong>Advanced setup</strong> to pick the <strong>Account type</strong> yourself: Microsoft, Google, IMAP / SMTP, Proton Mail Bridge or Proton Mail. If your address has your own domain and the mail is with Google or Proton, use this.</p>
+<p>For manual setup, check the incoming and outgoing servers first. Choose <strong>Continue</strong> to enter your password. Bareed checks the protocol before asking for a password.</p>
+<p><strong>POP3</strong> downloads messages without syncing your folders and changes. Choose <strong>Use IMAP</strong> to look for compatible settings. If your provider offers only POP3, ask whether it can enable IMAP. Do not use a POP server or ports 110 and 995 for IMAP.</p>
+<p><strong>On-premises Exchange</strong> uses a server your organization runs. Bareed cannot use its EWS or Autodiscover endpoint. Ask your administrator about IMAP. For a cloud mailbox, choose <strong>Microsoft 365</strong> and sign in with Microsoft.</p>
 <p>For IMAP / SMTP, the form has:</p>
 <ul><li><strong>Email</strong>, <strong>Password</strong> and <strong>Your name</strong>. Your name is what people see next to your address.</li><li><strong>Server settings</strong> adds <strong>Username</strong>, <strong>Incoming (IMAP) server</strong>, <strong>IMAP port</strong>, <strong>IMAP security</strong>, <strong>Outgoing (SMTP) server</strong>, <strong>SMTP port</strong>, <strong>SMTP security</strong> and <strong>CardDAV address book URL (optional)</strong>.</li><li><strong>Connect</strong> adds the account. <strong>Back</strong> returns to the first step.</li></ul>
 <p>For Proton Mail Bridge, Bridge must be running on the same computer. Use the password that Bridge shows, and the certificate file you export from it.</p>

@@ -59,6 +59,26 @@ Choose **Attach files**, or drop files on the message. On Windows, a picture dro
 
 A message carries up to 25 MB of attachments and up to 100 files. A picture inside the text can be up to 8 MB, 12 megapixels and 8,192 pixels on a side.
 
+### Share a large file with OneDrive
+
+With a Microsoft account, enter the To and Cc addresses before attaching a file over 25 MB. Leave Bcc empty. Review the file and every address. Use <kbd>Tab</kbd> to move from **Cancel** through the list to **Upload and share**. Press <kbd>Esc</kbd> before or during upload to cancel without granting access.
+
+Sign in to the same Microsoft account and allow file access. Once the upload finishes, sharing starts and cancellation ends. OneDrive grants read access immediately. Bareed checks the permissions before inserting the file address at the cursor. If access cannot be confirmed, check OneDrive. Removing the link or discarding the draft does not revoke access. Manage permissions in OneDrive.
+
+Other accounts keep the attachment limit. Bareed does not request Google Drive access.
+
+## Sign and encrypt mail
+
+In an IMAP, Gmail or Microsoft draft, press <kbd>Ctrl+Shift+D</kbd> for **Delivery options**. Use <kbd>Tab</kbd> to reach **Import trusted keys**. Verify each certificate or key fingerprint with its owner before importing it. A new import replaces the saved file for that address.
+
+- For S/MIME, select the PEM certificate named person@example.org.crt and your matching unencrypted PKCS#8 file named person@example.org.key. Use your own address and import each recipient’s certificate. Certificates must include the email address and an RSA key of at least 2048 bits.
+- For OpenPGP, select your unlocked armored private key and the recipients’ armored public keys. Name each file with the matching address, such as person@example.org.asc.
+- Bareed stores the imported files encrypted on this computer. Secure the original files separately. Removing the account removes the saved keys.
+
+In **Message protection**, choose signing alone or signing and encryption. Signing covers the body and attachments. Encryption also keeps them private. The subject and addresses remain visible. Encryption requires a valid key for every recipient and your own address. Send separate S/MIME messages to blind recipients.
+
+To read protected mail, open **View message source**. Bareed shows the verification result and readable text above the original source. Verification uses your saved keys. S/MIME supports SHA-256 signatures and authenticated AES-256-GCM envelopes with RSA-OAEP. Microsoft protected messages must fit the 4 MB request limit and be sent immediately. Proton uses its own protection.
+
 ## Send now
 
 Press <kbd>Ctrl+Enter</kbd>, or choose **Send**. A sent message cannot be called back.
@@ -94,3 +114,13 @@ Microsoft accounts send on time even when Bareed is closed. With other accounts,
 Mail you send while you are offline waits in the **Outbox**, and goes out when the connection returns. Bareed must be open.
 
 If Bareed cannot tell whether a message was sent, it keeps it in the **Outbox** and says so. Look in your sent mail before you send it again, so that it does not go out twice.
+
+## Voting and mentions in Microsoft mail
+
+Open **Delivery options**. Under **Voting options**, choose **Approve;Reject** or **Yes;No;Maybe**, or type 2 to 32 different choices separated by semicolons. Your choices stay with the draft when you reopen it. Recipients need a client that supports Outlook voting.
+
+Place the cursor in your message, then enter one email address in **Mention an email address**. Press <kbd>Enter</kbd> or choose **@Mention**. Review the added addresses above **To**. Mentioning someone again leaves one recipient. Quoted or pasted text does not add anyone. Remove an address from Bcc before mentioning it.
+
+## Send from a shared mailbox
+
+Under **More** choose **Microsoft resources** then **Send as or on behalf of a mailbox**. Enter the mailbox address, recipient, subject and message. Review both addresses before choosing **Send**. Exchange uses your delegated rights to determine whether recipients see the shared address alone or your name on behalf of that mailbox. If sending is not confirmed, check Sent Items before retrying. Bareed never switches the sender to your personal address.

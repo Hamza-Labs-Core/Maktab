@@ -23,13 +23,13 @@ shara2e7 = ["dep:shara2e7-core", "dep:shara2e7-render"]
 [dependencies]
 maktab-pdf = { path = "../maktab-pdf", optional = true }
 brotli-decompressor = "5"
-jadawel-core = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "705b6e4d364bc253562dc3d385324369269d0e29", default-features = false, optional = true }
-jadawel-render = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "705b6e4d364bc253562dc3d385324369269d0e29", default-features = false, optional = true }
+jadawel-core = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "052358635b0ad0f888bb545acf948dc9f7be1f02", default-features = false, optional = true }
+jadawel-render = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "052358635b0ad0f888bb545acf948dc9f7be1f02", default-features = false, optional = true }
 # The Nosos engine, without its bundled fonts: faces come from verified packs only.
 # The revision is the one the Base pack fonts are fetched at.
-nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "4f158c71b5510fe68c29deb0984faf99a57cc3ea", default-features = false, optional = true }
-nosos-render = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "4f158c71b5510fe68c29deb0984faf99a57cc3ea", default-features = false, optional = true }
-nosos-text = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "4f158c71b5510fe68c29deb0984faf99a57cc3ea", default-features = false, optional = true }
+nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "4244211e2613111da9e74bd385a74ad77df3834a", default-features = false, optional = true }
+nosos-render = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "4244211e2613111da9e74bd385a74ad77df3834a", default-features = false, optional = true }
+nosos-text = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "4244211e2613111da9e74bd385a74ad77df3834a", default-features = false, optional = true }
 # Where the keys bring the caret in Arabic, English and mixed text: the same rules as in
 # the desktop apps. No Slint comes with this feature.
 # This line moves with the engine lines above: the tag is the one in the Cargo.toml of
@@ -44,10 +44,10 @@ tracing = { workspace = true, features = ["std"] }
 uuid.workspace = true
 # Without `write-text`: the web only shows, orders and turns pages, so the engine needs no font
 # to write with. CI checks that it stays out.
-wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "e8ff6d9d7c75c5e8a0309059f8faddd33ac1cf39", default-features = false, optional = true }
-wathaeq-render = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "e8ff6d9d7c75c5e8a0309059f8faddd33ac1cf39", default-features = false, optional = true }
+wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "9913222831a5f89870f4bc04b5f3652cb4d493ac", default-features = false, optional = true }
+wathaeq-render = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "9913222831a5f89870f4bc04b5f3652cb4d493ac", default-features = false, optional = true }
 # A line stays between the engines, so that two of them can move at the same time.
-rosoom-core = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "9b367afd550b52ea78b6de67c2d839256df11cc4", default-features = false, optional = true }
+rosoom-core = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "c51fb9c26628c932ed55d2e77fa99cc515657bc9", default-features = false, optional = true }
 # Splitting a diagram too large to open whole into its pages: the crates the Rosoom
 # engine already reads diagrams with.
 roxmltree = { version = "0.21", optional = true }
@@ -55,10 +55,10 @@ flate2 = { version = "1", optional = true }
 base64 = { version = "0.22", optional = true }
 percent-encoding = { version = "2", optional = true }
 anyhow = { version = "1", optional = true }
-rosoom-render = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "9b367afd550b52ea78b6de67c2d839256df11cc4", default-features = false, optional = true }
+rosoom-render = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "c51fb9c26628c932ed55d2e77fa99cc515657bc9", default-features = false, optional = true }
 # The slides engine.
-shara2e7-core = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "d1aa8af6763be4dd75028061a925b06a7762605b", default-features = false, optional = true }
-shara2e7-render = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "d1aa8af6763be4dd75028061a925b06a7762605b", default-features = false, optional = true }
+shara2e7-core = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "3e93461795c9ee7b586fcac7718523bbf2c410a5", default-features = false, optional = true }
+shara2e7-render = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "3e93461795c9ee7b586fcac7718523bbf2c410a5", default-features = false, optional = true }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

@@ -1,5 +1,13 @@
 # Sort, filter, tables and charts
 
+## Clean up a list
+
+Open the command field with <kbd>Ctrl+Shift+K</kbd>. Each command changes ordinary cells. Use <kbd>Ctrl+Z</kbd> to undo the whole operation or <kbd>Ctrl+Y</kbd> to redo it.
+
+- **Remove Duplicates** keeps the first matching row. Select the full rectangle so related columns move together. Check the columns to compare and turn off **My data has headers** if the first row contains data. Ignore Arabic vowel marks and kashida to match عَلِي and عـلي without changing the spelling you keep. The result counts exclude the header.
+- **Text to Columns** starts in the selected column. Pick a delimiter or enter a custom character. Choose the text qualifier for quoted fields and whether repeated delimiters count as one. Switch to **Fixed width** to enter character positions such as 3, 8. Check the preview and cycle each column through General, Text, DMY, MDY, YMD or Skip. Choose Text for 007. Output goes right on left-to-right sheets and left on right-to-left sheets. Confirm before replacing existing data.
+- **Flash Fill** uses a nearby example. Next to Ada Lane, enter Ada, select that example and press <kbd>Ctrl+E</kbd>. For more examples select the output range including examples and blanks. Try joining names, changing case, extracting digits or reformatting dates. Check the inferred values before saving.
+
 ## Sort and filter
 
 1. Select the cells to sort or filter. Include the header row. One click in a column is enough: Jadawel uses the block of filled cells around it.
@@ -14,7 +22,19 @@ The **Sort and filter** dialog opens. Its title shows the column and the rows it
 
 The first row stays in place. Sorting moves whole rows, with every column of each row, also the columns you did not select.
 
-Jadawel does not sort rows that hold merged cells, array formulas, results of a [formula that fills more than one cell](03-enter-and-edit.md#formulas-that-fill-more-than-one-cell) or hidden rows. It also does not sort a sheet with comments or hyperlinks, or rows of which only some have a formatting rule. Give the rule all the rows first.
+For quick sorting, jadawel does not sort rows that hold merged cells, array formulas, results of a [formula that fills more than one cell](03-enter-and-edit.md#formulas-that-fill-more-than-one-cell) or hidden rows. It also does not sort a sheet with hyperlinks, or rows of which only some have a formatting rule. Give the rule all the rows first.
+
+### Custom sort
+
+Select the rectangle to rearrange and run **Custom sort** from the command field. Column 1 means the first column of the selection. For **Sort left to right**, enter a row number instead. **My data has headers** keeps the first row or, when sorting horizontally, the first column in place.
+
+Choose **Cell values** or a weekday or month list in English or Arabic. For **Custom list**, type values in order, separated by commas, such as Low,Medium,High. Unlisted values follow the list. Use **Case-sensitive** to distinguish capitals. For Arabic names, **Ignore leading ال** compares الزيتون as زيتون.
+
+In **Custom list**, choose **Next saved list** to cycle through your Fill Series lists. **Save list** adds the current order locally. Edit or delete saved lists in **Fill Series**.
+
+For **Fill colour** or **Font colour**, enter a code such as #FF0000. This includes colours from formatting rules. For **Rule icon**, enter the Excel icon set and its zero-based index, such as 3Arrows:0. Choose whether matches come first or last.
+
+Choose **Add** for a tie-breaker. Use **Previous** and **Next** to inspect levels, **Copy** or **Delete** to change them and **Up** or **Down** to change priority. Use <kbd>Tab</kbd> to move, <kbd>Ctrl+Enter</kbd> to sort or <kbd>Esc</kbd> to cancel. Notes, links, styles and cell rules move with the selection. Press <kbd>Ctrl+Z</kbd> once to undo the sort. Clear filters first and select cells outside tables.
 
 ### Show only some rows
 
@@ -33,6 +53,8 @@ The toolbar button stays highlighted while a filter is on. To end the filter, op
 ### Search the values
 
 Type in the field above the list. The search does not tell apart letters with and without Arabic marks, or the forms of alef: `احمد` also finds `أحمد`. Months are found by their names. What is found is ticked, and **Apply** shows only that.
+
+In the values list, use the up and down arrows to move and <kbd>Space</kbd> to tick or untick a value. In English, press the right arrow to open a year or month and the left arrow to close it. In Arabic, the arrows work in reverse. The screen reader announces whether the group is expanded or collapsed and whether all, some or none of its dates are selected. Press <kbd>Enter</kbd> to apply the selection.
 
 ### Bring a filter up to date
 
@@ -120,13 +142,29 @@ A rule formats cells by their values. This is called conditional formatting. Whe
 
 A value can also be a formula, such as `=$B$1`. Write the formula of a rule as if it were in the first cell. For the cells A2:D20, `=$D2<TODAY()` formats every row with a date in column D before today.
 
-In the form, write a number like `1234.5` or `1,234.5`, and a date like `2026-12-31`, with the year first. Arabic digits work too. Jadawel does not guess what `31/12/2026` or `1,5` means, and asks you to write it another way. For a text that looks like a number, start with an apostrophe: `'31/12/2026`.
+In the form, write a number like `1234.5` or `1,234.5`, and a date like `2026-12-31`, with the year first. Arabic digits work too. Jadawel does not guess what `31/12/2026` or `1,5` means, and asks you to write it another way. For a text that looks like a number, start with an apostrophe: `'31/12/2026`. In a comparison, `007` means 7. Type `'007` to compare text. Use at most 15 significant digits for a number.
 
 A rule covers all the cells you selected, also those that a filter hides.
+
+### Compare numbers at a glance
+
+Select the numbers and press <kbd>Ctrl+Shift+J</kbd>. Choose **New rule**, then pick a preset. Use <kbd>Tab</kbd> to move between controls and the arrow keys in the gallery.
+
+- **Data bars** show gains and losses. Choose a bar color and a negative color. Turn **Gradient** off for solid bars. Press **Axis** to cycle through automatic placement, the middle of the cell and no axis. With a middle axis, −5 and 5 have equal lengths on opposite sides. A single-color bar from Excel 2007 keeps its color below zero when you turn off the gradient.
+- **Color scale** lets you change the two end colors and the optional middle color. Use the lowest or highest value, a number, a percentage of the range, a percentile or a formula such as `=$B$1`. The 50th percentile is the median.
+- **Icons** include arrows, lights, ratings, flags, stars, triangles and boxes. Set each cutoff and choose whether a value exactly at the cutoff gets the higher icon.
+
+On right-to-left sheets, icons start on the right and bars grow in the opposite direction. A screen reader announces the icon rank or the percentage of the cell covered by a bar. Choose **Apply**. Use <kbd>Ctrl+Z</kbd> to undo and <kbd>Ctrl+Y</kbd> to redo.
 
 ### Change or remove rules
 
 Choose **Conditional formatting** without a new rule to see the rules of the sheet. Click a rule, and use the buttons above the list to edit it, move it up or down, or delete it. When two rules disagree, the upper one wins.
+
+Turn on **Selection only** to show rules that touch any selected area. The list follows the selection. Turn it off to see the entire sheet. Moving a rule swaps it with the next visible rule in that direction. Hidden rules keep their priorities. Editing or deleting a listed rule affects its whole range.
+
+Choose **Duplicate rule** to put a copy first. Choose **Edit rule** to change its cells or condition. For example, make a **Text in the cell** rule that contains `عاجل`, duplicate it, then change the copy to match `مكتمل` and choose a different fill. Use <kbd>Ctrl+Z</kbd> to undo or <kbd>Ctrl+Y</kbd> to redo.
+
+For a rule with a format, choose a fill, ink, bold, italic, underline, strikethrough or border. Under **Number format**, choose a number or percentage, or **Cell format** to inherit the cell’s format. Check the preview before applying.
 
 - To use a rule for more cells, edit it and type the cells, for example `A2:A50, C2:C50`. You can also copy a cell that has the rule and paste it there, or fill from it with <kbd>Ctrl+D</kbd>.
 - A copied rule usually stays one rule with more cells. Rules that compare cells with each other, such as color scales, bars, icons and top values, start again as a rule of their own when the copy is not right beside the cells of the rule.
@@ -148,7 +186,7 @@ With the keyboard: <kbd>Tab</kbd> moves through the pane. In the list, use the a
 
 1. Select a header row, a column of labels, and one or more columns of numbers. For example, a column of months and a column of sales, with a heading above each.
 2. Press <kbd>Alt+F1</kbd>, choose **Insert chart** on the toolbar, or run **Insert chart** from the command field.
-3. Choose **Column**, **Line**, **Pie** or **Area**.
+3. Choose **Column**, **Line**, **Pie** or **Area**. For more types, use **Next** and **Prev**, then activate the middle insert button with <kbd>Enter</kbd>. Use <kbd>Tab</kbd> to move between buttons.
 4. Choose **Cancel** to close without a chart.
 
 A pie chart takes one column of numbers, and none of them may be negative.
@@ -178,7 +216,7 @@ Double-click a chart, or select it and press <kbd>Enter</kbd>. You can also run 
 
 | Setting | What it does |
 | --- | --- |
-| **Type** | Column, line, area or pie |
+| **Type** | Switch between compatible chart types |
 | **Title** | The text above the chart. Leave it empty for no title |
 | **Legend** | Where the names of the series are, or none |
 | **Show values on the chart** | Writes the number at every point. A pie chart shows percentages |
@@ -188,26 +226,61 @@ Double-click a chart, or select it and press <kbd>Enter</kbd>. You can also run 
 | **Start from the right** | Puts the first category on the right, as in a new chart on a right-to-left sheet |
 | **Number format** | How the numbers of the axis look. The last choice writes Arabic digits |
 
-What you type is in the chart when you press <kbd>Enter</kbd> or leave the field. If Jadawel does not know whether the comma in a number like `1,500` separates thousands, it asks you to write the number without it.
+The chart previews valid entries as you type. An incomplete range or invalid number shows the last applied setting. Press <kbd>Enter</kbd> or leave the field to apply the edit. **Undo** reverses the whole edit in one step, and **Redo** restores it. While dragging a chart or a resize handle, press <kbd>Esc</kbd> before releasing the mouse to cancel. If Jadawel does not know whether the comma in a number like `1,500` separates thousands, it asks you to write the number without it.
 
 The name of a series is a text or a cell. For a cell, start with an equal sign: `=B1`.
 
 ### Good to know
 
-- Jadawel changes only the settings that you change. Others that the file has, such as trend lines or rounded corners, stay in it, even if Jadawel does not draw them. When you change the type of a chart, the colors and the values at the points stay, and so do the width and dashes of lines in line and area charts. Settings that the new type does not have go away, and so do shadows and other effects of the series. In a line or area chart, the colors of single points go away, too.
-- In a chart of another type, such as a doughnut or points, you can change the title and the legend, but not the data or the type. The same is true of a chart with two types in one, and of a pivot chart.
+- A pivot chart gets its data from its table. Change the table to change the chart.
+- A bilingual label marks a 3D chart drawn flat on the sheet and in print. Saving without changing its type keeps the original 3D definition. Switching types can replace formatting specific to the old plot.
+
+### More chart types and analysis
+
+Use **Type** to switch charts. Bars grow leftward on a right-to-left sheet. Choose stacked bars, columns, lines or areas to compare contributions, or 100% stacked to compare shares. A doughnut shows shares in rings. Radar compares categories around a circle.
+
+For scatter, put numeric X first and Y next. Choose markers, straight lines or smooth lines. For bubbles, add a third column for size. For a combination, select two or more value columns. The last becomes a line with its own second axis.
+
+For stock, start with dates, then high, low and close in order. For OHLC, insert open before high. For either volume variant, put volume immediately after dates.
+
+Select a series and choose **Trend line**. Try linear, exponential, logarithmic, polynomial, power or moving average. For fitted curves you can show the equation and R². Under **Error bars**, choose fixed, percentage, standard deviation, standard error or custom. Enter custom plus and minus amounts in point order, for example `2 3 / 1 2`. Choose **None** to remove a line or bars. Toggle **Chart data table** to show values below the plot.
 - A chart that two sheets of a file share can be moved, but not changed. Copy it, and change the copy.
+
+### Totals, distributions and hierarchies
+
+Select the headings and data, then run a command such as **Insert Waterfall**. You can also press <kbd>Alt+F1</kbd>, use <kbd>Tab</kbd> to reach **Prev** or **Next**, and press <kbd>Enter</kbd> on the insert button for the type you want.
+
+| Chart | How to arrange and read the data |
+| --- | --- |
+| **Waterfall** | Put a label beside each change. For example, start with 100, add 30, subtract 10 and enter 120 on a row named Total. Connectors follow the balance. Use **Toggle subtotal** to draw a value from zero and continue from that amount. |
+| **Histogram** | Select one column of measurements with a heading. Automatic bins use Scott’s rule. Choose 5, 10 or 20 bins, or include a column of labels and use **By category** to sum the values for each label. |
+| **Pareto** | The largest bars come first. Read the line against the percentage scale to see how much the first few bars account for. |
+| **Box and whisker** | Use one headed column of measurements, or put repeated group names beside the measurements. The box spans the middle half. The line marks the median, the cross marks the mean and circles show outliers beyond the whiskers. |
+| **Treemap** | Put broad groups first, then smaller groups and finally a positive value. For example, use region, product and sales. The area of each rectangle shows its share. |
+| **Sunburst** | Use the same columns as for a treemap. Read groups from the center outwards, one ring per level. |
+| **Funnel** | Put stages in process order with a non-negative count beside each. The centered bars show where the biggest drop occurs. |
+
+Run **Next chart** to hear the chart name and a summary with a screen reader. Press <kbd>Enter</kbd> to change the title, data range or type in the pane. With Arabic active or a right-to-left sheet, categories and legend entries start on the right. Save as XLSX to include the editable chart and a picture for older readers.
+
+An Excel map opens as a table of regions and values. Jadawel works offline and does not send place names to a geocoding service or download map tiles. You can change the source cells and resize the frame to see more rows. Saving keeps the original map definition.
 
 ## Pictures
 
 Jadawel shows the pictures of a workbook where the file puts them, over the cells or in a cell. They keep their size, and they are cropped, turned, mirrored and faded as the file says. PNG, JPEG, GIF, BMP, WebP, SVG, EMF and WMF pictures are shown. They are printed too.
 
-- To go to the pictures of the sheet one after another, run **Next picture** from the command field. Jadawel selects the cell where the picture begins and says what it shows.
+- To go to the pictures of the sheet one after another, run **Next picture** from the command field. Jadawel selects the cell where the picture begins and says what it shows. For a picture over the cells, the screen reader reads the description. If it is blank, it reads the title or, if there is no title, the picture name.
 - A picture in a cell is shown whole, as large as the cell allows. Make the row or the column larger to see more of it. The cell can be copied, moved and sorted like others. What you type there takes the place of the picture.
 - For a picture in a cell, the formula field shows the word “Picture” and its description.
 - A large picture can take a moment to appear. You can go on working.
 
-You cannot insert, move, resize or edit pictures. The file you save keeps the original ones.
+To add a picture over the cells, select its starting cell. Choose **Insert Picture** on the toolbar or find it with <kbd>Ctrl+Shift+K</kbd>. Choose a PNG, JPEG or WebP file up to 12 MiB. Jadawel saves WebP as PNG for Excel. The converted file must also fit the limit. The cell keeps its value.
+
+- Click the picture or run **Next picture**. Drag the middle to move it or a handle to resize it.
+- Use the arrow keys to move. Hold <kbd>Shift</kbd> to resize or add <kbd>Ctrl</kbd> for one-pixel steps. On a right-to-left sheet, <kbd>Shift+←</kbd> makes the picture wider.
+- Press <kbd>F2</kbd> or choose **Edit Picture Alt Text**. Describe what the picture conveys and press <kbd>Enter</kbd>. A screen reader announces this description when you select the picture.
+- Press <kbd>Esc</kbd> to return to the cells or <kbd>Delete</kbd> to remove the picture. Use <kbd>Ctrl+Z</kbd> to undo and <kbd>Ctrl+Y</kbd> to redo.
+
+Jadawel saves embedded worksheet pictures in XLSX and ODS files and includes them in print and PDF output. Keep the original file format to preserve picture effects.
 
 Some pictures have a frame in their place, with their name:
 
@@ -217,4 +290,108 @@ Some pictures have a frame in their place, with their name:
 - on paper, some of the drawings, when a print has very many large SVG, EMF or WMF drawings. The print window then says that something is missing.
 - a picture that is not in the file but only linked. Jadawel does not fetch it.
 
-An animated GIF shows its first picture. An SVG drawing with text shows the picture that Excel keeps beside it. Borders, shadows and crops to a shape are not shown, and neither are pictures in a group. A formula that brings a picture from another cell shows `#VALUE!`.
+An animated GIF shows its first picture. An SVG drawing with text shows the picture that Excel keeps beside it. Borders, shadows and crops to a shape are not shown. A formula that brings a picture from another cell shows `#VALUE!`.
+
+## Sparklines
+
+Select an empty cell such as D1 and press <kbd>Alt+Shift+F1</kbd>. You can also open Insert chart and press <kbd>Tab</kbd> to reach the sparkline range.
+
+- Enter `A1:C1` for one row or `A1:A6` for one column. Enter `A1:C6` to place six sparklines in D1 through D6. Choose Shared axis to compare rows on the same scale.
+- Set the series and marker colours with six hex digits such as `376092`. Line weight is in points. Mark the high, low, first, last or negative values, or all points on a line.
+- Choose Line, Column or Win/loss to apply. Win/loss shows the sign only. Right to left places the first value on the right, as on an RTL sheet.
+- To edit, reopen the dialog on a sparkline. Keeping the range applies the style to its group. Clear removes only the active sparkline. Undo and Redo work for both changes.
+
+## Shapes and text boxes
+
+To point to a chart, select the cell where the arrow should start. Press <kbd>Ctrl+Shift+K</kbd>, choose **Insert arrow** and press <kbd>Enter</kbd>. Select another cell and use **Insert text box** to add a note. Enter the text and press <kbd>Enter</kbd>. Arabic text starts on the right. You can also insert a rectangle, ellipse or line.
+
+- **Next shape** cycles through the objects. The screen reader announces the kind, position in the list, name, text, cell and size. A new shape is selected automatically.
+- To move the selected object, go to the destination cell and run **Move shape to active cell**. For **Resize shape**, type width and height in pixels separated by a space, such as `180 90`.
+- Use **Edit shape text**, **Shape fill**, **Shape outline** or **Shape text color**. Enter a color like `#205BA0` or type `-` to clear the fill or outline.
+- Use **Delete shape** to remove it. Press <kbd>Esc</kbd> to cancel a dialog, <kbd>Ctrl+Z</kbd> to undo or <kbd>Ctrl+Y</kbd> to redo.
+
+Save as XLSX to keep the drawings. Group members and stored SmartArt previews are read-only. Complex shapes can appear as rectangles. Editing an imported shape replaces its original styling with the supported settings. Unchanged objects keep their original drawing XML.
+
+## Sales by month as a percentage of the total
+
+Select a rectangle with headings and at least one data row. For example, select Date, Region, Sales and Cost in that order. Dates must be spreadsheet dates. Press <kbd>Ctrl+Shift+K</kbd>, choose **Create pivot table**, type `1 3 month grand slicer=2 timeline=1 chart` and press <kbd>Enter</kbd>. Each month now shows its share of the sales in the current filter. January sales of 40 and February sales of 60 give 40% and 60%.
+
+- Count columns from 1 inside the selection. The first number groups rows and the second gives the values to sum. Use `3-4` for sales less cost. A calculation can combine two columns with `+`, `-`, `*` or `/`. Calculation errors contribute zero.
+- Group by `year`, `quarter`, `month`, `day` or `hijri` for Umm al-Qura months. In Arabic the report opens right to left with Arabic month names. For numbers, `bin=20` groups values from 0 up to but excluding 20, then 20 up to 40, and so on. Use `desc` to reverse the order.
+- Add `columns=2` to compare regions across the page, or `then=2` for a second row field. Use `compact` to combine labels, `outline` to show each outer label once or `tabular` to repeat it. Add `accent` for colored headings.
+- Choose `sum`, `grand`, `row` or `column` for amounts or percentages of the grand, row or column total. A zero denominator gives zero. Use `difference` for change from the preceding row (zero for the first) or `running` for cumulative amounts.
+- With `slicer=2`, select B1 and run **Open the list of the cell** to choose a region. With `timeline=1`, choose the first and last dates in D1 and F1. Clear an input to remove that limit. The figures and optional column chart update together. Groups without matches show zero.
+- Select a figure and run **Show pivot details** from <kbd>Ctrl+Shift+K</kbd>. A new sheet lists the matching records for that group before percentage or running calculations.
+
+Save as XLSX. Jadawel writes worksheet formulas, dropdowns and a range chart. Excel recalculates the formulas. Excel PivotTable Refresh and native slicer objects are unavailable. Create a fresh report after changing grouping keys or adding records. Leave the hidden calculation rows in place. The report supports up to 10,000 source rows, 256 fields, 50,000 source data cells and 10,000 result values. Charts support up to 12 series and 4,096 groups.
+
+## Get data from files and folders
+
+Press <kbd>Ctrl+Shift+K</kbd>, choose **Get Data** and press <kbd>Enter</kbd>. Type the full path and press <kbd>Enter</kbd> to read it. Jadawel puts values on a new sheet starting at A1. The first row must have a distinct, nonempty heading for each column.
+
+- Enter a CSV or TSV path such as C:\Sales\April.csv. Arabic text can use UTF-8, UTF-16 or Windows-1256.
+- For an XLSX or ODS workbook, append a vertical bar and the sheet name, as in C:\Sales\April.xlsx|Orders. You can also specify an Excel table name. Leave the name off to use the first visible sheet.
+- Enter a folder path to combine up to 256 supported files in filename order. Jadawel matches columns by heading even if their order changes. Keep unrelated files and the destination workbook outside that folder.
+
+### Review and refresh
+
+Press <kbd>Ctrl+Shift+K</kbd> and choose **Queries & Connections**. Use <kbd>Page Up</kbd> and <kbd>Page Down</kbd> to review each path, destination, row count and status. Cached means the saved data is on screen. Opening this list or a workbook does not read the sources. Excel provider connections and linked workbooks appear for reference.
+
+Enter a source number and press <kbd>Enter</kbd> to replace its imported values. To update every numbered source together, choose **Refresh All**, review the paths and press <kbd>Enter</kbd>. Press <kbd>Esc</kbd> to cancel. Only refresh paths you trust. If a file is missing or headings no longer match, the batch leaves your data unchanged. Press <kbd>Ctrl+Z</kbd> to undo a successful refresh.
+
+Save as XLSX to keep the source paths. CSV and TSV imports also include an Excel text connection. Refresh folders and workbook imports in Jadawel. Check the paths before sharing a workbook.
+
+## Summarize records by field
+
+Select a range with unique headings or one cell in a table. Press <kbd>Ctrl+Shift+K</kbd> and choose **Create pivot table**. Drag a heading to Rows, Columns, Values or Filters to put it last. You can also edit the field numbers directly. Number the selected columns from 1, starting at the right on a right-to-left sheet.
+
+For Region, Product and Sales, enter `rows=1,2 values=3:sum,3:average`. Swap the row numbers to group by product first. Try `rows=1 columns=2 values=3:sum filter=1:East at=F1` for one region on the same sheet. Omit `at=F1` for a new sheet. Separate filter items with a vertical bar. Use `count` for nonempty records, `numbers` for numeric records, or `min` and `max` for extremes.
+
+Select the first cell marked Pivot/2 and reopen the command. Type `refresh` after source edits or `edit rows=2 values=3:max` to replace the layout. Keep the marker, sheet order and source coordinates unchanged. Undo reverses one report change. If the destination is occupied, choose another area.
+Use <kbd>↑</kbd> and <kbd>↓</kbd> to choose a heading. Press <kbd>Ctrl+1</kbd> for Rows, <kbd>Ctrl+2</kbd> for Columns, <kbd>Ctrl+3</kbd> for Values or <kbd>Ctrl+4</kbd> for Filters. Assign a field again to move it to the end. Enter filter items after the colon, using `%20` for spaces or `*` for all items.
+
+Excel saves report filters and selected items in the pivot definition for new workbooks. Select a result in a supported imported worksheet pivot and open **Create pivot table** to edit its current layout or type `refresh`. External data sources and unsupported calculations remain read-only. ODS keeps the displayed cells and refresh instructions.
+
+## Group rows and columns
+
+Select detail rows and leave the summary outside the selection. Press <kbd>Alt+Shift+Right</kbd> to group or <kbd>Alt+Shift+Left</kbd> to ungroup. Select whole columns for a column group. In right-to-left sheets the row controls appear on the right.
+
+Choose **Hide Detail** or **Show Detail** from <kbd>Ctrl+Shift+K</kbd>, or use the minus and plus buttons. Level 1 shows summaries. Higher numbers reveal more detail. **Auto Outline** rebuilds groups from adjacent SUM and SUBTOTAL ranges. **Clear Outline** expands and removes the groups.
+
+## Subtotals and consolidation
+
+Sort by the grouping column. Select the headings and data, press <kbd>Ctrl+Shift+K</kbd> and choose **Subtotal**. Enter `1 2 SUM` to group by the first selected column and sum the second. Try COUNT, AVERAGE, MAX or MIN instead. Each change gets a subtotal, followed by a grand total. Select a cell in the report and choose **Remove All Subtotals** to restore the detail rows. Undo either operation with <kbd>Ctrl+Z</kbd>.
+
+Select an empty destination and choose **Consolidate**. Enter `SUM position A1:B4; Sheet2!A1:B4` to add matching positions. Replace `position` with `top`, `left` or `both` to match headings, row labels or both. Use SUM, AVERAGE, COUNT, MAX or MIN. The result is a snapshot.
+
+## Find a price with Goal Seek
+
+Suppose A1 holds the selling price, A2 holds the cost per item and A3 holds the quantity. Put `=(A1-A2)*A3` in B1 to calculate profit.
+
+Press <kbd>Ctrl+Shift+K</kbd> and choose **Goal Seek**. Enter B1 as the formula cell, 500 as the target and A1 as the changing cell. Choose **Seek**. Review the proposed price and resulting profit, then choose **Apply**. Press <kbd>Esc</kbd> to leave the original price in place. If no solution converges, check the formula, try another starting price or change the target.
+
+Use <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd> to move between fields and buttons in these dialogs. Press <kbd>Enter</kbd> to activate a button. Use <kbd>Ctrl+Z</kbd> to undo an applied change.
+
+## Compare prices with a data table
+
+Keep the profit example above. Leave the result cells empty. Select the complete rectangle, including headings, press <kbd>Ctrl+Shift+K</kbd> and choose **Data Table**. Use one of these layouts.
+
+- To try prices down a column, put `=B1` in E1 and prices in D2:D5. Select D1:E5 and enter A1 as the column input. Leave the row input empty.
+- To try prices across a row, put `=B1` in D2 and prices in E1:H1. Select D1:H2 and enter A1 as the row input. Leave the column input empty.
+- To vary both price and quantity, put `=B1` in D1, prices in E1:H1 and quantities in D2:D5. Select D1:H5. The row input is A1 and the column input is A3.
+
+Choose **Create**. The original inputs stay in place. Change a heading to refresh results in Automatic mode. A table can have up to 4,096 results within the calculation budget. To remove it, clear the entire results rectangle together. Save as XLSX for an Excel data table or ODS for multiple operations.
+
+## Save and compare scenarios
+
+Press <kbd>Ctrl+Shift+K</kbd> and choose **Scenario Manager**. Choose **New**, enter a name such as Weekend and enter `A1=12;A3=50` for the changing cells. To capture current values, enter just the addresses, as in `A1;A3`. Add a comment and choose **Add**. Each scenario holds up to 32 input cells on the current sheet.
+
+Use **Previous** and **Next** to review saved scenarios. Choose **Save changes** after editing, **Show** to apply saved values or **Delete** and **Confirm delete** to remove a scenario. Save as XLSX to keep the scenarios.
+
+Enter B1 under **Summary result cells** or separate several addresses with commas. Choose **Scenario Summary** for a new sheet comparing current values with each saved scenario. The summary is a snapshot. Generate it again after changes.
+
+## Forecast a series
+
+Select two columns of numeric data without headings, for example A2:B13. Use at least three observations at equal increasing time intervals. Press <kbd>Ctrl+Shift+K</kbd> and choose **Forecast Sheet**. Check the timeline and values ranges. Enter a later number or an end date such as `2027-06-30` and a confidence percentage such as 95.
+
+For seasonality, enter 1 for automatic detection, 0 for nonseasonal smoothing, or a cycle length such as 4 for quarterly observations with a yearly cycle. Include at least two full cycles. Enter `linear` for a straight trend. Choose **Create** for a linked worksheet with forecasts, lower and upper bounds and a line chart below the data. The final point is the last whole time step through the end you chose.

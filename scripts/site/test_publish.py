@@ -354,7 +354,9 @@ class Sites(Case):
             files = {p.relative_to(copies / app.lower()).as_posix(): p.read_bytes()
                      for p in (copies / app.lower()).rglob("*") if p.is_file()}
             self.trees[entry["tree"]] = files
-        self.refs = {(app, guides.record()[app.lower()]["ref"]): guides.record()[app.lower()]["tree"] for app in APPS}
+        # The fake releases include the checked-in guide trees, even when
+        # the working copies are ahead of the actual desktop releases.
+        self.refs = {(app, self.data["apps"][app]["tag"]): guides.record()[app.lower()]["tree"] for app in APPS}
 
     def find(self, app, ref):
         if (app, ref) not in self.refs:

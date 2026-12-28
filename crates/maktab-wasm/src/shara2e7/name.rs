@@ -6,7 +6,8 @@ use shara2e7_core::edit::{families, ElementKind, KeptKind, ShapeKind, SlideEleme
 /// What `el` is, in English and Arabic. A ready shape has the name of the desktop app.
 pub(crate) fn name_of(el: &SlideElement) -> ObjectName {
     let (en, ar) = match &el.kind {
-        ElementKind::Shape { shape, .. } => shape_name(*shape),
+        ElementKind::Chart(_) => ("Chart", "مخطط بياني"),
+        ElementKind::Shape { shape, .. } => shape_name(shape),
         ElementKind::Image { .. } => ("Picture", "صورة"),
         ElementKind::Table { .. } => ("Table", "جدول"),
         ElementKind::Kept { what, .. } => match what {
@@ -17,6 +18,10 @@ pub(crate) fn name_of(el: &SlideElement) -> ObjectName {
             KeptKind::Picture => ("Picture", "صورة"),
             KeptKind::Group => ("Group", "مجموعة"),
             KeptKind::Ink => ("Ink", "حبر"),
+            KeptKind::Ole => ("OLE object", "كائن OLE"),
+            KeptKind::Model => ("3D model", "نموذج ثلاثي الأبعاد"),
+            KeptKind::Outline => ("Shape outline", "محيط الشكل"),
+            KeptKind::Effect => ("Visual effect", "تأثير مرئي"),
             KeptKind::Object => ("Object", "عنصر"),
         },
     };
@@ -26,8 +31,8 @@ pub(crate) fn name_of(el: &SlideElement) -> ObjectName {
     }
 }
 
-fn shape_name(shape: ShapeKind) -> (&'static str, &'static str) {
-    if shape == ShapeKind::TextBox {
+fn shape_name(shape: &ShapeKind) -> (&'static str, &'static str) {
+    if shape == &ShapeKind::TextBox {
         return ("Text box", "مربع نص");
     }
     let Some(ready) = shape.ready() else {

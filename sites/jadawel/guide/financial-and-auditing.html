@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Financial functions and formula auditing — Jadawel guide</title>
+  <meta name="description" content="Jadawel: Enter money you receive as positive and money you pay as negative. Match the rate to the payment interval. For a loan of 10,000 at 8% per year…" />
+  <meta name="robots" content="max-image-preview:large" />
+  <link rel="canonical" href="https://jadawel.hamzalabs.dev/guide/financial-and-auditing" />
+  <link rel="alternate" hreflang="en" href="https://jadawel.hamzalabs.dev/guide/financial-and-auditing" />
+  <link rel="alternate" hreflang="ar" href="https://jadawel.hamzalabs.dev/ar/guide/financial-and-auditing" />
+  <link rel="alternate" hreflang="x-default" href="https://jadawel.hamzalabs.dev/guide/financial-and-auditing" />
+  <meta property="og:url" content="https://jadawel.hamzalabs.dev/guide/financial-and-auditing" />
+  <meta property="og:locale" content="en_US" />
+  <meta property="og:locale:alternate" content="ar_AR" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Maktab" />
+  <meta property="og:title" content="Financial functions and formula auditing — Jadawel guide" />
+  <meta property="og:description" content="Jadawel: Enter money you receive as positive and money you pay as negative. Match the rate to the payment interval. For a loan of 10,000 at 8% per year…" />
+  <meta property="og:image" content="https://jadawel.hamzalabs.dev/img/og-jadawel-en.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="The Jadawel icon: Right-to-left sheets with Umm al-Qura dates and formulas" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Financial functions and formula auditing — Jadawel guide" />
+  <meta name="twitter:description" content="Jadawel: Enter money you receive as positive and money you pay as negative. Match the rate to the payment interval. For a loan of 10,000 at 8% per year…" />
+  <meta name="twitter:image" content="https://jadawel.hamzalabs.dev/img/og-jadawel-en.png" />
+  <link rel="icon" type="image/svg+xml" href="../img/jadawel.svg" />
+  <script>(function(){try{var p=new URLSearchParams(location.search);var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
+  <link rel="stylesheet" href="../site.css" />
+  <link rel="stylesheet" href="../guide.css" />
+  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Jadawel","item":"https://jadawel.hamzalabs.dev/"},{"@type":"ListItem","position":2,"name":"Jadawel guide","item":"https://jadawel.hamzalabs.dev/guide/"},{"@type":"ListItem","position":3,"name":"Financial functions and formula auditing","item":"https://jadawel.hamzalabs.dev/guide/financial-and-auditing"}]}]}</script>
+</head>
+<body class="app-jadawel guide" data-fixed-lang="en" data-asset-prefix="../" data-link-root="../">
+
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand-cluster">
+        <a class="suite-back" href="https://maktab.hamzalabs.dev/en/">
+          <img src="../img/maktab.svg" alt="" width="20" height="20" />
+          Maktab
+        </a>
+        <span class="brand-sep" aria-hidden="true">/</span>
+        <a class="brand" href="../">
+          <img src="../img/jadawel.svg" alt="" width="32" height="32" />
+          Jadawel
+        </a>
+      </div>
+
+      <nav class="main-nav" aria-label="Primary navigation">
+        <div class="apps-menu-wrap">
+          <button type="button" class="nav-trigger" id="apps-menu-btn" aria-expanded="false" aria-controls="apps-dropdown">
+            <span>Apps</span>
+            <svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          </button>
+          <div class="apps-dropdown" id="apps-dropdown" hidden>
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/">
+              <img src="../img/nosos.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Nosos</strong>
+                <span class="drop-line">Write Arabic and English reports on one page</span>
+              </span>
+            </a><a class="dropdown-app" href="../">
+              <img src="../img/jadawel.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Jadawel</strong>
+                <span class="drop-line">Right-to-left sheets with Umm al-Qura dates and formulas</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/">
+              <img src="../img/shara2e7.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Shara2e7</strong>
+                <span class="drop-line">Right-to-left decks with separate speaker notes</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/">
+              <img src="../img/rosoom.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Rosoom</strong>
+                <span class="drop-line">Draw workflows and approvals with Arabic and English labels</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/">
+              <img src="../img/wathaeq.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Wathaeq</strong>
+                <span class="drop-line">Read PDFs and watermark a copy</span>
+              </span>
+            </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/en/bareed/">
+              <img src="../img/bareed.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Bareed</strong>
+                <span class="drop-line">Encrypted desktop mail, calendar, and local rules</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <a class="nav-link" href="./" aria-current="page">Guide</a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/en/web/">
+          <span>Maktab on the web</span>
+          <span class="nav-dev-tag">Preview</span>
+        </a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/en/downloads/">Downloads</a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/en/help/">Help</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="chip-btn" id="lang-toggle" href="../ar/guide/financial-and-auditing" hreflang="ar" lang="ar" aria-label="التبديل إلى اللغة العربية">العربية</a>
+        <button type="button" class="chip-btn" id="theme-toggle" aria-pressed="false" aria-label="Switch to light theme">
+          <svg id="theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <span id="theme-toggle-text">Light</span>
+        </button>
+        <button type="button" class="chip-btn mobile-menu-btn" id="mobile-menu-btn" aria-expanded="false" aria-controls="mobile-drawer" aria-label="Open menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+          <span>Menu</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-drawer" id="mobile-drawer" hidden>
+      <div class="container">
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">Six apps</div>
+          <div class="mobile-apps-grid">
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/">
+              <img src="../img/nosos.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Nosos</strong>
+                <span class="drop-line">Documents</span>
+              </span>
+            </a><a class="dropdown-app" href="../">
+              <img src="../img/jadawel.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Jadawel</strong>
+                <span class="drop-line">Spreadsheets</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/">
+              <img src="../img/shara2e7.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Shara2e7</strong>
+                <span class="drop-line">Presentations</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/">
+              <img src="../img/rosoom.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Rosoom</strong>
+                <span class="drop-line">Diagrams</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/">
+              <img src="../img/wathaeq.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Wathaeq</strong>
+                <span class="drop-line">PDF Viewer</span>
+              </span>
+            </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/en/bareed/">
+              <img src="../img/bareed.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Bareed</strong>
+                <span class="drop-line">Mail & Calendar</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">More</div>
+          <div class="mobile-links">
+            <a href="./" aria-current="page"><span>Jadawel guide</span></a>
+            <a href="https://maktab.hamzalabs.dev/en/"><span>Home</span></a>
+            <a href="https://maktab.hamzalabs.dev/en/web/">
+              <span>Maktab on the web</span>
+              <span class="nav-dev-tag">Preview</span>
+            </a>
+            <a href="https://maktab.hamzalabs.dev/en/downloads/"><span>Downloads</span></a>
+            <a href="https://maktab.hamzalabs.dev/en/help/"><span>Help</span></a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+
+    <div class="container guide-layout has-toc">
+      <div class="guide-side">
+      <form class="guide-search" role="search" data-none="No results" data-one="1 result" data-many="{} results" hidden>
+        <input type="search" aria-label="Search the guide" placeholder="Search the guide" autocomplete="off" spellcheck="false" />
+        <p class="sr-only" role="status"></p>
+        <ol class="guide-results" hidden></ol>
+      </form>
+      <nav class="guide-nav" aria-label="Contents">
+        <a class="guide-nav-title" href="./">Jadawel guide</a>
+        <ol><li><a href="start-here">Start here</a></li><li><a href="open-and-save">Open and save</a></li><li><a href="enter-and-edit">Enter and edit data</a></li><li><a href="formulas">Formulas and functions</a></li><li><a href="financial-and-auditing" aria-current="page">Financial functions and formula auditing</a></li><li><a href="format-cells">Format cells</a></li><li><a href="sheets-rows-and-columns">Sheets, rows and columns</a></li><li><a href="sort-filter-and-charts">Sort, filter, tables and charts</a></li><li><a href="charts-and-shapes">Charts, pictures and shapes</a></li><li><a href="find-and-copy">Find, replace, copy and paste</a></li><li><a href="settings-and-themes">Settings, panes and zoom</a></li><li><a href="keyboard-shortcuts">Keyboard shortcuts</a></li><li><a href="not-supported-yet">Not supported yet</a></li><li><a href="fix-problems">Fixing problems</a></li></ol>
+      </nav>
+      </div>
+      <div class="guide-main">
+        <details class="guide-fold"><summary>Contents</summary><ol><li><a href="start-here">Start here</a></li><li><a href="open-and-save">Open and save</a></li><li><a href="enter-and-edit">Enter and edit data</a></li><li><a href="formulas">Formulas and functions</a></li><li><a href="financial-and-auditing" aria-current="page">Financial functions and formula auditing</a></li><li><a href="format-cells">Format cells</a></li><li><a href="sheets-rows-and-columns">Sheets, rows and columns</a></li><li><a href="sort-filter-and-charts">Sort, filter, tables and charts</a></li><li><a href="charts-and-shapes">Charts, pictures and shapes</a></li><li><a href="find-and-copy">Find, replace, copy and paste</a></li><li><a href="settings-and-themes">Settings, panes and zoom</a></li><li><a href="keyboard-shortcuts">Keyboard shortcuts</a></li><li><a href="not-supported-yet">Not supported yet</a></li><li><a href="fix-problems">Fixing problems</a></li></ol></details>
+        <details class="guide-fold guide-fold-toc"><summary>On this page</summary><ul><li class="toc-2"><a href="#loans-savings-and-investments">Loans, savings and investments</a></li><li class="toc-2"><a href="#bonds-and-treasury-bills">Bonds and Treasury bills</a></li><li class="toc-2"><a href="#engineering-functions">Engineering functions</a></li><li class="toc-2"><a href="#audit-a-formula">Audit a formula</a></li><li class="toc-2"><a href="#calculation-options">Calculation options</a></li><li class="toc-2"><a href="#name-manager">Name Manager</a></li></ul></details>
+        <article class="guide-article">
+          <p class="guide-crumb"><a href="./">Jadawel guide</a></p>
+<h1 id="financial-functions-and-formula-auditing">Financial functions and formula auditing</h1>
+<h2 id="loans-savings-and-investments">Loans, savings and investments <a class="guide-anchor" href="#loans-savings-and-investments" aria-label="Link to this section: Loans, savings and investments">#</a></h2>
+<p>Enter money you receive as positive and money you pay as negative. Match the rate to the payment interval. For a loan of 10,000 at 8% per year over ten months, <code dir="ltr">=PMT(0.08/12,10,10000)</code> gives a monthly payment of −1,037.03. The optional payment type is <code dir="ltr">0</code> for the end of each period or <code dir="ltr">1</code> for the beginning. For a lease paid in advance, use <code dir="ltr">=PMT(0.08/12,10,10000,0,1)</code>.</p>
+<ul><li>Use <code dir="ltr">IPMT</code> and <code dir="ltr">PPMT</code> for interest and principal in one payment. The first payment is number 1. For totals over a range, use <code dir="ltr">CUMIPMT</code> and <code dir="ltr">CUMPRINC</code> with both period numbers and the payment type.</li><li>Use <code dir="ltr">PV</code> for today’s value, <code dir="ltr">FV</code> for the final balance, <code dir="ltr">NPER</code> for the number of payments and <code dir="ltr">RATE</code> for the rate per payment.</li><li>For regular cash flows, add today’s investment separately in <code dir="ltr">=A2+NPV(0.08,A3:A7)</code>. Text, blank cells and logical values in the range are skipped. Use <code dir="ltr">=IRR(A2:A7)</code> for the return including today’s investment, or <code dir="ltr">MIRR</code> for separate financing and reinvestment rates.</li><li>For uneven intervals use <code dir="ltr">=XNPV(0.08,A2:A7,B2:B7)</code> or <code dir="ltr">=XIRR(A2:A7,B2:B7)</code>. Pair each amount with a date. The first date must be the earliest. These functions count actual days over 365. Include both payments and receipts when finding a return. The initial guess for <code dir="ltr">RATE</code>, <code dir="ltr">IRR</code> and <code dir="ltr">XIRR</code> is 10%. Try another guess if no rate is found.</li><li>Convert annual rates with <code dir="ltr">EFFECT</code> and <code dir="ltr">NOMINAL</code>. Use <code dir="ltr">RRI</code> for the growth rate between two balances, <code dir="ltr">PDURATION</code> for the time needed and <code dir="ltr">FVSCHEDULE</code> when each period has its own rate.</li><li>For depreciation use <code dir="ltr">SLN</code> for equal amounts, <code dir="ltr">SYD</code> for the sum of years’ digits, <code dir="ltr">DB</code> for a fixed declining rate or <code dir="ltr">DDB</code> for an accelerated rate. In <code dir="ltr">VDB</code>, the interval starts at 0 for the first period. It switches to straight-line when that gives more depreciation. Set the last argument to <code dir="ltr">TRUE</code> to keep the declining balance method.</li></ul>
+<h2 id="bonds-and-treasury-bills">Bonds and Treasury bills <a class="guide-anchor" href="#bonds-and-treasury-bills" aria-label="Link to this section: Bonds and Treasury bills">#</a></h2>
+<p>Type <code dir="ltr">=tbillp</code> and press <kbd>Tab</kbd> to insert <code dir="ltr">TBILLPRICE(</code>. The screen reader announces the current argument. Use cell references or <code dir="ltr">DATE</code> for dates. For example, <code dir="ltr">=TBILLPRICE(DATE(2008,3,31),DATE(2008,6,1),0.09)</code> gives 98.45 per 100 of face value. Use <code dir="ltr">TBILLYIELD</code> for the annual yield from a price or <code dir="ltr">TBILLEQ</code> for the bond-equivalent yield from a discount rate.</p>
+<p>For a coupon bond, enter <code dir="ltr">=PRICE(DATE(2008,2,15),DATE(2017,11,15),0.0575,0.065,100,2,0)</code>. The price rounds to 94.63. Settlement comes before maturity. The annual coupon is 5.75%, the annual yield is 6.5%, and the bond repays 100. Use frequency 1 for annual payments, 2 for half-yearly or 4 for quarterly. To find the yield instead, replace <code dir="ltr">PRICE</code> with <code dir="ltr">YIELD</code> and enter the price in place of 0.065.</p>
+<p>The optional basis selects how to count days. Use 0 (default) for US 30/360, 1 for actual/actual, 2 for actual/360, 3 for actual/365 or 4 for European 30/360. The depreciation functions exclude 2. Treasury bills use actual days and take no basis.</p>
+<ul><li>Use <code dir="ltr">COUPPCD</code>, <code dir="ltr">COUPNCD</code> and <code dir="ltr">COUPNUM</code> for payment dates and count. <code dir="ltr">COUPDAYBS</code>, <code dir="ltr">COUPDAYSNC</code> and <code dir="ltr">COUPDAYS</code> give elapsed, remaining and total days. <code dir="ltr">DURATION</code> and <code dir="ltr">MDURATION</code> measure duration in years.</li><li>Use <code dir="ltr">ACCRINT</code> for periodic interest or <code dir="ltr">ACCRINTM</code> for interest at maturity. Par defaults to 1,000. For an irregular first or last coupon use <code dir="ltr">ODDFPRICE</code>, <code dir="ltr">ODDFYIELD</code>, <code dir="ltr">ODDLPRICE</code> or <code dir="ltr">ODDLYIELD</code>.</li><li>For discounted securities use <code dir="ltr">DISC</code>, <code dir="ltr">PRICEDISC</code>, <code dir="ltr">YIELDDISC</code>, <code dir="ltr">INTRATE</code> or <code dir="ltr">RECEIVED</code>. For interest paid at maturity use <code dir="ltr">PRICEMAT</code> or <code dir="ltr">YIELDMAT</code>.</li><li>Convert quotes with <code dir="ltr">DOLLARDE</code> and <code dir="ltr">DOLLARFR</code>. Use <code dir="ltr">ISPMT</code> for equal principal payments, starting with period 0. Use <code dir="ltr">AMORLINC</code> or <code dir="ltr">AMORDEGRC</code> for straight-line or accelerated depreciation.</li></ul>
+<h2 id="engineering-functions">Engineering functions <a class="guide-anchor" href="#engineering-functions" aria-label="Link to this section: Engineering functions">#</a></h2>
+<p>Type a formula in a cell and press <kbd>Enter</kbd>. Use the Engineering category in the function list to read the arguments and an example.</p>
+<ul><li><code dir="ltr">=CONVERT(2,&quot;km&quot;,&quot;m&quot;)</code> gives 2000. Unit symbols are case-sensitive. Use <code dir="ltr">cm^2</code> for square centimetres, <code dir="ltr">Mibyte</code> for mebibytes and <code dir="ltr">F</code> or <code dir="ltr">C</code> for temperatures. Incompatible units give <code dir="ltr">#N/A</code>.</li><li>Convert between binary, octal, decimal and hexadecimal with names such as <code dir="ltr">HEX2DEC</code> and <code dir="ltr">DEC2BIN</code>. <code dir="ltr">=DEC2BIN(12,5)</code> gives the text <code dir="ltr">01100</code>. Negative results use ten digits in two’s complement. For example, <code dir="ltr">=BIN2DEC(1111111111)</code> gives −1.</li><li><code dir="ltr">BITAND</code>, <code dir="ltr">BITOR</code> and <code dir="ltr">BITXOR</code> compare bits in nonnegative integers below 2^48. <code dir="ltr">=BITLSHIFT(3,2)</code> gives 12. A negative shift reverses the direction of either <code dir="ltr">BITLSHIFT</code> or <code dir="ltr">BITRSHIFT</code>.</li><li><code dir="ltr">=IMABS(COMPLEX(3,4))</code> gives 5. Use the same suffix, <code dir="ltr">i</code> or <code dir="ltr">j</code>, throughout a calculation. Use <code dir="ltr">IMSUM</code> or <code dir="ltr">IMPRODUCT</code> for a range, and <code dir="ltr">IMSIN</code> or <code dir="ltr">IMCOSH</code> for complex trigonometry.</li><li><code dir="ltr">BESSELI</code>, <code dir="ltr">BESSELJ</code>, <code dir="ltr">BESSELK</code> and <code dir="ltr">BESSELY</code> take a value and an order. <code dir="ltr">ERF</code> accepts one or two limits. <code dir="ltr">ERFC</code> gives the complementary function. The <code dir="ltr">.PRECISE</code> forms take one value. <code dir="ltr">DELTA</code> tests equality and <code dir="ltr">GESTEP</code> tests whether a value reaches a threshold. Both give 1 for yes and 0 for no.</li></ul>
+<h2 id="audit-a-formula">Audit a formula <a class="guide-anchor" href="#audit-a-formula" aria-label="Link to this section: Audit a formula">#</a></h2>
+<p>Select a cell and press <kbd>Ctrl+Shift+K</kbd> to search for a command.</p>
+<ul><li><strong>Trace Precedents</strong> outlines the cells and ranges used by the formula. The arrows point towards the formula. <strong>Trace Dependents</strong> points to formulas that use the selection&#x27;s active cell. A dashed arrow means another sheet. Choose a row with the arrow keys and press <kbd>Enter</kbd> to jump to its address. <strong>Remove Arrows</strong> clears the drawing.</li><li><strong>Evaluate Formula</strong> shows one calculation at a time. For <code dir="ltr">=B1+2*3</code>, read B1, then the product, then the sum. Use <kbd>Enter</kbd> to advance and <kbd>Page Up</kbd> to go back.</li><li><strong>Error Checking</strong> explains formula errors across sheets. <strong>Circular References</strong> lists formulas that lead back to themselves. Select a row and press <kbd>Enter</kbd> to inspect it.</li><li><strong>Add Watch</strong> tracks the active cell. Add cells on other sheets and reopen <strong>Watch Window</strong> to compare names, values and formulas as you edit. Press <kbd>Delete</kbd> on a watch to remove it.</li><li><strong>Show Formulas</strong> switches the current sheet between formulas and results. Press <kbd>Ctrl+Backtick</kbd> (the grave accent key) to switch back.</li></ul>
+<p>Watches and arrows last only in this session. Saving an Excel or ODS workbook keeps the Show Formulas setting for each sheet.</p>
+<h2 id="calculation-options">Calculation options <a class="guide-anchor" href="#calculation-options" aria-label="Link to this section: Calculation options">#</a></h2>
+<p>Press <kbd>Ctrl+Shift+K</kbd> and choose <strong>Calculation options</strong>. Select the mode button to cycle through <strong>Automatic</strong>, <strong>Automatic except data tables</strong> and <strong>Manual</strong>, then choose <strong>Apply</strong>. Ordinary formulas update after edits in both automatic modes. What-if data tables update after edits in Automatic mode. Press <kbd>F9</kbd> to refresh them in either of the other modes.</p>
+<p>In manual mode, <strong>Calculate</strong> means results may be stale. Press <kbd>Shift+F9</kbd> to update this sheet using cached values from other sheets. Press <kbd>F9</kbd> to update the workbook. On a linked picture, use <strong>Calculate workbook</strong> from the command list because <kbd>F9</kbd> reviews its link.</p>
+<p>A circular reference such as <code dir="ltr">A1 -&gt; B1 -&gt; A1</code> appears in the status bar and is announced. Correct one of the formulas, or enable <strong>Iterative calculation</strong> for an intentional loop. Calculation stops when no change exceeds <strong>Maximum change</strong> (default <code dir="ltr">0.001</code>) or after <strong>Maximum iterations</strong> (default <code dir="ltr">100</code>). Reaching the limit does not guarantee convergence.</p>
+<p><strong>Precision as displayed</strong> rounds numbers to the displayed decimal places before dependent formulas use them. Save a copy first. Hidden digits can be lost permanently. XLSX keeps all these options. ODS stores iteration and precision settings.</p>
+<h2 id="name-manager">Name Manager <a class="guide-anchor" href="#name-manager" aria-label="Link to this section: Name Manager">#</a></h2>
+<p>Press <kbd>Ctrl+F3</kbd> or choose <strong>Name Manager</strong>. Select <strong>Add</strong>, enter a name such as <code dir="ltr">Tax_rate</code> or <code dir="ltr">نسبة_الضريبة</code>, and choose the workbook or a worksheet as its scope. Under <strong>Refers To</strong>, enter a constant, a formula, or a range such as <code dir="ltr">=Sales!$B$2:$B$12</code>. Add a comment and choose <strong>Save</strong>.</p>
+<p>Start with a letter, an underscore or a backslash. Use at most 255 characters and avoid spaces and cell addresses. Names ignore case. A sheet name definition takes precedence over a workbook definition on that sheet.</p>
+<p>Use the filter to cycle through all names, errors, workbook names and worksheet names. Select a name with the arrow keys. Press <kbd>Enter</kbd> to edit and again to save. A rename updates the formulas that use the name. Press <kbd>Delete</kbd> in the list to remove a name. Press <kbd>Esc</kbd> to close, then <kbd>Ctrl+Z</kbd> to undo the entire change.</p>
+<p>To name several ranges, select the headings and data together. Choose <strong>Create Names from Selection</strong>, mark the edges with headings and choose <strong>Create</strong>. The headings stay outside the ranges. Spaces and punctuation become underscores. If two headings produce the same name, change one heading and try again.</p>
+        </article>
+        <nav class="guide-steps" aria-label="Previous / Next"><a class="guide-prev" rel="prev" href="formulas"><span>Previous</span><strong>Formulas and functions</strong></a><a class="guide-next" rel="next" href="format-cells"><span>Next</span><strong>Format cells</strong></a></nav>
+      </div>
+      <nav class="guide-toc" aria-label="On this page"><p>On this page</p><ul><li class="toc-2"><a href="#loans-savings-and-investments">Loans, savings and investments</a></li><li class="toc-2"><a href="#bonds-and-treasury-bills">Bonds and Treasury bills</a></li><li class="toc-2"><a href="#engineering-functions">Engineering functions</a></li><li class="toc-2"><a href="#audit-a-formula">Audit a formula</a></li><li class="toc-2"><a href="#calculation-options">Calculation options</a></li><li class="toc-2"><a href="#name-manager">Name Manager</a></li></ul></nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="https://maktab.hamzalabs.dev/en/">
+            <img src="../img/maktab.svg" alt="" width="32" height="32" />
+            Maktab
+          </a>
+          <p>Six desktop office apps by Hamza Labs in Arabic and English, running locally for your documents and mail.</p>
+        </div>
+
+        <div class="footer-col">
+          <h2>Apps</h2>
+          <ul>
+            <li><a href="https://nosos.hamzalabs.dev/">Nosos — Documents</a></li>
+            <li><a href="../">Jadawel — Spreadsheets</a></li>
+            <li><a href="https://shara2e7.hamzalabs.dev/">Shara2e7 — Presentations</a></li>
+            <li><a href="https://rosoom.hamzalabs.dev/">Rosoom — Diagrams</a></li>
+            <li><a href="https://wathaeq.hamzalabs.dev/">Wathaeq — PDF Viewer</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/en/bareed/">Bareed — Mail & Calendar</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h2>Web & Downloads</h2>
+          <ul>
+            <li><a href="https://maktab.hamzalabs.dev/en/web/">Maktab on the web — Preview</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/en/downloads/">Downloads for all systems</a></li>
+            <li><a href="https://bareed.hamzalabs.dev/" rel="noopener noreferrer">Bareed website</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h2>Help & Source</h2>
+          <ul>
+            <li><a href="./">Jadawel guide</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/en/help/">Questions & shortcuts</a></li>
+            <li><a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer">Source code on GitHub</a></li>
+            <li><span>MPL-2.0 open-source license</span></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>Hamza Labs — Maktab suite. No tracking, no ads.</span>
+        <span class="mono">jadawel.hamzalabs.dev</span>
+      </div>
+    </div>
+  </footer>
+  <script src="../site.js"></script>
+  <script src="../guide.js"></script>
+</body>
+</html>

@@ -180,11 +180,14 @@ fn each_drawn<'a>(items: &'a [Item], see: &mut dyn FnMut(&'a Item)) {
 }
 
 /// What a drawn thing says about the fill of its shape.
-fn drawn_kind(item: &Item) -> Option<FillKind> {
+fn drawn_kind(item: &Item, fill: Fill) -> Option<FillKind> {
     match item {
         // A picture that cannot be read is drawn as its name.
         Item::Placeholder { .. } => Some(FillKind::Picture),
         Item::Shape(shape) => match shape.fill.as_ref()? {
+            // A pattern is drawn as a tile but keeps its foreground colour in
+            // the editor. A picture has no such colour, even when tiled.
+            Drawn::Image { repeat: true, .. } if fill.is_some() => Some(FillKind::Other),
             Drawn::Image { .. } => Some(FillKind::Picture),
             Drawn::Linear { .. } | Drawn::Radial { .. } => Some(FillKind::Gradient),
             Drawn::Hatch { .. } => Some(FillKind::Other),
@@ -238,7 +241,7 @@ fn fill_kind(
     each_drawn(&with.items, &mut |item| {
         seen += 1;
         if seen > behind {
-            kind = kind.or(drawn_kind(item));
+            kind = kind.or(drawn_kind(item, fill));
             solid |= is_solid(item);
         }
     });
@@ -329,7 +332,6 @@ fn seen_together(
     // What was drawn since the last outline belongs to the next one, or to a picture.
     let mut special = false;
     each_drawn(&page.items, &mut |item| {
-        let own = drawn_kind(item);
         let mark = match item {
             Item::Shape(drawn) => drawn.stroke.as_ref().map(|line| line.color),
             _ => None,
@@ -339,10 +341,11 @@ fn seen_together(
             _ => 0,
         };
         let Some(n) = n.checked_sub(1).filter(|n| *n < new.len()) else {
-            special |= own.is_some();
+            special |= drawn_kind(item, None).is_some();
             return;
         };
         let (_, shape, fill) = &new[n];
+        let own = drawn_kind(item, *fill);
         seen[n] = match seen[n] {
             // The outline and the picture are one thing, so they are of one shape.
             Seen::Nothing if own.is_some() => Seen::Fill(own),

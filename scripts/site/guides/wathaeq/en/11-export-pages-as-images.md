@@ -2,6 +2,15 @@
 
 Export writes each page as a picture file. The PDF does not change. The pictures show your changes, even if you have not saved them.
 
+## Copy or save part of one page
+
+1. In **Organize mode**, select one page and open **Inspector**. Under **Visual Page Crop**, the preview shows the first selected page.
+2. Choose **Draw picture frame** and drag across the preview. Drag the corners to resize the frame or the middle to move it.
+3. With the keyboard, press <kbd>Tab</kbd> to reach the frame. The arrow keys move it. Hold <kbd>Shift</kbd> and use the arrows to move its right and bottom edges. The four margins are announced as percentages.
+4. Choose **Copy picture** to paste it into another app, or **Save PNG** to write a new file beside the PDF. The status bar gives its name.
+
+The picture uses the original colors at 300 dpi, even on dark paper or at low zoom. The PDF stays unchanged. **Apply Visual Crop** changes the document, so skip it when making a picture.
+
 ## Export
 
 1. In **Organize mode**, open the inspector with **Inspector**.
@@ -34,6 +43,34 @@ The file you opened and the files you inserted are never replaced.
 
 A very complex page can be drawn only in part, or at a lower resolution. The status bar then ends with a warning. Your PDF is not changed.
 
-## Text
+## Save text or embedded pictures
 
-The window has no export to text. See [What is not supported yet](22-not-supported-yet.md).
+Press <kbd>Ctrl+K</kbd> and run **Extract pages or split the file**. In **Extract and Split**, choose the pages before saving.
+
+- For all pages, clear the first field and the thumbnail selection.
+- For selected pages, leave the field empty and select thumbnails.
+- To use a range instead, type it in the first field, for example `1-3, 5`.
+
+Press <kbd>Tab</kbd> to reach **Save text…** or **Save pictures…**, then press <kbd>Enter</kbd>. The result gives the count and destination or explains a problem.
+
+**Save text…** writes a UTF-8 file such as `report-text.txt` beside the PDF. Arabic lines keep their reading order. Scans need a text layer.
+
+**Save pictures…** saves embedded JPEG or PNG pictures in a new folder such as `report-pictures`. A shared picture is saved once. For a picture of each complete page, use **Export Images** above.
+
+Both commands keep existing files and folders. A second export gets a name such as `report-text-2.txt` or `report-pictures-2`.
+
+If you close during a split or image export, check the number written. For size-based splits the total is unknown. Choose **Finish and close** to wait or **Stop and close** to cancel the remaining work. Press <kbd>Esc</kbd> to stay.
+
+## Export to Word, Excel or PowerPoint
+
+Press <kbd>Ctrl+K</kbd> and choose **Export to Word, Excel or PowerPoint**. Use <kbd>Tab</kbd> to reach the format, then press <kbd>Enter</kbd>. The new file includes all pages and current edits. It has no PDF protection. The export runs locally.
+
+| Format | What you can edit |
+| --- | --- |
+| Word (DOCX) | Paragraphs, headings, tables and pictures in Nosos or Word |
+| Excel (XLSX) | Text and numbers on one sheet per page in Jadawel or Excel |
+| PowerPoint (PPTX) | Text, tables and pictures on one slide per page in Shara2e7 or PowerPoint |
+
+Arabic paragraphs start on the right. Sheets with mostly Arabic text run from right to left. Check column boundaries, reading order and picture positions, especially on complex pages. Recognize the text in scans before exporting editable text.
+
+In a terminal, use `wathaeq export-office --format docx -o report.docx report.pdf`. For spreadsheets and slides, change both occurrences of `docx` to `xlsx` or `pptx`. Only use `--allow-decrypt` for a protected input when you have permission to save an unencrypted copy.

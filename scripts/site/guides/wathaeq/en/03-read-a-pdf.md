@@ -2,6 +2,25 @@
 
 Read in **Reader mode**.
 
+## Read in one column
+
+Open **Page layout** and choose **Read in one column**, or press <kbd>Ctrl+K</kbd> and find the same command. Text wraps to the width of the window. Arabic paragraphs start on the right and English paragraphs on the left, whatever language the menus use.
+
+Use <kbd>+</kbd> and <kbd>−</kbd> to change the text size. Scroll with <kbd>↑</kbd> and <kbd>↓</kbd>. Press <kbd>Page Down</kbd> or <kbd>Page Up</kbd> to turn one page at a time. Press <kbd>Esc</kbd> to return to the original layout on the same page.
+
+This view follows the text the PDF supplies. Pictures and table layouts stay in the original view. If the page has no extractable text, try [recognizing scanned text](04-find-in-the-document.md).
+
+## Present in full screen
+
+In Reader mode, press <kbd>F5</kbd> or <kbd>Ctrl+L</kbd>, or choose **Full screen presentation** in the command field. The current page fills the available space without toolbars or sidebars. A screen reader announces the page number and total as you move.
+
+- Click, or press <kbd>Space</kbd>, <kbd>Page Down</kbd> or <kbd>↓</kbd> for the next page.
+- Right-click, or press <kbd>Shift+Space</kbd>, <kbd>Page Up</kbd> or <kbd>↑</kbd> for the previous page.
+- In a right-to-left book, <kbd>←</kbd> goes forward and <kbd>→</kbd> goes back. In a left-to-right book the arrows work the other way round. The book sets the direction even when the menus are in another language.
+- Press <kbd>Home</kbd> or <kbd>End</kbd> for the first or last page.
+- Press <kbd>B</kbd> or <kbd>.</kbd> to black out the screen. Press again to show the page.
+- Press <kbd>Esc</kbd> at any time to return to the reader with your previous layout and zoom.
+
 ## Move from page to page
 
 - Scroll with the mouse wheel.
@@ -43,6 +62,12 @@ When you delete a page, the titles that lead to it go too. If the author of a fi
 - Click the percentage to fit the page to the width of the window. The same is **Fit width** with <kbd>Ctrl+0</kbd>.
 - When the page is wider than the window, a slider under the page moves it left and right.
 
+### Zoom to a detail
+
+Open **Page layout** and choose **Zoom to area**. Drag a box around the detail in either direction. The viewer fits the box to the window, up to 800%. To use the keyboard, press <kbd>Ctrl+K</kbd>, run **Zoom to area**, move the box with the arrow keys and resize it with <kbd>Shift</kbd> and the arrow keys. Press <kbd>Enter</kbd> to zoom or <kbd>Esc</kbd> to cancel.
+
+Choose **Magnifier** from the same menu or command field. Move the pointer over small print or use the arrow keys. Hold <kbd>Shift</kbd> for finer steps. The lens doubles the size of the detail and keeps the page colors, including the dark page setting. Press <kbd>Esc</kbd> to put it away. The page zoom stays as it was.
+
 ## Rotate and page view
 
 - Click **Rotate view** to turn all pages 90° clockwise. Press <kbd>Ctrl+Shift+R</kbd> to turn them the other way. The file does not change.
@@ -68,15 +93,34 @@ Or click where it begins, scroll to the end and click there while you hold <kbd>
 
 Press <kbd>Ctrl+A</kbd> to select all the text of the page. Press it again to select the text of every page. A long document can take a while to copy, and you can keep reading.
 
+When you copy across pages, the count includes only pages that supplied text. A message tells you if some text could not be read.
+
 ## Follow a link
 
 1. Click a link on the page.
-2. A bar shows the address: **Open external link: …**. Some links are marked **Unsafe link**. Check the address before you open the link.
+2. A bar shows the address: **Open external link: …**. Some links are marked **Unsafe link**. Check the address before you open the link. For a long address, choose **Show all** and scroll to check the end.
 3. Click **Open** to open it in your browser or mail program. Click **Cancel** or press <kbd>Esc</kbd> to stay in Wathaeq.
 
 With the keyboard, press <kbd>Tab</kbd> until the link on the page has a frame, then press <kbd>Enter</kbd>. <kbd>Tab</kbd> goes to the links in view first, and then into the fields of a form.
 
 A link to another page of the PDF jumps to that page. Other links, such as ones that start a program, do nothing.
+
+## Add, change or remove a link
+
+1. Select words on one page. Press <kbd>Ctrl+K</kbd> and choose **Edit links**.
+2. Type a full web address (HTTPS or HTTP), a mail address starting with `mailto:`, or a page number. A page link follows the page if you move it.
+3. Leave the area blank for selected words. For a picture or another area, drag a rectangle on the page while the panel is open. You can also type four numbers separated by spaces. For example, `40 60 120 20` starts 40 points from the left and 60 from the top and covers 120 by 20 points.
+4. Press <kbd>Enter</kbd> or choose **Add link**, then [save](10-save.md). The words and pictures look the same.
+
+To edit a link, open **Edit links** on its page. Click the link or use <kbd>Tab</kbd> to reach **Next link** and press <kbd>Space</kbd> to go through the links. Replace the address or page number and choose **Change link**, or choose **Remove link** to keep just the words or picture. <kbd>Esc</kbd> closes the panel without applying the draft. <kbd>Ctrl+Z</kbd> undoes a change.
+
+## Read aloud
+
+Press <kbd>F8</kbd> or choose **Read aloud** from the command field (<kbd>Ctrl+K</kbd>). Wathaeq reads the selected text, or the current page if nothing is selected. Scans need a text layer.
+
+Press <kbd>F8</kbd> again to pause or continue, and <kbd>Shift+F8</kbd> to stop. **Previous** and **Next** move between short passages. **Slower** and **Faster** change the speed. Continuing or changing speed starts the current passage again.
+
+Speech stays on this computer. Wathaeq uses installed Windows desktop speech voices, **say** on macOS, or **espeak-ng** on Linux. It chooses Arabic or English by the letters on each line. If an Arabic voice is missing, install one for that speech engine and start again.
 
 ## Read with a screen reader
 
@@ -86,6 +130,7 @@ A screen reader finds each page by its number, and after it the text of the page
 - The page says when its text is still being read, when it has no text, and when some of its text could not be read. A scanned page has no text.
 - The text you type in form fields and the text comments are not repeated in the lines of the page. The fields have names of their own, and the comments are in the side pane.
 - Some files do not say which letters they show, and Wathaeq then guesses some of them. The page says that some of its text may be wrong, but in rare files letters can be wrong without a message.
+- Wathaeq estimates the language of each line from its letters. A line with both Arabic and English gets one language. Voice switching depends on your screen reader and installed voices.
 - Headings are read as ordinary lines.
 
 This was checked on Windows with NVDA. Other screen readers have not been tried.
@@ -102,12 +147,29 @@ The shield in the toolbar shows what Wathaeq found in the file. Click it for the
 
 Wathaeq never runs the scripts of a PDF.
 
+## Show and hide layers
+
+Press <kbd>Ctrl+K</kbd> and choose **Layers**, or open **Layers** in the sidebar. On a floor plan, for example, you can hide the wiring to see the walls. Use <kbd>Tab</kbd> to reach a layer and <kbd>Space</kbd> to show or hide it. A locked layer stays as the author set it.
+
+The page and thumbnails change immediately. These choices last only in this tab. Printing, text export and image export use the PDF’s own settings for each purpose. Hiding a layer does not remove its contents or protect private information.
+
 ## Attached files and signatures
 
 - **Attached files** lists the files inside the PDF. A warning marks one that may be unsafe. You can save them, as described below.
 - **Signatures** lists the signatures of the file and whether each one was verified.
 
+## Add or remove a file
+
+1. Go to the page where you want a comment. Press <kbd>Ctrl+K</kbd> and choose **Attached files**.
+2. Choose **Attach to document** for the whole PDF or **Attach as comment here** for this page. Choose a file from your computer. A comment appears near the top of the page. You can edit its text in **Comments**.
+3. To remove either kind, choose **Remove** beside its name. Use <kbd>Tab</kbd> and <kbd>Enter</kbd> to operate the buttons. **Undo** reverses the change.
+4. Save the PDF. An incremental save keeps earlier versions, including removed files. Use a compact save to discard earlier versions. A file used by another comment or entry remains in the PDF.
+
+Programs and scripts can run commands when opened. If a warning appears, cancel unless you trust the source. Wathaeq never launches an attachment.
+
 ## Save an attached file
+
+The list also includes files attached to a page as comments, often marked with a paperclip. Each shows its page number, name, size and any description. Choose **Go to page** to see the page. Use <kbd>Tab</kbd> to reach the page or save button and <kbd>Enter</kbd> to activate it. The same warnings apply to both kinds of attachment.
 
 1. Press <kbd>Ctrl+K</kbd> and run **Attached files**.
 2. Click the save button next to the file. Or click **Save All Files** to save all of them in one folder.
@@ -147,12 +209,20 @@ If you click **Print** or **Save as PDF** before all pages are checked, Wathaeq 
 Limits of printing:
 
 - The window counts pages from the first one. In **Pages**, type these numbers, not page labels such as iv or A-3.
-- A PDF has its margins on the page, so there is no choice of margins.
+- The print window uses the margins in the PDF. [Change the paper size and margins](07-crop-pages.md) before printing.
 - A page that is cropped is printed cropped, but the text outside the crop stays in the saved PDF. To take it out, [black it out](20-black-out.md).
 - On Windows, each page goes to the printer as a picture of up to 600 dots per inch.
 - On macOS and Linux, a print job uses one paper size: that of the first page, or the usual paper of the printer if it does not have that size. A larger page becomes smaller to fit.
 - A PDF saved from the print window has no accessibility tags. A screen reader can read its words, but does not learn what is a heading, a list or a table.
 
-If you close the window while a print job is held back, Wathaeq first says that nothing was printed. Close it again to leave without printing.
+If you close the window while a print job is held back, Wathaeq asks first, because nothing was printed. **Go back** returns to the print window, and **Close without printing** leaves without it. If another question follows and you keep the window open, the print window comes back. If saving failed, a line above it says why.
 
 A document that does not allow printing is not printed, unless you opened it with its [owner password](19-file-password.md#good-to-know).
+
+## Document Properties
+
+Press <kbd>Ctrl+D</kbd> or choose **Document Properties** from the toolbar or command field. Scroll or use <kbd>Page Down</kbd> to review the current page size, file details, permissions, signatures and fonts. A subset contains only some of a font’s glyphs. A signature listed here has not been verified.
+
+When editing is allowed, change **Title**, **Author**, **Subject** or **Keywords**. Separate keywords with commas. Choose **Apply**, then save the file. This updates the PDF information and any existing XMP metadata together. Press <kbd>Esc</kbd> to discard changes before applying them.
+
+Changing properties invalidates existing digital signatures. Review the warning before enabling editing and save a separate copy to keep the signed original.

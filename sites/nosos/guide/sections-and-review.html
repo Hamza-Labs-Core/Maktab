@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sections, review and layout — Nosos guide</title>
+  <meta name="description" content="Nosos: In a paragraph, press Alt+Q, choose Insert field…, type a code and press Enter. Use DATE for today, TIME for local time, FILENAME for the file…" />
+  <meta name="robots" content="max-image-preview:large" />
+  <link rel="canonical" href="https://nosos.hamzalabs.dev/guide/sections-and-review" />
+  <link rel="alternate" hreflang="en" href="https://nosos.hamzalabs.dev/guide/sections-and-review" />
+  <link rel="alternate" hreflang="ar" href="https://nosos.hamzalabs.dev/ar/guide/sections-and-review" />
+  <link rel="alternate" hreflang="x-default" href="https://nosos.hamzalabs.dev/guide/sections-and-review" />
+  <meta property="og:url" content="https://nosos.hamzalabs.dev/guide/sections-and-review" />
+  <meta property="og:locale" content="en_US" />
+  <meta property="og:locale:alternate" content="ar_AR" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Maktab" />
+  <meta property="og:title" content="Sections, review and layout — Nosos guide" />
+  <meta property="og:description" content="Nosos: In a paragraph, press Alt+Q, choose Insert field…, type a code and press Enter. Use DATE for today, TIME for local time, FILENAME for the file…" />
+  <meta property="og:image" content="https://nosos.hamzalabs.dev/img/og-nosos-en.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="The Nosos icon: Write Arabic and English reports on one page" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Sections, review and layout — Nosos guide" />
+  <meta name="twitter:description" content="Nosos: In a paragraph, press Alt+Q, choose Insert field…, type a code and press Enter. Use DATE for today, TIME for local time, FILENAME for the file…" />
+  <meta name="twitter:image" content="https://nosos.hamzalabs.dev/img/og-nosos-en.png" />
+  <link rel="icon" type="image/svg+xml" href="../img/nosos.svg" />
+  <script>(function(){try{var p=new URLSearchParams(location.search);var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
+  <link rel="stylesheet" href="../site.css" />
+  <link rel="stylesheet" href="../guide.css" />
+  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Nosos","item":"https://nosos.hamzalabs.dev/"},{"@type":"ListItem","position":2,"name":"Nosos guide","item":"https://nosos.hamzalabs.dev/guide/"},{"@type":"ListItem","position":3,"name":"Sections, review and layout","item":"https://nosos.hamzalabs.dev/guide/sections-and-review"}]}]}</script>
+</head>
+<body class="app-nosos guide" data-fixed-lang="en" data-asset-prefix="../" data-link-root="../">
+
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand-cluster">
+        <a class="suite-back" href="https://maktab.hamzalabs.dev/en/">
+          <img src="../img/maktab.svg" alt="" width="20" height="20" />
+          Maktab
+        </a>
+        <span class="brand-sep" aria-hidden="true">/</span>
+        <a class="brand" href="../">
+          <img src="../img/nosos.svg" alt="" width="32" height="32" />
+          Nosos
+        </a>
+      </div>
+
+      <nav class="main-nav" aria-label="Primary navigation">
+        <div class="apps-menu-wrap">
+          <button type="button" class="nav-trigger" id="apps-menu-btn" aria-expanded="false" aria-controls="apps-dropdown">
+            <span>Apps</span>
+            <svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          </button>
+          <div class="apps-dropdown" id="apps-dropdown" hidden>
+            <a class="dropdown-app" href="../">
+              <img src="../img/nosos.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Nosos</strong>
+                <span class="drop-line">Write Arabic and English reports on one page</span>
+              </span>
+            </a><a class="dropdown-app" href="https://jadawel.hamzalabs.dev/">
+              <img src="../img/jadawel.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Jadawel</strong>
+                <span class="drop-line">Right-to-left sheets with Umm al-Qura dates and formulas</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/">
+              <img src="../img/shara2e7.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Shara2e7</strong>
+                <span class="drop-line">Right-to-left decks with separate speaker notes</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/">
+              <img src="../img/rosoom.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Rosoom</strong>
+                <span class="drop-line">Draw workflows and approvals with Arabic and English labels</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/">
+              <img src="../img/wathaeq.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Wathaeq</strong>
+                <span class="drop-line">Read PDFs and watermark a copy</span>
+              </span>
+            </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/en/bareed/">
+              <img src="../img/bareed.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Bareed</strong>
+                <span class="drop-line">Encrypted desktop mail, calendar, and local rules</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <a class="nav-link" href="./" aria-current="page">Guide</a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/en/web/">
+          <span>Maktab on the web</span>
+          <span class="nav-dev-tag">Preview</span>
+        </a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/en/downloads/">Downloads</a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/en/help/">Help</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="chip-btn" id="lang-toggle" href="../ar/guide/sections-and-review" hreflang="ar" lang="ar" aria-label="التبديل إلى اللغة العربية">العربية</a>
+        <button type="button" class="chip-btn" id="theme-toggle" aria-pressed="false" aria-label="Switch to light theme">
+          <svg id="theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <span id="theme-toggle-text">Light</span>
+        </button>
+        <button type="button" class="chip-btn mobile-menu-btn" id="mobile-menu-btn" aria-expanded="false" aria-controls="mobile-drawer" aria-label="Open menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+          <span>Menu</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-drawer" id="mobile-drawer" hidden>
+      <div class="container">
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">Six apps</div>
+          <div class="mobile-apps-grid">
+            <a class="dropdown-app" href="../">
+              <img src="../img/nosos.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Nosos</strong>
+                <span class="drop-line">Documents</span>
+              </span>
+            </a><a class="dropdown-app" href="https://jadawel.hamzalabs.dev/">
+              <img src="../img/jadawel.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Jadawel</strong>
+                <span class="drop-line">Spreadsheets</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/">
+              <img src="../img/shara2e7.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Shara2e7</strong>
+                <span class="drop-line">Presentations</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/">
+              <img src="../img/rosoom.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Rosoom</strong>
+                <span class="drop-line">Diagrams</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/">
+              <img src="../img/wathaeq.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Wathaeq</strong>
+                <span class="drop-line">PDF Viewer</span>
+              </span>
+            </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/en/bareed/">
+              <img src="../img/bareed.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Bareed</strong>
+                <span class="drop-line">Mail & Calendar</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">More</div>
+          <div class="mobile-links">
+            <a href="./" aria-current="page"><span>Nosos guide</span></a>
+            <a href="https://maktab.hamzalabs.dev/en/"><span>Home</span></a>
+            <a href="https://maktab.hamzalabs.dev/en/web/">
+              <span>Maktab on the web</span>
+              <span class="nav-dev-tag">Preview</span>
+            </a>
+            <a href="https://maktab.hamzalabs.dev/en/downloads/"><span>Downloads</span></a>
+            <a href="https://maktab.hamzalabs.dev/en/help/"><span>Help</span></a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+
+    <div class="container guide-layout has-toc">
+      <div class="guide-side">
+      <form class="guide-search" role="search" data-none="No results" data-one="1 result" data-many="{} results" hidden>
+        <input type="search" aria-label="Search the guide" placeholder="Search the guide" autocomplete="off" spellcheck="false" />
+        <p class="sr-only" role="status"></p>
+        <ol class="guide-results" hidden></ol>
+      </form>
+      <nav class="guide-nav" aria-label="Contents">
+        <a class="guide-nav-title" href="./">Nosos guide</a>
+        <ol><li><a href="start-here">Start here</a></li><li><a href="open-a-document">Open a document</a></li><li><a href="write-and-format">Write and format</a></li><li><a href="sections-and-review" aria-current="page">Sections, review and layout</a></li><li><a href="references-and-tools">Drawings, references and tools</a></li><li><a href="save-and-save-as">Save and Save As</a></li><li><a href="find-in-the-document">Find in the document</a></li><li><a href="move-through-the-document">Move through the document</a></li><li><a href="export">Export</a></li><li><a href="settings-and-themes">Settings and themes</a></li><li><a href="keyboard-shortcuts">Keyboard shortcuts</a></li><li><a href="not-supported-yet">What is not supported yet</a></li><li><a href="fix-problems">Fix problems</a></li></ol>
+      </nav>
+      </div>
+      <div class="guide-main">
+        <details class="guide-fold"><summary>Contents</summary><ol><li><a href="start-here">Start here</a></li><li><a href="open-a-document">Open a document</a></li><li><a href="write-and-format">Write and format</a></li><li><a href="sections-and-review" aria-current="page">Sections, review and layout</a></li><li><a href="references-and-tools">Drawings, references and tools</a></li><li><a href="save-and-save-as">Save and Save As</a></li><li><a href="find-in-the-document">Find in the document</a></li><li><a href="move-through-the-document">Move through the document</a></li><li><a href="export">Export</a></li><li><a href="settings-and-themes">Settings and themes</a></li><li><a href="keyboard-shortcuts">Keyboard shortcuts</a></li><li><a href="not-supported-yet">What is not supported yet</a></li><li><a href="fix-problems">Fix problems</a></li></ol></details>
+        <details class="guide-fold guide-fold-toc"><summary>On this page</summary><ul><li class="toc-2"><a href="#insert-and-update-a-field">Insert and update a field</a></li><li class="toc-2"><a href="#number-figures-and-tables">Number figures and tables</a></li><li class="toc-2"><a href="#comments">Comments</a></li><li class="toc-2"><a href="#review-tracked-changes">Review tracked changes</a></li><li class="toc-2"><a href="#mark-every-page">Mark every page</a></li><li class="toc-2"><a href="#section-breaks-and-numbering">Section breaks and numbering</a></li><li class="toc-2"><a href="#columns">Columns</a></li><li class="toc-2"><a href="#show-formatting-marks">Show formatting marks</a></li><li class="toc-2"><a href="#correct-text-as-you-type">Correct text as you type</a></li><li class="toc-2"><a href="#rulers-and-tab-stops">Rulers and tab stops</a></li><li class="toc-2"><a href="#table-of-contents-and-footnotes">Table of contents and footnotes</a></li></ul></details>
+        <article class="guide-article">
+          <p class="guide-crumb"><a href="./">Nosos guide</a></p>
+<h1 id="sections-review-and-layout">Sections, review and layout</h1>
+<h2 id="insert-and-update-a-field">Insert and update a field <a class="guide-anchor" href="#insert-and-update-a-field" aria-label="Link to this section: Insert and update a field">#</a></h2>
+<p>In a paragraph, press <kbd>Alt+Q</kbd>, choose <strong>Insert field…</strong>, type a code and press <kbd>Enter</kbd>. Use <strong>DATE</strong> for today, <strong>TIME</strong> for local time, <strong>FILENAME</strong> for the file name, <strong>AUTHOR</strong> for the author or <strong>TITLE</strong> for the title. For a custom property, type <code dir="ltr">DOCPROPERTY &quot;Case ID&quot;</code>. Missing properties appear blank.</p>
+<p>Select the result or put the caret in it. <kbd>F9</kbd> updates the selected fields. After Save As, use it to show the new file name. <kbd>Shift+F9</kbd> opens the first code in a labeled, read-only box. Press <kbd>Esc</kbd> to return. To change the code, select the whole result and insert a new field. Unrecognized codes keep their saved results.</p>
+<p>Arabic and right-to-left text use Arabic month names. Use <code dir="ltr">DATE \h</code> for the civil Hijri calendar, which can differ from local moon sightings. <strong>DATE</strong> uses the Gregorian calendar.</p>
+<p>Try <code dir="ltr">SEQ Figure</code> to number captions, <code dir="ltr">REF City</code> for a bookmark in one paragraph, <code dir="ltr">STYLEREF &quot;Heading 1&quot;</code> for the closest preceding heading or <code dir="ltr">IF 3 &gt; 2 &quot;Yes&quot; &quot;No&quot;</code> to compare two values. Save as DOCX to share the codes and results with Word.</p>
+<h2 id="number-figures-and-tables">Number figures and tables <a class="guide-anchor" href="#number-figures-and-tables" aria-label="Link to this section: Number figures and tables">#</a></h2>
+<ol><li>Place the cursor in the picture’s paragraph or a table cell. Press <kbd>Alt+Q</kbd>, search for <strong>Insert figure caption below</strong> or <strong>Insert table caption above</strong>, and press <kbd>Enter</kbd>. Both labels offer both positions. Type a space and a description after the number.</li><li>To write “see Figure 3”, type “see ” and press <kbd>Ctrl+K</kbd> or run <strong>Insert cross-reference…</strong>. Leave the link text blank. Press <kbd>Tab</kbd> to reach the list, use the arrow keys to choose a caption, heading, note or bookmark, and confirm. Custom link text stays as you typed it. Use <strong>Open the link at the cursor…</strong> to jump there.</li><li>Run <strong>Insert list of figures</strong> or <strong>Insert list of tables</strong> after the paragraph where you want the list. Each label has its own counter. The Arabic interface inserts <strong><bdi lang="ar" dir="rtl">شكل ١</bdi></strong> and <strong><bdi lang="ar" dir="rtl">جدول ١</bdi></strong>.</li><li>Inserting a caption refreshes the numbers, references and lists. After editing descriptions or deleting captions, run <strong>Update captions, references and lists</strong>. Press <kbd>Ctrl+Z</kbd> to undo the update.</li></ol>
+<p>Save as DOCX to keep Word fields. In Word, select the document and press <kbd>F9</kbd> to update them. ODT uses sequences, bookmark references and illustration indexes.</p>
+<h2 id="comments">Comments <a class="guide-anchor" href="#comments" aria-label="Link to this section: Comments">#</a></h2>
+<p>Select text or place the caret and press <kbd>Ctrl+Alt+M</kbd>. Type a note and choose <strong>Add Comment</strong>. The author comes from <strong>Author name for tracked changes…</strong>. Open <strong>Comments</strong> with <kbd>Alt+Q</kbd> to read notes beside the document. Use <strong>Previous</strong> and <strong>Next</strong> to follow the references. A reply shows its parent’s number.</p>
+<p>Type an answer and choose <strong>Reply</strong>. Choose <strong>Edit</strong>, change the text and choose <strong>Save edit</strong>. <strong>Resolve / Reopen</strong> toggles the status. Deleting the first comment removes its replies. Use <kbd>Ctrl+Z</kbd> to undo or <kbd>Ctrl+Y</kbd> to redo after closing the pane.</p>
+<h2 id="review-tracked-changes">Review tracked changes <a class="guide-anchor" href="#review-tracked-changes" aria-label="Link to this section: Review tracked changes">#</a></h2>
+<p>Press <kbd>Ctrl+Shift+E</kbd> to start or stop recording changes. Turning recording off leaves earlier changes for review. Save in the original format to keep the review history. In the review list, select a change and choose <strong>Accept</strong> or <strong>Reject</strong>. <strong>Accept all</strong> and <strong>Reject all</strong> apply to the document in one undo step. Use the original editor if a selection crosses unsupported objects, fields or table cells. Keep the original file when exchanging formatting revisions with other editors.</p>
+<p>Press <kbd>Alt+Q</kbd>, search for <strong>Review tracked changes…</strong> and press <kbd>Enter</kbd>. Use the arrow keys to choose a view.</p>
+<ul><li><strong>All changes</strong> uses a colour for each author. Insertions are underlined and deletions are crossed out.</li><li><strong>Simple</strong> shows the latest text and highlights changed passages.</li><li><strong>Final</strong> shows the latest text without marks.</li><li><strong>Original</strong> restores deleted text, hides insertions and uses earlier formatting where recorded.</li></ul>
+<p>Hover over a marked passage to see the name and time as recorded in the file. Press <kbd>Tab</kbd> to reach the list of changes. Each entry includes the change type, author, time and a text sample for screen readers. Use <strong>Previous</strong> and <strong>Next</strong> to visit changes, including formatting and the two ends of a move. The list includes changes hidden by the current view. Choose <strong>All changes</strong> to locate them on the page.</p>
+<p>Press <kbd>Esc</kbd> to return to editing. Choosing a view does not accept or reject changes or alter the saved names and times.</p>
+<h2 id="mark-every-page">Mark every page <a class="guide-anchor" href="#mark-every-page" aria-label="Link to this section: Mark every page">#</a></h2>
+<p>Open <strong>More</strong> and choose <strong>Page setup</strong>. Press <kbd>Tab</kbd> to reach <strong>Watermark text</strong>. Type DRAFT or CONFIDENTIAL, or leave the text empty and enter the full path of a local picture in <strong>Or picture file path</strong>. An asterisk means the picture is already embedded. Replace it with another path to change the picture.</p>
+<p>For <strong>Page color</strong> and <strong>Border color</strong>, type six hexadecimal digits, such as FFF4DF for cream or 24559A for blue. Clear a field to remove that decoration. Press <kbd>Enter</kbd> to apply or <kbd>Esc</kbd> to cancel. These fields affect every page, including printed pages and PDF exports, regardless of the section choice above.</p>
+<h2 id="section-breaks-and-numbering">Section breaks and numbering <a class="guide-anchor" href="#section-breaks-and-numbering" aria-label="Link to this section: Section breaks and numbering">#</a></h2>
+<p>Place the cursor in the first paragraph of the new section. Open <strong>More</strong>, choose <strong>Page setup</strong>, then <strong>From here on</strong>. Under <strong>Section start</strong>, choose <strong>Next page</strong>, <strong>Continuous</strong>, <strong>Odd page</strong> or <strong>Even page</strong>. A continuous section shares the page. Odd and even starts can leave a blank page for binding.</p>
+<p>To change a section, click inside it and choose <strong>This section</strong>. Change the paper, orientation, margins, columns or <strong>Vertical alignment</strong>. To join it to the preceding section, choose <strong>Remove break</strong>. Choose <strong>Apply</strong>. Press <kbd>Ctrl</kbd>+<kbd>Z</kbd> to undo.</p>
+<p>Choose a style under <strong>Section numbering</strong>. For example, use Roman numerals for the contents, then enter 1 in <strong>Start at</strong> in the next section. Leave the box empty to continue numbering.</p>
+<h2 id="columns">Columns <a class="guide-anchor" href="#columns" aria-label="Link to this section: Columns">#</a></h2>
+<p>Open <strong>More</strong> and choose <strong>Page setup</strong>. Under <strong>Columns</strong>, choose one, two or three equal columns. <strong>Left</strong> makes the left column narrower. <strong>Right</strong> makes the right column narrower. Select <strong>Line between</strong> to draw a vertical rule.</p>
+<p>Choose <strong>RTL</strong> to start on the right and continue to the left. Choose <strong>This section</strong> to leave surrounding sections alone, then choose <strong>Apply</strong>. Use <kbd>Ctrl</kbd>+<kbd>Z</kbd> to undo.</p>
+<p>Click in a column to place the caret. Drag into the next column to select text in reading order. Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> to insert a column break. Use <kbd>Page Up</kbd> and <kbd>Page Down</kbd> to move between columns. A page break starts at the first column of the next page.</p>
+<h2 id="show-formatting-marks">Show formatting marks <a class="guide-anchor" href="#show-formatting-marks" aria-label="Link to this section: Show formatting marks">#</a></h2>
+<p>Choose <strong>¶</strong> on the status bar or press <kbd>Ctrl+Shift+8</kbd>. You can also press <kbd>Alt+Q</kbd> and choose <strong>Show or hide formatting marks</strong>. Repeat to hide them. <strong>Show hidden text</strong> can also reveal hidden runs on their own. Hiding them turns off the marks too.</p>
+<p>A dot (·) marks a space and a ring (°) marks a non-breaking space. An arrow marks a tab, a bent arrow marks a line break, and ¶ marks the end of a paragraph. The signs follow the direction of the text. Labels identify page, column and section breaks. Hidden text appears with a dotted underline.</p>
+<p>The marks and hidden text appear only on screen. They stay out of print and PDF. Switching the view leaves your document and its saved formatting unchanged.</p>
+<h2 id="correct-text-as-you-type">Correct text as you type <a class="guide-anchor" href="#correct-text-as-you-type" aria-label="Link to this section: Correct text as you type">#</a></h2>
+<p>Press <kbd>Alt+Q</kbd> and search for <strong>AutoCorrect and typing options…</strong>. Use <kbd>Tab</kbd> to move and <kbd>Space</kbd> to change a switch. You can turn bullets, numbering, quotes, symbols, links and word replacement on or off separately. Common Arabic hamza and ta marbuta corrections start off. Enable them to change <bdi lang="ar" dir="rtl">الى</bdi> to <bdi lang="ar" dir="rtl">إلى</bdi>, for example.</p>
+<p>To add your own correction, enter one word under <strong>Replace one word</strong> and its replacement under <strong>With</strong>. Choose <strong>Add</strong>, then <strong>Save</strong>. Add the same word again to change its replacement, or choose <strong>Delete</strong> beside it. Finish the word with a space or <kbd>Enter</kbd>.</p>
+<p>At the start of a paragraph, type a hyphen or an asterisk and a space for bullets. For numbering, type 1., 1), a., i., <bdi lang="ar" dir="rtl">١</bdi>. or <bdi lang="ar" dir="rtl">١</bdi>) and a space. Arabic paragraphs use « » for quotes. Two hyphens between words or spaces become – when you type the next character. Three inside a line become —. Three alone followed by <kbd>Enter</kbd> still draw a horizontal line.</p>
+<p>Try (c), (r), (tm), three periods, 1/2, 1/4 or 3/4. Finish a web or email address with a space or <kbd>Enter</kbd> to make a link. The file stores regular text, lists and links. Your correction table stays on this device.</p>
+<p>Press <kbd>Ctrl+Z</kbd> once or <kbd>Backspace</kbd> immediately to keep what you typed and undo only the automatic change. A second undo takes back the preceding edit.</p>
+<h2 id="rulers-and-tab-stops">Rulers and tab stops <a class="guide-anchor" href="#rulers-and-tab-stops" aria-label="Link to this section: Rulers and tab stops">#</a></h2>
+<p>Press <kbd>Ctrl+Shift+R</kbd> to show or hide the rulers. The numbers are points. Zero is at the right margin for right-to-left text. Start follows the text direction.</p>
+<p>Drag a margin at the edge of the white strip. The upper triangle sets the first line. The lower start triangle moves the other lines, and the small block below it moves them together. The opposite triangle sets the end indent. Follow the guide and release to apply. Press <kbd>Ctrl+Z</kbd> to undo one drag.</p>
+<p>Click the horizontal ruler to add a tab stop. Drag the stop to move it or pull it off the ruler to remove it. Press <kbd>Tab</kbd> in the paragraph to use it.</p>
+<p>Press <kbd>Alt+Q</kbd> and choose <strong>Tabs, indents and margins…</strong>. Use <strong>Next</strong> and <strong>Previous</strong> to inspect stops or <strong>New</strong> to add one. Enter a position in points. Choose Start, Center, End, Decimal or Bar and a leader. <strong>Apply</strong> saves one change. <strong>Clear</strong> removes the selected stop and <strong>Clear all</strong> removes every stop in the selected paragraphs. Choose <strong>Indents…</strong> or <strong>Margins…</strong> to type exact measurements. Use <kbd>Tab</kbd> to move and <kbd>Space</kbd> to select.</p>
+<h2 id="table-of-contents-and-footnotes">Table of contents and footnotes <a class="guide-anchor" href="#table-of-contents-and-footnotes" aria-label="Link to this section: Table of contents and footnotes">#</a></h2>
+<p>Apply <strong>Heading 1</strong>, <strong>Heading 2</strong> or <strong>Heading 3</strong> to the headings you want to include. Place the caret in the paragraph that should follow the table. Open <strong>More</strong> and choose <strong>References</strong> then <strong>Insert Table of Contents</strong>. On a narrow screen, press <kbd>Alt+Q</kbd> and search for the same command.</p>
+<p>Follow a linked entry to its heading. After changing a heading or moving text to another page, choose <strong>Update Table of Contents</strong>. The title and page numbers follow the direction of the paragraph where you insert the table.</p>
+<p>Press <kbd>Ctrl+Alt+F</kbd> or choose <strong>Insert Footnote</strong>. Type the note and press <kbd>Enter</kbd>. The raised number appears at the caret and the note appears at the foot of that page. To edit it, place the caret beside the number and press <kbd>Alt+F</kbd>. Press <kbd>Enter</kbd> to save and return or <kbd>Esc</kbd> to cancel. Deleting the reference renumbers the remaining notes. Press <kbd>Ctrl+Z</kbd> to undo the change.</p>
+<p>Deleting the last letter or word in a field selects it first. Press the key again to confirm. If you erase all the text inside a bookmark, links can still take you to that position.</p>
+<p>If several selected ranges include the last text of a field, the first press of <kbd>Delete</kbd> or <kbd>Backspace</kbd> leaves every range intact. Press again to confirm the deletion.</p>
+        </article>
+        <nav class="guide-steps" aria-label="Previous / Next"><a class="guide-prev" rel="prev" href="write-and-format"><span>Previous</span><strong>Write and format</strong></a><a class="guide-next" rel="next" href="references-and-tools"><span>Next</span><strong>Drawings, references and tools</strong></a></nav>
+      </div>
+      <nav class="guide-toc" aria-label="On this page"><p>On this page</p><ul><li class="toc-2"><a href="#insert-and-update-a-field">Insert and update a field</a></li><li class="toc-2"><a href="#number-figures-and-tables">Number figures and tables</a></li><li class="toc-2"><a href="#comments">Comments</a></li><li class="toc-2"><a href="#review-tracked-changes">Review tracked changes</a></li><li class="toc-2"><a href="#mark-every-page">Mark every page</a></li><li class="toc-2"><a href="#section-breaks-and-numbering">Section breaks and numbering</a></li><li class="toc-2"><a href="#columns">Columns</a></li><li class="toc-2"><a href="#show-formatting-marks">Show formatting marks</a></li><li class="toc-2"><a href="#correct-text-as-you-type">Correct text as you type</a></li><li class="toc-2"><a href="#rulers-and-tab-stops">Rulers and tab stops</a></li><li class="toc-2"><a href="#table-of-contents-and-footnotes">Table of contents and footnotes</a></li></ul></nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="https://maktab.hamzalabs.dev/en/">
+            <img src="../img/maktab.svg" alt="" width="32" height="32" />
+            Maktab
+          </a>
+          <p>Six desktop office apps by Hamza Labs in Arabic and English, running locally for your documents and mail.</p>
+        </div>
+
+        <div class="footer-col">
+          <h2>Apps</h2>
+          <ul>
+            <li><a href="../">Nosos — Documents</a></li>
+            <li><a href="https://jadawel.hamzalabs.dev/">Jadawel — Spreadsheets</a></li>
+            <li><a href="https://shara2e7.hamzalabs.dev/">Shara2e7 — Presentations</a></li>
+            <li><a href="https://rosoom.hamzalabs.dev/">Rosoom — Diagrams</a></li>
+            <li><a href="https://wathaeq.hamzalabs.dev/">Wathaeq — PDF Viewer</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/en/bareed/">Bareed — Mail & Calendar</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h2>Web & Downloads</h2>
+          <ul>
+            <li><a href="https://maktab.hamzalabs.dev/en/web/">Maktab on the web — Preview</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/en/downloads/">Downloads for all systems</a></li>
+            <li><a href="https://bareed.hamzalabs.dev/" rel="noopener noreferrer">Bareed website</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h2>Help & Source</h2>
+          <ul>
+            <li><a href="./">Nosos guide</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/en/help/">Questions & shortcuts</a></li>
+            <li><a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer">Source code on GitHub</a></li>
+            <li><span>MPL-2.0 open-source license</span></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>Hamza Labs — Maktab suite. No tracking, no ads.</span>
+        <span class="mono">nosos.hamzalabs.dev</span>
+      </div>
+    </div>
+  </footer>
+  <script src="../site.js"></script>
+  <script src="../guide.js"></script>
+</body>
+</html>

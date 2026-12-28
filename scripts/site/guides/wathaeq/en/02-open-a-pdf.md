@@ -1,11 +1,20 @@
 # Open a PDF
 
+## Start a new PDF
+
+Choose a command on the welcome screen or the toolbar. You can also press <kbd>Ctrl+K</kbd> and search for the command.
+
+- **New Blank PDF…** (<kbd>Ctrl+N</kbd>) lets you choose the paper size and page count. Select **Landscape** for wide pages or leave it off for portrait.
+- **New PDF from Pictures…** lets you choose several JPEG, PNG, lossless WebP or baseline TIFF files at once. Each picture becomes one page. Check the numbered list because the file picker may sort your selection. Select a picture and use **Move up** or **Move down** to change its position.
+- Leave **Fit page size to each picture** on for pages of different sizes. Turn it off to center each picture on A4, Letter, Legal, A3 or A5 paper. Choose the orientation and set the margin in millimetres. JPEG pictures keep their original quality.
+- Choose **Create** to open a new unsaved tab. Your other tabs stay open. Press <kbd>Ctrl+S</kbd> to choose a name and folder with **Save As**.
+
 ## Open a file
 
 - Double-click a PDF file linked to Wathaeq.
 - Start Wathaeq with the file: `wathaeq report.pdf`.
 - Click **Open a file** in the toolbar, or press <kbd>Ctrl+O</kbd>, and choose one or more files. Each file opens in a tab of its own. See [Several files](16-several-files.md).
-- Drag one or more files onto the window. This does not work on Linux with Wayland. Use **Open a file** there.
+- Drop one or more files in the reader. Each file opens in its own tab.
 - If Wathaeq is open with no file, type the path of the PDF under **No PDF document open** and press <kbd>Enter</kbd>, or click **Open**.
 
 A path in quotes works too. The largest file is 512 MB.

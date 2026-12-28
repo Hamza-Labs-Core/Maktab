@@ -33,8 +33,8 @@ Shara2e7 closes all its windows to update. Then it opens every saved presentatio
 
 An empty window opens, and a line says **Could not open “name”.** Check these things:
 
-- The file is still there, and it is a `.pptx` or `.odp` presentation.
-- It has no password. Remove the password in the program that set it, then open the file again.
+- The file is still there, and it is a `.pptx`, `.ppt`, `.pptm`, `.ppsx`, `.potx`, `.odp` or `.otp` presentation.
+- For an encrypted `.pptx`, check the password and keyboard language. Encrypted binary `.ppt` files are unsupported.
 - It is not damaged, and it is under 32 MB.
 
 ## A presentation opens for reading only
@@ -49,7 +49,7 @@ You can still read and show the slides. To edit, make the file smaller, or use t
 
 ## Something is missing in the saved file
 
-Macros, digital signatures and the content of slides that opened as pictures are not in a saved file. Go back to the original file, and read [What a saved file loses](07-save-and-export.md#what-a-saved-file-loses).
+To keep macros, open the original `.pptm` and press <kbd>Ctrl+S</kbd>. A `.pptx` copy omits macros. Editing a signed file removes its digital signature.
 
 ## The fonts look different
 
@@ -67,7 +67,7 @@ A line says **Unable to preview this slide**. Shara2e7 could not draw that slide
 
 ## Shara2e7 does not save
 
-- **Save failed. Choose an unused .pptx path and check write access.** The name is taken, a copy got the name of the open file, the name does not end in `.pptx`, or you cannot write in that folder. Type another path.
+- **Save failed. Choose an unused .pptx, .ppsx, .potx or .odp path and check write access.** The name is taken, a copy got the name of the open file, the extension is unsupported, or you cannot write in that folder. Type another path.
 - **Could not save there.** The file is open in another program, a copy got the name of the open file, or you cannot write in that folder. Close the other program, or choose another name or folder.
 - **Could not save. Check that the file is still there and writable. Close it in other programs or save a copy.** The open file could not be replaced. Your changes are still in the window.
 - **Cannot save inside the application installation folder because updates replace it.** Choose your Documents folder or another one.
@@ -81,5 +81,9 @@ See [Save and export](07-save-and-export.md).
 
 ## A link does not open
 
-- While you edit, hold <kbd>Ctrl</kbd> and click the link. It works only on a slide you have not changed.
-- Shara2e7 opens only web and mail links, and only after you click **Open in browser**. For other links it says **Shara2e7 opens only web and mail links.**
+- While you edit, hold <kbd>Ctrl</kbd> and click the link.
+- Check the address before confirming. For a relative link, save the presentation first and check that the document or image is still in its folder. Scripts and executable files cannot open.
+
+## A clip will not play
+
+Check that ffprobe, ffmpeg and ffplay are available on the system path. Shara2e7 uses these local FFmpeg tools for timing, video and sound. It never downloads software or streams a clip. Check the file in a local player, confirm the end is after the start and try a shorter clip. If the picture moves silently, check mute, volume and the sound output device.

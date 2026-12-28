@@ -23,7 +23,7 @@ Under **Text**, choose how the letters look. It works for one shape or connector
 - **Text left**, **Text center** and **Text right**, and **Text at the top**, **in the middle** and **at the bottom**, place the text in its shape. They are not shown for text that has its own place, such as the name under an icon or the label of a connector.
 - A swatch colors the text.
 
-A change is for the whole label. Where the selected labels differ, the field is empty. With one connector selected, it changes the label you clicked. With several, it changes all their labels.
+Select words while writing on a shape to change their font, size, color or emphasis. With no words selected, the change applies to the whole label. Where the selected labels differ, the field is empty. With one connector selected, it changes the label you clicked. With several, it changes all their labels.
 
 ## Size and position
 
@@ -46,6 +46,18 @@ A group turns by 90° with the buttons, not by any angle. The field says: “Ung
 - Under **Stroke**, choose a swatch for the line, and type a **Width**.
 
 The swatches are **Black**, **Gray**, **Blue**, **Purple**, **Green**, **Orange**, **White** and **No fill**.
+
+## Colour and opacity
+
+Select one shape or connector and open **Colour and opacity** under **Style**. Choose **Fill**, **Stroke** or **Line**, **Text**, or **Gradient end**. A text box offers text only. Choose a fill before setting the end of a gradient.
+
+Type #1769AB or 23, 105, 171, or adjust the red, green and blue sliders. Each channel accepts 0 to 255. The swatch previews the colour. Choose **Apply colour** or press <kbd>Enter</kbd>. The last four colours used in this window are available under **Recent colours**.
+
+The WCAG ratio compares the text with the selected fill or gradient endpoint. Aim for at least 4.5 to 1 for ordinary text. Check the rest of a gradient by eye.
+
+**Canvas opacity** affects both fill and stroke. Each part also has its own slider. With the canvas at 50% and the fill at 40%, the fill appears at 20%. Text opacity is independent. Both ends of a gradient share fill opacity.
+
+Use <kbd>Tab</kbd> to reach a slider and the left and right arrow keys to adjust it. Set 0% to hide the paint or 100% for full strength. Release the slider to finish the change. Press <kbd>Ctrl+Z</kbd> to undo it or <kbd>Ctrl+Y</kbd> to redo it. Unlock a locked shape or layer before editing.
 
 ## Rounded corners
 
@@ -74,13 +86,31 @@ If you know draw.io, press <kbd>Ctrl+E</kbd> or choose **Edit style** to change 
 
 Pictures, icons and groups have no style to edit as text.
 
+## Quick styles and effects
+
+Select one shape or connector. Under **Style**, choose **Ocean**, **Leaf** or **Pencil**. To use the keyboard, press <kbd>Ctrl+K</kbd>, search for **Quick styles** and press <kbd>Enter</kbd>. Move between presets with <kbd>Tab</kbd> and press <kbd>Enter</kbd> to apply one. Press <kbd>Ctrl+Z</kbd> once to undo the entire preset.
+
+For a shape, choose a fill first. Turn on **Gradient**, choose the second color and select the direction toward that color. Choose **Gradient** again to return to a solid fill. **Glass** adds a highlight. Use **Solid**, **Dashed** or **Dotted** for the border. For a connector use **Line pattern**.
+
+Use **Shadow** and **Rounded** independently. Choose a small or large arc for rectangle corners or connector bends. **Sketch** changes the strokes. Choose **Fine** or **Rough** and add **Hachure** to shade a shape with diagonal lines. Arabic letters keep their normal joining. To specify a different color, arc size or dash pattern, choose **Edit style** and change gradientColor, arcSize or dashPattern. Save as draw.io to keep the effects editable.
+
+## Descriptions and screen readers
+
+Select a shape, press <kbd>Ctrl+M</kbd>, choose **Description** and describe what the shape means. For example, “Rejects orders without a delivery address.” Choose **Page** then **Description** to explain the whole page. Press <kbd>Ctrl+Enter</kbd> to apply both. In draw.io these are custom fields named `description`. Clear a value to remove its description.
+
+Press <kbd>Shift+F9</kbd> to **Read diagram and check accessibility**. Each page lists visible shapes in rows, then connections with their source and destination. Arabic starts each row on the right. Use Up and Down to hear each item, <kbd>Enter</kbd> to go to it or <kbd>Escape</kbd> to close. Type **Missing description**, **Weak contrast** or **Small text** to filter the list.
+
+The check flags missing page and shape descriptions, labels below 12 px and contrast below 4.5 to 1 (3 to 1 at 24 px and above). It uses the main label style and solid fill, assuming white behind transparent pages. Check pictures, gradients and mixed formatting by eye too.
+
+SVG keeps separate descriptions. PNG stores a combined description in image metadata and PDF includes it as figure alternative text. Some viewers ignore these fields. Review descriptions before sharing a file.
+
 ## Data
 
 A shape, a connector, the page and the file can each hold data: names with values, such as `owner` and `Sara`. Press <kbd>Ctrl+M</kbd> or choose **Edit data**.
 
 - Choose **Shape**, **Page** or **File** at the top. For a connector the first one is **Connector**, or **Label** when you clicked one of its other labels. It works only with one shape or connector selected.
 - **Add entry** adds a row. <kbd>Enter</kbd> goes from the name to its value and on to the next row. <kbd>Shift+Enter</kbd> begins a new line in a value.
-- **Delete** removes the row.
+- Each delete button gives the row number. For example, **Delete entry 2** removes the second row.
 - Press <kbd>Ctrl+Enter</kbd> or **Apply** to use the changes, or <kbd>Esc</kbd> to leave everything as it was.
 
 A name has letters, digits, `_`, `-` and dots, in English or Arabic, without spaces, and begins with a letter. In the data of the file, a name can also have spaces and other signs, but labels cannot show those names. If a name or a value cannot be used, Rosoom tells you which one and changes nothing.
@@ -103,7 +133,7 @@ Write a name between `%` signs in the label, such as `%owner%`, and turn on **Sh
 Rosoom looks for the name in the shape first, then in what the shape is in, on the page and in the file. These names always work:
 
 | Name | What it shows |
-| --- | --- |
+|---|---|
 | `%page%` | The name of the page |
 | `%pagenumber%`, `%pagecount%` | The number of the page, and how many there are |
 | `%filename%` | The name of the file, once it is saved |
@@ -122,3 +152,62 @@ With two or more shapes selected, the inspector shows **N shapes selected**, **S
 ## When a value is refused
 
 A number that cannot be used shows **Invalid value**. The shape keeps its old value.
+
+## Comments on shapes and pages
+
+Select one shape and press <kbd>F8</kbd> or choose **Comments**. With no selection you start on **Page**. Switch between **Shape** and **Page** to choose where to post. Enter your name and comment. Press <kbd>Ctrl+Enter</kbd> to post or <kbd>Shift+Enter</kbd> for another line. The number beside a shape counts open discussions.
+
+Filter by **All**, **Open** or **Resolved**. Select a message or use **Previous** and **Next**. **Reply** reopens a resolved discussion. **Edit** keeps the original author and UTC creation time. **Resolve** hides the badge when no open discussions remain. **Reopen** brings it back. **Delete thread** removes the first comment and its replies. **Delete reply** removes just that reply. <kbd>Tab</kbd> moves between controls. <kbd>Escape</kbd> closes the window and discards unposted text. Use Undo or Redo after closing.
+
+Names and messages travel with the file. In draw.io they are custom data, visible in Edit data. Rosoom writes the `rosoomCommentsV1` attribute on the shape’s object or the page root object (cell 0). Its JSON is a list of `[resolved, messages]` pairs. Each message is `[name, UTC timestamp, plain text]`, oldest first. Keep this field intact when editing data. The limit is 16 KiB per shape or page, including JSON. In a Visio (.vsdx) drawing, press <kbd>F8</kbd> to read page and shape comments by shape number.
+
+## Links, hints and sub-pages
+
+Select a shape or connector and press <kbd>Ctrl+M</kbd>. Choose **Link address** or **Hint**. Choose the same button again to edit the value, or delete its row to remove it. Press <kbd>Ctrl+Enter</kbd> to apply. Hover over the item or select it with the keyboard to read its hint. Arabic hints start on the right.
+
+Use a web address such as https://example.org, a mail address such as mailto:team@example.org, a document path such as notes/plan.pdf, or a local file URL. Save the drawing first to follow a relative path. For a draw.io page use «data:page/id,review» with its page ID. For a shape on this page use «#step2» with its cell ID.
+
+Press <kbd>Alt+Enter</kbd> on the selection or hold <kbd>Ctrl</kbd> and click the item. In a view-only drawing, click it or use <kbd>Alt+F8</kbd> to move between hints and links. Review the full destination before opening. Press <kbd>Esc</kbd> to cancel. Scripts and executable files are blocked.
+
+Select one or more shapes, press <kbd>Ctrl+K</kbd> and choose **Create sub-page**. Rosoom copies the selection and its internal connectors to a new page. The first selected shape links there, replacing its previous link. **Back to parent page** returns to the original page. Press <kbd>Ctrl+Z</kbd> once to undo the whole operation.
+
+## Moving connectors and step-by-step playback
+
+Select one or more connectors and choose **Flow animation** in the inspector, or press <kbd>Ctrl+K</kbd> and run **Connector flow animation**. Rosoom sets `flowAnimation=1` on the connector style so draw.io opens the same animated flow. On screen, the dashes move smoothly along the connector direction and stop automatically when your operating system requests reduced motion. Exporting to `.svg` embeds a CSS dash animation that also honors reduced motion, and exporting to `.gif` writes a looping multi-frame animation.
+
+To present a diagram one step after another:
+
+1. Select a shape or connector and use `+`, `−` and `×` beside **Step** in the inspector to assign or clear its step number, or run **Number steps in reading order** from <kbd>Ctrl+K</kbd>. Rosoom stores both `step` and `stepN` tags on the cell object so steps round-trip cleanly with draw.io. When a page has no explicit step numbers, Rosoom uses multiple visible layers or automatic row-by-row reading order.
+2. Press <kbd>F5</kbd> (outside mind map mode), or run **Step-by-step playback** from <kbd>Ctrl+K</kbd>.
+3. Step forward and back with **Next** and **Previous**, or with the arrow keys. In left-to-right diagrams <kbd>→</kbd> advances and <kbd>←</kbd> goes back; in Arabic right-to-left diagrams <kbd>←</kbd> advances from right to left and <kbd>→</kbd> goes back. <kbd>Space</kbd>, <kbd>↓</kbd> and <kbd>Page Down</kbd> also advance, <kbd>Backspace</kbd>, <kbd>↑</kbd> and <kbd>Page Up</kbd> go back, <kbd>Home</kbd> and <kbd>End</kbd> jump to the first or last step, and **LTR** / **RTL** flips the reading order.
+4. Press <kbd>Esc</kbd> or <kbd>F5</kbd> to return to the full page.
+
+## Data from a sheet, data graphics and reports
+
+Press <kbd>Ctrl+Shift+M</kbd>, or run **Data from a sheet and reports** from <kbd>Ctrl+K</kbd>, to link rows from a local `.xlsx` or `.csv` spreadsheet to shapes on the current page.
+
+1. Enter the **Shape key** property (such as `label` or `host`) and the **Sheet column** that holds matching keys. Turn on **Show legend on page** if you want an automatic legend card on the drawing.
+2. Optional: build one or more **Data graphic rules** before or after linking. Pick a column, a condition (**Equals**, **Not equals**, **Contains**, **At least**, **Below**, **Between** or **Not empty**) and a visual effect:
+- **Colour** sets the shape fill and stroke colours when the rule matches.
+- **Shape text** formats the shape label from placeholders such as `%label% - %status%`.
+- **Data bar** draws a proportional bar along the bottom of the shape between your minimum and maximum values. In Arabic and right-to-left diagrams, the bar anchors on the right and grows from right to left.
+- **Status icon** places a check, warning, error or info badge on the corner of the shape.
+3. Choose **Choose sheet and link…** and pick a `.csv` or `.xlsx` file. Rosoom writes every matched column onto the shape as standard draw.io object data (and Visio shape properties when saved as `.vsdx`), applies your rules and updates the legend with match counts.
+
+Rosoom never stores your local spreadsheet path in the diagram file and never fetches files in the background. When the spreadsheet changes on disk, nothing changes in your diagram until you explicitly choose **Refresh from sheet** (or run **Refresh linked sheet data** from <kbd>Ctrl+K</kbd>).
+
+Choose **Export CSV…** or **Export XLSX…** to save a Shape Data Report of the shapes on the page and all their properties, with UTF-8 or Excel columns in English or Arabic.
+
+## Check a diagram against rules
+
+Press <kbd>Ctrl+F9</kbd>, or run **Check diagram rules** from <kbd>Ctrl+K</kbd>, to validate Flowcharts and BPMN diagrams across all pages or on the **Current page only**.
+
+Rosoom checks for:
+
+- **Unconnected connectors** whose source or target end is not attached to a shape.
+- **Process steps without entry or without exit** when a step has outgoing flow but no incoming flow, or incoming flow without outgoing flow.
+- **Gateways and decisions** that have only one outgoing branch or have two or more conditional branches without labels.
+- **Start and end events** where a start shape has incoming connectors or an end shape has outgoing connectors.
+- **Unlabelled shapes** on process steps and decisions that have no text.
+
+Use <kbd>↑</kbd> and <kbd>↓</kbd> or click any finding to select and pan to the offending shape or connector on the canvas. Press <kbd>Enter</kbd> or choose **Go to item** to close the checker with that item selected ready for editing. Choose **Ignore item** (<kbd>Delete</kbd>) to silence one finding on that cell, **Ignore rule** (<kbd>Shift+Delete</kbd>) to silence that rule on the page, or **Restore ignored** to re-enable ignored page rules. Ignored items are saved cleanly in `.drawio` attributes without affecting draw.io compatibility.

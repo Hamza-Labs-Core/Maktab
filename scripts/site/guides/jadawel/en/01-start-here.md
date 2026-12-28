@@ -1,6 +1,6 @@
 # Start here
 
-Jadawel (جداول) is a spreadsheet app. It opens `.xlsx`, `.ods`, `.csv` and `.tsv` files, and it saves a new `.xlsx` copy.
+Jadawel (جداول) is a spreadsheet app. It opens `.xls`, `.xlsb`, `.xlsx`, `.ods`, `.csv` and `.tsv` files, and saves Excel and OpenDocument spreadsheets.
 
 ## Open the app
 
@@ -21,7 +21,7 @@ Jadawel starts in the language and theme of your computer. You can choose others
 
 ## Run a command by name
 
-Press <kbd>Ctrl+K</kbd> or click the field in the title bar. Type part of a command, such as `freeze`. Use the arrow keys and press <kbd>Enter</kbd>, or click the command. Press <kbd>Esc</kbd> to close the list.
+Press <kbd>Ctrl+Shift+K</kbd> or click the field in the title bar. Type part of a command, such as `freeze`. Use the arrow keys and press <kbd>Enter</kbd>, or click the command. Press <kbd>Esc</kbd> to close the list.
 
 ## Move around
 

@@ -33,6 +33,13 @@
     data = data || fetch("search.json").then((r) => {
       if (!r.ok) throw new Error(String(r.status));
       return r.json();
+    }).then(async (raw) => {
+      if (raw.more) {
+        const rest = await fetch(raw.more);
+        if (!rest.ok) throw new Error(String(rest.status));
+        raw.sections.push(...await rest.json());
+      }
+      return raw;
     }).then((raw) => raw.sections.map(([page, heading, anchor, text]) => {
       const [title, slug] = raw.pages[page];
       return { title, slug, heading, anchor, text, inTitle: fold(title).out, inHeading: fold(heading).out, inText: fold(text) };

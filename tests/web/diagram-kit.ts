@@ -65,21 +65,31 @@ export function twoPageDrawio(): Buffer {
   return Buffer.from(`<mxfile>${page("Plan", ["a"])}${page("خطة", ["b", "c", "d"])}</mxfile>`, "utf8");
 }
 
-/** Three boxes on the first page. The second page has so much text that the diagram has
- * little room left for more: it holds 128 KiB. */
+// Rosoom's editing limits (rosoom_core::edit), in UTF-8 bytes and cells.
+const MAX_SESSION_TEXT_BYTES = 1024 * 1024;
+const MAX_LABEL_BYTES = 4096;
+const MAX_CELLS_PER_PAGE = 24_000;
+
+/** Leave about 2 KiB for page names and edits on Plan. A short correction fits,
+ * but a 4,000-byte draft exceeds the session limit while fitting in one label. */
 export function nearlyFullDrawio(): Buffer {
   const page = (name: string, texts: string[]) => {
     const cells = texts.map((text, i) =>
       `<mxCell id="${name}${i}" value="${text}" style="rounded=0;html=1;" vertex="1" parent="1"><mxGeometry x="${40 + (i % 5) * 160}" y="${60 + Math.floor(i / 5) * 90}" width="120" height="60" as="geometry"/></mxCell>`);
     return `<diagram id="${name}" name="${name}"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>${cells.join("")}</root></mxGraphModel></diagram>`;
   };
-  const texts = [...Array.from({ length: 31 }, () => "w".repeat(4096)), "w".repeat(2000)];
-  return Buffer.from(`<mxfile>${page("Plan", ["one", "two", "three"])}${page("Notes", texts)}</mxfile>`, "utf8");
+  // The web summary includes full labels for the first 512 nodes on each page.
+  // Keep the filler past that cutoff so the summary fits its 256 KiB frame.
+  const summaryNodes = Array<string>(512).fill("");
+  const notes = MAX_SESSION_TEXT_BYTES - 2048;
+  const texts = Array.from({ length: Math.ceil(notes / MAX_LABEL_BYTES) }, (_, i) =>
+    "w".repeat(Math.min(MAX_LABEL_BYTES, notes - i * MAX_LABEL_BYTES)));
+  return Buffer.from(`<mxfile>${page("Plan", ["one", "two", "three"])}${page("Notes", [...summaryNodes, ...texts])}</mxfile>`, "utf8");
 }
 
 /** One page with more boxes than the drawing tools read at once. */
 export function hugeDrawio(): Buffer {
-  const cells = Array.from({ length: 6000 }, (_, i) =>
+  const cells = Array.from({ length: MAX_CELLS_PER_PAGE + 1 }, (_, i) =>
     `<mxCell id="n${i}" value="" style="rounded=0;html=1;" vertex="1" parent="1"><mxGeometry x="${(i % 100) * 30}" y="${Math.floor(i / 100) * 30}" width="20" height="20" as="geometry"/></mxCell>`,
   ).join("");
   return Buffer.from(`<mxfile><diagram id="big" name="big"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>${cells}</root></mxGraphModel></diagram></mxfile>`, "utf8");

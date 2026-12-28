@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>الدوال المالية وتدقيق الصيغ — دليل جداول</title>
+  <meta name="description" content="جداول: أدخل المبالغ التي تتلقاها موجبة والتي تدفعها سالبة. استخدم معدل الفائدة للفترة بين دفعتين. لقرض قدره 10000 بفائدة سنوية 8٪ على عشرة أشهر، تعطي…" />
+  <meta name="robots" content="max-image-preview:large" />
+  <link rel="canonical" href="https://jadawel.hamzalabs.dev/ar/guide/financial-and-auditing" />
+  <link rel="alternate" hreflang="en" href="https://jadawel.hamzalabs.dev/guide/financial-and-auditing" />
+  <link rel="alternate" hreflang="ar" href="https://jadawel.hamzalabs.dev/ar/guide/financial-and-auditing" />
+  <link rel="alternate" hreflang="x-default" href="https://jadawel.hamzalabs.dev/guide/financial-and-auditing" />
+  <meta property="og:url" content="https://jadawel.hamzalabs.dev/ar/guide/financial-and-auditing" />
+  <meta property="og:locale" content="ar_AR" />
+  <meta property="og:locale:alternate" content="en_US" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="مكتب" />
+  <meta property="og:title" content="الدوال المالية وتدقيق الصيغ — دليل جداول" />
+  <meta property="og:description" content="جداول: أدخل المبالغ التي تتلقاها موجبة والتي تدفعها سالبة. استخدم معدل الفائدة للفترة بين دفعتين. لقرض قدره 10000 بفائدة سنوية 8٪ على عشرة أشهر، تعطي…" />
+  <meta property="og:image" content="https://jadawel.hamzalabs.dev/img/og-jadawel-ar.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="أيقونة جداول: أوراق عمل من اليمين مع تقويم أم القرى وشريط صيغ" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="الدوال المالية وتدقيق الصيغ — دليل جداول" />
+  <meta name="twitter:description" content="جداول: أدخل المبالغ التي تتلقاها موجبة والتي تدفعها سالبة. استخدم معدل الفائدة للفترة بين دفعتين. لقرض قدره 10000 بفائدة سنوية 8٪ على عشرة أشهر، تعطي…" />
+  <meta name="twitter:image" content="https://jadawel.hamzalabs.dev/img/og-jadawel-ar.png" />
+  <link rel="icon" type="image/svg+xml" href="../../img/jadawel.svg" />
+  <script>(function(){try{var p=new URLSearchParams(location.search);var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
+  <link rel="stylesheet" href="../../site.css" />
+  <link rel="stylesheet" href="../../guide.css" />
+  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"جداول","item":"https://jadawel.hamzalabs.dev/ar/"},{"@type":"ListItem","position":2,"name":"دليل جداول","item":"https://jadawel.hamzalabs.dev/ar/guide/"},{"@type":"ListItem","position":3,"name":"الدوال المالية وتدقيق الصيغ","item":"https://jadawel.hamzalabs.dev/ar/guide/financial-and-auditing"}]}]}</script>
+</head>
+<body class="app-jadawel guide" data-fixed-lang="ar" data-asset-prefix="../../" data-link-root="../../">
+
+  <a class="skip-link" href="#main">تخطّي إلى المحتوى</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand-cluster">
+        <a class="suite-back" href="https://maktab.hamzalabs.dev/">
+          <img src="../../img/maktab.svg" alt="" width="20" height="20" />
+          مكتب
+        </a>
+        <span class="brand-sep" aria-hidden="true">/</span>
+        <a class="brand" href="../">
+          <img src="../../img/jadawel.svg" alt="" width="32" height="32" />
+          جداول
+        </a>
+      </div>
+
+      <nav class="main-nav" aria-label="التنقل الرئيسي">
+        <div class="apps-menu-wrap">
+          <button type="button" class="nav-trigger" id="apps-menu-btn" aria-expanded="false" aria-controls="apps-dropdown">
+            <span>التطبيقات</span>
+            <svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          </button>
+          <div class="apps-dropdown" id="apps-dropdown" hidden>
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/ar/">
+              <img src="../../img/nosos.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>نصوص</strong>
+                <span class="drop-line">اكتب تقاريرك بالعربية والإنجليزية في صفحة واحدة</span>
+              </span>
+            </a><a class="dropdown-app" href="../">
+              <img src="../../img/jadawel.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>جداول</strong>
+                <span class="drop-line">أوراق عمل من اليمين مع تقويم أم القرى وشريط صيغ</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/ar/">
+              <img src="../../img/shara2e7.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>شرائح</strong>
+                <span class="drop-line">عروض عربية من اليمين وملاحظات متحدث في نافذة مستقلة</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/ar/">
+              <img src="../../img/rosoom.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>رسوم</strong>
+                <span class="drop-line">ارسم مسارات العمل والموافقات بأسهم وتسميات عربية</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/ar/">
+              <img src="../../img/wathaeq.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>وثائق</strong>
+                <span class="drop-line">اقرأ العقود وابحث فيها بالعربية وضع علامة مائية</span>
+              </span>
+            </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/bareed/">
+              <img src="../../img/bareed.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>بريد</strong>
+                <span class="drop-line">بريدك وتقويمك وقواعدك محفوظة مشفّرة على جهازك</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <a class="nav-link" href="./" aria-current="page">الدليل</a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/web/">
+          <span>مكتب على الويب</span>
+          <span class="nav-dev-tag">نسخة تجريبية</span>
+        </a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/downloads/">التنزيل</a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/help/">المساعدة</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="chip-btn" id="lang-toggle" href="../../guide/financial-and-auditing" hreflang="en" lang="en" aria-label="Switch language to English">English</a>
+        <button type="button" class="chip-btn" id="theme-toggle" aria-pressed="false" aria-label="التبديل إلى المظهر الفاتح">
+          <svg id="theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <span id="theme-toggle-text">فاتح</span>
+        </button>
+        <button type="button" class="chip-btn mobile-menu-btn" id="mobile-menu-btn" aria-expanded="false" aria-controls="mobile-drawer" aria-label="فتح القائمة">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+          <span>القائمة</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-drawer" id="mobile-drawer" hidden>
+      <div class="container">
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">التطبيقات الستة</div>
+          <div class="mobile-apps-grid">
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/ar/">
+              <img src="../../img/nosos.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>نصوص</strong>
+                <span class="drop-line">المستندات</span>
+              </span>
+            </a><a class="dropdown-app" href="../">
+              <img src="../../img/jadawel.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>جداول</strong>
+                <span class="drop-line">الجداول الحسابية</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/ar/">
+              <img src="../../img/shara2e7.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>شرائح</strong>
+                <span class="drop-line">العروض التقديمية</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/ar/">
+              <img src="../../img/rosoom.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>رسوم</strong>
+                <span class="drop-line">المخططات</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/ar/">
+              <img src="../../img/wathaeq.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>وثائق</strong>
+                <span class="drop-line">ملفات PDF</span>
+              </span>
+            </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/bareed/">
+              <img src="../../img/bareed.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>بريد</strong>
+                <span class="drop-line">البريد والتقويم</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">المزيد</div>
+          <div class="mobile-links">
+            <a href="./" aria-current="page"><span>دليل جداول</span></a>
+            <a href="https://maktab.hamzalabs.dev/"><span>الرئيسية</span></a>
+            <a href="https://maktab.hamzalabs.dev/web/">
+              <span>مكتب على الويب</span>
+              <span class="nav-dev-tag">نسخة تجريبية</span>
+            </a>
+            <a href="https://maktab.hamzalabs.dev/downloads/"><span>التنزيل</span></a>
+            <a href="https://maktab.hamzalabs.dev/help/"><span>المساعدة</span></a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+
+    <div class="container guide-layout has-toc">
+      <div class="guide-side">
+      <form class="guide-search" role="search" data-none="لا توجد نتائج" data-one="نتيجة واحدة" data-many="عدد النتائج: {}" hidden>
+        <input type="search" aria-label="ابحث في الدليل" placeholder="ابحث في الدليل" autocomplete="off" spellcheck="false" />
+        <p class="sr-only" role="status"></p>
+        <ol class="guide-results" hidden></ol>
+      </form>
+      <nav class="guide-nav" aria-label="المحتويات">
+        <a class="guide-nav-title" href="./">دليل جداول</a>
+        <ol><li><a href="start-here">ابدأ من هنا</a></li><li><a href="open-and-save">الفتح والحفظ</a></li><li><a href="enter-and-edit">إدخال البيانات وتحريرها</a></li><li><a href="formulas">الصيغ والدوال</a></li><li><a href="financial-and-auditing" aria-current="page">الدوال المالية وتدقيق الصيغ</a></li><li><a href="format-cells">تنسيق الخلايا</a></li><li><a href="sheets-rows-and-columns">الأوراق والصفوف والأعمدة</a></li><li><a href="sort-filter-and-charts">الفرز والتصفية والجداول والمخططات</a></li><li><a href="charts-and-shapes">المخططات والصور والأشكال</a></li><li><a href="find-and-copy">البحث والاستبدال والنسخ واللصق</a></li><li><a href="settings-and-themes">الإعدادات واللوحات والتكبير</a></li><li><a href="keyboard-shortcuts">اختصارات لوحة المفاتيح</a></li><li><a href="not-supported-yet">ما غير مدعوم بعد</a></li><li><a href="fix-problems">حل المشكلات</a></li></ol>
+      </nav>
+      </div>
+      <div class="guide-main">
+        <details class="guide-fold"><summary>المحتويات</summary><ol><li><a href="start-here">ابدأ من هنا</a></li><li><a href="open-and-save">الفتح والحفظ</a></li><li><a href="enter-and-edit">إدخال البيانات وتحريرها</a></li><li><a href="formulas">الصيغ والدوال</a></li><li><a href="financial-and-auditing" aria-current="page">الدوال المالية وتدقيق الصيغ</a></li><li><a href="format-cells">تنسيق الخلايا</a></li><li><a href="sheets-rows-and-columns">الأوراق والصفوف والأعمدة</a></li><li><a href="sort-filter-and-charts">الفرز والتصفية والجداول والمخططات</a></li><li><a href="charts-and-shapes">المخططات والصور والأشكال</a></li><li><a href="find-and-copy">البحث والاستبدال والنسخ واللصق</a></li><li><a href="settings-and-themes">الإعدادات واللوحات والتكبير</a></li><li><a href="keyboard-shortcuts">اختصارات لوحة المفاتيح</a></li><li><a href="not-supported-yet">ما غير مدعوم بعد</a></li><li><a href="fix-problems">حل المشكلات</a></li></ol></details>
+        <details class="guide-fold guide-fold-toc"><summary>في هذه الصفحة</summary><ul><li class="toc-2"><a href="#القروض-والادخار-والاستثمار">القروض والادخار والاستثمار</a></li><li class="toc-2"><a href="#السندات-وأذون-الخزانة">السندات وأذون الخزانة</a></li><li class="toc-2"><a href="#الدوال-الهندسية">الدوال الهندسية</a></li><li class="toc-2"><a href="#تدقيق-الصيغ">تدقيق الصيغ</a></li><li class="toc-2"><a href="#خيارات-الحساب">خيارات الحساب</a></li><li class="toc-2"><a href="#إدارة-الأسماء">إدارة الأسماء</a></li></ul></details>
+        <article class="guide-article">
+          <p class="guide-crumb"><a href="./">دليل جداول</a></p>
+<h1 id="الدوال-المالية-وتدقيق-الصيغ">الدوال المالية وتدقيق الصيغ</h1>
+<h2 id="القروض-والادخار-والاستثمار">القروض والادخار والاستثمار <a class="guide-anchor" href="#القروض-والادخار-والاستثمار" aria-label="رابط هذا القسم: القروض والادخار والاستثمار">#</a></h2>
+<p>أدخل المبالغ التي تتلقاها موجبة والتي تدفعها سالبة. استخدم معدل الفائدة للفترة بين دفعتين. لقرض قدره 10000 بفائدة سنوية 8٪ على عشرة أشهر، تعطي الصيغة <code dir="ltr">=PMT(0.08/12,10,10000)</code> قسطًا شهريًا قدره ‎−1037.03. موعد الدفع الافتراضي <code dir="ltr">0</code> لنهاية الفترة، و<code dir="ltr">1</code> لبدايتها. لحساب إيجار يُدفع مقدمًا استخدم <code dir="ltr">=PMT(0.08/12,10,10000,0,1)</code>.</p>
+<ul><li>احسب الفائدة في قسط واحد بالدالة <code dir="ltr">IPMT</code> وأصل القرض المسدد بالدالة <code dir="ltr">PPMT</code>. يبدأ ترقيم الأقساط من 1. لحساب المجموع استخدم <code dir="ltr">CUMIPMT</code> و<code dir="ltr">CUMPRINC</code> وحدد فترتي البداية والنهاية وموعد الدفع.</li><li>استخدم <code dir="ltr">PV</code> للقيمة الحالية و<code dir="ltr">FV</code> للرصيد النهائي و<code dir="ltr">NPER</code> لعدد الأقساط و<code dir="ltr">RATE</code> لمعدل الفائدة لكل فترة.</li><li>للتدفقات المنتظمة أضف استثمار اليوم على حدة في <code dir="ltr">=A2+NPV(0.08,A3:A7)</code>. تتجاهل الدالة النصوص والخلايا الفارغة والقيم المنطقية في النطاق. احسب العائد شاملًا استثمار اليوم بالصّيغة <code dir="ltr">=IRR(A2:A7)</code> أو استخدم <code dir="ltr">MIRR</code> لتحديد معدلين للتمويل وإعادة الاستثمار.</li><li>للفترات غير المنتظمة استخدم <code dir="ltr">=XNPV(0.08,A2:A7,B2:B7)</code> أو <code dir="ltr">=XIRR(A2:A7,B2:B7)</code>. ضع تاريخًا مقابل كل مبلغ وابدأ بأقدم تاريخ. تحسب الدالتان الأيام الفعلية على أساس سنة من 365 يومًا. أدرج مدفوعات ومقبوضات لحساب العائد. تبدأ الدوال <code dir="ltr">RATE</code> و<code dir="ltr">IRR</code> و<code dir="ltr">XIRR</code> بتقدير 10٪. جرّب تقديرًا آخر إذا تعذر إيجاد المعدل.</li><li>حوّل بين المعدلين السنويين الفعلي والاسمي بالدالتين <code dir="ltr">EFFECT</code> و<code dir="ltr">NOMINAL</code>. احسب معدل النمو بين رصيدين باستخدام <code dir="ltr">RRI</code> والمدة اللازمة باستخدام <code dir="ltr">PDURATION</code> والقيمة المستقبلية عند تغير المعدل باستخدام <code dir="ltr">FVSCHEDULE</code>.</li><li>للإهلاك استخدم <code dir="ltr">SLN</code> للقسط الثابت و<code dir="ltr">SYD</code> لمجموع أرقام السنوات و<code dir="ltr">DB</code> للرصيد المتناقص بمعدل ثابت و<code dir="ltr">DDB</code> للإهلاك المعجل. تبدأ الفترة الأولى في <code dir="ltr">VDB</code> من 0. تتحول الدالة إلى القسط الثابت عندما يكون أكبر. اجعل الوسيطة الأخيرة <code dir="ltr">TRUE</code> للاستمرار بطريقة الرصيد المتناقص.</li></ul>
+<h2 id="السندات-وأذون-الخزانة">السندات وأذون الخزانة <a class="guide-anchor" href="#السندات-وأذون-الخزانة" aria-label="رابط هذا القسم: السندات وأذون الخزانة">#</a></h2>
+<p>اكتب <code dir="ltr">=tbillp</code> واضغط <kbd>Tab</kbd> لإدراج <code dir="ltr">TBILLPRICE(</code>. ينطق قارئ الشاشة اسم الوسيطة الحالية. استخدم مراجع الخلايا أو دالة <code dir="ltr">DATE</code> للتواريخ. مثلا تعطي الصيغة <code dir="ltr">=TBILLPRICE(DATE(2008,3,31),DATE(2008,6,1),0.09)</code> سعرا قدره 98.45 لكل مئة من القيمة الاسمية. استخدم <code dir="ltr">TBILLYIELD</code> لحساب العائد السنوي من السعر أو <code dir="ltr">TBILLEQ</code> لحساب العائد المكافئ لعائد السند من معدل الخصم.</p>
+<p>لسند دوري الفائدة اكتب <code dir="ltr">=PRICE(DATE(2008,2,15),DATE(2017,11,15),0.0575,0.065,100,2,0)</code>. السعر بعد التقريب 94.63. يسبق تاريخ التسوية تاريخ الاستحقاق. معدل القسيمة السنوي 5.75% والعائد السنوي 6.5% وقيمة الاسترداد 100. اختر التكرار 1 للدفع السنوي أو 2 لنصف السنوي أو 4 لربع السنوي. لحساب العائد استخدم <code dir="ltr">YIELD</code> مكان <code dir="ltr">PRICE</code> وأدخل السعر مكان 0.065.</p>
+<p>تحدد طريقة العد الاختيارية عدد الأيام. اختر 0 للطريقة الأمريكية 30/360 وهي الافتراضية، أو 1 للأيام الفعلية في السنة الفعلية، أو 2 للأيام الفعلية على 360، أو 3 للأيام الفعلية على 365، أو 4 للطريقة الأوروبية 30/360. لا تقبل دوال الإهلاك الخيار 2. تعتمد أذون الخزانة الأيام الفعلية ولا تحتاج إلى هذه الوسيطة.</p>
+<ul><li>لمعرفة تاريخي القسيمة السابقة والتالية وعدد القسائم استخدم <code dir="ltr">COUPPCD</code> و<code dir="ltr">COUPNCD</code> و<code dir="ltr">COUPNUM</code>. تعطي <code dir="ltr">COUPDAYBS</code> و<code dir="ltr">COUPDAYSNC</code> و<code dir="ltr">COUPDAYS</code> عدد الأيام المنقضية والمتبقية والكاملة. تقيس <code dir="ltr">DURATION</code> و<code dir="ltr">MDURATION</code> المدة بالسنوات.</li><li>استخدم <code dir="ltr">ACCRINT</code> للفائدة الدورية و<code dir="ltr">ACCRINTM</code> للفائدة عند الاستحقاق. القيمة الاسمية الافتراضية ألف. إذا اختلف طول الفترة الأولى أو الأخيرة فاستخدم <code dir="ltr">ODDFPRICE</code> أو <code dir="ltr">ODDFYIELD</code> أو <code dir="ltr">ODDLPRICE</code> أو <code dir="ltr">ODDLYIELD</code>.</li><li>للأوراق المخصومة استخدم <code dir="ltr">DISC</code> أو <code dir="ltr">PRICEDISC</code> أو <code dir="ltr">YIELDDISC</code> أو <code dir="ltr">INTRATE</code> أو <code dir="ltr">RECEIVED</code>. للفائدة المدفوعة عند الاستحقاق استخدم <code dir="ltr">PRICEMAT</code> أو <code dir="ltr">YIELDMAT</code>.</li><li>حوّل الأسعار بين الصيغة الكسرية والعشرية باستخدام <code dir="ltr">DOLLARDE</code> و<code dir="ltr">DOLLARFR</code>. استخدم <code dir="ltr">ISPMT</code> لأقساط أصل القرض المتساوية بدءا من الفترة صفر. استخدم <code dir="ltr">AMORLINC</code> للإهلاك الخطي أو <code dir="ltr">AMORDEGRC</code> للإهلاك المعجل.</li></ul>
+<h2 id="الدوال-الهندسية">الدوال الهندسية <a class="guide-anchor" href="#الدوال-الهندسية" aria-label="رابط هذا القسم: الدوال الهندسية">#</a></h2>
+<p>اكتب الصيغة في خلية واضغط <kbd>Enter</kbd>. اختر فئة الهندسة من قائمة الدوال لقراءة الوسائط ومثال على الاستخدام.</p>
+<ul><li>تعطي <code dir="ltr">=CONVERT(2,&quot;km&quot;,&quot;m&quot;)</code> القيمة 2000. تراعي رموز الوحدات حالة الأحرف. استخدم <code dir="ltr">cm^2</code> للسنتيمتر المربع و<code dir="ltr">Mibyte</code> للميبيبايت و<code dir="ltr">F</code> أو <code dir="ltr">C</code> للحرارة. يظهر الخطأ <code dir="ltr">#N/A</code> إذا اختلف نوعا القياس.</li><li>للتحويل بين النظام الثنائي والثماني والعشري والسداسي عشر استخدم دوال مثل <code dir="ltr">HEX2DEC</code> و<code dir="ltr">DEC2BIN</code>. تعطي <code dir="ltr">=DEC2BIN(12,5)</code> النص <code dir="ltr">01100</code>. تُمثّل النتائج السالبة بعشر خانات باستخدام المتمّم الثنائي. فمثلًا تعطي <code dir="ltr">=BIN2DEC(1111111111)</code> القيمة −1.</li><li>تقارن <code dir="ltr">BITAND</code> و<code dir="ltr">BITOR</code> و<code dir="ltr">BITXOR</code> البتات في أعداد صحيحة غير سالبة أصغر من 2^48. تعطي <code dir="ltr">=BITLSHIFT(3,2)</code> القيمة 12. وتعكس الإزاحة السالبة اتجاه <code dir="ltr">BITLSHIFT</code> أو <code dir="ltr">BITRSHIFT</code>.</li><li>تعطي <code dir="ltr">=IMABS(COMPLEX(3,4))</code> القيمة 5. وحّد اللاحقة <code dir="ltr">i</code> أو <code dir="ltr">j</code> في العملية الواحدة. استخدم <code dir="ltr">IMSUM</code> أو <code dir="ltr">IMPRODUCT</code> لنطاق خلايا، و<code dir="ltr">IMSIN</code> أو <code dir="ltr">IMCOSH</code> لحساب الدوال المثلثية للأعداد المركبة.</li><li>تأخذ دوال بيسل <code dir="ltr">BESSELI</code> و<code dir="ltr">BESSELJ</code> و<code dir="ltr">BESSELK</code> و<code dir="ltr">BESSELY</code> قيمة ورتبة. تقبل <code dir="ltr">ERF</code> حدًا أو حدّين، وتحسب <code dir="ltr">ERFC</code> الدالة المتممة. تقبل الصيغ المنتهية بـ <code dir="ltr">.PRECISE</code> قيمة واحدة. تختبر <code dir="ltr">DELTA</code> التساوي وتختبر <code dir="ltr">GESTEP</code> بلوغ الحد. تعطي كل منهما 1 إذا تحقق الشرط و0 خلاف ذلك.</li></ul>
+<h2 id="تدقيق-الصيغ">تدقيق الصيغ <a class="guide-anchor" href="#تدقيق-الصيغ" aria-label="رابط هذا القسم: تدقيق الصيغ">#</a></h2>
+<p>حدّد خلية واضغط <kbd>Ctrl+Shift+K</kbd> للبحث عن أمر.</p>
+<ul><li>يحدّد <strong>تتبع السوابق</strong> الخلايا والنطاقات التي تستخدمها الصيغة، وتشير الأسهم إلى الصيغة. يشير <strong>تتبع التوابع</strong> إلى الصيغ التي تستخدم الخلية النشطة. يدل السهم المتقطع على ورقة أخرى. اختر صفًا بمفاتيح الأسهم واضغط <kbd>Enter</kbd> للانتقال إليه. استخدم <strong>إزالة الأسهم</strong> لمسح الرسم.</li><li>يعرض <strong>تقييم الصيغة</strong> خطوة واحدة في كل مرة. في الصيغة <code dir="ltr">=B1+2*3</code> تظهر قيمة <bdi dir="ltr">B1</bdi> ثم حاصل الضرب ثم المجموع. اضغط <kbd>Enter</kbd> للتقدم و<kbd>Page Up</kbd> للرجوع.</li><li>يشرح <strong>تدقيق الأخطاء</strong> أخطاء الصيغ في الأوراق. تعرض <strong>المراجع الدائرية</strong> الصيغ التي تعود إلى نفسها. اختر صفًا واضغط <kbd>Enter</kbd> لفحص الخلية.</li><li>اختر <strong>إضافة مراقبة</strong> لمتابعة الخلية النشطة. أضف خلايا من أوراق أخرى وافتح <strong>نافذة المراقبة</strong> لمقارنة الأسماء والقيم والصيغ أثناء التحرير. اضغط <kbd>Delete</kbd> لإزالة المراقبة المحددة.</li><li>يبدّل <strong>إظهار الصيغ</strong> بين الصيغ والنتائج في الورقة الحالية. اضغط <kbd>Ctrl+Backtick</kbd> (مفتاح ذ) للعودة.</li></ul>
+<p>تقتصر المراقبة والأسهم على الجلسة الحالية. عند حفظ المصنف بصيغة <bdi dir="ltr">Excel</bdi> أو <bdi dir="ltr">ODS</bdi>، يُحفظ إعداد إظهار الصيغ لكل ورقة.</p>
+<h2 id="خيارات-الحساب">خيارات الحساب <a class="guide-anchor" href="#خيارات-الحساب" aria-label="رابط هذا القسم: خيارات الحساب">#</a></h2>
+<p>اضغط <kbd>Ctrl+Shift+K</kbd> واختر <strong>خيارات الحساب</strong>. اضغط زر الوضع للتنقل بين <strong>تلقائي</strong> و<strong>تلقائي باستثناء جداول البيانات</strong> و<strong>يدوي</strong>، ثم اختر <strong>تطبيق</strong>. تتحدث الصيغ العادية بعد التعديل في الوضعين التلقائيين. تتحدث جداول تحليل الاحتمالات بعد التعديل في الوضع التلقائي. اضغط <kbd>F9</kbd> لتحديثها في أي من الوضعين الآخرين.</p>
+<p>تعني <strong>احسب</strong> في الوضع اليدوي أن النتائج قديمة على الأرجح. اضغط <kbd>Shift+F9</kbd> لحساب الورقة الحالية باستخدام النتائج المحفوظة للأوراق الأخرى. اضغط <kbd>F9</kbd> لحساب المصنف. عند تحديد صورة مرتبطة استخدم أمر <strong>حساب المصنف</strong> لأن المفتاح يعرض رابط الصورة.</p>
+<p>يظهر المرجع الدائري مثل <code dir="ltr">A1 -&gt; B1 -&gt; A1</code> في شريط الحالة ويعلنه قارئ الشاشة. صحح إحدى الصيغ أو فعّل <strong>الحساب التكراري</strong> إذا كانت الحلقة مقصودة. يتوقف الحساب عندما لا يتجاوز أي تغيير <strong>أقصى تغيير</strong> وقيمته الافتراضية <code dir="ltr">0.001</code> أو عند بلوغ <strong>أقصى عدد للتكرارات</strong> وهو <code dir="ltr">100</code> افتراضيًا. بلوغ الحد لا يضمن التقارب.</p>
+<p>يقرّب خيار <strong>الدقة كما تظهر</strong> الأعداد إلى المنازل العشرية المعروضة قبل استخدامها في الصيغ التابعة. احفظ نسخة أولًا فقد تفقد الأرقام المخفية نهائيًا. يحفظ <bdi dir="ltr">XLSX</bdi> كل الخيارات ويحفظ <bdi dir="ltr">ODS</bdi> إعدادات التكرار والدقة.</p>
+<h2 id="إدارة-الأسماء">إدارة الأسماء <a class="guide-anchor" href="#إدارة-الأسماء" aria-label="رابط هذا القسم: إدارة الأسماء">#</a></h2>
+<p>اضغط <kbd>Ctrl+F3</kbd> أو اختر <strong>إدارة الأسماء</strong>. اختر <strong>إضافة</strong> واكتب اسمًا مثل <code dir="ltr">نسبة_الضريبة</code>، ثم اختر المصنف أو ورقة عمل لتحديد النطاق. في <strong>يشير إلى</strong> اكتب قيمة ثابتة أو صيغة أو نطاقًا مثل ‎<code dir="ltr">=Sales!$B$2:$B$12</code>‎. أضف تعليقًا ثم اختر <strong>حفظ</strong>.</p>
+<p>ابدأ بحرف أو شرطة سفلية أو شرطة مائلة عكسية. لا تتجاوز 255 حرفًا وتجنب المسافات وعناوين الخلايا. لا يميز جداول بين الحروف الكبيرة والصغيرة. للاسم المعرّف في الورقة أولوية على اسم المصنف داخل تلك الورقة.</p>
+<p>استخدم زر التصفية للتنقل بين كل الأسماء والأسماء التي بها أخطاء وأسماء المصنف وأسماء الأوراق. حدد اسمًا بالأسهم واضغط <kbd>Enter</kbd> لتعديله ثم اضغطه مجددًا للحفظ. تتحدث الصيغ التي تستخدم الاسم عند تغييره. اضغط <kbd>Delete</kbd> في القائمة لحذف الاسم. اضغط <kbd>Esc</kbd> للإغلاق ثم <kbd>Ctrl+Z</kbd> للتراجع عن التغيير كله.</p>
+<p>لتسمية عدة نطاقات، حدد العناوين والبيانات معًا. اختر <strong>إنشاء أسماء من التحديد</strong> وحدد الحواف التي تحتوي على العناوين، ثم اختر <strong>إنشاء</strong>. لا تدخل العناوين في النطاقات. تحل شرطة سفلية محل المسافات وعلامات الترقيم. إذا نتج الاسم نفسه من عنوانين فغيّر أحدهما وحاول مجددًا.</p>
+        </article>
+        <nav class="guide-steps" aria-label="السابق / التالي"><a class="guide-prev" rel="prev" href="formulas"><span>السابق</span><strong>الصيغ والدوال</strong></a><a class="guide-next" rel="next" href="format-cells"><span>التالي</span><strong>تنسيق الخلايا</strong></a></nav>
+      </div>
+      <nav class="guide-toc" aria-label="في هذه الصفحة"><p>في هذه الصفحة</p><ul><li class="toc-2"><a href="#القروض-والادخار-والاستثمار">القروض والادخار والاستثمار</a></li><li class="toc-2"><a href="#السندات-وأذون-الخزانة">السندات وأذون الخزانة</a></li><li class="toc-2"><a href="#الدوال-الهندسية">الدوال الهندسية</a></li><li class="toc-2"><a href="#تدقيق-الصيغ">تدقيق الصيغ</a></li><li class="toc-2"><a href="#خيارات-الحساب">خيارات الحساب</a></li><li class="toc-2"><a href="#إدارة-الأسماء">إدارة الأسماء</a></li></ul></nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="https://maktab.hamzalabs.dev/">
+            <img src="../../img/maktab.svg" alt="" width="32" height="32" />
+            مكتب
+          </a>
+          <p>ستة تطبيقات مكتبية من مختبرات حمزة بالعربية والإنجليزية، تعمل على جهازك لملفاتك وبريدك.</p>
+        </div>
+
+        <div class="footer-col">
+          <h2>التطبيقات</h2>
+          <ul>
+            <li><a href="https://nosos.hamzalabs.dev/ar/">نصوص — المستندات</a></li>
+            <li><a href="../">جداول — الجداول الحسابية</a></li>
+            <li><a href="https://shara2e7.hamzalabs.dev/ar/">شرائح — العروض التقديمية</a></li>
+            <li><a href="https://rosoom.hamzalabs.dev/ar/">رسوم — المخططات</a></li>
+            <li><a href="https://wathaeq.hamzalabs.dev/ar/"><span>وثائق — ملفات <bdi dir="ltr">PDF</bdi></span></a></li>
+            <li><a href="https://maktab.hamzalabs.dev/bareed/">بريد — البريد والتقويم</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h2>الويب والتنزيل</h2>
+          <ul>
+            <li><a href="https://maktab.hamzalabs.dev/web/">مكتب على الويب — نسخة تجريبية</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/downloads/">التنزيل لكل الأنظمة</a></li>
+            <li><a href="https://bareed.hamzalabs.dev/ar/" rel="noopener noreferrer">موقع تطبيق «بريد»</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h2>المساعدة والمصدر</h2>
+          <ul>
+            <li><a href="./">دليل جداول</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/help/">الأسئلة والاختصارات</a></li>
+            <li><a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer"><span>الشفرة المصدرية على <bdi dir="ltr">GitHub</bdi></span></a></li>
+            <li><span><span>رخصة <bdi dir="ltr">MPL-2.0</bdi> مفتوحة المصدر</span></span></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>مختبرات حمزة — حزمة «مكتب». لا ملفات تتبّع ولا إعلانات.</span>
+        <span class="mono">jadawel.hamzalabs.dev</span>
+      </div>
+    </div>
+  </footer>
+  <script src="../../site.js"></script>
+  <script src="../../guide.js"></script>
+</body>
+</html>

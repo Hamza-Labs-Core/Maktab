@@ -1404,7 +1404,7 @@ fn paint_uses_wire_scale_dpr_and_caches_fingerprint_by_revision() {
 #[test]
 fn formatting_rules_are_painted_and_kept() {
     use jadawel_core::model::Color;
-    use jadawel_core::rules::{Limit, RuleSpec, RuleTest};
+    use jadawel_core::rules::{RuleSpec, RuleTest};
     use jadawel_core::EditSession;
 
     let color = Color::rgb(201, 33, 147);
@@ -1413,14 +1413,7 @@ fn formatting_rules_are_painted_and_kept() {
         book.set_cell_input(0, row as u32, 0, number).unwrap();
     }
     let bar = RuleSpec {
-        test: RuleTest::Bar {
-            low: Limit::Automatic,
-            high: Limit::Automatic,
-            color,
-            fades: false,
-            hides_value: false,
-            is_older: false,
-        },
+        test: RuleTest::bar(color),
         format: Default::default(),
         stop: false,
     };

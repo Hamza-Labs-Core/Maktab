@@ -11,7 +11,7 @@ workspace = true
 maktab-protocol.workspace = true
 sha2 = "0.10"
 tracing.workspace = true
-wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "e8ff6d9d7c75c5e8a0309059f8faddd33ac1cf39", default-features = false }
+wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "9913222831a5f89870f4bc04b5f3652cb4d493ac", default-features = false }
 harfrust = { version = "=0.12.0" }
 read-fonts = { version = "=0.41.0" }
 unicode-bidi = { version = "=0.3.18" }

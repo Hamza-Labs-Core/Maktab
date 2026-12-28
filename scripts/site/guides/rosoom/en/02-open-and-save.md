@@ -2,7 +2,7 @@
 
 ## New from a template
 
-1. Press <kbd>Ctrl+N</kbd>, or choose **File** > **New from template**.
+1. Press <kbd>Ctrl+N</kbd>, or choose **File** > **New from template**. You can also press <kbd>Ctrl+K</kbd> and search for **New from template**. As you move through the cards, a screen reader announces the template name and position.
 2. Type to search in English or Arabic. Or choose a group: **All**, **Business**, **Technology** or **Planning**.
 3. Each card shows a preview. Choose a card to open it, or move to it with the arrow keys and press <kbd>Enter</kbd>.
 
@@ -10,19 +10,29 @@ The templates include a blank diagram, a three-tier web app, Kubernetes orders, 
 
 If you have unsaved changes, Rosoom asks whether to save them before it uses the template. The answers are the same as when you [close with unsaved changes](02-open-and-save.md#close-with-unsaved-changes).
 
+## Recent files
+
+Choose **File** > **Recent files**, press <kbd>Ctrl+Shift+O</kbd>, or press <kbd>Ctrl+K</kbd> and search for **Recent files**. Rosoom keeps the list on this computer and shows a preview of the first page when available. Temporary files are skipped.
+
+Use <kbd>Up</kbd> and <kbd>Down</kbd> to select a file, then press <kbd>Enter</kbd> to open it. **Browse** opens the system file picker. Press <kbd>Esc</kbd> to return to your drawing.
+
+Press <kbd>P</kbd> to pin a file at the top or unpin it. Use **Remove** or <kbd>Delete</kbd> to forget one entry, including a file that has moved. **Clear unpinned** or <kbd>Shift+Delete</kbd> keeps your pins. Unpin them first to clear the whole list. These actions leave the diagram files unchanged.
+
 ## Open a file
 
 1. Press <kbd>Ctrl+O</kbd>, choose **File** > **Open**, or run **Open file** from the command field.
 2. If you have unsaved changes, Rosoom asks whether to save them first. The answers are the same as when you [close with unsaved changes](02-open-and-save.md#close-with-unsaved-changes).
 3. Choose the file.
 
+Visio stencils (`.vssx` and `.vssm`) open directly into **All shapes** while keeping your current diagram open. Visio templates (`.vstx` and `.vstm`) open as an untitled new diagram. OpenDocument drawings (`.odg`) and legacy binary Visio files (`.vsd`) open as editable diagrams that save to a new `.drawio` file. Rosoom never runs embedded macros and displays a notice whenever unexecuted macros or omitted parts are present.
+
 If Rosoom cannot read the file, your diagram stays as it was. A message says: “Could not open ‘name’. The current diagram is unchanged.” A file larger than 80 MB is not opened.
 
 ## Save
 
-Press <kbd>Ctrl+S</kbd>, or choose **File** > **Save**. Rosoom writes the whole diagram, with all its pages, to the open file. It writes the new version beside the file, checks it, and only then puts it in place of the old one.
+Press <kbd>Ctrl+S</kbd>, or choose **File** > **Save**. Rosoom writes the whole diagram, with all its pages, to the open `.drawio` or `.vsdx` file. It writes the new version beside the file, checks it, and only then puts it in place of the old one.
 
-A new diagram has no file yet, so the **Save as · .drawio** dialog opens.
+A new diagram, a diagram started from a `.vstx` or `.vstm` template, or an imported `.odg` or `.vsd` drawing does not overwrite its source file: pressing <kbd>Ctrl+S</kbd> opens the **Save as · .drawio** dialog instead.
 
 Rosoom asks before it saves in two cases:
 
@@ -49,14 +59,17 @@ If the computer stops during a save, Rosoom tells you the next time you open the
 
 Rosoom writes your changes into the draw.io file you opened, and keeps everything else, also the parts it does not show.
 
-When you change the words of a label, their formatting stays: bold, italic, colors, sizes, links and lists. Only **a table, a picture or a line between two parts of a label** can be lost, when you join or replace its rows. The inspector says so under the label before you edit it. The words then stay as rows of text. <kbd>Ctrl+S</kbd> asks first: “The text you edited will lose part of its formatting.”
+When you correct words, their formatting stays. In a table inside a label, edit one cell at a time. Rosoom refuses changes that would remove the table. Joining sections separated by a line or replacing a label that contains a picture can still remove the line or picture. The inspector warns you before editing and <kbd>Ctrl+S</kbd> asks before saving.
 
 ## Export a copy
 
-1. Choose **Export** on the toolbar, or run **Export a copy (.drawio / .svg / .png)** from the command field.
-2. Type a path. The last part chooses what you get: `.drawio` writes the whole diagram, and `.svg` or `.png` writes the current page as a picture. What a save can lose, a `.drawio` copy can lose too.
-3. For a picture, choose the background: **Any background**, **Light**, **Dark** or **White**.
-4. Choose **Export**.
+1. Choose **Export** on the toolbar, or run **Export a copy (.drawio / .vsdx / .svg / .png / .gif)** from the command field.
+2. Type a fresh path or choose PNG, SVG, GIF, JPEG or WebP. The extension chooses the format. A .drawio copy keeps the whole document and has the same limits as saving.
+3. Choose **Current page**, **Selection only** or **All pages**. Selecting all pages adds a number such as -001 to each filename. Existing files stay untouched. Use **Next layer** and toggle the named layer to include or exclude it on the current page. Other pages use their visible layers.
+4. Enter a scale percentage and a border in pixels. At 200%, a 100-pixel drawing with an 8-pixel border becomes 216 pixels wide. The PNG presets switch to PNG and set the longest side before padding to the original size, 3840 or 7680 pixels. Raster images can be up to 8192 pixels on each side.
+5. Choose **Auto**, **Light** or **Dark** for the artwork. Use **Page** for the page background, **Solid** for opaque paper or **Transparent** to see through the picture. JPEG and GIF always use opaque paper. SVG keeps Arabic lettering as outlines, so the reader needs no matching font. Connectors with flow animation keep CSS dash motion in SVG (pausing when the viewer prefers reduced motion) and export as a looping animated GIF. Pages with numbered steps export one GIF frame per step.
+6. For PNG or SVG, **Include a copy of my diagram** lets you open the picture in Rosoom or draw.io and edit it. The copy includes all pages and hidden layers, even when you export a selection. Leave this off when sharing only part of a document. Save edits to a new .drawio file.
+7. Use <kbd>Tab</kbd> to move, <kbd>Space</kbd> to choose a button and <kbd>Esc</kbd> to cancel. Choose **Export**.
 
 Exporting is not saving. If your diagram had unsaved changes, they are still unsaved.
 
@@ -69,12 +82,13 @@ Exporting is not saving. If your diagram had unsaved changes, they are still uns
 5. Choose the printer, copies, paper, margins, sides and color.
 6. Click **Print**, or click **Save as PDF** and choose a name.
 
+For posters, choose **Sheet labels** in English or Arabic and turn on **Cut marks** as needed. The letter names the row from the top and the number counts columns from the left. B2 is the second sheet in the second row. Set **Overlap for gluing** to none or 5, 10, 15 or 20 mm. Trim one edge at the marks and align the repeated strip before gluing. Labels and marks use only the margins, even with margins set to none. They appear in print and saved PDFs only when a drawing spans several sheets.
+
 The PDF keeps the text, so you can search and copy it, in Arabic too. Text inside a picture becomes shapes. The colors are those of the drawing, also when the page on screen is dark.
 
 Limits of printing:
 
 - A page that cannot be drawn is left out of **All pages**, and the window names it.
-- The sheets of a poster have no numbers and no cutting marks.
 - On Windows, each page goes to the printer as a picture of up to 600 dots per inch. A PDF you save keeps the text as text.
 - On macOS and Linux, a print job uses one paper size: that of the first page, or the usual paper of the printer if it does not have that size. A larger page becomes smaller to fit.
 - The PDF has no accessibility tags. A screen reader can read its words, but does not learn what is a shape and what is a line between shapes.
@@ -91,9 +105,18 @@ When you close the window with changes that are not saved, Rosoom asks: “Save 
 - **Keep editing** goes back to your diagram. <kbd>Esc</kbd> and a click beside the question do the same.
 - **Discard changes** closes the window without saving. The changes are lost.
 
+A name, an address or a number in the panel that you typed without <kbd>Enter</kbd>, and a design that you picked but did not apply, go into the diagram first, so the question counts them and says so. The same is true for what you changed in **Edit data** or **Edit style**. If one cannot be used, the window stays open and says why.
+
+When the computer shuts down or restarts, or when you sign out, Rosoom asks about unsaved changes as it does when you close it, on Windows and on a Mac. An installer that closes open apps on Windows waits for the same question. A print job or a save that is still running holds up the shutdown too. Otherwise nothing is held up.
+
+- On Windows, the shutdown screen says that Rosoom has unsaved changes. Choose Cancel there to get to the question. If you choose “Shut down anyway” instead, Rosoom closes without an answer and offers a copy of your work the next time.
+- A Mac stops the shutdown. Answer the question, then shut down again.
+
+On Linux there is no question at a shutdown, only the copy of your work that comes back the next time.
+
 ## Get unsaved work back
 
-While you work, Rosoom keeps a copy of what is not saved yet. It makes the copy when you pause for a few seconds, and at once when the computer shuts down or restarts, or when you sign out. Shutting down does not wait for a question. What you are still typing in a label, a table cell or a field of the panel is in the copy too.
+While you work, Rosoom keeps a copy of what is not saved yet. It makes the copy when you pause for a few seconds, and at once when the computer shuts down or restarts, or when you sign out, in case you shut down without an answer to its question. What you are still typing in a label, a table cell or a field of the panel is in the copy too.
 
 The next time you start Rosoom without a file, or open the same file, it says **Unsaved work was found**, with the name of the file, the age of the copy and the folder of the file.
 
@@ -110,3 +133,52 @@ Rosoom deletes the copy when you save, or when you choose **Discard changes**. T
 A drawing that opens view only cannot be saved or exported. To edit it, open it in draw.io, if draw.io can open it, and save it as `.drawio`.
 
 A draw.io file can also be marked as locked. The line at the top then says: “This file is locked for reading.” Choose **Edit** on the toolbar and confirm to edit it. The file stays locked after you save.
+
+## File variables and settings
+
+To change a value on every page, select a shape, press <kbd>Ctrl+M</kbd> and choose **File**. Add `project` with the value `مشروع A` and press <kbd>Ctrl+Enter</kbd>. Labels with **Show values in the label** turned on show that value wherever you wrote `%project%`, unless a closer value takes precedence. Exports show the value. The draw.io file keeps the placeholder. Undo and Redo apply to the whole change.
+
+Saving also keeps the print scale, embedded font settings, grid, page settings, math, shadows, theme and custom extensions for draw.io. Some settings only take effect when you reopen the file in draw.io.
+
+## Export an interactive web page
+
+From File choose **Export interactive web page**, enter a new .html path and choose **Export**. The file works offline and includes the editable drawing, all pages, hidden layers and shape data. Share it only with people who may see all that information.
+
+Choose a page and switch layers or tags on and off. Drag or use the arrow keys to pan. Use the wheel, <kbd>+</kbd> or <kbd>-</kbd> to zoom, <kbd>0</kbd> to fit and <kbd>1</kbd> for actual size. Press <kbd>Ctrl+F</kbd> to search all pages. Use <kbd>Enter</kbd> or <kbd>Shift+Enter</kbd> to jump between matches. Search reveals filtered results. Hover over a shape for details. Following a web link may require a connection.
+
+Use **Open** in Rosoom to edit the exported page. Save the drawing as .drawio or export a new web page. Browser view changes stay in the browser.
+
+## Import from other diagram tools
+
+Rosoom imports standard export files offline on your computer without sending anything over the network:
+
+- **Excalidraw** (`.excalidraw` and `.json`): rectangles, rounded rectangles, ellipses, diamonds, frames, text, bound labels, arrows and lines with shape bindings, freehand polylines, groups, colors and Arabic right-to-left text.
+- **GraphML** (`.graphml`): yEd shape nodes, group containers, polyline and curved edges, colors and labels, plus standard GraphML nodes and edges with automatic layered layout when coordinates are absent.
+- **Gliffy** (`.gliffy` and `.gon`): stages, layers, shapes, formatted labels, styles and constrained orthogonal or curved connectors.
+- **Lucidchart** (`.lucid` packages and standard JSON or GraphML exports): pages, flowchart shapes, sticky notes, containers and connected lines with waypoints and labels.
+- **Miro** (board `.json`, `.rtb` backups and Miro `.svg` exports with board metadata): frames, sticky notes, cards, shapes, text and connectors.
+
+To bring a diagram in:
+
+1. Press <kbd>Ctrl+O</kbd>, drag the file onto the window, or press <kbd>Ctrl+K</kbd> and choose **Import from Lucidchart, Gliffy, Miro, GraphML or Excalidraw**.
+2. Edit the imported shapes, labels and connectors as usual. If the source file contained vendor-specific widgets such as web embeds, hosted videos or external smart tables, Rosoom lists the omitted items honestly in the status bar.
+3. Press <kbd>Ctrl+S</kbd> or <kbd>Ctrl+Shift+S</kbd> to save your diagram as a standard `.drawio` file that opens in both Rosoom and draw.io. Your original export file on disk is never overwritten.
+
+## Compare two versions of a diagram
+
+Compare your open diagram against an earlier or newer `.drawio` or `.vsdx` file on disk without modifying either file:
+
+1. Open an editable diagram, then press <kbd>Ctrl+Shift+B</kbd>, click **Compare versions** in the status bar, or run **Compare diagram versions** from <kbd>Ctrl+K</kbd>.
+2. Choose the other diagram file on disk. Neither the open diagram nor the file on disk is altered, and your undo history stays untouched.
+3. Inspect the visual highlights on the canvas and the change list: **Added** (`+`), **Removed** (`−`, shown at its former position), **Moved / resized** (`⇄`, showing both old and new bounds) and **Text / style** (`✎`).
+4. Click any row or press <kbd>↑</kbd>, <kbd>↓</kbd>, <kbd>Page Up</kbd>, <kbd>Page Down</kbd>, <kbd>Home</kbd>, <kbd>End</kbd> and <kbd>Enter</kbd> to jump directly to that shape or connector, even on another page. Screen readers announce the position, page name and exact change summary.
+5. Choose **Choose file…** in the panel to compare against another version, or press <kbd>Esc</kbd> to close the comparison overlay.
+
+## Plug-ins, macros and safe automation
+
+When you open a `.drawio` file that requests draw.io plug-ins (`plugins`, `customPlugins`, `<plugin>`, HTML `<script>` tags or `javascript:` links) or a Visio package (`.vsdm`, `.vssm`, `.vstm` or `.vsdx` with `vbaProject.bin`) that contains VBA macros, Rosoom displays a security notice under the title bar.
+
+- **Never executed.** Rosoom never loads external plug-in scripts, never runs JavaScript inside labels or links, and never executes Visio VBA macros. Nothing is fetched over the network.
+- **Kept untouched on save.** When you edit the diagram and save it, Rosoom preserves the plug-in attributes, `<plugin>` tags and `vbaProject.bin` macro streams intact so colleagues who open the file in draw.io or Visio lose nothing.
+- **Keyboard access.** Press <kbd>F6</kbd> to focus the notice bar, and press <kbd>Esc</kbd> or choose **Dismiss notice** to hide it while you work.
+- **Safe built-in automation.** Instead of running arbitrary scripts, use Rosoom's offline built-in tools: **Diagram from text · SQL, PlantUML, Mermaid** from <kbd>Ctrl+K</kbd>, `%name%` placeholders in **Edit data** (<kbd>Ctrl+M</kbd>), **Find and replace** (<kbd>Ctrl+H</kbd>), **Auto layout** (<kbd>Ctrl+Shift+A</kbd>) and **Compare diagram versions** (<kbd>Ctrl+Shift+B</kbd>).

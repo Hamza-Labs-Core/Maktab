@@ -5,7 +5,8 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 ## Write and move
 
 | Keys | Action |
-| --- | --- |
+|---|---|
+| <kbd>Ctrl+Shift+R</kbd> | Show or hide both rulers |
 | <kbd>→</kbd>, <kbd>←</kbd> | Move one character, to that side |
 | <kbd>Ctrl+→</kbd>, <kbd>Ctrl+←</kbd> | Move one word. On Windows and Linux the caret stops where a word starts |
 | <kbd>↑</kbd>, <kbd>↓</kbd> | Move one line |
@@ -13,16 +14,25 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 | <kbd>Ctrl+Home</kbd>, <kbd>Ctrl+End</kbd> | Start or end of the document |
 | <kbd>Shift</kbd> + an arrow key | Select as you move |
 | <kbd>Shift</kbd> + click | Select from the caret to there |
-| <kbd>Page Down</kbd>, <kbd>Page Up</kbd> | Next page, previous page |
-| <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | Next or previous table cell, or paragraph outside a table |
+| <kbd>Page Down</kbd>, <kbd>Page Up</kbd> | Next or previous page, or next or previous column in multi-column text |
+| <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | In a list, increase or decrease the level. Otherwise move between cells or paragraphs |
+| <kbd>Ctrl+M</kbd>, <kbd>Ctrl+Shift+M</kbd> | Increase or decrease indent |
+| <kbd>Ctrl+Alt+H</kbd> | Choose a highlight color or No Color |
+| <kbd>Ctrl+Alt+N</kbd> | New from Template |
 | <kbd>Enter</kbd> | New paragraph |
 | <kbd>Ctrl+Enter</kbd> | Page break |
+| <kbd>Ctrl+Shift+Enter</kbd> | Column break |
 | <kbd>Backspace</kbd>, <kbd>Delete</kbd> | Delete one character |
 | <kbd>Ctrl+Backspace</kbd>, <kbd>Ctrl+Delete</kbd> | Delete a word, before the caret or after it. On a Mac: <kbd>Option</kbd> with the same keys. A picture, a note mark or a field is selected first, and the next press deletes it |
 | <kbd>Ctrl+A</kbd> | Select all |
 | <kbd>Ctrl+X</kbd> | Cut |
 | <kbd>Ctrl+C</kbd> | Copy |
 | <kbd>Ctrl+V</kbd> | Paste |
+| <kbd>Ctrl+Shift+C</kbd> | Copy formatting |
+| <kbd>Ctrl+Shift+V</kbd> | Apply formatting |
+| <kbd>Ctrl+Space</kbd> | Clear character formatting |
+| <kbd>Ctrl+Q</kbd> | Clear paragraph formatting |
+| <kbd>Ctrl+Alt+V</kbd> | Paste as plain text |
 | <kbd>Ctrl+Z</kbd> | Undo |
 | <kbd>Ctrl+Y</kbd>, <kbd>Ctrl+Shift+Z</kbd> | Redo |
 | <kbd>Esc</kbd> | Close a box or the header, or cancel text your input method has not finished |
@@ -30,9 +40,13 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 ## Format
 
 | Keys | Action |
-| --- | --- |
+|---|---|
+| <kbd>Ctrl+Alt+M</kbd> | Add Comment |
+| <kbd>Ctrl+Shift+E</kbd> | Toggle Track Changes |
+| <kbd>Ctrl+Shift+8</kbd> | Show or hide formatting marks |
 | <kbd>Ctrl+B</kbd> | Bold |
 | <kbd>Ctrl+I</kbd> | Italic |
+| <kbd>Shift+F3</kbd> | Cycle case when Find is closed |
 | <kbd>Ctrl+U</kbd> | Underline |
 | <kbd>Ctrl+D</kbd>, <kbd>Ctrl+Shift+F</kbd> | Choose a font |
 | <kbd>Ctrl+Alt+Shift+S</kbd> | Choose a style |
@@ -53,7 +67,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 On a Mac, press <kbd>Cmd+Option</kbd> instead of <kbd>Alt+Shift</kbd>.
 
 | Keys | Action |
-| --- | --- |
+|---|---|
 | <kbd>Alt+Shift+↑</kbd>, <kbd>Alt+Shift+↓</kbd> | Move the row up or down |
 | <kbd>Alt+Shift+←</kbd>, <kbd>Alt+Shift+→</kbd> | Move the column to that side |
 | <kbd>Alt+Shift+Home</kbd> | Select the row |
@@ -64,7 +78,7 @@ On a Mac, press <kbd>Cmd+Option</kbd> instead of <kbd>Alt+Shift</kbd>.
 ## Files
 
 | Keys | Action |
-| --- | --- |
+|---|---|
 | <kbd>Ctrl+N</kbd> | New document |
 | <kbd>Ctrl+O</kbd> | Open a document |
 | <kbd>Ctrl+S</kbd> | Save |
@@ -76,7 +90,8 @@ On a Mac, press <kbd>Cmd+Option</kbd> instead of <kbd>Alt+Shift</kbd>.
 ## Find
 
 | Keys | Action |
-| --- | --- |
+|---|---|
+| <kbd>Ctrl+G</kbd> | Go to a page, heading, section, comment, table or bookmark |
 | <kbd>Ctrl+F</kbd> | Find in the document |
 | <kbd>Ctrl+H</kbd> | Replace |
 | <kbd>Enter</kbd> in the search box, <kbd>F3</kbd> | Next match |
@@ -86,10 +101,11 @@ On a Mac, press <kbd>Cmd+Option</kbd> instead of <kbd>Alt+Shift</kbd>.
 ## Window and commands
 
 | Keys | Action |
-| --- | --- |
+|---|---|
 | <kbd>Ctrl</kbd> + click | Open a link |
 | <kbd>Ctrl+,</kbd> | Open Settings |
 | <kbd>F1</kbd> | Open Help |
+| <kbd>Shift+F7</kbd> | Check accessibility |
 | <kbd>F7</kbd> | Go to the next word to check for spelling |
 | <kbd>Shift+F10</kbd> | Show spelling suggestions for the word at the caret |
 | <kbd>Alt+Q</kbd> | Open the command field |
@@ -97,3 +113,6 @@ On a Mac, press <kbd>Cmd+Option</kbd> instead of <kbd>Alt+Shift</kbd>.
 | <kbd>Esc</kbd> | Close the command field |
 | <kbd>Ctrl+Shift+9</kbd> | Dark page or White page (dark theme only) |
 | <kbd>F6</kbd>, <kbd>Alt+U</kbd> | Go to the update notice, when there is one |
+| <kbd>F9</kbd> | Update selected fields |
+| <kbd>Shift+F9</kbd> | Show field code |
+| <kbd>Alt+F9</kbd> | Protect document |

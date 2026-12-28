@@ -517,6 +517,44 @@ impl Shara2e7Session {
                         hash_frame(&mut buf, &el.text_frame);
                         hash_look(&mut buf, el);
                         match &el.kind {
+                            ElementKind::Chart(chart) => {
+                                buf.push(5);
+                                buf.push(chart.kind as u8);
+                                buf.push(
+                                    u8::from(chart.legend)
+                                        | (u8::from(chart.rtl) << 1)
+                                        | (u8::from(chart.labels) << 2)
+                                        | (u8::from(chart.stacked) << 3)
+                                        | (u8::from(chart.percent) << 4),
+                                );
+                                buf.extend_from_slice(&(chart.title.len() as u32).to_le_bytes());
+                                buf.extend_from_slice(chart.title.as_bytes());
+                                for axis in &chart.axes {
+                                    buf.extend_from_slice(&(axis.len() as u32).to_le_bytes());
+                                    buf.extend_from_slice(axis.as_bytes());
+                                }
+                                buf.extend_from_slice(
+                                    &(chart.categories.len() as u32).to_le_bytes(),
+                                );
+                                for cat in &chart.categories {
+                                    buf.extend_from_slice(&(cat.len() as u32).to_le_bytes());
+                                    buf.extend_from_slice(cat.as_bytes());
+                                }
+                                buf.extend_from_slice(&(chart.series.len() as u32).to_le_bytes());
+                                for s in &chart.series {
+                                    buf.extend_from_slice(&(s.name.len() as u32).to_le_bytes());
+                                    buf.extend_from_slice(s.name.as_bytes());
+                                    buf.extend_from_slice(&s.color);
+                                    buf.extend_from_slice(&(s.values.len() as u32).to_le_bytes());
+                                    for v in &s.values {
+                                        buf.extend_from_slice(&v.to_bits().to_le_bytes());
+                                    }
+                                }
+                                buf.extend_from_slice(&(chart.slices.len() as u32).to_le_bytes());
+                                for c in &chart.slices {
+                                    buf.extend_from_slice(c);
+                                }
+                            }
                             ElementKind::Shape { paragraphs, .. } => {
                                 buf.push(1);
                                 buf.extend_from_slice(&(paragraphs.len() as u32).to_le_bytes());
@@ -973,6 +1011,20 @@ impl Shara2e7Session {
             _ => return Err(WebErrorCode::Unsupported),
         };
 
+        // A picture and a cleared fill both have no colour. Editing the fill
+        // or restoring it from history can therefore reuse a stale cache key.
+        if matches!(
+            &op.command,
+            Command::SceneOp(
+                SceneOp::Format {
+                    change: maktab_protocol::web::look::LookChange::Fill(_),
+                    ..
+                } | SceneOp::Undo
+                    | SceneOp::Redo
+            )
+        ) {
+            self.fills = Mutex::default();
+        }
         self.rev = self.rev.saturating_add(match &op.command {
             Command::SceneOp(op) => op.steps(),
             _ => 1,
@@ -1194,6 +1246,11 @@ impl Shara2e7Session {
                             (txt, is_rtl, true)
                         }
                         // A chart, a video and the like move as a whole.
+                        ElementKind::Chart(chart) => (
+                            clip_utf8(&chart.title, MAX_SCENE_NAME_BYTES),
+                            chart.rtl,
+                            false,
+                        ),
                         ElementKind::Image { alt: name, .. } | ElementKind::Kept { name, .. } => {
                             (clip_utf8(name, MAX_SCENE_NAME_BYTES), false, false)
                         }

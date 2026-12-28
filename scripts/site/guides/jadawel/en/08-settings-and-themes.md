@@ -5,7 +5,7 @@ Language, theme and dark page are in Settings. They are one choice for all Makta
 ## Open Settings
 
 - Click **Settings** in the title bar, or press <kbd>Ctrl+,</kbd>.
-- Or press <kbd>Ctrl+K</kbd>, type **Settings** and press <kbd>Enter</kbd>.
+- Or press <kbd>Ctrl+Shift+K</kbd>, type **Settings** and press <kbd>Enter</kbd>.
 
 A choice applies at once. You do not have to save it.
 
@@ -48,17 +48,23 @@ The commands **Show or hide the sheets pane** and **Show or hide the format pane
 
 ## Run a command by name
 
-Press <kbd>Ctrl+K</kbd>. The command field lists the commands, with a shortcut where there is one, such as **Sort and filter** <kbd>Ctrl+Shift+L</kbd>. You can type the name in Arabic or English.
+Press <kbd>Ctrl+Shift+K</kbd>. The command field lists the commands, with a shortcut where there is one, such as **Sort and filter** <kbd>Ctrl+Shift+L</kbd>. You can type the name in Arabic or English.
 
 ## Update Jadawel
 
 - Jadawel looks for a new version by itself. When one is ready, a bar under the title bar offers **Update now**.
 - To look yourself, run **Check for updates** from the command field, or choose **File** > **About Jadawel** and then **Check for updates**.
 - Nothing is installed until you choose **Update now**.
-- If a workbook has changes that are not saved, Jadawel asks whether to save them before updating. Choose **Save** or **Discard changes**. **Save** works like **Ctrl+S**, and a workbook without a file gets a name first. **Cancel update** stops the update, and every window stays open. The update also stops if what you are typing cannot be saved yet, such as an unfinished formula, and Jadawel says why.
+- If a workbook has changes that are not saved, Jadawel asks whether to save them before updating. Choose **Save** or **Discard changes**. **Save** works like <kbd>Ctrl+S</kbd>, and a workbook without a file gets a name first. **Cancel update** stops the update, and every window stays open. The update also stops if what you are typing cannot be saved yet, such as an unfinished formula, and Jadawel says why.
 - After the update, every workbook you had open comes back, on the same sheet and at the same place. This needs a saved file. A new workbook you never saved does not come back.
 - While Jadawel waits for its other windows, you can still stop the update with **Cancel the update** in the bar.
 
 ## About Jadawel
 
 Choose **File** > **About Jadawel**, or run **About Jadawel** from the command field. The window shows the version, the license and **Check for updates**. Choose **Close**.
+
+## Reopen an Excel sheet
+
+Jadawel opens the sheet at its saved zoom (50% to 200%) and position. On a right-to-left sheet, columns count from the right. Use the arrow keys to move from the active cell. The sheet list shows the tab color beside the sheet name.
+
+Saving an XLSX file keeps Excel’s zoom, selection, split panes, page view, hidden headings and zeros. Jadawel shows one grid. Freezing rows or columns replaces the split. Row and column groups keep their levels, closed groups and summary positions. Widths, formats and hidden columns can extend to the last column, XFD.

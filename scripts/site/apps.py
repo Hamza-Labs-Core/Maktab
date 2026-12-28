@@ -379,8 +379,7 @@ def render_header(ctx: RouteCtx) -> str:
     return f"""
   <a class="skip-link" href="#main">{tr("تخطّي إلى المحتوى", "Skip to content", False)}</a>
   <header class="site-header">
-    <div class="container header-inner">
-      {brand_html}
+    <div class="container header-inner">{brand_html}
 
       <nav class="main-nav" {nav_aria}>
         <div class="apps-menu-wrap">

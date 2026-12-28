@@ -1,6 +1,14 @@
 # Open a document
 
-Nosos opens Word files (`.docx`, `.docm`) and OpenDocument text files (`.odt`). A file that is not one of these does not open, and the window tells you.
+Nosos opens Word documents (`.doc`, `.docx`, `.docm`), Word templates (`.dotx`, `.dotm`), Rich Text Format (`.rtf`) and OpenDocument text (`.odt`).
+
+Opening a template makes an untitled document. Press <kbd>Ctrl+S</kbd> to choose a new name. Nosos does not run macros. In RTF files it reads Unicode and legacy Arabic text, including Windows-1256.
+
+## Start from a template
+
+Choose **New from Template** in the File menu or press <kbd>Ctrl+Alt+N</kbd>. Search in English or Arabic, filter by category and choose the document language. Choose Business Letter, Report, Invoice, Meeting Minutes, Résumé or Project Proposal. Press <kbd>Enter</kbd> in the search field to open the first result.
+
+You get an untitled copy. Press <kbd>Ctrl+S</kbd> to choose its name and location. If you already have work open, the copy opens in another window.
 
 ## Open a file
 
@@ -8,6 +16,12 @@ Nosos opens Word files (`.docx`, `.docm`) and OpenDocument text files (`.odt`). 
 2. Your system's own window opens, in the folder you opened a file from last. It lists the files Nosos reads. Choose one or several, then click **Open**.
 
 On a Linux desktop that has no such window, Nosos asks for the path instead. Type it and press <kbd>Enter</kbd>, or click **Open**. A path that is wrapped in quotes, as a file manager's copy-as-path command gives, is accepted too.
+
+## Open a Word 97–2003 file
+
+Press <kbd>Ctrl+O</kbd>, choose the `.doc` file and press <kbd>Enter</kbd>. Nosos opens an editable copy. The older Word file notice offers **Save as**. Press <kbd>Ctrl+S</kbd> and choose a new `.docx` or `.odt` file. Your original stays unchanged.
+
+Check the copy before sharing it. Basic text formatting, lists, right-to-left tables, inline PNG and JPEG pictures, notes and the first section’s headers and footers can carry over. Custom styles, list numbering, complex tables and page layout can change. Floating objects and macros are skipped. For an encrypted file or an earlier Word version, save an unencrypted `.docx` copy in Word first.
 
 ## Start a new document
 
@@ -65,3 +79,15 @@ You can read, find and copy in these documents. To change them, use the program 
 ## Close a document
 
 Click **Close** in the title bar. If you have unsaved changes, Nosos asks **Save your changes?** See [Save and Save As](04-save-and-save-as.md).
+
+## Reading equations
+
+Use the Left and Right arrow keys to move across a formula. Each equation moves as one object. At its edge, a screen reader can read its description in the interface language. For example, a stacked fraction may be read as “fraction one over two, end fraction”. <kbd>Shift</kbd> with an arrow selects the whole equation. <kbd>Delete</kbd> removes it, and Undo restores it.
+
+Word equations and OpenDocument MathML can appear within a sentence or on a separate line. Nosos displays fractions, roots, powers, sums, integrals, brackets and matrices. Direction and digit settings come from the file. Save in the original format to keep the equation. To change a Word equation, place the cursor beside it and use **Insert or edit an equation…**. OpenDocument MathML stays read-only.
+
+## Save an embedded file
+
+An embedded file appears as a preview or a card with its name and application. Press <kbd>Alt+Q</kbd> and choose **Save embedded file…**. Select the file with the arrow keys. A preview cannot tell you whether a file is safe.
+
+Read the warning. If you trust the source, press <kbd>Tab</kbd> to reach the confirmation box and <kbd>Space</kbd> to check it. Choose a new file name and press **Save**. Nosos does not open the saved file. Scan it before opening it elsewhere. Press <kbd>Esc</kbd> to cancel.

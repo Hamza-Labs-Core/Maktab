@@ -235,10 +235,12 @@ fn lazy_worker_drains_the_owned_commit() {
     assert_eq!(open(&dir.path().join("mirror")).pending().unwrap(), 1);
 }
 #[test]
-fn telemetry_excludes_content_and_credentials() {
-    let dir = tempfile::tempdir().unwrap();
+fn telemetry_pilot_child() {
+    let Some(log_dir) = std::env::var_os("MAKTAB_PILOT_LOG_DIR") else {
+        return;
+    };
     let sink = maktab_telemetry::subscriber(maktab_telemetry::TelemetryConfig {
-        log_dir: dir.path().into(),
+        log_dir: log_dir.into(),
     })
     .unwrap();
     tracing::subscriber::with_default(sink, || {
@@ -246,6 +248,21 @@ fn telemetry_excludes_content_and_credentials() {
         assert!(session.capture(edit()).is_err());
         tracing::info!(name:"pdf.anchor",password="canary",formula="canary",signer="canary",token="canary",url="canary",path="canary",cookie="canary",otp="canary",vault_key="canary",capability="canary");
     });
+}
+#[test]
+fn telemetry_excludes_content_and_credentials() {
+    // Tracing caches callsite interest process-wide; isolate the subscriber run
+    // from parallel tests in this binary that invoke Session without a subscriber.
+    let dir = tempfile::tempdir().unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "telemetry_pilot_child"])
+        .env("MAKTAB_PILOT_LOG_DIR", dir.path())
+        .status()
+        .unwrap();
+    assert!(
+        status.success(),
+        "telemetry pilot child exited with {status}"
+    );
     let logs = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap())

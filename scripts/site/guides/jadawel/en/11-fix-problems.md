@@ -32,7 +32,7 @@ On macOS, the system may warn before the first launch. The archive is not signed
 
 A message box shows **Error opening**, the path of the file and the reason, in English. Jadawel does not open a window.
 
-- Check that the file is a `.xlsx`, `.ods`, `.csv` or `.tsv` file.
+- Check that the file is a `.xls`, `.xlsb`, `.xlsx`, `.ods`, `.csv` or `.tsv` file.
 - A damaged file, or a file larger than 64 MB without its pictures, does not open. Open it in the program that made it and save a new copy.
 
 ## A file opens read only
@@ -62,3 +62,11 @@ The line **Incomplete grid · zoom in** means that the grid is too large to draw
 ## Nothing helps
 
 When you report a problem, add the version from **About Jadawel**. Jadawel writes a log for each day in the `logs` folder inside its data folder, and each time it starts it removes all but the last 14. The place of the data folder is under **Remove Jadawel** on this page. The log can hold the names of your files and sheets, but not the folders they are in. Read it before you send it.
+
+## Check accessibility
+
+Press <kbd>Ctrl+Shift+K</kbd>, search for **Check accessibility** and press <kbd>Enter</kbd>. The list opens beside the sheet. Use ↑ and ↓ to visit each finding. The screen reader announces its position, sheet, cell and problem. For a hidden sheet, unhide it to see the location.
+
+Press <kbd>Enter</kbd> to reach the suggested fix. Type a meaningful sheet name or a description for a floating picture or chart, then press <kbd>Enter</kbd>. For example, describe the trend in a chart, such as “Sales doubled in March”. Save as XLSX to keep descriptions in Excel.
+
+For other findings, activate the button to unmerge cells in a table, switch text to black or white against its fill, or set a sheet with Arabic text to right-to-left. Review mixed-language sheets before changing direction. Press <kbd>Esc</kbd> to return to the grid. Undo and redo work for each fix.
