@@ -130,7 +130,7 @@
       }
     },
     "Bareed": {
-      "tag": "v0.6.92",
+      "tag": "v0.6.93",
       "color": "var(--app-bareed)",
       "btnColor": "var(--btn-bareed)",
       "icon": "img/bareed.svg",
@@ -138,19 +138,19 @@
       "enName": "Bareed",
       "arRole": "البريد والتقويم",
       "enRole": "Mail & Calendar",
-      "checksums": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.92/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.93/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.92/BareedSetup-0.6.92-windows-x64.exe",
-          "bytes": 68536224
+          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.93/BareedSetup-0.6.93-windows-x64.exe",
+          "bytes": 68868512
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.92/BareedSetup-0.6.92-macos-arm64.tar.gz",
-          "bytes": 53976727
+          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.93/BareedSetup-0.6.93-macos-arm64.tar.gz",
+          "bytes": 54802122
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.92/BareedSetup-0.6.92-linux-x64.tar.gz",
-          "bytes": 63984332
+          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.93/BareedSetup-0.6.93-linux-x64.tar.gz",
+          "bytes": 64408034
         }
       }
     }

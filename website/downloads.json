@@ -107,23 +107,23 @@
       }
     },
     "Bareed": {
-      "tag": "v0.6.92",
-      "checksums": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.92/SHA256SUMS.txt",
+      "tag": "v0.6.93",
+      "checksums": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.93/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.92/BareedSetup-0.6.92-windows-x64.exe",
-          "bytes": 68536224,
-          "sha256": "490b6f1383301297887d7461779e9edb76e0895702b76ffc3c56302a911e3414"
+          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.93/BareedSetup-0.6.93-windows-x64.exe",
+          "bytes": 68868512,
+          "sha256": "df32c6bbb046227ad81f601f0d5688c5e3fe55e3944b729b8e3338cbcf8cebb8"
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.92/BareedSetup-0.6.92-macos-arm64.tar.gz",
-          "bytes": 53976727,
-          "sha256": "88fb0d5d74f907091905433900770d49763726feeedd50d0206ebe9b2cebd213"
+          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.93/BareedSetup-0.6.93-macos-arm64.tar.gz",
+          "bytes": 54802122,
+          "sha256": "f25bda20a5b1ecf1f2d36ad0723e8d62fc17cb714036d5814ce9d8da0d512ee5"
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.92/BareedSetup-0.6.92-linux-x64.tar.gz",
-          "bytes": 63984332,
-          "sha256": "a45d68c0e244af2e6cd5fb78ec7ce2bfe22367c1b4a25578eea9d8f1a201a30e"
+          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.93/BareedSetup-0.6.93-linux-x64.tar.gz",
+          "bytes": 64408034,
+          "sha256": "1f756806b946fccfecb9ae6bc57d0593c023ed1ab524c0d692b9873dc7c4b8da"
         }
       }
     }
