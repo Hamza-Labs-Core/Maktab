@@ -2,23 +2,23 @@
   "web": false,
   "apps": {
     "Nosos": {
-      "tag": "v0.1.70",
-      "checksums": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.70/SHA256SUMS.txt",
+      "tag": "v0.1.71",
+      "checksums": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.71/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.70/NososSetup-0.1.70-windows-x64.exe",
-          "bytes": 58314672,
-          "sha256": "7aef45bfddb860d86abc6b7ddd95b8fd0139fef8f7377ec9dd40d974dc91ba40"
+          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.71/NososSetup-0.1.71-windows-x64.exe",
+          "bytes": 58314160,
+          "sha256": "88df767fd5a1e4ff7126ade11049b8aa1bc78358fc2cce5886d23bae7493af8f"
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.70/Nosos-0.1.70-macos-arm64.tar.gz",
-          "bytes": 36330662,
-          "sha256": "9080ea0d287c35c8fa7cd9e416b71ec2bc8d1f338496f797dfd720550c78e292"
+          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.71/Nosos-0.1.71-macos-arm64.tar.gz",
+          "bytes": 36330894,
+          "sha256": "cb74185775d9225b9667056521ed0a2923849c06600eaaa56f4f9b734c1340b7"
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.70/Nosos-0.1.70-linux-x64.tar.gz",
-          "bytes": 40802511,
-          "sha256": "41e9258a6e442888df4737e3236026b8ed7b2485ad385252e8ef9f0dddea7fc4"
+          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.71/Nosos-0.1.71-linux-x64.tar.gz",
+          "bytes": 40802831,
+          "sha256": "e0c8f652097c027fdca13a9d1ab73de5d6d57a6842e4811fe56896f597c262aa"
         }
       }
     },
@@ -107,23 +107,23 @@
       }
     },
     "Bareed": {
-      "tag": "v0.6.91",
-      "checksums": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.91/SHA256SUMS.txt",
+      "tag": "v0.6.92",
+      "checksums": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.92/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.91/BareedSetup-0.6.91-windows-x64.exe",
-          "bytes": 66038176,
-          "sha256": "7082d45152a279a20ee419437c68b71d6c3d249e60444453f96dbfdcd7da03e6"
+          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.92/BareedSetup-0.6.92-windows-x64.exe",
+          "bytes": 68536224,
+          "sha256": "490b6f1383301297887d7461779e9edb76e0895702b76ffc3c56302a911e3414"
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.91/BareedSetup-0.6.91-macos-arm64.tar.gz",
-          "bytes": 52442636,
-          "sha256": "d88dcbb58e9cbe500dd5baccd7a1c7e164751843a4dded7d10c2e05a9e52a6ed"
+          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.92/BareedSetup-0.6.92-macos-arm64.tar.gz",
+          "bytes": 53976727,
+          "sha256": "88fb0d5d74f907091905433900770d49763726feeedd50d0206ebe9b2cebd213"
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.91/BareedSetup-0.6.91-linux-x64.tar.gz",
-          "bytes": 61942797,
-          "sha256": "9ef83bbfe6f0a55f6659a8cbef4db097d47748b21baa810cc9ad1ebf04cefcb7"
+          "url": "https://github.com/Hamza-Labs-Core/Bareed/releases/download/v0.6.92/BareedSetup-0.6.92-linux-x64.tar.gz",
+          "bytes": 63984332,
+          "sha256": "a45d68c0e244af2e6cd5fb78ec7ce2bfe22367c1b4a25578eea9d8f1a201a30e"
         }
       }
     }
