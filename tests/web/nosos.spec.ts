@@ -129,7 +129,7 @@ function oversizedPicture(): Buffer {
     "</Relationships>";
   return docx(paragraph("Text above a picture") + drawing, [
     ["word/_rels/document.xml.rels", Buffer.from(rels)],
-    ["word/media/image1.png", pngDeclaring(4097, 1)],
+    ["word/media/image1.png", pngDeclaring(8193, 1)],
   ]);
 }
 
