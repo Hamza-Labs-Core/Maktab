@@ -23,6 +23,7 @@ pub mod history;
 pub mod journal;
 #[cfg(all(feature = "cloud", not(target_arch = "wasm32")))]
 pub mod mirror;
+pub mod outside;
 #[cfg(all(feature = "cloud", not(target_arch = "wasm32")))]
 pub mod runtime;
 pub mod search;
