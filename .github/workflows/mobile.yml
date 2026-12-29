@@ -234,15 +234,15 @@ jobs:
           cd apps/ios/App
           "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
       - name: Build the app and the Share Extension for iPhones
-        if: ${{ !cancelled() }}
+        id: device
         run: |
           xcodebuild build -quiet -project apps/ios/App/Maktab.xcodeproj -scheme Maktab -configuration Release \
             -destination generic/platform=iOS -derivedDataPath "$RUNNER_TEMP/device" CODE_SIGNING_ALLOWED=NO
       - name: The Share Extension has no engine in it
-        if: ${{ !cancelled() }}
         run: bash scripts/mobile/check_share_extension.sh "$RUNNER_TEMP/device/Build/Products/Release-iphoneos/Maktab.app"
       - name: Build for the simulator
-        if: ${{ !cancelled() }}
+        id: simulator
+        if: ${{ !cancelled() && steps.device.outcome == 'success' }}
         run: |
           phone="$(xcrun simctl list devices available "iOS $IOS_VERSION" | grep -E '^ +iPhone [0-9]+ ' | tail -n 1 | grep -oE '[0-9A-F-]{36}')"
           echo "PHONE=$phone" >> "$GITHUB_ENV"
@@ -250,17 +250,17 @@ jobs:
           xcodebuild build-for-testing -quiet -project apps/ios/App/Maktab.xcodeproj -scheme Maktab \
             -destination "id=$phone" -derivedDataPath "$RUNNER_TEMP/simulator" CODE_SIGN_IDENTITY=-
       - name: Open every kind of document, edit Arabic and write with a pen
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
         run: |
           xcodebuild test-without-building -project apps/ios/App/Maktab.xcodeproj -scheme Maktab \
             -destination "id=$PHONE" -derivedDataPath "$RUNNER_TEMP/simulator" -resultBundlePath "$RUNNER_TEMP/result.xcresult"
       - name: Take the pictures out of the result
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
         run: |
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/result.xcresult" --output-path pictures
           python3 scripts/mobile/ios_pictures.py pictures
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
         with:
           name: maktab-ios-pictures
           path: pictures
