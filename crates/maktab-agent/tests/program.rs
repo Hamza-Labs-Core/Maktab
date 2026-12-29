@@ -210,9 +210,9 @@ fn the_program_works_from_a_script_and_its_log_tells_no_secrets() {
         assert!(done.status.success(), "{arguments:?}: {error}");
         from_str(&String::from_utf8(done.stdout).unwrap()).unwrap()
     };
-    let secret = "CANARY-7f3a";
-    let seed = json!({ "engine": "nosos", "paragraphs": [{ "text": secret }, { "text": "b" }] });
-    let title = format!("{secret}-file");
+    let canary = "CANARY-7f3a";
+    let seed = json!({ "engine": "nosos", "paragraphs": [{ "text": canary }, { "text": "b" }] });
+    let title = format!("{canary}-file");
     run(
         &["create", "--title", title.as_str(), "--seed", "-"],
         &seed.to_string(),
@@ -221,11 +221,11 @@ fn the_program_works_from_a_script_and_its_log_tells_no_secrets() {
     let file = file.as_str();
 
     let outline = run(&["outline", "--document", file], "");
-    assert_eq!(outline["data"][0]["text"], secret);
+    assert_eq!(outline["data"][0]["text"], canary);
     let revision = outline["revision"].as_str().unwrap();
     let change = json!({
         "engine": "nosos", "op": "replace_paragraph_text",
-        "block_index": 1, "new_text": format!("{secret} again")
+        "block_index": 1, "new_text": format!("{canary} again")
     });
     let change_file = folder.path().join("change.json");
     fs::write(&change_file, change.to_string()).unwrap();
@@ -254,7 +254,7 @@ fn the_program_works_from_a_script_and_its_log_tells_no_secrets() {
             "--document",
             file,
             "--query",
-            secret,
+            canary,
             "--limit",
             "1",
         ],
@@ -270,7 +270,7 @@ fn the_program_works_from_a_script_and_its_log_tells_no_secrets() {
             "--target",
             target,
             "--body",
-            secret,
+            canary,
         ],
         "",
     );
@@ -293,7 +293,7 @@ fn the_program_works_from_a_script_and_its_log_tells_no_secrets() {
     let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
     let list = call(2, "list_documents", &json!({}));
     let served = program(
-        &["mcp", "--root", root, "--agent-name", secret],
+        &["mcp", "--root", root, "--agent-name", canary],
         &format!("{ping}\n{list}\n"),
     );
     assert!(served.status.success());

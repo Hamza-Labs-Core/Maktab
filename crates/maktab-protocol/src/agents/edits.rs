@@ -959,10 +959,15 @@ pub fn parse_hex_color(text: &str) -> Option<[u8; 3]> {
     if digits.len() != 6 {
         return None;
     }
+    let pairs = [
+        (digits[0], digits[1]),
+        (digits[2], digits[3]),
+        (digits[4], digits[5]),
+    ];
     let mut color = [0u8; 3];
-    for (slot, pair) in color.iter_mut().zip(digits.chunks_exact(2)) {
-        let high = char::from(pair[0]).to_digit(16)?;
-        let low = char::from(pair[1]).to_digit(16)?;
+    for (slot, (first, second)) in color.iter_mut().zip(pairs) {
+        let high = char::from(first).to_digit(16)?;
+        let low = char::from(second).to_digit(16)?;
         *slot = (high * 16 + low) as u8;
     }
     Some(color)

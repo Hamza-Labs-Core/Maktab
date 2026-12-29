@@ -269,6 +269,9 @@ pub(super) fn content_digest(doc: &SemanticDoc) -> Hash {
 }
 
 fn runs_of(doc: &SemanticDoc, id: EntityId) -> Vec<RichTextRun> {
+    if !doc.nodes.contains_key(&id) {
+        return Vec::new();
+    }
     doc.texts
         .get(&id)
         .map(|runs| coalesce_runs(runs))
@@ -276,6 +279,9 @@ fn runs_of(doc: &SemanticDoc, id: EntityId) -> Vec<RichTextRun> {
 }
 
 fn letters_of(doc: &SemanticDoc, id: EntityId) -> Vec<char> {
+    if !doc.nodes.contains_key(&id) {
+        return Vec::new();
+    }
     let runs = doc.texts.get(&id).into_iter().flatten();
     runs.flat_map(|run| run.text.chars()).collect()
 }
@@ -807,8 +813,8 @@ fn removes_most(before: &SemanticDoc, after: &SemanticDoc) -> bool {
 
 /// Whether some text is too long to work out its changes.
 fn is_too_long(before: &SemanticDoc, after: &SemanticDoc) -> bool {
-    after.texts.iter().any(|(id, runs)| {
-        if before.texts.get(id) == Some(runs) {
+    after.nodes.keys().any(|id| {
+        if runs_of(before, *id) == runs_of(after, *id) {
             return false;
         }
         let (old, new) = (letters_of(before, *id), letters_of(after, *id));
@@ -1027,6 +1033,7 @@ fn merge_items(
 /// changed too. `None` when it would no longer be a tree.
 fn three_way(base: &Tree<'_>, named: &Tree<'_>, live: &Tree<'_>) -> Option<(SemanticDoc, usize)> {
     let mut merged = live.doc.clone();
+    merged.texts.retain(|id, _| merged.nodes.contains_key(id));
     let mut kept = merge_keys(
         &base.doc.metadata,
         &named.doc.metadata,

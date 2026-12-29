@@ -149,7 +149,40 @@ impl Hits {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EngineDispatcher;
 
+/// Register the workspace's Latin, Arabic, symbol and emoji fonts once before shaping text.
+fn ensure_fonts() {
+    static DONE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    DONE.get_or_init(|| {
+        const CARLITO_REGULAR: &[u8] =
+            include_bytes!("../../../maktab-mobile-core/assets/fonts/Carlito-Regular.ttf");
+        const CARLITO_BOLD: &[u8] =
+            include_bytes!("../../../maktab-mobile-core/assets/fonts/Carlito-Bold.ttf");
+        const NASKH: &[u8] =
+            include_bytes!("../../../maktab-mobile-core/assets/fonts/NotoNaskhArabic.ttf");
+        const SIGNS: &[u8] =
+            include_bytes!("../../../maktab-mobile-core/assets/fonts/NotoSansSymbols2.ttf");
+        const EMOJI: &[u8] =
+            include_bytes!("../../../maktab-mobile-core/assets/fonts/NotoEmoji.ttf");
+        const BULLETS: &[u8] =
+            include_bytes!("../../../maktab-mobile-core/assets/fonts/NososSymbols.ttf");
+        let faces: [(&str, u16, &[u8]); 7] = [
+            ("Carlito", 400, CARLITO_REGULAR),
+            ("Carlito", 700, CARLITO_BOLD),
+            ("Noto Naskh Arabic", 400, NASKH),
+            ("Noto Naskh Arabic", 700, NASKH),
+            ("Noto Sans Symbols 2", 400, SIGNS),
+            ("Noto Emoji", 400, EMOJI),
+            ("Nosos Symbols", 400, BULLETS),
+        ];
+        let registry = shara2e7_core::FontRegistry::default();
+        for (family, weight, data) in faces {
+            let _ = registry.register(family, weight, false, data, 0);
+        }
+    });
+}
+
 fn sized(bytes: &[u8]) -> Reply<()> {
+    ensure_fonts();
     if bytes.is_empty() {
         Err(unreadable())
     } else if bytes.len() > MAX_FILE_BYTES {
@@ -212,6 +245,7 @@ fn other_app<T>() -> Reply<T> {
 
 impl DocumentEngine for EngineDispatcher {
     fn create(&self, seed: &DocumentSeed) -> Reply<Vec<u8>> {
+        ensure_fonts();
         let bytes = match seed {
             DocumentSeed::Nosos(seed) => nosos::create(seed),
             DocumentSeed::Jadawel(seed) => jadawel::create(seed),

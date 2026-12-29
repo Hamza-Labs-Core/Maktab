@@ -1,7 +1,7 @@
 //! Presentations (`.pptx`) with the Shara2e7 engine.
 use super::{
-    decode, encode, invalid, locked, missing, not_kept, reads_rtl, sha256, too_large, unit,
-    unreadable, unsupported, Hits, Reply,
+    decode, encode, invalid, missing, not_kept, reads_rtl, sha256, too_large, unit, unreadable,
+    unsupported, Hits, Reply,
 };
 use maktab_protocol::agents::{
     hex, hex_color, parse_hex_color, shorten, AgentError, AgentErrorCode, Axis, ChangeEffect,
@@ -15,7 +15,6 @@ use shara2e7_core::{
         Arrived, Background, DeckSession, Design, EditableSlide, ElementKind, ShapeKind,
         SlideAspect, SlideElement, SlideLayoutKind, Stack, TextAlign, TextParagraph, TextRun,
     },
-    protection::Protection,
     write::write_pptx_bytes,
     Box2,
 };
@@ -121,10 +120,16 @@ fn open(bytes: &[u8]) -> Reply<DeckSession> {
 }
 
 fn open_to_edit(bytes: &[u8]) -> Reply<DeckSession> {
-    let deck = shara2e7_core::open(bytes).map_err(|_| unreadable())?;
-    let policy = Protection::read(&deck).map_err(|_| unreadable())?;
-    if policy.requires_verifier() {
-        return Err(locked("the presentation needs a password for changes"));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let deck = shara2e7_core::open(bytes).map_err(|_| unreadable())?;
+        let policy =
+            shara2e7_core::protection::Protection::read(&deck).map_err(|_| unreadable())?;
+        if policy.requires_verifier() {
+            return Err(super::locked(
+                "the presentation needs a password for changes",
+            ));
+        }
     }
     open(bytes)
 }

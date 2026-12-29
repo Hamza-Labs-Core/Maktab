@@ -270,6 +270,7 @@ fn assert_same(one: &SemanticDoc, other: &SemanticDoc) {
         let texts = doc
             .texts
             .iter()
+            .filter(|(id, _)| doc.nodes.contains_key(id))
             .map(|(id, runs)| (*id, coalesce_runs(runs)));
         texts.filter(|(_, runs)| !runs.is_empty()).collect()
     }
@@ -1312,8 +1313,8 @@ fn the_log_says_what_happened_without_any_content() {
     let log = Arc::new(Mutex::new(Vec::new()));
     tracing::subscriber::with_default(Log(Arc::clone(&log)), || {
         let mut app = App::new(&page(&["one", "two", "three"]));
-        let secret = page(&["one", "two", "three", "SECRET-CONTENT"]);
-        app.disk.write(1_000, file_of(&secret));
+        let canary = page(&["one", "two", "three", "SECRET-CONTENT"]);
+        app.disk.write(1_000, file_of(&canary));
         app.quiet(1_500, 5_000);
         app.disk
             .write(6_000, b"SECRET-CONTENT but no document".to_vec());
