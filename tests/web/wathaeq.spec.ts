@@ -470,6 +470,7 @@ function makeTooLargePicturesPdf(pages: number): Buffer {
   // Every kept stream must be used by the content and small enough to pass
   // preflight on its own. Their raw bytes alone push the last copy over 32 MiB.
   assert.ok(images.every(([, object]) => object.length < 16 * MIB));
+  assert.ok((pages - 1) * side * side > 280 * MIB);
   assert.ok(kept.length * lastSide * lastSide > 32 * MIB);
   const page = (ids: number[]): FlatePageSpec => ({
     extraResources: "/XObject << /Im0 900 0 R " + ids.map(id => `/Im${id} ${id} 0 R`).join(" ") + " >>",
@@ -1044,11 +1045,12 @@ for (const engine of [chromium, firefox, webkit]) {
     // Five windows of nine thumbnails cover all forty pages.
     for (const number of ["1", "10", "19", "28", "37"]) {
       await jump(number);
-      await page.waitForFunction(() => {
+      await page.waitForFunction(index => {
         const all = [...document.querySelectorAll<HTMLCanvasElement>("#pdfOrganizerList .pdf-thumbnail")];
-        return all.length === 9 && all.every(c =>
-          c.width > 20 && c.height > 20 && c.getContext("2d")!.getImageData(c.width >> 1, c.height >> 1, 1, 1).data[3] > 200);
-      });
+        return all.length === 9 && all.some(c => c.closest(`.active[data-page-index="${index}"]`)) &&
+          all.every(c => c.width > 20 && c.height > 20 &&
+            c.getContext("2d")!.getImageData(c.width >> 1, c.height >> 1, 1, 1).data[3] > 200);
+      }, Number(number) - 1);
     }
     // Idle copies make room for page 37 even after more than 280 MiB of copies.
     await paperIs(true);
