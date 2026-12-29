@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub mod acl;
+pub mod agents;
 pub mod audit;
 pub mod auth;
 pub mod collab;
