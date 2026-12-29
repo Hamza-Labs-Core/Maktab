@@ -22,7 +22,7 @@ fn fault(message: &'static str) -> MobileError {
     match error_kind(message) {
         ErrorKind::Limit => MobileError::BudgetExceeded,
         ErrorKind::Corrupt | ErrorKind::Unsupported => MobileError::Unsupported,
-        ErrorKind::Other => from_message(message),
+        _ => from_message(message),
     }
 }
 

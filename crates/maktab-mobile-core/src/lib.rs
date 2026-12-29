@@ -6,6 +6,7 @@
 //! through either, and nothing that crosses them names a file, a path or an address.
 
 mod adapters;
+pub mod auth;
 pub mod budget;
 mod collab;
 pub mod demo;
