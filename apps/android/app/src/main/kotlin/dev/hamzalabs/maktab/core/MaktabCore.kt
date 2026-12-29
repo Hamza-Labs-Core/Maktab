@@ -23,7 +23,16 @@ import java.io.IOException
 
 /** The Rust core of this process, and the files that go in and out of it. */
 class MaktabCore(private val context: Context, region: String) {
-    private val staging = Staging(File(context.noBackupFilesDir, "staging"))
+    // AppModel supplies the restored ID before the first IO operation. Lazy initialization
+    // serializes cleanup with new writes and runs only once, even after a region change.
+    @Volatile private var restoredId: String? = null
+    private val staging by lazy {
+        Staging(File(context.noBackupFilesDir, "staging")).also { it.sweepOrphans(restoredId) }
+    }
+
+    fun retainOnStartup(id: String?) {
+        restoredId = id
+    }
 
     private var starting = start(region)
     private fun start(region: String) = lazy {
@@ -49,6 +58,16 @@ class MaktabCore(private val context: Context, region: String) {
             if (starting.isInitialized()) runtime.shutdown()
             starting = start(home)
         } else runtime.selectAccount(id)
+    }
+
+    suspend fun stageText(text: CharSequence): String = withContext(Dispatchers.IO) {
+        val id = runtime.newStagedName()
+        try {
+            staging.takeText(id, text)
+        } catch (_: IOException) {
+            throw MobileException.PermissionLost()
+        }
+        id
     }
 
     suspend fun stageBytes(bytes: ByteArray): String = withContext(Dispatchers.IO) {

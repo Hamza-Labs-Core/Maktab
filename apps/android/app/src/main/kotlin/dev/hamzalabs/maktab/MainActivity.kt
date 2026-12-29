@@ -109,7 +109,14 @@ class MainActivity : FragmentActivity() {
                         clip.getItemAt(index).uri?.let(items::add)
                     }
                 }
-                model.openUris(items.toList())
+                if (items.isNotEmpty()) {
+                    model.openUris(items.toList())
+                } else if (intent.action == Intent.ACTION_SEND) {
+                    val type = intent.type?.substringBefore(';')?.trim()?.lowercase()
+                    if (type != "text/plain" && type != "text/markdown") return
+                    val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT) ?: return
+                    if (text.isNotBlank()) model.openText(text, markdown = type == "text/markdown")
+                }
             }
         }
     }

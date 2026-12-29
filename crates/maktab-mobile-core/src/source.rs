@@ -87,19 +87,9 @@ pub fn sniff(bytes: &[u8]) -> Option<EngineKind> {
         // Legacy Office files are opened on the desktop.
         return None;
     }
-    let text = head.strip_prefix(b"\xef\xbb\xbf").unwrap_or(head);
-    let text = text.trim_ascii_start();
-    if text.starts_with(b"<") {
-        let holds = |mark: &[u8]| head.windows(mark.len()).any(|window| window == mark);
-        if holds(b"<svg ")
-            || holds(b"<office:drawing")
-            || holds(b"opendocument.graphics")
-            || holds(b"<mxfile")
-            || holds(b"<mxGraphModel")
-        {
-            return Some(EngineKind::Rosoom);
-        }
-        return None;
+    let xml = xml_prefix(bytes);
+    if xml.starts_with(b"<") {
+        return drawing_format(xml).map(|_| EngineKind::Rosoom);
     }
     if let Ok(text) = std::str::from_utf8(bytes) {
         if text.contains('\0') || text.starts_with("#!") || text.starts_with("MZ") {
@@ -118,7 +108,54 @@ pub fn sniff(bytes: &[u8]) -> Option<EngineKind> {
     None
 }
 
+// LibreOffice often emits several KiB of namespace declarations before office:mimetype.
+fn xml_prefix(bytes: &[u8]) -> &[u8] {
+    let head = &bytes[..bytes.len().min(8_192)];
+    head.strip_prefix(b"\xef\xbb\xbf")
+        .unwrap_or(head)
+        .trim_ascii_start()
+}
+
+fn drawing_format(mut xml: &[u8]) -> Option<LocalFormat> {
+    // Only inspect the root element, never a drawing embedded in an unrelated XML file.
+    loop {
+        let end: &[u8] = if xml.starts_with(b"<?") {
+            b"?>"
+        } else if xml.starts_with(b"<!--") {
+            b"-->"
+        } else {
+            break;
+        };
+        let at = xml.windows(end.len()).position(|w| w == end)?;
+        xml = xml[at + end.len()..].trim_ascii_start();
+    }
+    let tag = xml
+        .split(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/'))
+        .next()?;
+    match tag {
+        b"<svg" if xml.get(4).is_some_and(u8::is_ascii_whitespace) => Some(LocalFormat::Svg),
+        b"<mxfile" | b"<mxGraphModel" => Some(LocalFormat::Drawio),
+        b"<office:document" => {
+            let root = xml.split(|b| *b == b'>').next()?;
+            let mime = b"application/vnd.oasis.opendocument.graphics";
+            root.windows(mime.len())
+                .any(|s| s == mime)
+                .then_some(LocalFormat::Fodg)
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn identify(bytes: &[u8], hint: &str) -> Option<(EngineKind, LocalFormat)> {
+    let xml = xml_prefix(bytes);
+    if xml.starts_with(b"<") {
+        if let Some(format) = drawing_format(xml) {
+            return Some((EngineKind::Rosoom, format));
+        }
+        if xml.starts_with(b"<?") || xml.starts_with(b"<office:") || xml.starts_with(b"<!--") {
+            return None;
+        }
+    }
     let text = matches!(hint, "md" | "txt" | "csv" | "tsv");
     if text && !bytes.starts_with(b"PK") && !bytes.starts_with(b"%PDF-") {
         let (_, format) = maktab_protocol::web::detect_local_format(
@@ -143,7 +180,6 @@ pub(crate) fn identify(bytes: &[u8], hint: &str) -> Option<(EngineKind, LocalFor
     }
     let kind = sniff(bytes)?;
     let head = &bytes[..bytes.len().min(1024)];
-    let holds = |mark: &[u8]| head.windows(mark.len()).any(|s| s == mark);
     let format = odf_format(bytes).unwrap_or_else(|| match kind {
         EngineKind::Wathaeq => LocalFormat::Pdf,
         EngineKind::Nosos if bytes.starts_with(b"PK") => LocalFormat::Docx,
@@ -153,8 +189,6 @@ pub(crate) fn identify(bytes: &[u8], hint: &str) -> Option<(EngineKind, LocalFor
         EngineKind::Jadawel if head.contains(&b'\t') => LocalFormat::Tsv,
         EngineKind::Jadawel => LocalFormat::Csv,
         EngineKind::Shara2e7 => LocalFormat::Pptx,
-        EngineKind::Rosoom if holds(b"<svg ") => LocalFormat::Svg,
-        EngineKind::Rosoom if holds(b"<office:") => LocalFormat::Fodg,
         EngineKind::Rosoom => LocalFormat::Drawio,
     });
     Some((kind, format))

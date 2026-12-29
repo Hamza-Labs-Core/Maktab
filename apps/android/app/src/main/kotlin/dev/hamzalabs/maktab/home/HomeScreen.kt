@@ -115,6 +115,9 @@ fun HomeScreen(model: AppModel, onSettings: () -> Unit) {
                     fontWeight = FontWeight.SemiBold,
                 )
             }
+            items(model.samples, key = { it.engine.name }) { sample ->
+                SampleCard(sample) { model.openSample(sample) }
+            }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column {
                     Text(stringResource(R.string.account_shared), style = MaterialTheme.typography.titleMedium)
@@ -136,9 +139,6 @@ fun HomeScreen(model: AppModel, onSettings: () -> Unit) {
                 Card(onClick = { model.openInbox(item) }) {
                     Text(item.second.ifEmpty { stringResource(R.string.open_file) }, Modifier.padding(16.dp))
                 }
-            }
-            items(model.samples, key = { it.engine.name }) { sample ->
-                SampleCard(sample) { model.openSample(sample) }
             }
         }
     }

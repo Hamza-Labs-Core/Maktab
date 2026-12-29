@@ -24,7 +24,10 @@ import kotlinx.coroutines.withContext
 /** Where the person is. It lives through a rotation, and [saved] through the end of the process. */
 class AppModel(application: Application, private val saved: SavedStateHandle) : AndroidViewModel(application) {
     private val app = application as MaktabApp
-    val core = app.core
+    val core = app.core.also { core ->
+        val place = saved.get<String>(PLACE)
+        core.retainOnStartup(place?.takeIf { it.startsWith("staged:") }?.removePrefix("staged:"))
+    }
     val settings = app.settings
     val signIn = SignIn(app, viewModelScope)
 
@@ -88,6 +91,13 @@ class AppModel(application: Application, private val saved: SavedStateHandle) : 
 
     var inbox by mutableStateOf<List<Pair<String, String>>>(emptyList())
         private set
+
+    fun openText(text: CharSequence, markdown: Boolean) =
+        open(null, if (markdown) "shared.md" else "shared.txt") {
+            val name = core.stageText(text)
+            saved[PLACE] = "staged:$name"
+            DocumentSource.Staged(name)
+        }
 
     fun openUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
