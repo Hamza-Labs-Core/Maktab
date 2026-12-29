@@ -82,10 +82,20 @@ function words(ctx,id,label) {
   };
   return {root,area,update,range,select(start,end){ area.focus(); area.setSelectionRange(units(area.value,start),units(area.value,end)); }};
 }
-/** Give `box` exactly these children, and leave those alone that are in place already. */
+/** Other words in the same place. A click that has begun on a text is lost in Safari when the text is replaced. */
+export const reword=(node,words)=>{ if(node.firstChild) node.firstChild.data=words; else if(words) node.append(words); };
+/** Give `box` exactly these children. An element that is moved loses the focus and a click that has
+    begun, so what is gone goes first, and the others are put around the one with the focus. */
 export function arrange(box,children) {
-  for(const [i,child] of children.entries()) if(box.children[i]!==child) box.insertBefore(child,box.children[i]??null);
-  while(box.children.length>children.length) box.lastElementChild.remove();
+  const stay=new Set(children);
+  for(const child of [...box.children]) if(!stay.has(child)) child.remove();
+  let here=document.activeElement, next=null;
+  while(here && here.parentNode!==box) here=here.parentNode;
+  for(const child of [...children].reverse()) {
+    if(child===here) while(here.nextElementSibling!==next) box.insertBefore(here.nextElementSibling,here);
+    else if(child.parentNode!==box || child.nextElementSibling!==next) box.insertBefore(child,next);
+    next=child;
+  }
 }
 const numbers=text=>(text??"").split(",").map(Number);
 const freeze=root=>{
@@ -226,6 +236,12 @@ function sheet(ctx) {
   const scroll=el("div",null,"live-scroll");
   scroll.append(grid);
   root.append(tabs,tools,scroll);
+  // The same cells all the time: a click on one that is replaced meanwhile would be lost.
+  const heading=scope=>{ const head=el("th"); head.scope=scope; return head; };
+  const heads=Array.from({length:COLS},()=>heading("col")), lines=Array.from({length:ROWS},()=>({head:heading("row"),
+    fields:Array.from({length:COLS},()=>{ const cell=el("td"); cell.dir="auto"; cell.setAttribute("role","gridcell"); return cell; })}));
+  const line=(...parts)=>{ const row=el("tr"); row.append(...parts); return row; };
+  grid.append(line(el("th"),...heads),...lines.map(({head,fields})=>line(head,...fields)));
   value.maxLength=32000/3|0;
   let id=ctx.view().children.get("")[0], row=0, col=0, top=0, left=0, typing=false;
   const cells=()=>ctx.node(id)?.attrs??{};
@@ -274,25 +290,22 @@ function sheet(ctx) {
     if(!ctx.node(id)) id=list[0];
     arrange(tabs,list.map(sheet=>{
       const name=ctx.node(sheet).attrs.name??"", found=[...tabs.children].find(tab=>tab.dataset.id===sheet), tab=found??action("",()=>{ commit(); id=sheet; row=col=top=left=0; draw(); look(); });
-      tab.textContent=name; tab.dataset.id=sheet;
+      reword(tab,name); tab.dataset.id=sheet;
       tab.setAttribute("role","tab"); tab.setAttribute("aria-selected",String(sheet===id));
       return tab;
     }));
     grid.dir=cells().dir??"ltr";
-    const rows=[el("tr")];
-    rows[0].append(el("th"),...Array.from({length:COLS},(_,c)=>{ const head=el("th",letters(left+c)); head.scope="col"; return head; }));
-    for(let r=top;r<top+ROWS;r++) {
-      const line=el("tr"), head=el("th",String(r+1));
-      head.scope="row";
-      line.append(head,...Array.from({length:COLS},(_,i)=>{
-        const c=left+i, cell=el("td",at(r,c));
-        cell.dir="auto"; cell.dataset.cell=r+","+c; cell.setAttribute("role","gridcell");
-        if(r===row && c===col) cell.setAttribute("aria-selected","true");
-        return cell;
-      }));
-      rows.push(line);
+    for(const [i,head] of heads.entries()) reword(head,letters(left+i));
+    for(const [j,{head,fields}] of lines.entries()) {
+      const r=top+j;
+      reword(head,String(r+1));
+      for(const [i,cell] of fields.entries()) {
+        const c=left+i;
+        reword(cell,at(r,c));
+        cell.dataset.cell=r+","+c;
+        if(r===row && c===col) cell.setAttribute("aria-selected","true"); else cell.removeAttribute("aria-selected");
+      }
     }
-    grid.replaceChildren(...rows);
     // Not under the hands of somebody who writes where to go.
     if(document.activeElement!==where) where.value=cellName(row,col);
     if(!typing) value.value=at(row,col);
@@ -460,7 +473,7 @@ function stage(ctx) {
     arrange(pages,list.map((item,i)=>{
       const found=[...pages.children].find(tab=>tab.dataset.id===item), tab=found??action("",()=>{ id=item; chosen=null; draw(); ctx.look({target:id,start:0,end:0}); });
       const {attrs,kind}=ctx.node(item);
-      tab.textContent=kind==="page" && attrs.name && !/^\d+$/.test(attrs.name)?attrs.name:String(i+1);
+      reword(tab,kind==="page" && attrs.name && !/^\d+$/.test(attrs.name)?attrs.name:String(i+1));
       tab.title=tr(...title[kind])+" "+(i+1);
       tab.dataset.id=item;
       tab.setAttribute("role","tab"); tab.setAttribute("aria-selected",String(item===id));

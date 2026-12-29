@@ -4,7 +4,7 @@ import { cellPlace } from "./live-document.mjs";
 import { Session, edits } from "./live-session.mjs";
 import { journal, seed } from "./live-journal.mjs";
 import { blank, read, write } from "./live-files.mjs";
-import { action, arrange, cellName, color, el, input, tr, view } from "./live-view.mjs";
+import { action, arrange, cellName, color, el, input, reword, tr, view } from "./live-view.mjs";
 
 const request=(path,body)=>fetch(path,{method:body?"POST":"GET",headers:{"content-type":"application/json"},
   body:body?JSON.stringify(body):undefined,credentials:"same-origin",cache:"no-store",redirect:"error"});
@@ -25,6 +25,7 @@ const WRONG={
   budget_exceeded:["The shared document is full. This change was not made.","المستند المشترك ممتلئ. لم يتم هذا التغيير."],
   invalid:["This value is not possible here.","هذه القيمة غير ممكنة هنا."],
   unsupported:["This kind of file cannot be shared yet.","لا يمكن مشاركة هذا النوع من الملفات بعد."],
+  nothing:["No document is open.","لا يوجد مستند مفتوح."],
   partial:["Not all of your latest edits could be read. Save the document and choose the file.","تعذّرت قراءة كل تعديلاتك الأخيرة. احفظ المستند ثم اختر الملف."]};
 
 /** `loro`, `wasm` and `recovery` are the pinned files that are only loaded when they are needed. */
@@ -104,12 +105,18 @@ export function mount({loro,wasm,recovery},launch) {
     shown?.freeze();
     for(const part of [comments,admin,people]) part.replaceChildren();
   }
+  const chips=new Map();
   function present() {
-    people.replaceChildren(...session.people().map(({session:id,actor,anchor})=>{
-      const chip=action(actor.slice(0,6),()=>shown?.show(anchor)), words=quote(anchor);
-      chip.className="live-person "+color(id);
+    const here=session.people();
+    for(const id of chips.keys()) if(!here.some(({session})=>session===id)) chips.delete(id);
+    arrange(people,here.map(({session:id,actor,anchor})=>{
+      // The same one while they move about, or a click on it would be lost.
+      if(!chips.has(id)){ const chip=action(actor.slice(0,6),()=>shown?.show(chips.get(id).anchor)), at=el("span"); chip.className="live-person "+color(id); chip.append(at); chips.set(id,{chip,at}); }
+      const entry=chips.get(id), {chip,at}=entry, words=quote(anchor);
+      entry.anchor=anchor;
       chip.title=actor+(words?" · "+words:"");
-      if(words) chip.append(el("span",words.slice(0,24)));
+      reword(at,words.slice(0,24));
+      at.hidden=!words;
       return chip;
     }));
     ctx.marks();
@@ -141,35 +148,40 @@ export function mount({loro,wasm,recovery},launch) {
     choice.hidden=!words;
     if(!words) change.hidden=!(suggest.checked=false);
   }
-  function thread(item) {
-    const node=el("article"), {anchor,detached,suggestion,resolved}=item, words=quote(anchor);
-    node.classList.toggle("live-settled",resolved);
-    const jump=action(detached?tr("Its text is gone","حُذف نصّه"):words.slice(0,60)||tr("Go there","الانتقال إليه"),()=>shown?.show(anchor));
-    jump.disabled=detached;
-    node.append(el("strong",item.actor.slice(0,6)),jump,el("p",item.text));
-    if(suggestion!==undefined) node.append(el("p",(suggestion?tr("Suggested: ","المقترح: ")+suggestion:tr("Suggested: delete it","المقترح: حذفه"))+(item.accepted?" · "+tr("accepted","قُبل"):""),"live-suggestion"));
-    for(const reply of item.replies) node.append(el("p",reply.actor.slice(0,6)+" · "+reply.text));
-    if(session.role==="viewer" || session.over) return node;
-    const reply=input(tr("Write a reply","اكتب ردًا")), answer=run(async()=>{ const text=reply.value.trim(); if(!text) return; reply.value=""; await session.note({kind:"reply",thread:item.id,text}); });
+  /** What one keeps while it is there: somebody may be writing the reply or pressing a button. */
+  function thread(id) {
+    const reply=input(tr("Write a reply","اكتب ردًا")), answer=run(async()=>{ const text=reply.value.trim(); if(!text) return; reply.value=""; await session.note({kind:"reply",thread:id,text}); });
     reply.onkeydown=event=>{ if(event.key==="Enter" && !event.isComposing) answer(); };
-    node.append(reply,action(tr("Reply","رد"),answer));
-    if(suggestion!==undefined && !resolved && !detached && ctx.edits()) node.append(action(tr("Accept","قبول"),run(()=>session.accept(item))));
-    if(ctx.edits() || item.actor===session.actor) node.append(action(resolved?tr("Reopen","إعادة الفتح"):tr("Resolve","حلّ"),run(()=>session.note({kind:"resolve",thread:item.id,resolved:!resolved}))));
-    return node;
+    const entry={node:el("article"),reply,jump:action("",()=>shown?.show(entry.item.anchor)),answer:action(tr("Reply","رد"),answer),
+      accept:action(tr("Accept","قبول"),run(()=>session.accept(entry.item))),
+      settle:action("",run(()=>session.note({kind:"resolve",thread:id,resolved:!entry.item.resolved})))};
+    return entry;
   }
+  function tell({item,node,reply,jump,answer,accept,settle}) {
+    const {anchor,detached,suggestion,resolved}=item, may=session.role!=="viewer" && !session.over;
+    node.classList.toggle("live-settled",resolved);
+    reword(jump,detached?tr("Its text is gone","حُذف نصّه"):quote(anchor).slice(0,60)||tr("Go there","الانتقال إليه"));
+    jump.disabled=detached;
+    reword(settle,resolved?tr("Reopen","إعادة الفتح"):tr("Resolve","حلّ"));
+    arrange(node,[el("strong",item.actor.slice(0,6)),jump,el("p",item.text),
+      ...suggestion===undefined?[]:[el("p",(suggestion?tr("Suggested: ","المقترح: ")+suggestion:tr("Suggested: delete it","المقترح: حذفه"))+(item.accepted?" · "+tr("accepted","قُبل"):""),"live-suggestion")],
+      ...item.replies.map(reply=>el("p",reply.actor.slice(0,6)+" · "+reply.text)),
+      ...may?[reply,answer]:[],
+      ...may && suggestion!==undefined && !resolved && !detached && ctx.edits()?[accept]:[],
+      ...may && (ctx.edits() || item.actor===session.actor)?[settle]:[]]);
+  }
+  const heading=el("h3",tr("Comments","التعليقات"));
   function discuss() {
     clearTimeout(waiting);
     if(session.over) return;
     const now=session.threads.map(item=>{
-      // One that did not change keeps the reply somebody is writing.
-      const key=JSON.stringify([item,quote(item.anchor),session.role,!!session.model]), known=entries.get(item.id);
-      if(known?.key===key) return known.node;
-      const node=thread(item), draft=known?.node.querySelector("input")?.value, field=node.querySelector("input");
-      if(draft && field) field.value=draft;
-      entries.set(item.id,{key,node});
-      return node;
+      const key=JSON.stringify([item,quote(item.anchor),session.role,!!session.model]);
+      if(!entries.has(item.id)) entries.set(item.id,thread(item.id));
+      const entry=entries.get(item.id);
+      if(entry.key!==key) tell(Object.assign(entry,{key,item}));
+      return entry.node;
     });
-    arrange(comments,[el("h3",tr("Comments","التعليقات")),...session.role==="viewer"?[]:[place,fresh,choice,change,add],...now]);
+    arrange(comments,[heading,...session.role==="viewer"?[]:[place,fresh,choice,change,add],...now]);
   }
 
   // ---- Who may do what ----
@@ -277,7 +289,7 @@ export function mount({loro,wasm,recovery},launch) {
   /** What the application has open, with everything that was typed. */
   async function current() {
     const copy=await globalThis.maktabLocalCopy?.();
-    if(!copy) return null;
+    if(!copy) throw Error("nothing");
     const {restore,unpack}=await import(recovery), data=unpack(new Uint8Array(copy));
     const {result,partial}=data.count===0 && data.original.length?{result:data.original}:await restore(data);
     if(!result || partial) throw Error("partial");

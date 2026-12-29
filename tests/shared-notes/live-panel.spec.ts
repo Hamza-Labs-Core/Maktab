@@ -2,6 +2,7 @@
 // room. One engine can be chosen with MAKTAB_BROWSER.
 import test from "node:test";
 import { strict as assert } from "node:assert";
+import { readFileSync } from "node:fs";
 import { chromium, firefox, webkit } from "playwright";
 import type { Browser, Page } from "playwright";
 import { host, release } from "./live-host.ts";
@@ -306,6 +307,132 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       assert.equal(server.stored(id).revision,revision);
       await well(alice,bob);
     }
+  });
+
+  await t.test("what others do takes neither the focus nor a click that has begun",{timeout:90000},async t=>{
+    const {server,person,share,well}=await setup(t,browser);
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    server.grant(id,"bob","editor");
+    const bob=await person("bob","en","nosos","#live/"+id);
+    await same(server,id,[alice,bob]);
+    let count=0;
+    /** Alice writes one letter at the end of the second paragraph, and Bob's page has shown it for long enough to draw everything again. */
+    const elsewhere=async()=>{
+      count++;
+      await fields(alice).nth(1).focus();
+      await alice.keyboard.press("Control+End");
+      await alice.keyboard.type("+");
+      await bob.waitForFunction(count=>[...document.querySelectorAll<HTMLTextAreaElement>(".live-text > .live-words > textarea")].some(area=>area.value.endsWith("+".repeat(count))),count);
+      await bob.waitForTimeout(350);
+    };
+    /** Bob types the words, and something happens between the letters. */
+    const typed=async(words:string,between:()=>Promise<unknown>)=>{
+      for(const [i,letter] of [...words].entries()){ if(i && i<4) await between(); await bob.keyboard.type(letter); }
+    };
+    const press=async(target:any,between:()=>Promise<unknown>)=>{
+      const box=(await target.boundingBox())!;
+      await bob.mouse.move(box.x+box.width/2,box.y+box.height/2);
+      await bob.mouse.down();
+      await between();
+      await bob.mouse.up();
+    };
+
+    // A comment on words in the paragraph that Alice writes in.
+    await fields(bob).nth(1).evaluate((area:HTMLTextAreaElement)=>{ area.focus(); area.setSelectionRange(0,area.value.length); });
+    const comment=bob.getByPlaceholder("Comment on the selection");
+    await comment.focus();
+    await typed("Shorter, please",elsewhere);
+    assert.equal(await comment.inputValue(),"Shorter, please");
+    await bob.keyboard.press("Enter");
+    const article=bob.locator("article"), reply=article.getByPlaceholder("Write a reply");
+    await article.getByText("Shorter, please").waitFor();
+    // The words it is about change while Bob writes a reply.
+    const within=async()=>{
+      await fields(alice).nth(1).evaluate((area:HTMLTextAreaElement)=>{ area.focus(); area.setSelectionRange(1,1); });
+      const before=await article.getByRole("button").first().textContent();
+      await alice.keyboard.type("y");
+      await bob.waitForFunction(before=>document.querySelector("article button")!.textContent!==before,before);
+    };
+    await reply.focus();
+    await typed("I agree",within);
+    assert.equal(await reply.inputValue(),"I agree");
+    await bob.keyboard.press("Enter");
+    await article.getByText("I agree").waitFor();
+    await press(article.getByRole("button",{name:"Resolve"}),within);
+    await bob.locator("article.live-settled").waitFor();
+
+    // A click on somebody goes to where they are, also if they moved while the mouse was down.
+    const chip=bob.locator(".live-person");
+    await press(chip,async()=>{
+      const before=await chip.textContent();
+      await fields(alice).nth(3).evaluate((area:HTMLTextAreaElement)=>{ area.focus(); area.setSelectionRange(0,area.value.length); });
+      await bob.waitForFunction(before=>document.querySelector(".live-person")!.textContent!==before,before);
+    });
+    await bob.waitForFunction(()=>document.activeElement===document.querySelectorAll(".live-text > .live-words > textarea")[3]);
+
+    // A paragraph above the one Bob is writing in is deleted.
+    await fields(bob).nth(4).focus();
+    await bob.keyboard.press("Control+End");
+    const own=await fields(bob).nth(4).inputValue();
+    await typed(" one two",async()=>{
+      const many=await fields(bob).count();
+      await fields(alice).first().focus();
+      await button(alice,"Delete paragraph").click();
+      await bob.waitForFunction(many=>document.querySelectorAll(".live-text > .live-words > textarea").length<many,many);
+    });
+    assert.equal((await same(server,id,[alice,bob]))[1],own+" one two");
+    await well(alice,bob);
+  });
+
+  await t.test("a click on a cell counts while somebody else writes in the sheet",{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser);
+    const {page:alice,id}=await share("jadawel",fixture("sales-en-light.xlsx"));
+    server.grant(id,"bob","editor");
+    const bob=await person("bob","en","jadawel","#live/"+id);
+    await saved(bob);
+    const box=(await bob.locator('[data-cell="4,2"]').boundingBox())!;
+    await bob.mouse.move(box.x+box.width/2,box.y+box.height/2);
+    await bob.mouse.down();
+    await alice.locator('[data-cell="0,8"]').click();
+    await alice.keyboard.type("77");
+    await alice.keyboard.press("Enter");
+    await bob.locator('[data-cell="0,8"]').getByText("77").waitFor();
+    await bob.mouse.up();
+    await bob.locator('[data-cell="4,2"][aria-selected="true"]').waitFor();
+    await well(alice,bob);
+  });
+
+  await t.test("the document that is open is shared with its edits, or not at all",{timeout:60000},async t=>{
+    const {server,person,well}=await setup(t,browser);
+    const alice=await person("alice"), file=readFileSync(fixture("Loom Yard.docx"));
+    /** What the launcher gives: the original and the edits after it. */
+    const holds=(pending:number|null)=>alice.evaluate(({data,pending})=>{
+      const original=Uint8Array.from(atob(data),char=>char.charCodeAt(0));
+      const head=new TextEncoder().encode(JSON.stringify({version:2,format:"docx",originalBytes:original.length,acknowledged:0,pending})+"\n");
+      Object.assign(globalThis,{maktabLocalCopy:()=>pending===null?null:new Uint8Array([...head,...original,...new Uint8Array(pending*5)])});
+    },{data:file.toString("base64"),pending});
+    const says=(text:string)=>alice.locator("dialog").getByText(text).waitFor();
+    // Without the launcher's part there is no such button.
+    await alice.locator("#liveShare").click();
+    await button(alice,"Start an empty one").waitFor();
+    assert.equal(await button(alice,"Share the open document").count(),0);
+    await alice.keyboard.press("Escape");
+
+    await holds(null);
+    await alice.locator("#liveShare").click();
+    await button(alice,"Share the open document").click();
+    await says("No document is open.");
+    // An edit that cannot be read is not left out silently.
+    await holds(1);
+    await button(alice,"Share the open document").click();
+    await says("Not all of your latest edits could be read. Save the document and choose the file.");
+    assert.doesNotMatch(alice.url(),/#live/);
+    await holds(0);
+    await button(alice,"Share the open document").click();
+    await saved(alice);
+    const id=/#live\/(.*)/.exec(alice.url())![1];
+    assert.ok((await same(server,id,[alice])).length>5);
+    await well(alice);
   });
 
   await t.test("a link with a passcode, and the end of sharing",{timeout:60000},async t=>{
