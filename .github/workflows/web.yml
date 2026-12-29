@@ -317,6 +317,8 @@ jobs:
         run: bash scripts/ci/install-browsers.sh chromium firefox webkit
       - name: Check shared typing, local undo, offline reload, remote cursors and export
         run: MAKTAB_LOCAL_SHARED=1 node --test tests/shared-notes/live.spec.mjs
+      - name: Exercise the staged panel and its lazy worker in three browsers
+        run: MAKTAB_LOCAL_SHARED=1 node --test --experimental-strip-types tests/shared-notes/live-worker.spec.ts
 
   web-captures:
     needs: web-shell-build
