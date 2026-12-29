@@ -1222,7 +1222,7 @@ pub(super) fn units(bytes: &[u8]) -> Reply<Vec<UnitDigest>> {
 mod drawing;
 
 pub(super) fn package(bytes: &[u8], ext: &str) -> Reply<Vec<u8>> {
-    let session = if ext == "odg" {
+    let session = if matches!(ext, "odg" | "fodg") {
         let (session, missing) = done(DiagramSession::from_odg(bytes))?;
         if !missing.is_empty() {
             return Err(not_kept());
@@ -1240,7 +1240,7 @@ pub(super) fn converted(bytes: &[u8], ext: &str) -> Reply<Vec<u8>> {
     let output = if ext == "svg" {
         drawing::svg(&session)
     } else {
-        drawing::odg(&session, false)
+        drawing::odg(&session, ext == "fodg")
     }
     .ok_or_else(not_kept)?;
     if words(&session) != words(&open(&package(&output, ext)?)?) {

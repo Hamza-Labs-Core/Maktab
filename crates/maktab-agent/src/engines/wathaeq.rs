@@ -126,6 +126,71 @@ fn save(session: &EditSession, pages: &[Sheet]) -> Reply<Vec<u8>> {
     }
 }
 
+/// XFDF has no page geometry. Give its marks bounded, temporary A4 pages, and
+/// refuse unsupported annotations instead of silently dropping them on save.
+#[tracing::instrument(skip_all)]
+pub(super) fn annotation_package(bytes: &[u8]) -> Reply<Vec<u8>> {
+    use wathaeq_core::marks::exchange;
+    if bytes.len() > exchange::MAX_BYTES {
+        return Err(too_large());
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| unreadable())?;
+    let tree = roxmltree::Document::parse_with_options(
+        text.trim_start_matches('\u{feff}'),
+        roxmltree::ParsingOptions {
+            nodes_limit: 100_000,
+            ..Default::default()
+        },
+    )
+    .map_err(|_| unreadable())?;
+    let root = tree.root_element();
+    let mut children = root.children().filter(|n| n.is_element());
+    let list = children.next().ok_or_else(unreadable)?;
+    if !root.has_tag_name("xfdf") || !list.has_tag_name("annots") || children.next().is_some() {
+        return Err(not_kept());
+    }
+    let mut pages = 1;
+    let mut count = 0;
+    for mark in list.children().filter(|n| n.is_element()) {
+        let page = mark
+            .attribute("page")
+            .and_then(|s| s.parse::<usize>().ok())
+            .ok_or_else(unreadable)?;
+        if page >= 256 {
+            return Err(too_large());
+        }
+        pages = pages.max(page + 1);
+        count += 1;
+    }
+    let pdf = done(blank(pages, PageSize::A4, Limits::default()))?;
+    if count == 0 {
+        return Ok(pdf);
+    }
+    let mut session = open(&pdf)?;
+    if done(exchange::import(&mut session, bytes))? != count {
+        return Err(not_kept());
+    }
+    save(&session, &sheets(&session))
+}
+
+#[tracing::instrument(skip_all)]
+pub(super) fn annotations(bytes: &[u8]) -> Reply<Vec<u8>> {
+    let rows = marks(&open(bytes)?)?;
+    if rows.is_empty() {
+        return Ok(br#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><annots/></xfdf>"#.to_vec());
+    }
+    let xml = done(wathaeq_core::marks::exchange::export(&rows, false))?;
+    let back = marks(&open(&annotation_package(&xml)?)?)?;
+    if !rows
+        .iter()
+        .map(|m| (m.page, m.kind, m.color, &m.text))
+        .eq(back.iter().map(|m| (m.page, m.kind, m.color, &m.text)))
+    {
+        return Err(not_kept());
+    }
+    Ok(xml)
+}
+
 fn page_path(page: usize) -> TargetPath {
     TargetPath::new(Axis::Page, page as u32)
 }

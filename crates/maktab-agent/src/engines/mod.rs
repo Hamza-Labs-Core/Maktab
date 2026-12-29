@@ -7,7 +7,7 @@ use maktab_protocol::{
     agents::{
         AgentError, AgentErrorCode, CommentTarget, ContentMutation, DocumentEngine, DocumentItem,
         DocumentSeed, EngineEdit, PartRange, RevertStep, SearchHit, StylePatch, TargetPath,
-        UnitDigest,
+        UnitDigest, WathaeqMutation,
     },
     search::{find_literal_byte_ranges, fold_query},
     AppType,
@@ -380,7 +380,8 @@ impl FormatDispatcher {
         let native = match self.0 {
             "md" | "txt" => nosos::text_package(bytes, self.0 == "md")?,
             "csv" | "tsv" | "ods" => jadawel::package(bytes, self.0)?,
-            "svg" | "odg" => rosoom::package(bytes, self.0)?,
+            "svg" | "odg" | "fodg" => rosoom::package(bytes, self.0)?,
+            "xfdf" => wathaeq::annotation_package(bytes)?,
             _ => return Ok(std::borrow::Cow::Borrowed(bytes)),
         };
         sized(&native)?;
@@ -393,7 +394,8 @@ impl FormatDispatcher {
             "md" | "txt" | "odt" => nosos::converted(&bytes, self.0)?,
             "csv" | "tsv" | "ods" => jadawel::converted(&bytes, self.0)?,
             "odp" => shara2e7::converted(&bytes)?,
-            "odg" | "svg" => rosoom::converted(&bytes, self.0)?,
+            "odg" | "fodg" | "svg" => rosoom::converted(&bytes, self.0)?,
+            "xfdf" => wathaeq::annotations(&bytes)?,
             _ => return Ok(bytes),
         };
         let reopened = self.decode(&saved)?;
@@ -430,6 +432,14 @@ impl DocumentEngine for FormatDispatcher {
         EngineDispatcher.units(app, &self.decode(bytes)?)
     }
     fn change(&self, app: AppType, bytes: &[u8], change: &ContentMutation) -> Reply<EngineEdit> {
+        if self.0 == "xfdf"
+            && !matches!(
+                change,
+                ContentMutation::Wathaeq(WathaeqMutation::AddMarkupAnnotation { .. })
+            )
+        {
+            return Err(not_kept());
+        }
         let mut edit = EngineDispatcher.change(app, &self.decode(bytes)?, change)?;
         edit.bytes = self.encode(edit.bytes)?;
         Ok(edit)

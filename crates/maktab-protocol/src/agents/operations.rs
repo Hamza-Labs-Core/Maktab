@@ -574,12 +574,7 @@ impl CreateDocument {
 pub fn file_extension(app: AppType, extension: &str) -> Option<&'static str> {
     use crate::web::LocalFormat;
     let format = LocalFormat::from_extension(extension)?;
-    if format.engine().to_app_type() != app
-        || matches!(
-            format,
-            LocalFormat::Xfdf | LocalFormat::MaktabDiagram | LocalFormat::Fodg
-        )
-    {
+    if format.engine().to_app_type() != app || format == LocalFormat::MaktabDiagram {
         return None;
     }
     Some(format.extension())

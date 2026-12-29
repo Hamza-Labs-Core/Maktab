@@ -26,6 +26,7 @@ use std::{
     io::{Read, Write},
     panic::{catch_unwind, AssertUnwindSafe},
     path::{Component, Path, PathBuf},
+    sync::Mutex,
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -165,12 +166,19 @@ struct Seen {
 pub struct Workspace {
     root: PathBuf,
     grant: LocalGrant,
+    // A text document created by this workspace is explicit. A neighboring text
+    // file (or an untrusted sidecar beside it) never widens a folder grant.
+    created_text: Mutex<BTreeSet<(ActorId, DocumentId)>>,
 }
 
 impl Workspace {
     pub fn open(root: &Path, grant: LocalGrant) -> Reply<Self> {
         match fs::canonicalize(root) {
-            Ok(root) if root.is_dir() => Ok(Self { root, grant }),
+            Ok(root) if root.is_dir() => Ok(Self {
+                root,
+                grant,
+                created_text: Mutex::default(),
+            }),
             _ => Err(missing("the folder can't be opened")),
         }
     }
@@ -345,7 +353,8 @@ impl Workspace {
         if !self.grant.allow_create || self.grant.documents.is_some() {
             return Err(AgentErrorCode::Forbidden.into());
         }
-        let name = format!("{}.{}", file_title(&call.title)?, call.extension()?);
+        let extension = call.extension()?;
+        let name = format!("{}.{}", file_title(&call.title)?, extension);
         let path = self.root.join(&name);
         let review_path = sidecar::path_of(&path);
         let _held = hold(&self.root)?;
@@ -356,7 +365,7 @@ impl Workspace {
             return Err(invalid("a file with this name already exists"));
         }
         let (bytes, state) = created(
-            &FormatDispatcher(call.extension()?),
+            &FormatDispatcher(extension),
             &Host,
             &self.context(),
             &call.seed,
@@ -372,6 +381,12 @@ impl Workspace {
             return Err(locked("the review file can't be written"));
         }
         let id = DocumentId(fixed_id("document", &name));
+        if extension == "txt" {
+            self.created_text
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert((self.grant.agent_id, id));
+        }
         seen.document = Some(id);
         let first = state.journal.first().ok_or(AgentErrorCode::Internal)?;
         Ok(AgentReply::Changed(ChangeResult {
@@ -424,6 +439,25 @@ impl Workspace {
         all.find(|found| found.id == id).ok_or_else(no_document)
     }
 
+    fn allowed_app(&self, path: &Path, id: DocumentId) -> Option<AppType> {
+        if !self.grant.covers(id) {
+            return None;
+        }
+        if self.grant.documents.is_some() {
+            return app_of(path);
+        }
+        if is_plain_text(path)
+            && self
+                .created_text
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&(self.grant.agent_id, id))
+        {
+            return Some(AppType::Nosos);
+        }
+        discovered_app_of(path)
+    }
+
     /// Every document the grant covers, by name.
     fn documents(&self) -> Reply<Vec<Found>> {
         let mut found = Vec::new();
@@ -459,7 +493,7 @@ impl Workspace {
                     folders.push((path, format!("{name}/"), depth + 1));
                 } else if kind.is_file() {
                     let id = DocumentId(fixed_id("document", &name));
-                    if let Some(app) = app_of(&path).filter(|_| self.grant.covers(id)) {
+                    if let Some(app) = self.allowed_app(&path, id) {
                         found.push(Found {
                             id,
                             app,
@@ -479,6 +513,20 @@ fn no_document() -> AgentError {
     missing("there is no such document in this folder")
 }
 
+fn is_plain_text(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
+}
+
+fn discovered_app_of(path: &Path) -> Option<AppType> {
+    if is_plain_text(path) {
+        return None;
+    }
+    app_of(path)
+}
+
+/// Resolve a format for an explicit document grant or an allowed discovery.
 fn app_of(path: &Path) -> Option<AppType> {
     let ending = path.extension()?.to_str()?;
     let mut apps = APPS.into_iter();
