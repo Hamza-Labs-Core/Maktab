@@ -493,29 +493,21 @@ fn preservation_guard_blocks_lossy_or_signature_breaking_edited_export() {
 #[test]
 fn binary_formats_are_copy_only_and_text_rejects_invalid_utf8() {
     use LocalFormat::*;
-    for format in [PlainText, Csv, Svg, MaktabDiagram] {
+    for format in [PlainText, Markdown, Csv, Tsv, Svg, MaktabDiagram] {
         assert!(format.supports_plain_text_editing());
     }
     let invalid = [b'a'; 64].into_iter().chain([255]).collect::<Vec<_>>();
-    for format in [
-        Pdf,
-        Docx,
-        Odt,
-        Xlsx,
-        Ods,
-        Pptx,
-        Odp,
-        MaktabDiagram,
-        Odg,
-        PlainText,
-        Markdown,
-        Csv,
-        Tsv,
-    ] {
+    let mut invalid_svg = invalid.clone();
+    invalid_svg[..5].copy_from_slice(b"<svg ");
+    for format in LocalFormat::ALL {
         let bytes: &[u8] = match format {
             Pdf => b"%PDF-1.7\n",
             PlainText | Markdown | Csv | Tsv => &invalid,
-            _ => b"PK\x03\x04original",
+            Svg => &invalid_svg,
+            Fodg => b"<office:document/>",
+            Drawio => b"<mxfile/>",
+            Xfdf => b"<xfdf/>",
+            Docx | Odt | Xlsx | Ods | Pptx | Odp | MaktabDiagram | Odg => b"PK\x03\x04original",
         };
         let mut sup = SessionSupervisor::mount(InMemorySessionPort::default(), None, &["en"]);
         let src = LocalSource::from_bytes(

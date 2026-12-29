@@ -641,3 +641,22 @@ fn open_format_routing_and_package_conflicts() {
     let bytes = [&prefix[..], b"mimetype", mime].concat();
     assert!(detect_local_format("bad.ods", &bytes, bytes.len() as u64, 4096).is_err());
 }
+
+#[test]
+fn the_picker_and_retained_copy_inspect_the_same_svg_preamble() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+        <script>void 0</script></svg>"#;
+    // Full markup is refused by the Rosoom worker, which surfaces the stopped state.
+    let prefix = &svg[..MAGIC_SNIFF_MAX_BYTES];
+    assert_eq!(prefix.len(), 64);
+    for input in [prefix, &svg[..]] {
+        assert_eq!(
+            detect_local_format("a.svg", input, svg.len() as u64, 4096),
+            Ok((WebEngine::Rosoom, LocalFormat::Svg))
+        );
+    }
+    assert_eq!(
+        detect_local_format("a.svg", b"<svg><script/></svg>", 20, 4096),
+        Err(WebErrorCode::Unsupported)
+    );
+}

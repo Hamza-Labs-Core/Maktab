@@ -3553,5 +3553,8 @@ fn open_drawing_exports_are_editable_but_standalone_svg_is_a_preview() {
     }
     let picture = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="80"><rect width="50" height="40"/></svg>"#;
     assert!(!session.open(LocalFormat::Svg, picture).unwrap().editable);
-    assert_eq!(session.export(LocalFormat::Svg).unwrap(), picture);
+    assert_eq!(
+        session.export(LocalFormat::Svg).unwrap().as_slice(),
+        picture
+    );
 }
