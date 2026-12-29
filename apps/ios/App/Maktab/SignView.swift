@@ -68,7 +68,7 @@ struct SignView: View {
         .background(palette.ground)
     }
 
-    private func card(_ index: Int, _ one: SignatureStatus) -> some View {
+    private func card(_ index: Int, _ one: SignatureVerdict) -> some View {
         let (ground, ink) = palette.badge(one.state)
         return VStack(alignment: .leading, spacing: 4) {
             Text(words(.signRevision, index + 1)).font(.headline)
