@@ -127,6 +127,8 @@ class AppTest {
         rule.onNodeWithTag("paper").performTouchInput { swipeRight(durationMillis = 300) }
         rule.waitUntil(20_000) { model.viewer?.strokes?.size == 1 && model.viewer?.save != null }
         picture("pen-en")
+        rule.onNodeWithContentDescription("Undo").performClick()
+        rule.waitUntil(20_000) { model.viewer?.strokes?.isEmpty() == true }
         rule.onNodeWithContentDescription("Pen").performClick()
         rule.onNodeWithTag("paper").performTouchInput { swipeUp() }
         complete()
