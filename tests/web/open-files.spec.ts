@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { type BrowserType, chromium, firefox, type Page, webkit } from "playwright";
+import { unpack } from "../../crates/maktab-web/js/recovery.mjs";
 import { portsDrawio, portsOpener } from "./diagram-kit.ts";
 import { closeDocument, locales, open, serve, setLang } from "./nosos-kit.ts";
 import { holdReads, type Lang } from "./nosos-typing-kit.ts";
@@ -183,6 +184,34 @@ for (const engine of [chromium, firefox, webkit]) {
       await dialog.getByRole("button").first().click();
       await isOpen(page, "recovered.txt", draft);
       assert.equal(await dialog.count(), 0);
+    });
+
+    test(`${name} ${lang} the share panel gets the open document with the edits, and nothing without one`, async t => {
+      const page = await launcher(t, engine, lang);
+      const copy = () => page.evaluate(() => {
+        const bytes = (globalThis as unknown as { maktabLocalCopy(): Uint8Array | null }).maktabLocalCopy();
+        return bytes && [...bytes];
+      });
+      /** The engine starts a moment after the text is on the screen. */
+      const holding = async (right: (data: ReturnType<typeof unpack>) => boolean) => {
+        for (let i = 0; ; i++) {
+          const bytes = await copy(), data = bytes && unpack(Uint8Array.from(bytes));
+          if (data && right(data)) return data;
+          assert.ok(i < 100, "the launcher gives the document with its edits");
+          await page.waitForTimeout(50);
+        }
+      };
+      assert.equal(await copy(), null);
+      await choose(page, [["notes.txt", "first"]]);
+      await isOpen(page, "notes.txt", "first");
+      const untouched = await holding(() => true);
+      assert.equal(new TextDecoder().decode(untouched.original), "first");
+      assert.deepEqual([untouched.app, untouched.ext, untouched.count], ["nosos", "txt", 0]);
+      await page.locator("#editorSurface").press("End");
+      await page.keyboard.type(" مرحبا");
+      const edited = await holding(data => data.count! > 0);
+      assert.equal(new TextDecoder().decode(edited.original), "first");
+      assert.ok(edited.operations!.length > 0);
     });
 
     test(`${name} ${lang} while a file is read the buttons, the shortcut and the palette choose another one`, async t => {

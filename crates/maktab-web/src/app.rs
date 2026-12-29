@@ -76,7 +76,7 @@ use crate::worker_host::{
     EngineEvent, EngineHost, EngineView, PdfHostEvent, SceneHostEvent, SheetHostEvent, CANVAS_ID,
     SEMANTICS_ID, SHARP_ID,
 };
-use js_sys::{Array, Date, Object, Reflect};
+use js_sys::{Array, Date, Object, Reflect, Uint8Array};
 use leptos::ev;
 use leptos::html::{Button, Input, Section, Textarea};
 use leptos::prelude::*;
@@ -1615,6 +1615,19 @@ pub fn AppShell() -> impl IntoView {
         let _ = win
             .add_event_listener_with_callback("message", on_audience_msg.as_ref().unchecked_ref());
         on_audience_msg.forget();
+
+        // The share panel is a module of its own that is only loaded when somebody opens it.
+        // It asks here for what is open, with every edit up to now. Nothing is sent from here.
+        let open_copy = Closure::<dyn FnMut() -> JsValue>::new(move || {
+            engine_host
+                .get_value()
+                .recovery_copy()
+                .map_or(JsValue::NULL, |copy| {
+                    Uint8Array::from(copy.as_slice()).into()
+                })
+        });
+        let _ = Reflect::set(&win, &"maktabLocalCopy".into(), open_copy.as_ref());
+        open_copy.forget();
 
         // P2.2: Document-level PowerPoint keyboard & clicker handler active throughout presentation.
         if let Some(doc) = win.document() {
