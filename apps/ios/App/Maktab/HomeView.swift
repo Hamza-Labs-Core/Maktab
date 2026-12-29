@@ -54,7 +54,13 @@ struct HomeView: View {
         }
         .background(palette.ground)
         .notes($model.note)
-        .sheet(isPresented: $choosing) { FilePicker { model.open($0) }.ignoresSafeArea() }
+        .sheet(isPresented: $choosing) {
+            FilePicker { file in
+                choosing = false
+                if let file { model.open(file) }
+            }
+            .ignoresSafeArea()
+        }
         .fullScreenCover(isPresented: $scanning) {
             PaperCamera { scan in
                 scanning = false

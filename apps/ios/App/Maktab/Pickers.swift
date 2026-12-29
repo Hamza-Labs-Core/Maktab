@@ -5,7 +5,8 @@ import VisionKit
 
 /// The file browser of the system. The app gets one file, and only what was picked.
 struct FilePicker: UIViewControllerRepresentable {
-    let done: (URL) -> Void
+    /// The file, or nil when none was picked.
+    let done: (URL?) -> Void
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         // Diagrams and some mail attachments have no type of their own, so the core decides.
@@ -18,12 +19,11 @@ struct FilePicker: UIViewControllerRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(done: done) }
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        private let done: (URL) -> Void
-        init(done: @escaping (URL) -> Void) { self.done = done }
+        private let done: (URL?) -> Void
+        init(done: @escaping (URL?) -> Void) { self.done = done }
 
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            urls.first.map(done)
-        }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { done(urls.first) }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { done(nil) }
     }
 }
 
