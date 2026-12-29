@@ -3,8 +3,10 @@ package dev.hamzalabs.maktab.viewer
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.graphics.createBitmap
 import dev.hamzalabs.maktab.core.MaktabCore
 import dev.hamzalabs.maktab.core.NativePixelBridge
 import dev.hamzalabs.maktab.core.generated.DocumentInfo
@@ -23,6 +25,8 @@ import dev.hamzalabs.maktab.core.generated.SignatureSummary
 import dev.hamzalabs.maktab.core.generated.TextChange
 import dev.hamzalabs.maktab.core.generated.TileKey
 import dev.hamzalabs.maktab.core.generated.Viewport
+import java.util.UUID
+import java.util.concurrent.Executors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
@@ -36,8 +40,6 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.UUID
-import java.util.concurrent.Executors
 
 /** What the view shows now: a zoom and the visible part of each page, the middle one first. */
 data class Wish(val zoomMilli: Int, val regions: List<PageRegion>)
@@ -63,7 +65,7 @@ class ViewerModel(
     var info: DocumentInfo by mutableStateOf(session.info())
         private set
     /** Goes up with every picture, so the canvas draws again. */
-    var frame by mutableStateOf(0)
+    var frame by mutableIntStateOf(0)
         private set
     var failure: FailureCode? by mutableStateOf(null)
         private set
@@ -194,10 +196,10 @@ class ViewerModel(
 
     private fun copy(ready: MobileEvent.TileReady): Bitmap? {
         val bitmap = try {
-            Bitmap.createBitmap(ready.width.toInt(), ready.height.toInt(), Bitmap.Config.ARGB_8888)
+            createBitmap(ready.width.toInt(), ready.height.toInt())
         } catch (_: OutOfMemoryError) {
             // The ticket must still be spent. A bitmap of the wrong size does that.
-            Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+            createBitmap(1, 1)
         }
         val status = NativePixelBridge.nativeCopyTile(session.id().toLong(), ready.ticket.toLong(), bitmap)
         if (status == NativePixelBridge.OK) return bitmap

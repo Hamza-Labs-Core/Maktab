@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
+import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.SavedStateHandle
 import dev.hamzalabs.maktab.core.MaktabCore
 import dev.hamzalabs.maktab.core.generated.FailureCode
@@ -137,10 +138,10 @@ class ScanModel(private val core: MaktabCore, private val saved: SavedStateHandl
             inPreferredConfig = Bitmap.Config.RGB_565
         }
         val small = BitmapFactory.decodeFile(file.path, options) ?: return null
-        val turn = when (android.media.ExifInterface(file.path).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)) {
-            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+        val turn = when (ExifInterface(file.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
             else -> return small
         }
         return Bitmap.createBitmap(small, 0, 0, small.width, small.height, Matrix().apply { postRotate(turn) }, true)

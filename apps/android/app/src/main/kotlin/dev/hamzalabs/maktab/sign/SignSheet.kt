@@ -29,7 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -54,7 +54,7 @@ import java.util.UUID
 @Composable
 fun SignatureBadge(summary: SignatureSummary, onClick: () -> Unit) {
     val (ground, ink) = colours(summary.state)
-    val arabic = LocalContext.current.resources.configuration.locales[0].language == "ar"
+    val arabic = LocalConfiguration.current.locales[0].language == "ar"
     Surface(onClick, Modifier.testTag("signature"), shape = MaterialTheme.shapes.small, color = ground, contentColor = ink) {
         Row(Modifier.padding(10.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(painterResource(R.drawable.ic_seal), null, Modifier.size(18.dp))

@@ -35,6 +35,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -186,7 +187,7 @@ private fun Notice(text: Int) = Box(
 /** Whether changes are only on this phone, and how many wait to be sent. */
 @Composable
 private fun SaveBadge(save: SaveReport) {
-    val arabic = LocalContext.current.resources.configuration.locales[0].language == "ar"
+    val arabic = LocalConfiguration.current.locales[0].language == "ar"
     Row(Modifier.padding(horizontal = 8.dp).testTag("saved"), verticalAlignment = Alignment.CenterVertically) {
         Icon(
             painterResource(if (save.synced) R.drawable.ic_check else R.drawable.ic_saved),

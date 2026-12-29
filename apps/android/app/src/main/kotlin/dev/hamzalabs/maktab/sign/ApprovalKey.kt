@@ -62,8 +62,7 @@ class ApprovalKey(private val activity: FragmentActivity) {
     }
 
     private fun create(): PrivateKey {
-        val secure = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
-            activity.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
+        val secure = activity.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
         return try {
             generate(secure)
         } catch (_: StrongBoxUnavailableException) {

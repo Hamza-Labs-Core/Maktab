@@ -45,6 +45,9 @@ android {
         resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
     }
 
+    // The language is chosen in the app, so the store must not leave one of them out.
+    bundle { language { enableSplit = false } }
+
     androidResources {
         generateLocaleConfig = false
         localeFilters += listOf("en", "ar")
@@ -84,6 +87,7 @@ dependencies {
     implementation(libs.fragment)
     implementation(libs.biometric)
     implementation(libs.browser)
+    implementation(libs.exifinterface)
     implementation(libs.coroutines.android)
     implementation(libs.jna) { artifact { type = "aar" } }
 

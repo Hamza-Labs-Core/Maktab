@@ -8,6 +8,7 @@ lifecycle = "2.9.0"
 fragment = "1.8.6"
 biometric = "1.1.0"
 browser = "1.8.0"
+exifinterface = "1.4.1"
 coroutines = "1.10.1"
 # The first JNA whose Android libraries are aligned to 16 KiB pages.
 jna = "5.17.0"
@@ -28,6 +29,7 @@ lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel
 fragment = { module = "androidx.fragment:fragment-ktx", version.ref = "fragment" }
 biometric = { module = "androidx.biometric:biometric", version.ref = "biometric" }
 browser = { module = "androidx.browser:browser", version.ref = "browser" }
+exifinterface = { module = "androidx.exifinterface:exifinterface", version.ref = "exifinterface" }
 coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
 jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }

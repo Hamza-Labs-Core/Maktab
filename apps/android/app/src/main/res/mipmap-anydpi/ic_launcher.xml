@@ -4,4 +4,7 @@
     <foreground>
         <inset android:drawable="@drawable/mark_maktab" android:inset="27%" />
     </foreground>
+    <monochrome>
+        <inset android:drawable="@drawable/mark_one_colour" android:inset="27%" />
+    </monochrome>
 </adaptive-icon>

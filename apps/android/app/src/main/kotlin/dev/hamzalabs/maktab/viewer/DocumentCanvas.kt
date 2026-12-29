@@ -12,6 +12,7 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.widget.OverScroller
+import androidx.core.graphics.withClip
 import dev.hamzalabs.maktab.core.generated.DocumentInfo
 import dev.hamzalabs.maktab.core.generated.InkCurve
 import dev.hamzalabs.maktab.core.generated.InkFitter
@@ -34,6 +35,7 @@ class DocumentCanvas(context: Context, private val model: ViewerModel) : View(co
     private var limits = 0.1f..8f
     private val scroller = OverScroller(context)
     private val place = RectF()
+    private val target = RectF()
 
     private val tilePaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val paperPaint = Paint()
@@ -226,27 +228,26 @@ class DocumentCanvas(context: Context, private val model: ViewerModel) : View(co
             val size = layout.size(region.page)
             place.set(left, top, left + (size.width * at.scale).toFloat(), top + (size.height * at.scale).toFloat())
             canvas.drawRect(place, paperPaint)
-            canvas.save()
-            canvas.clipRect(place)
-            for (tile in model.tiles.page(page.toUInt(), zoom)) {
-                val from = tile.place
-                val ratio = at.zoomMilli.toFloat() / from.tile.zoomMilli.toInt()
-                if (from.tile.zoomMilli == zoom) {
-                    canvas.drawBitmap(tile.picture, left + from.x.toInt(), top + from.y.toInt(), tilePaint)
-                } else {
-                    val x = left + from.x.toInt() * ratio
-                    val y = top + from.y.toInt() * ratio
-                    val target = RectF(x, y, x + from.width.toInt() * ratio, y + from.height.toInt() * ratio)
-                    canvas.drawBitmap(tile.picture, null, target, tilePaint)
+            canvas.withClip(place) {
+                for (tile in model.tiles.page(page.toUInt(), zoom)) {
+                    val from = tile.place
+                    val ratio = at.zoomMilli.toFloat() / from.tile.zoomMilli.toInt()
+                    if (from.tile.zoomMilli == zoom) {
+                        canvas.drawBitmap(tile.picture, left + from.x.toInt(), top + from.y.toInt(), tilePaint)
+                    } else {
+                        val x = left + from.x.toInt() * ratio
+                        val y = top + from.y.toInt() * ratio
+                        target.set(x, y, x + from.width.toInt() * ratio, y + from.height.toInt() * ratio)
+                        canvas.drawBitmap(tile.picture, null, target, tilePaint)
+                    }
+                }
+                for (stroke in model.strokes) {
+                    if (stroke.surface.toInt() == page) draw(canvas, stroke.stroke.curves, stroke.stroke, left, top, at.scale)
+                }
+                writing?.takeIf { it.page == region.page }?.let {
+                    draw(canvas, it.settled + listOfNotNull(it.open), null, left, top, at.scale)
                 }
             }
-            for (stroke in model.strokes) {
-                if (stroke.surface.toInt() == page) draw(canvas, stroke.stroke.curves, stroke.stroke, left, top, at.scale)
-            }
-            writing?.takeIf { it.page == region.page }?.let {
-                draw(canvas, it.settled + listOfNotNull(it.open), null, left, top, at.scale)
-            }
-            canvas.restore()
         }
     }
 
