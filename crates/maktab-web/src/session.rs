@@ -983,7 +983,7 @@ impl<P: SessionPort> SessionSupervisor<P> {
         }
         let source = self.active_source.as_ref().ok_or(WebErrorCode::Conflict)?;
         let mut bundle = serde_json::to_vec(&serde_json::json!({
-            "version": 1, "format": source.format.as_str(), "revision": self.state.rev,
+            "version": 1, "release": maktab_protocol::web::frame::WEB_RELEASE, "format": source.format.as_str(), "revision": self.state.rev,
             "originalBytes": source.original_bytes.len(), "draftBytes": self.draft_bytes.len()
         }))
         .map_err(|_| WebErrorCode::BadFrame)?;

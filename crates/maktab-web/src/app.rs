@@ -442,6 +442,10 @@ pub fn AppShell() -> impl IntoView {
     let save_kept = StoredValue::new(None::<String>);
     // A document that opens gets the keyboard once it can be typed in, unless something else
     // took it since. This had it when it was opened.
+    // ZIP part names are uncompressed even if the XML is compressed. Defer focus
+    // for possible signatures/protection. Only the engine decides editability.
+    let check_word = RwSignal::new(false);
+    let word_pending = move || check_word.get() && engine_view.get().opening;
     let greeting = StoredValue::new_local(None::<(Option<web_sys::Element>, bool)>);
     // Saves that failed while a later one was still on its way. The user is told with it.
     let failed_before = StoredValue::new(Vec::<LocalFormat>::new());
@@ -573,7 +577,7 @@ pub fn AppShell() -> impl IntoView {
                 }
             }
             let view = engine_view.get_untracked();
-            if view.rich && rich.waits_for_tap() {
+            if untrack(word_pending) || (view.rich && rich.waits_for_tap()) {
                 return;
             }
             let id = if filename.with_untracked(Option::is_some) {
@@ -2496,6 +2500,17 @@ pub fn AppShell() -> impl IntoView {
                     export_stops.set_value(0);
                     save_refused.set(None);
                     let rtl = st.locale == Locale::Ar;
+                    check_word.set(
+                        source.format == LocalFormat::Docx
+                            && [b"_xmlsignatures/".as_slice(), b"word/settings.xml"]
+                                .iter()
+                                .any(|name| {
+                                    source
+                                        .original_bytes
+                                        .windows(name.len())
+                                        .any(|p| p.eq_ignore_ascii_case(name))
+                                }),
+                    );
                     greeting.set_value(Some((document().active_element(), false)));
                     let document = if source.original_bytes.is_empty() {
                         if source.format == LocalFormat::Docx {
@@ -2569,6 +2584,9 @@ pub fn AppShell() -> impl IntoView {
         let Some((opener, greeted)) = greeting.get_value() else {
             return;
         };
+        if word_pending() {
+            return;
+        }
         if view.rich {
             // Once as it opens, for what is typed before there is a page, and once with it.
             let ready = view.status == EngineStatus::Ready;
@@ -2594,6 +2612,8 @@ pub fn AppShell() -> impl IntoView {
                 {
                     set_status_live.set(text_now(strings, |s| &s.save_failed));
                     set_status_assertive.set(true);
+                } else {
+                    say_as(text_now(strings, |s| &s.recovery_open), false);
                 }
             }
         } else {
@@ -3294,7 +3314,7 @@ pub fn AppShell() -> impl IntoView {
             } else {
                 queue.write_value().remove(index);
                 match opened {
-                    Ok(()) => changed_document(item.handle),
+                    Ok(()) => changed_document(if item.recovery() { None } else { item.handle }),
                     Err(code) => leave_out(code.into(), &item.file.name()),
                 }
             }
@@ -3381,17 +3401,19 @@ pub fn AppShell() -> impl IntoView {
             }
         });
     });
+    let drain_chosen = keep(move || {
+        if enabled(CommandId::OpenFile) {
+            let files = std::mem::take(&mut *chosen_meanwhile.write_value());
+            ingest(files);
+        }
+    });
     Effect::new(move |_| {
         // Not before a question about the open document is answered, or a word finished.
         busy.track();
         has_dirty_prompt.track();
         is_composing.track();
         phase.track();
-        if !enabled(CommandId::OpenFile) {
-            return;
-        }
-        let files = std::mem::take(&mut *chosen_meanwhile.write_value());
-        ingest(files);
+        drain_chosen();
     });
     let ingest_list = keep(move |files: web_sys::FileList, mode| {
         ingest(
@@ -3621,6 +3643,7 @@ pub fn AppShell() -> impl IntoView {
                             keep_said();
                         }
                         busy.set(false);
+                        drain_chosen();
                         return;
                     }
                 };
@@ -3635,6 +3658,9 @@ pub fn AppShell() -> impl IntoView {
                 }
                 keep_said();
                 busy.set(false);
+                // Hand off synchronously. The picker queue is non-reactive and an effect
+                // can coalesce the two busy transitions in the same browser turn.
+                drain_chosen();
             });
             return;
         }
@@ -3946,6 +3972,7 @@ pub fn AppShell() -> impl IntoView {
                 .write_value()
                 .take()
                 .and_then(|index| queue.write_value().remove(index))
+                .filter(|item| !item.recovery())
                 .and_then(|item| item.handle);
             changed_document(handle);
             // The previous document or queue button is no longer the focus target.
@@ -4002,6 +4029,8 @@ pub fn AppShell() -> impl IntoView {
                 .is_err()
             {
                 say(|s| &s.save_failed);
+            } else {
+                say_as(text_now(strings, |s| &s.recovery_open), false);
             }
         }
     });
@@ -4265,6 +4294,23 @@ pub fn AppShell() -> impl IntoView {
             // document is open the browser does not save the page itself. A document that
             // cannot be saved now waits, or says why.
             let palette = palette_open.get_untracked();
+            if untrack(word_pending)
+                && !palette
+                && !composing
+                && !ev.ctrl_key()
+                && !ev.meta_key()
+                && !ev.alt_key()
+                && ev.key().chars().count() == 1
+                && document().active_element().is_none_or(|el| {
+                    el.tag_name() == "BODY"
+                        || greeting
+                            .with_value(|g| g.as_ref().and_then(|(e, _)| e.as_ref()) == Some(&el))
+                })
+            {
+                ev.prevent_default();
+                rich.pending_key(&ev.key());
+                return;
+            }
             if (ev.ctrl_key() || ev.meta_key())
                 && !ev.alt_key()
                 && shortcut_key(&ev.key(), &ev.code()).eq_ignore_ascii_case("s")
@@ -4565,6 +4611,7 @@ pub fn AppShell() -> impl IntoView {
         );
         let _ = el.set_attribute("data-engine-drafts", &v.drafts.to_string());
         let _ = el.set_attribute("data-engine-sync", &v.in_sync.to_string());
+        let _ = el.set_attribute("data-word-pending", &word_pending().to_string());
         let _ = el.set_attribute("data-engine-rich", &(v.rich && !v.opening).to_string());
         let _ = el.set_attribute(
             "data-engine-use",
@@ -4597,7 +4644,7 @@ pub fn AppShell() -> impl IntoView {
             class="visually-hidden-input"
             node_ref=file_input_ref
             multiple=true
-            accept=".txt,.md,.csv,.svg,.pdf,.docx,.odt,.xlsx,.ods,.pptx,.odp,.mktb"
+            accept=".txt,.md,.csv,.svg,.pdf,.docx,.odt,.xlsx,.ods,.pptx,.odp,.mktb,.bin"
             on:change=on_file_input_change
         />
 
@@ -5059,7 +5106,7 @@ pub fn AppShell() -> impl IntoView {
                             node_ref=engine_panel_ref
                             on:wheel=on_document_wheel
                         >
-                            <div hidden=live(move || !engine_view.get().rich)>
+                            <div hidden=live(move || !engine_view.get().rich || word_pending())>
                                 <RichToolbar editor=rich view=engine_view strings=strings />
                             </div>
                             <div
@@ -5227,7 +5274,7 @@ pub fn AppShell() -> impl IntoView {
                                     on:click=on_canvas_click
                                     on:wheel=on_canvas_wheel
                                 ></canvas>
-                                <div class="engine-overlay" hidden=live(move || !engine_view.get().rich)>
+                                <div class="engine-overlay" hidden=live(move || !engine_view.get().rich || word_pending())>
                                     <RichOverlay editor=rich view=engine_view strings=strings locale=locale />
                                 </div>
                                 <SceneCanvasOverlays surface=scene_surface strings=strings on_op=apply_scene_op />

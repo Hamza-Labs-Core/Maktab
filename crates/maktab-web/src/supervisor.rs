@@ -16,7 +16,7 @@
 use crate::compositor::{
     plan_grid, plan_tiles, FrameLedger, FRAME_CREDITS, MAX_FRAME_CACHE_BYTES, MAX_SURFACE_PX,
 };
-use crate::recovery::{recovery_bundle, DocSource, Entry, Journal};
+use crate::recovery::{recovery_for_worker, DocSource, Entry, Journal};
 use maktab_protocol::web::frame::{
     check_attachment, release_tag, Attachment, Caps, CaretAsk, CaretRequest, CaretView, Command,
     CommandFamily, DocEdit, Envelope, FrameMeta, Meta, Op, Reply, Request, SpanChange, TextEdit,
@@ -1367,7 +1367,12 @@ impl WorkerSupervisor {
             id: self.op_id(self.next_op + 1),
             command: Command::Text(edit),
         }));
-        Some(recovery_bundle(source, &self.journal, &pending))
+        Some(recovery_for_worker(
+            source,
+            &self.journal,
+            &pending,
+            &self.worker_path,
+        ))
     }
 
     fn op_id(&self, sequence: u64) -> [u8; 16] {

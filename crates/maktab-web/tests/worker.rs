@@ -1065,6 +1065,7 @@ fn the_recovery_bundle_is_length_delimited_and_holds_original_and_operations() {
     let split = bundle.iter().position(|byte| *byte == b'\n').unwrap();
     let header: serde_json::Value = serde_json::from_slice(&bundle[..split]).unwrap();
     assert_eq!(header["version"], 2);
+    assert_eq!(header["release"], maktab_protocol::web::frame::WEB_RELEASE);
     assert_eq!(header["format"], "plain_text");
     assert_eq!(header["originalBytes"], 8);
     assert_eq!(header["acknowledged"], 1);

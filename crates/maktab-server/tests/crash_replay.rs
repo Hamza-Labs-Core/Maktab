@@ -179,6 +179,11 @@ fn create_room_world(
 }
 
 #[test]
+fn default_compaction_preserves_unarchived_history() {
+    assert!(!CompactionConfig::default().prune_covered_hot_rows);
+}
+
+#[test]
 fn chaos_crashes_before_commit_after_commit_before_ack_and_lease_fencing() {
     let (sc, key, wal, blobs, mut room) = create_room_world(1);
     let caps = EngineCapabilities {
@@ -1182,15 +1187,14 @@ fn postgres_collab_wal_rls_leases_compaction_and_restore_fence() {
             CompactionConfig {
                 batch_threshold: 1,
                 tail_bytes_threshold: 1,
-                prune_covered_hot_rows: true,
+                ..CompactionConfig::default()
             },
         )
         .expect("first postgres full compaction");
     assert_eq!(comp1.pruned_rows, 0);
     assert!(room.wal().lookup_receipt(sc, b1.op_id).unwrap().is_some());
 
-    // Second edit + second full compaction now has prev = comp1 (at_lsn = 1), so LSN 1 is pruned
-    // while LSN 2 stays in WAL for fallback to comp1!
+    // Both changes survive even after two full checkpoints.
     let b2 = client
         .transact(
             LocalOrigin {
@@ -1228,11 +1232,18 @@ fn postgres_collab_wal_rls_leases_compaction_and_restore_fence() {
             CompactionConfig {
                 batch_threshold: 1,
                 tail_bytes_threshold: 1,
-                prune_covered_hot_rows: true,
+                ..CompactionConfig::default()
             },
         )
         .expect("second postgres full compaction");
-    assert_eq!(comp2.pruned_rows, 1);
+    assert_eq!(comp2.pruned_rows, 0);
+    assert_eq!(
+        migrator
+            .query_one("SELECT count(*) FROM collab_changes", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        2
+    );
     assert!(room.wal().lookup_receipt(sc, b1.op_id).unwrap().is_some());
     assert!(room.wal().lookup_receipt(sc, b2.op_id).unwrap().is_some());
 
@@ -3059,6 +3070,24 @@ fn postgres_pruning_enforces_prev_checkpoint_and_shallow_exception() {
     .with_peer_counter(1);
     let _ = room.handle_client_offer(s1.session_id, &o1, &b1.raw, 1, &OsRandom);
 
+    // Runtime may never prune, even with a valid checkpoint. Exercise the
+    // historical function's own guards below in this isolated test database.
+    let mut owner = postgres::Client::connect(&fx.db_url, postgres::NoTls).unwrap();
+    assert!(!owner
+        .query_one(
+            "SELECT has_function_privilege('maktab_collab', \
+             'collab_prune_covered_changes(uuid,bigint,bigint)', 'EXECUTE')",
+            &[],
+        )
+        .unwrap()
+        .get::<_, bool>(0));
+    owner
+        .batch_execute(
+            "GRANT EXECUTE ON FUNCTION collab_prune_covered_changes(uuid,bigint,bigint) \
+             TO maktab_collab",
+        )
+        .unwrap();
+    drop(owner);
     // 1. Pruning with prev_checkpoint_id IS NULL MUST fail in Postgres!
     let fence1 = room.room().writer_fence;
     assert_eq!(

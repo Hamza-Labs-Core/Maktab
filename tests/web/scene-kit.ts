@@ -558,8 +558,12 @@ const barScroll = (page: Page) => page.evaluate(() => document.documentElement.l
 export async function pressRecoverWhileItGetsReady(page: Page, go: () => Promise<unknown>, text: string) {
   await page.evaluate(() => {
     const end = document.documentElement.dir === "rtl" ? -10_000 : 10_000;
-    for (const name of [".engine-bar", ".engine-texts"]) document.querySelector(name)!.scrollLeft = end;
+    for (const name of [".engine-bar", ".engine-actions", ".engine-texts"]) document.querySelector(name)!.scrollLeft = end;
   });
+  for (const id of ["engineDiscard", "engineRecover"]) {
+    const box = (await page.locator("#" + id).boundingBox())!;
+    assert.ok(box.x >= 0 && box.x + box.width <= page.viewportSize()!.width, id + " clipped");
+  }
   const where = await recoveryButtons(page);
   const scrolled = await barScroll(page);
   assert.ok(where.recover && where.discard, "both buttons are there");

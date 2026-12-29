@@ -155,6 +155,7 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
             "0805_provider",
             "0806_automation",
             "0807_integrations",
+            "0901_history_guard",
         ]
     );
 }

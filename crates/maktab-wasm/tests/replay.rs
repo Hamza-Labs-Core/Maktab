@@ -12,6 +12,28 @@ mod shared {
 use shared::*;
 
 #[test]
+fn recovery_stream_preserves_a_valid_prefix_for_each_engine() {
+    for engine in WebEngine::ALL {
+        let ops = ops_for(engine);
+        let mut bytes = Vec::new();
+        for op in &ops {
+            let raw = op.to_bytes();
+            bytes.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(&raw);
+        }
+        bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+        let mut seen = Vec::new();
+        let count = maktab_wasm::recovery::replay(&bytes, |op| {
+            seen.push(op);
+            true
+        });
+        assert_eq!(seen, ops);
+        assert_eq!(count, ops.len());
+        assert_eq!(maktab_wasm::recovery::replay(&bytes, |_| false), 0);
+    }
+}
+
+#[test]
 fn a_fresh_worker_replays_acknowledged_operations_to_the_same_state() {
     for engine in WebEngine::ALL {
         let ops = ops_for(engine);

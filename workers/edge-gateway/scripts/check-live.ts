@@ -42,7 +42,7 @@ export async function checkShell(dir: string, get: Get = getLive): Promise<strin
       if (path === "/") {
         const staged = new Set(readFileSync(join(dir, "index.html"), "utf8").split("\n"));
         for (const line of new TextDecoder().decode(body).split("\n")) {
-          if (!staged.has(line)) problems.push(`/: not in the staged page: ${line.slice(0, 300)}`);
+          if (!staged.has(line)) problems.push(`/: not in the staged page: ${line.replace(/\r$/, "").slice(0, 300)}`);
         }
       }
       // The page and the manifest have no hash in the manifest: compare the staged files.

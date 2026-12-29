@@ -748,8 +748,20 @@ for (const engine of [chromium, firefox, webkit]) {
         const connector = i === 4 || i === 6;
         assert.equal(await page.locator("#shapeOutlineLabel").innerText(), connector ? say.shapeLine : say.shapeOutline);
         // A connector has a line, and no fill or letters.
-        for (const id of ["shapeFill", "shapeTextColor", "shapeFont", "shapeArabicFont", "shapeSize", "shapeBold", "shapeSizeLarger", "shapeAlignLeft", "shapeNoOutline"]) {
+        for (const id of ["shapeFill", "shapeTextColor", "shapeFont", "shapeArabicFont", "shapeSize", "shapeBold", "shapeSizeLarger", "shapeAlignLeft"]) {
           assert.equal(await page.locator("#" + id).isDisabled(), connector, `${named}: ${id}`);
+        }
+        if (connector) {
+          const none = page.locator("#shapeNoOutline");
+          assert.equal(await none.getAttribute("aria-label"), say.shapeNoLine);
+          assert.equal(await page.locator("#shapeLookNote").innerText(), say.slideNoteConnector);
+          const rev = await deckRev(page);
+          await none.click();
+          await isRev(page, rev + 1);
+          assert.match(await savedOutline(page, named), /noFill/);
+          await pickShape(page, i);
+          await page.locator("#shara2e7Undo:enabled").click();
+          await isRev(page, rev + 2);
         }
         const was = await savedOutline(page, named);
         const [wide, painted] = i === 4
@@ -1061,12 +1073,12 @@ for (const engine of [chromium, firefox, webkit]) {
   });
 
   test(name + " Recover edits stays under the pointer while the worker gets ready", async t => {
-    for (const [lang, widths] of [["en", [1280, 700]], ["ar", [900, 390]]] as const) {
+    for (const [lang, widths] of [["en", [1280, 700, 320]], ["ar", [900, 390, 320]]] as const) {
       const words = JSON.parse(readFileSync(`crates/maktab-web/locales/${lang}.json`, "utf8")) as Record<string, string>;
       const { page, errors } = await openNotes(t, boldPptx);
       if (lang === "ar") await page.locator('#langToggle[data-lang="ar"]').click();
       await page.locator(`html[lang="${lang}"]`).waitFor();
-      for (const [width, italic] of [[widths[0], "true"], [widths[1], "false"]] as const) {
+      for (const [width, italic] of [[widths[0], "true"], [widths[1], "false"], [widths[2], "true"]] as const) {
         await page.setViewportSize({ width: 1280, height: 720 });
         const start = await deckRev(page);
         await holdWorker(page);

@@ -35,7 +35,7 @@ jobs:
         with:
           node-version: "22"
       - name: Run edge-gateway and web shell contract tests
-        run: node --test --experimental-strip-types workers/edge-gateway/tests/static.test.ts tests/web/shell.spec.ts
+        run: node --test --experimental-strip-types workers/edge-gateway/tests/static.test.ts tests/web/shell.spec.ts tests/web/recovery.test.mjs
 
   # The required check. It passes only when the release was built within its limits and
   # every browser passed its tests, so a skipped or cancelled job fails it too.

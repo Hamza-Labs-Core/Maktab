@@ -132,6 +132,7 @@ export function stageRelease(build: string, dir = output, engines?: EngineInputs
   const glue = readFileSync(join(build, "maktab-web.js"), "utf8")
     .replaceAll("maktab-web_bg.wasm", binary);
   const module = emit("maktab-web", "js", jsType, glue);
+  const recovery = emitLazy("recovery", "js", jsType, readFileSync(join(web, "js/recovery.mjs"), "utf8"));
   const boot = emit("launcher", "js", jsType, `import init from "${module}";
 const hex = document.querySelector('meta[name="maktab-manifest-sha256"]').content;
 const digest = btoa(String.fromCharCode(...hex.match(/../g).map(pair => parseInt(pair, 16))));
@@ -140,6 +141,7 @@ if (!response.ok) throw Error("Release unavailable");
 // The body is verified against the HTML pin as it is read. The shell takes worker
 // and font pack paths only from this text.
 globalThis.maktabManifest = Object.freeze({ json: await response.text(), sha256: hex });
+globalThis.maktabRecover = async file => (await import("${recovery}")).recover(file);
 await init({ module_or_path: "${binary}" });
 `);
   const workers: Record<string, string> = {};

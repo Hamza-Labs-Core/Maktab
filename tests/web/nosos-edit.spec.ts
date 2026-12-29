@@ -981,6 +981,23 @@ for (const engine of [chromium, firefox, webkit]) {
     t.after(() => browser.close());
     const { page } = await open(browser, origin);
 
+    for (const lang of ["en", "ar"] as const) {
+      await setLang(page, lang);
+      for (const width of [390, 1280]) {
+        await page.setViewportSize({ width, height: 720 });
+        await openFile(page, "first.docx", docx(paragraph("First") + paragraph("Second")));
+        await rich(page, { use: "editing" });
+        await still(page);
+        const canvas = page.locator("#engineCanvas");
+        const before = (await canvas.boundingBox())!;
+        await save(page);
+        await page.locator("#retryDownload").waitFor();
+        assert.equal((await canvas.boundingBox())!.y, before.y);
+        await closeDocument(page);
+      }
+    }
+    await setLang(page, "en");
+
     // The engine keeps tracked changes in the file, so such a document is edited.
     await openFile(page, fixture.docxFilename, trackedChanges());
     await rich(page, { use: "editing" });
@@ -1232,7 +1249,13 @@ for (const engine of [chromium, firefox, webkit]) {
         "word/settings.xml": `<w:settings xmlns:w="${main}"><w:documentProtection w:edit="readOnly" w:enforcement="1"/></w:settings>`,
       });
       for (const [file, reason] of [[signed, s.richHeldSigned], [restricted, s.richHeldRestricted]] as const) {
+        const release = await holdWorker(page);
         await openFile(page, "agreement.docx", file);
+        await page.locator('#enginePanel[data-word-pending="true"]').waitFor({state:"attached"});
+        assert.equal(await page.locator("#richToolbar").isVisible(), false);
+        assert.equal(await page.locator("#caretOverlay").isVisible(), false);
+        assert.equal(await page.locator("#caretOverlay:focus").count(), 0);
+        await release();
         await presented(page, { rich: "false", use: "reading" });
         await page.waitForFunction(
           wanted => document.querySelector("#engineMode")?.textContent?.trim() === wanted, reason);
@@ -1251,8 +1274,10 @@ for (const engine of [chromium, firefox, webkit]) {
       for (const [file, what] of [[signed, "signed"], [restricted, "restricted"], [broken, "broken"]] as const) {
         const release = await holdWorker(page);
         await openFile(page, "agreement.docx", file);
-        await page.locator("#caretOverlay:focus").waitFor();
-        await page.keyboard.type(text);
+        if (what === "broken") await page.locator("#caretOverlay:focus").waitFor();
+        else await page.locator('#enginePanel[data-word-pending="true"]').waitFor({ state: "attached" });
+        if (what === "broken") await page.keyboard.type(text);
+        else await drive(page, [{ kind: "input", value: text }]);
         await page.keyboard.press("Control+s");
         await release();
         await page.locator("#draftReview").waitFor({ state: "visible" });
@@ -1273,7 +1298,8 @@ for (const engine of [chromium, firefox, webkit]) {
       for (const [file, what] of [[signed, "signed"], [broken, "broken"]] as const) {
         const release = await holdWorker(page);
         await openFile(page, "agreement.docx", file);
-        await page.locator("#caretOverlay:focus").waitFor();
+        if (what === "broken") await page.locator("#caretOverlay:focus").waitFor();
+        else await page.locator('#enginePanel[data-word-pending="true"]').waitFor({ state: "attached" });
         await drive(page, [{ kind: "start" }, { kind: "input", value: text, composing: true }]);
         await release();
         await page.locator("#draftReview").waitFor({ state: "visible" });

@@ -272,7 +272,7 @@ it("keeps browser state local to Leptos and recovery separate from the normal sa
 });
 
 it("runs the lockfile-matched web build, complete transfer gate and browser suite in CI", () => {
-  const workflow = source(".github/workflows/web.yml");
+  const workflow = source(".github/workflows/web.yml").replace(/\r\n/g, "\n");
   assert.match(source("deny.toml"), /"BSL-1\.0"/);
   const licenses = source("deny.toml").replace(/#.*/g, "");
   assert.match(licenses, /\[licenses\]\s+allow\s*=\s*\[[^\]]*"CC0-1\.0"/);
@@ -431,6 +431,19 @@ it("puts the functions of the launcher in another order, and each is still calle
   assert.ok(reorder(module, [0, 1, 2]).equals(module));
   assert.deepEqual(told(sortFunctions(module)), [9, 7, 9]);
 
+  const sample = (section: number[], body = [0, 0x0b]) => Buffer.from([
+    0, 97, 115, 109, 1, 0, 0, 0, ...part(1, 1, 0x60, 0, 0), ...part(3, 1, 0),
+    ...section, ...part(10, 1, body.length, ...body),
+  ]);
+  assert.throws(() => reorder(sample(part(13, 1, 0, 0)), [0]), /section 13/);
+  assert.throws(() => reorder(sample(part(4, 1, 0x40, 0, 0x70, 0, 1, 0xd0, 0x70, 11)), [0]), /table/);
+  assert.throws(() => reorder(sample(part(6, 1, 0x70, 0, 0xd2, 0, 11)), [0]), /global/);
+  assert.throws(() => reorder(sample(part(9, 1, 1, 0, 1, 0)), [0]), /table/);
+  assert.throws(() => reorder(sample([], [0, 0xfd, 12, ...Array(16).fill(0), 0x1a, 11]), [0]), /instruction/);
+  const warnings: string[] = [];
+  const small = sample([]);
+  assert.equal(sortFunctions(small, (s: string) => warnings.push(s)), small);
+  assert.match(warnings.join(" "), /warning.*no gain/i);
   // What it does not know stops the build.
   assert.throws(() => reorder(module, [0, 1]), /one place/);
   assert.throws(() => reorder(module, [0, 1, 1]), /one place/);

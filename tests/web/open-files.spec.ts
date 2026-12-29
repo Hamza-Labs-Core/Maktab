@@ -48,8 +48,19 @@ const pickerGives = (page: Page, files: Texts) => page.evaluate(files => {
 }, files);
 
 const isOpen = async (page: Page, name: string, text: string) => {
-  await page.waitForFunction(name => document.querySelector("#docFilename")?.textContent?.includes(name), name.split(".")[0]!);
-  await page.waitForFunction(text => document.querySelector<HTMLTextAreaElement>("#editorSurface")?.value === text, text);
+  await page.waitForFunction(([stem, value]) =>
+    document.querySelector("#docFilename")?.textContent?.includes(stem!) &&
+    document.querySelector<HTMLTextAreaElement>("#editorSurface")?.value === value, [name.split(".")[0]!, text])
+    .catch(async cause => {
+      const state = await page.evaluate(() => ({
+        name: document.querySelector("#docFilename")?.textContent,
+        text: document.querySelector<HTMLTextAreaElement>("#editorSurface")?.value,
+        question: document.querySelector('.confirm-dialog[aria-labelledby="dirtyTitle"]')?.textContent,
+        waiting: document.querySelector("#queuedFiles")?.textContent,
+        message: document.querySelector("#toast")?.textContent,
+      }));
+      throw new Error("Open timed out " + JSON.stringify(state), { cause });
+    });
 };
 
 /**

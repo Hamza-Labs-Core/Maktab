@@ -2657,9 +2657,12 @@ mod tests {
             Look::of_connector(Some(([4, 5, 6], 300)))
         );
         assert_eq!(line.with(&ink), Look::of_connector(Some(([7, 5, 6], 75))));
+        assert_eq!(
+            line.with(&LookChange::Outline(None)),
+            Look::of_connector(None)
+        );
         for change in [
             LookChange::Fill(Some([1, 2, 3])),
-            LookChange::Outline(None),
             LookChange::Bold(true),
             LookChange::Size(200),
             LookChange::SizeStep(true),
