@@ -262,3 +262,79 @@ fn an_approval_is_for_one_file_one_person_and_one_moment() {
         MobileError::Unsupported
     );
 }
+
+/// A one-page document whose signed revision contains the issuer, OCSP and CRL streams.
+/// Use the same offline validation material as the PAdES B-LT verifier vectors.
+fn agreement_with_evidence(pki: &Pki) -> Vec<u8> {
+    use std::io::Write;
+    let evidence = pki.lt_evidence(pki::OcspSpec::good(SIGNED_AT + HOUR));
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R /DSS << /Certs [4 0 R 5 0 R] /OCSPs [6 0 R] /CRLs [7 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>",
+    ];
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for object in objects {
+        offsets.push(bytes.len());
+        writeln!(bytes, "{} 0 obj\n{object}\nendobj", offsets.len()).unwrap();
+    }
+    for data in evidence
+        .certs
+        .iter()
+        .chain(&evidence.ocsps)
+        .chain(&evidence.crls)
+    {
+        offsets.push(bytes.len());
+        writeln!(
+            bytes,
+            "{} 0 obj\n<< /Length {} >>\nstream",
+            offsets.len(),
+            data.len()
+        )
+        .unwrap();
+        bytes.extend_from_slice(data);
+        bytes.extend_from_slice(b"\nendstream\nendobj\n");
+    }
+    let xref = bytes.len();
+    let size = offsets.len() + 1;
+    writeln!(bytes, "xref\n0 {size}\n0000000000 65535 f ").unwrap();
+    for offset in offsets {
+        writeln!(bytes, "{offset:010} 00000 n ").unwrap();
+    }
+    writeln!(
+        bytes,
+        "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF"
+    )
+    .unwrap();
+    bytes
+}
+
+#[test]
+fn a_signed_regional_list_and_complete_pades_evidence_verify_on_device() {
+    let pki = Pki::new();
+    let file = sign(&pki, agreement_with_evidence(&pki), 1, true);
+    assert_eq!(
+        verify(&file, None, UnixTime(NOW)).state,
+        SignatureState::Signed
+    );
+    let folder = tempfile::tempdir().unwrap();
+    let mut settings = config(folder.path(), true);
+    settings.trust_list_key = Some(pki.trust_key.spki());
+    let runtime = MobileRuntime::new(settings).unwrap();
+    let body = serde_json::to_vec(&list(&pki, 9)).unwrap();
+    runtime.load_trust_list(body.clone(), NOW).unwrap();
+    assert_eq!(
+        runtime.load_trust_list(body, u64::MAX),
+        Err(MobileError::Stale)
+    );
+    let id = runtime.new_staged_name().unwrap();
+    std::fs::write(folder.path().join("staging").join(&id), file).unwrap();
+    let session = runtime
+        .open_document(maktab_mobile::DocumentSource::Staged { id }, None)
+        .unwrap();
+    let result = session.verify_signatures(NOW).unwrap();
+    assert_eq!(result.state, SignatureState::Verified);
+    assert_eq!(result.label_en, "Verified");
+    assert_eq!(result.label_ar, "موثّق");
+}
