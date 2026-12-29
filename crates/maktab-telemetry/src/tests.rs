@@ -505,6 +505,49 @@ mod native {
         assert!(last.get("request_id").is_none() && last.get("locale").is_none());
     }
 
+    #[test]
+    fn agent_events_keep_ids_and_codes_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let log_dir = dir.path().join("agents");
+        let subscriber = subscriber(TelemetryConfig {
+            log_dir: log_dir.clone(),
+        })
+        .unwrap();
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(name: "agent.mcp.call", agent_id = 7u128, doc_id = 8u128,
+                tool = "apply_change", engine = "nosos", outcome = "revision_conflict",
+                duration_ms = 3u64, "agent request");
+            tracing::info!(name: "outside.file.merge", doc_id = 8u128, outcome = "mostly_removed",
+                kept = 2u64);
+            // A name, a key and words in place of a code, and agent codes on another event.
+            tracing::info!(name: "agent.rest.call", tool = "SECRET", outcome = "mka_SECRET",
+                agent_id = "SECRET", title = "SECRET");
+            tracing::info!(name: "document.open", agent_id = 7u128, tool = "apply_change",
+                outcome = "revision_conflict", kept = 2u64);
+        });
+        let entry = fs::read_dir(log_dir).unwrap().next().unwrap().unwrap();
+        let output = fs::read_to_string(entry.path()).unwrap();
+        assert!(!output.contains("SECRET"));
+        let lines: Vec<serde_json::Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[0]["agent_id"], Uuid::from_u128(7).to_string());
+        assert_eq!(lines[0]["doc_id"], Uuid::from_u128(8).to_string());
+        assert_eq!(lines[0]["tool"], "apply_change");
+        assert_eq!(lines[0]["engine"], "nosos");
+        assert_eq!(lines[0]["outcome"], "revision_conflict");
+        assert_eq!(lines[0]["duration_ms"], 3);
+        assert_eq!(lines[1]["outcome"], "mostly_removed");
+        assert_eq!(lines[1]["kept"], 2);
+        for line in &lines[2..] {
+            for field in ["agent_id", "tool", "outcome", "title", "kept"] {
+                assert!(line.get(field).is_none(), "{line}");
+            }
+        }
+    }
+
     /// What the page and the workers send is all there without the codes of servers, and those
     /// are not.
     #[test]

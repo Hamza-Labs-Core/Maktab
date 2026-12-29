@@ -139,6 +139,9 @@ mod tests {
             "/uploads/id/content",
             "/v1/workspaces/id/items",
             "/workspaces/id/objects",
+            "/mcp",
+            "/v1/agents/documents",
+            "/v1/agents/documents/id/undo",
         ] {
             assert_eq!(
                 refusal(&site, path, &own),
@@ -150,5 +153,6 @@ mod tests {
             }
         }
         assert_eq!(refusal(&site, "/", &own), DriveErrorCode::NotFound);
+        assert_eq!(refusal(&site, "/mcpx", &own), DriveErrorCode::NotFound);
     }
 }
