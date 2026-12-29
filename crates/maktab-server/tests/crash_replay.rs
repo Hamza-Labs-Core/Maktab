@@ -3083,8 +3083,21 @@ fn postgres_pruning_enforces_prev_checkpoint_and_shallow_exception() {
         .get::<_, bool>(0));
     owner
         .batch_execute(
-            "GRANT EXECUTE ON FUNCTION collab_prune_covered_changes(uuid,bigint,bigint) \
-             TO maktab_collab",
+            "BEGIN;
+             DO $$ BEGIN
+                 IF NOT (SELECT rolsuper FROM pg_roles WHERE rolname=current_user) THEN
+                     EXECUTE format('GRANT maktab_collab_definer TO %I WITH INHERIT FALSE, SET TRUE',current_user);
+                 END IF;
+             END $$;
+             SET LOCAL ROLE maktab_collab_definer;
+             GRANT EXECUTE ON FUNCTION collab_prune_covered_changes(uuid,bigint,bigint) TO maktab_collab;
+             RESET ROLE;
+             DO $$ BEGIN
+                 IF NOT (SELECT rolsuper FROM pg_roles WHERE rolname=current_user) THEN
+                     EXECUTE format('REVOKE maktab_collab_definer FROM %I GRANTED BY %I',current_user,current_user);
+                 END IF;
+             END $$;
+             COMMIT;",
         )
         .unwrap();
     drop(owner);

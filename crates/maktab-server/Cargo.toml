@@ -32,6 +32,7 @@ zeroize = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 postgres = { version = "0.19", features = ["with-uuid-1"] }
+maktab-telemetry.workspace = true
 # The server program (`src/bin/maktab-server`) only.
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
@@ -44,7 +45,13 @@ tokio-postgres-rustls = "0.14"
 const-oid = { version = "0.9", default-features = false }
 # The integration tests build this crate with its test-only constructors.
 maktab-server = { path = ".", features = ["test-support"] }
-maktab-telemetry.workspace = true
 # Raw hostile updates for `tests/room_races.rs`; same pin as `maktab-collab`.
 loro = "=1.21.1"
 tempfile = "3"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+
+[[example]]
+name = "cloud_policy"
+crate-type = ["cdylib"]

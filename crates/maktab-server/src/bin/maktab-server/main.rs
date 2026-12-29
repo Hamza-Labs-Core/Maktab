@@ -44,6 +44,12 @@ mod program {
     const USAGE: &str = "usage: maktab-server serve | maktab-server migrate";
 
     pub fn main() -> ExitCode {
+        if let Ok(config) = maktab_telemetry::TelemetryConfig::from_env() {
+            if maktab_telemetry::init_telemetry(config).is_err() {
+                eprintln!("maktab-server: log initialization failed");
+                return ExitCode::FAILURE;
+            }
+        }
         let arguments: Vec<String> = std::env::args().skip(1).collect();
         let get =
             |name: &str| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned());

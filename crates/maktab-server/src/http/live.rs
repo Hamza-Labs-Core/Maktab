@@ -1,0 +1,129 @@
+//! Transport-independent live endpoints shared with the edge adapter. Only editors
+//! may upgrade to the raw CRDT stream. Lower privileges use current projections.
+use super::{Method, RequestHead};
+use crate::collab::{
+    validate_ws_upgrade_at, AuthenticatedSession, CheckpointBlobStore, CollabSocketSession,
+    RoomActor, RoomPolicyGuard, RoomRow, RoomWalStore, UpgradeAuth, WsMessage, WsUpgradeRequest,
+};
+use maktab_collab::adapters::live::{project, Surface, Visible};
+use maktab_crypto::SecureRandom;
+use maktab_protocol::{collab::WireErrorCode, DocumentRole};
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Endpoint {
+    Share,
+    Projection,
+    Room,
+    Comments,
+    Manage,
+    Changes,
+}
+
+#[derive(Clone, Copy)]
+pub enum Access {
+    Link,
+    Account(DocumentRole),
+}
+
+impl Access {
+    pub fn permits(self, endpoint: Endpoint) -> bool {
+        use DocumentRole::{Commenter, Editor, Owner};
+        match endpoint {
+            Endpoint::Projection | Endpoint::Share => true,
+            Endpoint::Room | Endpoint::Changes => matches!(self, Self::Account(Owner | Editor)),
+            Endpoint::Comments => matches!(self, Self::Account(Owner | Editor | Commenter)),
+            Endpoint::Manage => matches!(self, Self::Account(Owner)),
+        }
+    }
+}
+
+pub fn route(method: Method, path: &str) -> Option<Endpoint> {
+    let mut parts = path.strip_prefix('/')?.split('/');
+    if let Some(token) = path.strip_prefix("/s/") {
+        return (matches!(method, Method::Get | Method::Post)
+            && (32..=128).contains(&token.len())
+            && token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+        .then_some(Endpoint::Share);
+    }
+    if parts.next()? != "v1" || parts.next()? != "live" {
+        return None;
+    }
+    Uuid::parse_str(parts.next()?).ok()?;
+    let leaf = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    match (method, leaf) {
+        (Method::Get, "room") => Some(Endpoint::Room),
+        (Method::Get, "projection" | "comments") => Some(Endpoint::Projection),
+        (Method::Post, "comments") => Some(Endpoint::Comments),
+        (Method::Post, "changes") => Some(Endpoint::Changes),
+        (Method::Post, "invite" | "link" | "stop" | "revoke") => Some(Endpoint::Manage),
+        _ => None,
+    }
+}
+
+/// The session comes from the regional BFF. The host supplies its configured
+/// origin and the transport's TLS flag, independent of any forwarding headers.
+pub fn upgrade(
+    head: &RequestHead,
+    expected_origin: &str,
+    tls: bool,
+    session: AuthenticatedSession,
+    room: &RoomRow,
+    now_ms: u64,
+) -> Result<CollabSocketSession, WireErrorCode> {
+    let header = |name| {
+        head.single_header(name)
+            .ok()
+            .flatten()
+            .ok_or(WireErrorCode::Denied)
+    };
+    if route(head.method, head.path()) != Some(Endpoint::Room)
+        || head.path() != format!("/v1/live/{}/room", room.scope.doc_id.0)
+        || !header("upgrade")?.eq_ignore_ascii_case("websocket")
+        || !session.can_write()
+    {
+        return Err(WireErrorCode::Denied);
+    }
+    let req = WsUpgradeRequest {
+        tls,
+        host_region: room.scope.region,
+        subprotocol: header("sec-websocket-protocol")?.to_owned(),
+        auth: UpgradeAuth::WebSession {
+            origin: header("origin")?.to_owned(),
+            expected_origin: expected_origin.to_owned(),
+        },
+        session,
+    };
+    validate_ws_upgrade_at(&req, room, Some(now_ms))?;
+    tracing::info!(name:"live.upgrade",outcome="ok","room connected");
+    Ok(CollabSocketSession::new(req.session, now_ms))
+}
+
+pub fn message<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard>(
+    room: &mut RoomActor<W, B, P>,
+    socket: &mut CollabSocketSession,
+    frame: WsMessage,
+    now_ms: u64,
+    rng: &dyn SecureRandom,
+) -> Vec<WsMessage> {
+    tracing::trace!(name:"live.message","process room frame");
+    if !socket.session().can_write() {
+        return vec![WsMessage::Close];
+    }
+    socket.on_message(frame, now_ms, room, rng)
+}
+
+pub fn current<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard>(
+    room: &RoomActor<W, B, P>,
+    session: &AuthenticatedSession,
+    surface: Surface,
+    now_ms: u64,
+) -> Result<Vec<Visible>, WireErrorCode> {
+    crate::collab::authorize_session_for_room_at(session, room.room(), false, Some(now_ms))?;
+    Ok(project(surface, &room.project()?))
+}
