@@ -57,7 +57,13 @@ class ViewerModel(
     /** The staged copy behind it, which goes when the document is closed. */
     private val staged: String?,
     parent: CoroutineScope,
+    val shared: dev.hamzalabs.maktab.auth.SharedDocument? = null,
+    val account: dev.hamzalabs.maktab.auth.SignIn? = null,
 ) {
+    private val sync = if (shared != null && account != null) parent.launch(Dispatchers.IO) {
+        syncDocument(account, shared.id, session)
+    } else null
+
     private val loop: ExecutorCoroutineDispatcher =
         Executors.newSingleThreadExecutor { Thread(it, "maktab-tiles") }.asCoroutineDispatcher()
     private val scope = CoroutineScope(parent.coroutineContext + Job(parent.coroutineContext.job))
@@ -268,8 +274,8 @@ class ViewerModel(
     // ---- Files and approvals ----
 
     /** Write a copy to [uri]. Returns how many pen strokes this kind of file could not hold. */
-    suspend fun export(uri: Uri): Int {
-        val file = io { session.exportDocument() }
+    suspend fun export(uri: Uri, suffix: String = info.fileExtension): Int {
+        val file = io { session.exportAs(suffix) }
         core.deliver(file, uri)
         return file.inkLeftOut.toInt()
     }
@@ -278,8 +284,10 @@ class ViewerModel(
 
     /** Everything goes once the last call into Rust has come back. */
     fun close() {
+        sync?.cancel()
         scope.cancel()
         CoroutineScope(Dispatchers.IO).launch {
+            sync?.join()
             following.join()
             loop.close()
             session.shutdown()

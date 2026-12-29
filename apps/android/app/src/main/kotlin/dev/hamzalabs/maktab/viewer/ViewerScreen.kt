@@ -1,5 +1,9 @@
 package dev.hamzalabs.maktab.viewer
 
+import android.app.Activity
+import android.content.Intent
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -45,7 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.fragment.app.FragmentActivity
 import dev.hamzalabs.maktab.R
-import dev.hamzalabs.maktab.core.generated.EngineKind
+import dev.hamzalabs.maktab.core.generated.ExportChoice
 import dev.hamzalabs.maktab.core.generated.MobileException
 import dev.hamzalabs.maktab.core.generated.SaveReport
 import dev.hamzalabs.maktab.sign.SignSheet
@@ -75,15 +79,29 @@ fun ViewerScreen(model: ViewerModel, activity: FragmentActivity, onBack: () -> U
         scope.launch { notes.showSnackbar(context.getString(words(ViewerModel.code(error)))) }
     }
 
-    val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mime(info.engine))) { uri ->
-        if (uri != null) scope.launch {
+    var choosing by remember { mutableStateOf(false) }
+    var suffix by rememberSaveable { mutableStateOf(info.fileExtension) }
+    val saver = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val uri = result.data?.data
+        if (result.resultCode == Activity.RESULT_OK && uri != null) scope.launch {
             try {
-                val left = model.export(uri)
+                val left = model.export(uri, suffix)
                 notes.showSnackbar(context.getString(if (left > 0) R.string.ink_left_out else R.string.exported))
             } catch (error: MobileException) {
                 tell(error)
             }
         }
+    }
+
+    fun offer(choice: ExportChoice) {
+        choosing = false
+        suffix = choice.suffix
+        val name = model.title.ifEmpty { "Maktab" }.substringBeforeLast('.')
+        saver.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = choice.mime
+            putExtra(Intent.EXTRA_TITLE, "$name.$suffix")
+        })
     }
 
     Scaffold(
@@ -100,8 +118,18 @@ fun ViewerScreen(model: ViewerModel, activity: FragmentActivity, onBack: () -> U
                 },
                 actions = {
                     ToolSwitch(R.drawable.ic_page_dark, R.string.page_colour, darkPages) { darkPages = it }
-                    ToolButton(R.drawable.ic_export, R.string.export) {
-                        saver.launch("${model.title.ifEmpty { "Maktab" }.substringBeforeLast('.')}.${extension(info.engine)}")
+                    Box {
+                        ToolButton(R.drawable.ic_export, R.string.export) {
+                            if (info.exports.size == 1) offer(info.exports.first()) else choosing = true
+                        }
+                        DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false }) {
+                            info.exports.forEach { choice ->
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.export) + " · " + choice.suffix.uppercase()) },
+                                    onClick = { offer(choice) },
+                                )
+                            }
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
@@ -198,20 +226,4 @@ private fun SaveBadge(save: SaveReport) {
         Spacer(Modifier.width(6.dp))
         Text(if (arabic) save.labelAr else save.labelEn, style = MaterialTheme.typography.labelLarge)
     }
-}
-
-private fun mime(engine: EngineKind): String = when (engine) {
-    EngineKind.WATHAEQ -> "application/pdf"
-    EngineKind.NOSOS -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-    EngineKind.JADAWEL -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-    EngineKind.SHARA2E7 -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-    EngineKind.ROSOOM -> "application/vnd.jgraph.mxfile"
-}
-
-private fun extension(engine: EngineKind): String = when (engine) {
-    EngineKind.WATHAEQ -> "pdf"
-    EngineKind.NOSOS -> "docx"
-    EngineKind.JADAWEL -> "xlsx"
-    EngineKind.SHARA2E7 -> "pptx"
-    EngineKind.ROSOOM -> "drawio"
 }

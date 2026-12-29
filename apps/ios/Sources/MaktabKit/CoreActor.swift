@@ -42,6 +42,7 @@ public actor CoreActor {
 
     private let configuration: CoreConfiguration
     public nonisolated let staging: Staging
+    private var account = SavedAccount.load()
     private var started: MobileRuntime?
     private var sessions: [UInt64: MobileSession] = [:]
     private var scan: ScanSession?
@@ -60,8 +61,8 @@ public actor CoreActor {
             stateDir: configuration.state.path,
             deviceKey: configuration.deviceKey(),
             lowMemory: configuration.lowMemory,
-            region: configuration.region,
-            accountId: nil,
+            region: account?.home ?? configuration.region,
+            accountId: try account?.id(),
             trustListKey: nil
         ))
         Staging.keepOutOfBackups(configuration.state)
@@ -78,8 +79,39 @@ public actor CoreActor {
 
     public func samples(arabic: Bool) throws -> [SampleDocument] { try runtime().samples(arabic: arabic) }
 
-    public func open(_ source: DocumentSource) throws -> OpenDocument {
-        let session = try runtime().openDocument(source: source, documentId: nil)
+    func select(_ saved: SavedAccount?) throws {
+        if (account?.home ?? configuration.region) != (saved?.home ?? configuration.region) {
+            guard sessions.isEmpty else { throw MobileError.Stale }
+            started?.shutdown()
+            started = nil
+        }
+        account = saved
+        try started?.selectAccount(accountId: saved?.id())
+    }
+
+    func trust(_ body: Data) throws { try runtime().loadTrustList(body: body, nowUnix: unixNow()) }
+
+    public func stageShared(_ bytes: Data) throws -> DocumentSource {
+        guard bytes.count <= 64 * 1024 * 1024 else { throw MobileError.BudgetExceeded }
+        let name = try runtime().newStagedName()
+        try bytes.write(to: staging.url(name), options: [.withoutOverwriting, .completeFileProtection])
+        return .staged(id: name)
+    }
+
+    func connect(_ id: UInt64, host: String) throws -> Data {
+        try opened(id).syncConnect(host: host, nowMs: UInt64(Date().timeIntervalSince1970 * 1000))
+    }
+
+    func step(_ id: UInt64, frame: Data?) throws -> SyncStep {
+        let time = UInt64(Date().timeIntervalSince1970 * 1000)
+        if let frame { return try opened(id).syncReceive(frame: frame, nowMs: time) }
+        return try opened(id).syncTick(nowMs: time)
+    }
+
+    func disconnect(_ id: UInt64) { try? opened(id).syncDisconnect() }
+
+    public func open(_ source: DocumentSource, documentID: String? = nil) throws -> OpenDocument {
+        let session = try runtime().openDocument(source: source, documentId: documentID)
         let id = session.id()
         sessions[id] = session
         return OpenDocument(id: id, info: session.info())
@@ -145,7 +177,10 @@ public actor CoreActor {
 
     public func saved(_ id: UInt64) throws -> SaveReport? { try opened(id).saveReport() }
 
-    public func export(_ id: UInt64) throws -> StagedFile { try opened(id).exportDocument() }
+    public func export(_ id: UInt64, suffix: String? = nil) throws -> StagedFile {
+        if let suffix { return try opened(id).exportAs(extension: suffix) }
+        return try opened(id).exportDocument()
+    }
 
     // MARK: Signatures
 

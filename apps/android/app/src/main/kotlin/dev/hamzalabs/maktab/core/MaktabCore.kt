@@ -25,7 +25,8 @@ import java.io.IOException
 class MaktabCore(private val context: Context, region: String) {
     private val staging = Staging(File(context.noBackupFilesDir, "staging"))
 
-    private val starting = lazy {
+    private var starting = start(region)
+    private fun start(region: String) = lazy {
         val memory = context.getSystemService<ActivityManager>()
         MobileRuntime(
             RuntimeConfig(
@@ -34,17 +35,30 @@ class MaktabCore(private val context: Context, region: String) {
                 deviceKey = DeviceKey(context).load(),
                 lowMemory = memory == null || memory.isLowRamDevice || memory.memoryClass <= 192,
                 region = region,
-                accountId = null,
+                accountId = dev.hamzalabs.maktab.Settings(context).accountId(),
                 trustListKey = null,
             ),
         )
     }
 
     /** It opens files, so the first use must not be on the main thread. */
-    val runtime: MobileRuntime by starting
+    val runtime: MobileRuntime get() = starting.value
 
-    suspend fun open(source: DocumentSource): MobileSession =
-        withContext(Dispatchers.IO) { runtime.openDocument(source, null) }
+    fun account(home: String, id: String?) {
+        if (!starting.isInitialized() || runtime.documentHost() != java.net.URL(dev.hamzalabs.maktab.core.generated.regionalOrigin(home)).host) {
+            if (starting.isInitialized()) runtime.shutdown()
+            starting = start(home)
+        } else runtime.selectAccount(id)
+    }
+
+    suspend fun stageBytes(bytes: ByteArray): String = withContext(Dispatchers.IO) {
+        val id = runtime.newStagedName()
+        staging.take(id, bytes.inputStream())
+        id
+    }
+
+    suspend fun open(source: DocumentSource, id: String? = null): MobileSession =
+        withContext(Dispatchers.IO) { runtime.openDocument(source, id) }
 
     /** Copy what another app or the file picker offers, and return the name of the copy. */
     suspend fun stage(uri: Uri): String = withContext(Dispatchers.IO) {

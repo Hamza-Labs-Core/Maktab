@@ -367,7 +367,7 @@ impl Open {
 }
 
 /// The only names a record can have.
-const FIELDS: [&str; 34] = [
+const FIELDS: [&str; 35] = [
     "badge",
     "boundary",
     "bytes",
@@ -376,6 +376,7 @@ const FIELDS: [&str; 34] = [
     "engine",
     "error",
     "evidence_age_bucket",
+    "format",
     "generation",
     "height",
     "ime",
@@ -437,7 +438,12 @@ impl Visit for Fields {
     }
 
     fn record_str(&mut self, field: &Field, value: &str) {
-        if is_code(value) {
+        if is_code(value)
+            && (field.name() != "format"
+                || maktab_protocol::web::LocalFormat::ALL
+                    .iter()
+                    .any(|f| f.as_str() == value))
+        {
             self.put(field, format_args!("\"{value}\""));
         }
     }

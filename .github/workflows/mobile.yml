@@ -20,6 +20,11 @@ env:
   # Rust for every job except fuzzing. Raise it on purpose, together with the
   # fixes the new version needs, in all workflows of this repository.
   STABLE_RUST: "1.100.1"
+  # Public, base64url-encoded P-256 SubjectPublicKeyInfo values, scoped by region.
+  MAKTAB_TRUST_SPKI_ME_KSA: ${{ vars.MAKTAB_TRUST_SPKI_ME_KSA }}
+  MAKTAB_TRUST_SPKI_EU: ${{ vars.MAKTAB_TRUST_SPKI_EU }}
+  MAKTAB_TRUST_SPKI_US: ${{ vars.MAKTAB_TRUST_SPKI_US }}
+  MAKTAB_TRUST_SPKI_AE: ${{ vars.MAKTAB_TRUST_SPKI_AE }}
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
   # Nobody debugs these builds, and without debug data they are faster and smaller.

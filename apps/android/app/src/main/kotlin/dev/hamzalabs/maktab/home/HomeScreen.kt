@@ -115,6 +115,23 @@ fun HomeScreen(model: AppModel, onSettings: () -> Unit) {
                     fontWeight = FontWeight.SemiBold,
                 )
             }
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Column {
+                    Text(stringResource(R.string.account_shared), style = MaterialTheme.typography.titleMedium)
+                    if (model.signIn.signedIn) {
+                        Row {
+                            androidx.compose.material3.TextButton(onClick = model.signIn::reload) { Text(stringResource(R.string.refresh_drive)) }
+                            androidx.compose.material3.TextButton(onClick = model.signIn::logout) { Text(stringResource(R.string.logout)) }
+                        }
+                        for (owned in listOf(true, false)) {
+                            Text(stringResource(if (owned) R.string.by_me else R.string.with_me))
+                            model.signIn.documents.filter { it.owned == owned }.forEach { doc ->
+                                androidx.compose.material3.TextButton(onClick = { model.openShared(doc) }) { Text(doc.title) }
+                            }
+                        }
+                    } else androidx.compose.material3.TextButton(onClick = onSettings) { Text(stringResource(R.string.sign_in)) }
+                }
+            }
             items(model.inbox, key = { it.first }) { item ->
                 Card(onClick = { model.openInbox(item) }) {
                     Text(item.second.ifEmpty { stringResource(R.string.open_file) }, Modifier.padding(16.dp))

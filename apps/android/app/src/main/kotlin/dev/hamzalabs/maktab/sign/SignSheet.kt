@@ -118,8 +118,8 @@ private fun detail(state: SignatureState): Int = when (state) {
 }
 
 /**
- * A whole approval on this phone, with a request made here instead of by the signing service:
- * the message for this very file, the prompt, the signature of the Keystore, and its check.
+ * Bind a regional challenge to the file on screen before prompting. A standalone
+ * PDF uses a local challenge and never calls the approval service.
  */
 @Composable
 private fun ApproveHere(model: ViewerModel, activity: FragmentActivity) {
@@ -130,14 +130,21 @@ private fun ApproveHere(model: ViewerModel, activity: FragmentActivity) {
     val close = stringResource(R.string.close)
     val region = LocalRegion.current
 
-    Text(stringResource(R.string.approve_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-    Text(stringResource(R.string.approve_detail), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val envelope = model.shared?.envelope
+    var working by remember { mutableStateOf(false) }
+    Text(stringResource(if (envelope == null) R.string.self_check else R.string.approve_live), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+    if (envelope == null) Text(stringResource(R.string.approve_detail), color = MaterialTheme.colorScheme.onSurfaceVariant)
     Button({
         if (!key.available()) {
             note = R.string.approve_unavailable
         } else scope.launch {
+            working = true
             note = try {
-                val request = ApprovalRequest(
+                val request = if (envelope != null) {
+                    val account = model.account ?: throw MobileException.KeyLocked()
+                    val body = account.resource("/v1/sign/envelopes/$envelope/challenge")
+                    dev.hamzalabs.maktab.core.generated.decodeApproval(body, envelope, region, ViewerModel.now())
+                } else ApprovalRequest(
                     envelopeId = UUID.randomUUID().toString(),
                     recipientId = UUID.randomUUID().toString(),
                     revision = 1u,
@@ -149,13 +156,24 @@ private fun ApproveHere(model: ViewerModel, activity: FragmentActivity) {
                 val message = model.withSession { it.prepareApproval(request, ViewerModel.now()) }
                 val approval = key.sign(message, prompt, close)
                 checkApproval(request, ViewerModel.now(), approval.publicKey, approval.signatureDer)
-                R.string.approve_done
+                if (envelope == null) R.string.approve_done else {
+                    val proof = dev.hamzalabs.maktab.core.generated.approvalSubmission(
+                        request, ViewerModel.now(), approval.publicKey, approval.signatureDer,
+                    )
+                    val account = model.account ?: throw MobileException.KeyLocked()
+                    account.resource("/v1/sign/envelopes/$envelope/approve", proof.body, proof.idempotency)
+                    R.string.approved_live
+                }
             } catch (_: MobileException.Cancelled) {
                 null
             } catch (error: MobileException) {
                 words(ViewerModel.code(error))
+            } catch (_: Exception) {
+                R.string.approve_unavailable
+            } finally {
+                working = false
             }
         }
-    }) { Text(stringResource(R.string.approve_action)) }
+    }, enabled = !working) { Text(stringResource(if (envelope == null) R.string.approve_action else R.string.approve_live)) }
     note?.let { Text(stringResource(it), style = MaterialTheme.typography.bodyLarge) }
 }

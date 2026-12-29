@@ -109,6 +109,13 @@ pub(crate) trait DocumentEngine {
         Err(MobileError::Unsupported)
     }
 
+    fn export_as(
+        &self,
+        _format: maktab_protocol::web::LocalFormat,
+    ) -> Result<Vec<u8>, MobileError> {
+        Err(MobileError::Unsupported)
+    }
+
     /// The bytes that were opened, where the engine keeps them.
     fn original(&self) -> Option<&[u8]> {
         None
@@ -117,15 +124,16 @@ pub(crate) trait DocumentEngine {
 
 pub(crate) fn open(
     kind: EngineKind,
+    format: maktab_protocol::web::LocalFormat,
     bytes: Vec<u8>,
 ) -> Result<Box<dyn DocumentEngine>, MobileError> {
     crate::fonts::ensure(kind);
     Ok(match kind {
         EngineKind::Wathaeq => Box::new(wathaeq::WathaeqEngine::open(bytes)?),
-        EngineKind::Nosos => Box::new(nosos::NososEngine::open(&bytes)?),
-        EngineKind::Jadawel => Box::new(jadawel::JadawelEngine::open(&bytes)?),
-        EngineKind::Shara2e7 => Box::new(shara2e7::Shara2e7Engine::open(&bytes)?),
-        EngineKind::Rosoom => Box::new(rosoom::RosoomEngine::open(&bytes)?),
+        EngineKind::Nosos => Box::new(nosos::NososEngine::open(&bytes, format)?),
+        EngineKind::Jadawel => Box::new(jadawel::JadawelEngine::open(&bytes, format)?),
+        EngineKind::Shara2e7 => Box::new(shara2e7::Shara2e7Engine::open(&bytes, format)?),
+        EngineKind::Rosoom => Box::new(rosoom::RosoomEngine::open(&bytes, format)?),
     })
 }
 
@@ -186,6 +194,25 @@ fn from_message(message: &str) -> MobileError {
     }
 }
 
+#[test]
+fn text_and_grid_keep_their_container() {
+    use maktab_protocol::web::LocalFormat;
+    for (kind, format, input) in [
+        (
+            EngineKind::Nosos,
+            LocalFormat::PlainText,
+            &b"hello world"[..],
+        ),
+        (EngineKind::Jadawel, LocalFormat::Tsv, b"x\ty\n3\t4"),
+    ] {
+        let engine = open(kind, format, input.to_vec()).unwrap();
+        assert!(engine.editable());
+        let saved = engine.export().unwrap();
+        assert!(!saved.starts_with(b"PK"));
+        assert!(saved.windows(1).any(|byte| byte == &input[0..1]));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,17 +257,5 @@ mod tests {
             MobileError::BudgetExceeded
         );
         assert_eq!(from_message("invalid page"), MobileError::Unsupported);
-    }
-}
-
-#[test]
-fn text_and_grid_keep_their_container() {
-    use maktab_protocol::web::LocalFormat;
-    for (kind,format,input) in [(EngineKind::Nosos,LocalFormat::PlainText,&b"hello world"[..]),(EngineKind::Jadawel,LocalFormat::Tsv,b"x\ty\n3\t4")] {
-        let engine=open(kind,format,input.to_vec()).unwrap();
-        assert!(engine.editable());
-        let saved=engine.export().unwrap();
-        assert!(!saved.starts_with(b"PK"));
-        assert!(saved.windows(1).any(|byte|byte==&input[0..1]));
     }
 }

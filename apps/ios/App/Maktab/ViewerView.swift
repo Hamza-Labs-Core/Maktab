@@ -81,7 +81,19 @@ struct ViewerView: View {
             Text(model.title).font(.headline).lineLimit(1).truncationMode(.middle).accessibilityAddTraits(.isHeader)
         } trailing: {
             ToolButton(icon: "circle.lefthalf.filled", name: .pageColour, on: darkPages) { turned.toggle() }
-            ToolButton(icon: "square.and.arrow.down", name: .export) { export() }.disabled(exporting)
+            if model.info.exports.count == 1 {
+                ToolButton(icon: "square.and.arrow.down", name: .export) { export() }.disabled(exporting)
+            } else {
+                Menu {
+                    ForEach(model.info.exports, id: \.suffix) { choice in
+                        Button(words(.export) + " · " + choice.suffix.uppercased()) { export(choice.suffix) }
+                    }
+                } label: {
+                    Image(systemName: "square.and.arrow.down").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel(words(.export))
+                .disabled(exporting)
+            }
         }
     }
 
@@ -147,11 +159,11 @@ struct ViewerView: View {
             .accessibilityIdentifier("notice")
     }
 
-    private func export() {
+    private func export(_ suffix: String? = nil) {
         exporting = true
         Task {
             do {
-                let made = try await model.export()
+                let made = try await model.export(suffix: suffix)
                 offer = Offer(file: made.file, inkLeftOut: made.inkLeftOut)
             } catch {
                 tell(error)

@@ -25,6 +25,9 @@ public final class ViewerModel: Identifiable {
     static let mostBlocks = 2000
 
     public let title: String
+    public let shared: SharedDocument?
+    @ObservationIgnored private let account: SignIn?
+    @ObservationIgnored private var syncTask: Task<Void, Never>?
     public private(set) var info: DocumentInfo
     public private(set) var failure: FailureCode?
     public private(set) var save: SaveReport?
@@ -54,12 +57,17 @@ public final class ViewerModel: Identifiable {
     /// The last stroke that is being written down.
     @ObservationIgnored private var keeping: Task<Void, Never>?
 
-    public init(core: CoreActor, document: OpenDocument, title: String, staged: String?) {
+    public init(core: CoreActor, document: OpenDocument, title: String, staged: String?, shared: SharedDocument? = nil, account: SignIn? = nil) {
+        self.shared = shared
+        self.account = account
         self.core = core
         self.document = document.id
         self.title = title
         self.staged = staged
         info = document.info
+        if let shared, let account {
+            syncTask = Task { await account.sync(document.id, item: shared) }
+        }
         following = Task { [weak self] in await self?.followView() }
         Task { [weak self] in await self?.loadExtras() }
     }
@@ -224,25 +232,32 @@ public final class ViewerModel: Identifiable {
 
     /// A copy with every change, under a name to offer. Also how many pen strokes this kind of
     /// file could not hold.
-    public func export() async throws -> (file: URL, inkLeftOut: Int) {
-        let made = try await core.export(document)
+    public func export(suffix: String? = nil) async throws -> (file: URL, inkLeftOut: Int) {
+        let made = try await core.export(document, suffix: suffix)
         let name = (title as NSString).deletingPathExtension
-        return (try core.staging.offer(made.id, title: name, extension: info.engine.fileExtension), Int(made.inkLeftOut))
+        return (try core.staging.offer(made.id, title: name, extension: suffix ?? info.fileExtension), Int(made.inkLeftOut))
     }
 
-    /// A whole approval on this phone, with a request made here instead of by the signing
-    /// service: the message for this very file, the signature of the key, and its check.
+    /// Only a shared envelope goes to the regional approval service. A local
+    /// check binds the device signature to this exact PDF without a network call.
     public func tryApproval(region: String, sign: @MainActor (Data) async throws -> Approval) async throws {
         let fingerprint = try await core.fingerprint(document)
-        let request = ApprovalRequest(
-            envelopeId: UUID().uuidString.lowercased(),
-            recipientId: UUID().uuidString.lowercased(),
-            revision: 1,
-            documentSha256: fingerprint,
-            nonce: Data((0..<32).map { _ in UInt8.random(in: .min ... .max) }),
-            region: region,
-            expiresUnix: unixNow() + 300
-        )
+        let request: ApprovalRequest
+        if let envelope = shared?.envelope_id?.uuidString.lowercased() {
+            guard let account else { throw MobileError.KeyLocked }
+            let body = try await account.resource("/v1/sign/envelopes/" + envelope + "/challenge")
+            request = try decodeApproval(body: body, envelope: envelope, region: region, nowUnix: unixNow())
+        } else {
+            request = ApprovalRequest(
+                envelopeId: UUID().uuidString.lowercased(),
+                recipientId: UUID().uuidString.lowercased(),
+                revision: 1,
+                documentSha256: fingerprint,
+                nonce: Data((0..<32).map { _ in UInt8.random(in: .min ... .max) }),
+                region: region,
+                expiresUnix: unixNow() + 300
+            )
+        }
         let message = try await core.approval(document, request, now: unixNow())
         let approval = try await sign(message)
         try checkApproval(
@@ -251,11 +266,17 @@ public final class ViewerModel: Identifiable {
             publicKey: approval.publicKey,
             signatureDer: approval.signatureDer
         )
+        if let envelope = shared?.envelope_id?.uuidString.lowercased() {
+            guard let account else { throw MobileError.KeyLocked }
+            let submission = try approvalSubmission(request: request, nowUnix: unixNow(), publicKey: approval.publicKey, signatureDer: approval.signatureDer)
+            _ = try await account.resource("/v1/sign/envelopes/" + envelope + "/approve", body: submission.body, once: submission.idempotency)
+        }
     }
 
     /// Everything goes once the last call into the core has come back.
     public func close() {
         onFrame = {}
+        syncTask?.cancel()
         following?.cancel()
         wake()
         tiles.clear()

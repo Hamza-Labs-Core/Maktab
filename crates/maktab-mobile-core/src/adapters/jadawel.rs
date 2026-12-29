@@ -15,9 +15,10 @@ use jadawel_core::model::{CellValue, MAX_EXCEL_COLS, MAX_EXCEL_ROWS};
 use jadawel_core::parser::parse_bytes;
 use jadawel_core::security::SecurityLimits;
 use jadawel_core::text::is_rtl_text;
-use jadawel_core::write::write_xlsx;
+use jadawel_core::write::{write_delimited, write_xlsx, CsvExportOptions};
 use jadawel_render::{NososShaper, PictureLimits, RenderTheme, Renderer};
 use maktab_protocol::mobile::MIB;
+use maktab_protocol::web::LocalFormat;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -56,6 +57,7 @@ fn fault(error: &JadawelError) -> MobileError {
 }
 
 pub(super) struct JadawelEngine {
+    format: LocalFormat,
     session: EditSession,
     /// Visible sheets only: the surface number is a place in this list.
     sheets: Vec<usize>,
@@ -67,9 +69,13 @@ pub(super) struct JadawelEngine {
 }
 
 impl JadawelEngine {
-    pub(super) fn open(bytes: &[u8]) -> Result<Self, MobileError> {
-        let workbook =
-            parse_bytes(bytes, Some("workbook.xlsx"), &limits()).map_err(|e| fault(&e))?;
+    pub(super) fn open(bytes: &[u8], format: LocalFormat) -> Result<Self, MobileError> {
+        let workbook = parse_bytes(
+            bytes,
+            Some(&format!("workbook.{}", format.extension())),
+            &limits(),
+        )
+        .map_err(|e| fault(&e))?;
         let sheets: Vec<usize> = workbook
             .sheets
             .iter()
@@ -84,6 +90,7 @@ impl JadawelEngine {
         let mut session = EditSession::from_workbook(workbook);
         session.set_text_measurer(shaper.clone());
         let mut engine = Self {
+            format,
             session,
             sheets,
             layouts: BTreeMap::new(),
@@ -296,6 +303,29 @@ impl DocumentEngine for JadawelEngine {
     }
 
     fn export(&self) -> Result<Vec<u8>, MobileError> {
-        write_xlsx(self.session.workbook()).map_err(|e| fault(&e))
+        self.export_as(self.format)
+    }
+
+    fn export_as(&self, format: LocalFormat) -> Result<Vec<u8>, MobileError> {
+        let wb = self.session.workbook();
+        match format {
+            LocalFormat::Ods => jadawel_core::write_ods(wb),
+            LocalFormat::Csv | LocalFormat::Tsv if wb.sheets.len() == 1 => write_delimited(
+                wb,
+                0,
+                CsvExportOptions {
+                    delimiter: if format == LocalFormat::Tsv {
+                        b'\t'
+                    } else {
+                        b','
+                    },
+                    neutralize_formula_injection: true,
+                    ..Default::default()
+                },
+            ),
+            LocalFormat::Xlsx => write_xlsx(wb),
+            _ => return Err(MobileError::Unsupported),
+        }
+        .map_err(|e| fault(&e))
     }
 }

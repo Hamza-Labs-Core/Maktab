@@ -67,7 +67,7 @@ pub(crate) struct Environment {
     pub(crate) staging: PathBuf,
     pub(crate) vault: Option<Vault>,
     pub(crate) low_memory: bool,
-    pub(crate) account: ActorId,
+    pub(crate) account: Mutex<ActorId>,
     pub(crate) region: HomeRegion,
     pub(crate) trust: Mutex<Option<TrustSnapshot>>,
 }
@@ -141,9 +141,48 @@ impl From<&Surface> for SurfaceInfo {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct ExportChoice {
+    pub suffix: String,
+    pub mime: String,
+}
+
+fn export_choices(original: maktab_protocol::web::LocalFormat) -> Vec<ExportChoice> {
+    use maktab_protocol::web::LocalFormat as F;
+    std::iter::once(original)
+        .chain(
+            [
+                F::Odt,
+                F::Markdown,
+                F::PlainText,
+                F::Ods,
+                F::Csv,
+                F::Tsv,
+                F::Odp,
+                F::Odg,
+                F::Drawio,
+                F::Svg,
+            ]
+            .into_iter()
+            .filter(|f| *f != original && f.engine() == original.engine()),
+        )
+        .map(|format| ExportChoice {
+            suffix: format.extension().into(),
+            mime: format
+                .mime_type()
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .into(),
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct DocumentInfo {
+    pub exports: Vec<ExportChoice>,
     pub engine: EngineKind,
+    pub file_extension: String,
     pub surfaces: Vec<SurfaceInfo>,
     /// False while pages are still being laid out.
     pub complete: bool,
@@ -304,6 +343,7 @@ struct State {
 type Command = Box<dyn FnOnce(&mut Core) + Send>;
 
 struct Shared {
+    format: maktab_protocol::web::LocalFormat,
     id: u64,
     kind: EngineKind,
     env: Arc<Environment>,
@@ -374,11 +414,15 @@ impl MobileSession {
             source,
             document_id,
         } = opening;
+        let hint = match &source {
+            source::DocumentSource::Typed { extension, .. } => extension.to_ascii_lowercase(),
+            _ => String::new(),
+        };
         let origin = match source {
             source::DocumentSource::Sample { engine, arabic } => {
                 Origin::Sample(crate::demo::bytes(engine, arabic))
             }
-            source::DocumentSource::Staged { id } => {
+            source::DocumentSource::Staged { id } | source::DocumentSource::Typed { id, .. } => {
                 Origin::Staged(source::staged_path(&env.staging, &id)?)
             }
         };
@@ -398,7 +442,8 @@ impl MobileSession {
             Origin::Sample(bytes) => bytes.to_vec(),
             Origin::Staged(path) => source::read_staged(path, length)?,
         };
-        let kind = source::sniff(&bytes).ok_or(MobileError::Unsupported)?;
+        let (kind, format) = source::identify(&bytes, &hint).ok_or(MobileError::Unsupported)?;
+        tracing::info!(name:"document.format",format=format.as_str());
         drop(reading);
         let model = env
             .governor
@@ -407,12 +452,13 @@ impl MobileSession {
         let document = document_id.unwrap_or_else(|| local_document_id(&env, &sha256));
         let scope = Scope {
             document: maktab_protocol::DocumentId(document),
-            account: env.account,
+            account: *lock(&env.account),
             region: env.region,
             source: sha256,
         };
         let shared = Arc::new(Shared {
             id: next_session(),
+            format,
             kind,
             env,
             state: Mutex::new(State {
@@ -440,7 +486,7 @@ impl MobileSession {
             .stack_size(WORKER_STACK)
             .spawn(move || {
                 let core = contain("session.open", || {
-                    let engine = adapters::open(kind, bytes)?;
+                    let engine = adapters::open(kind, format, bytes)?;
                     let mut core = Core {
                         shared: on_worker,
                         engine,
@@ -537,6 +583,8 @@ impl MobileSession {
         let state = lock(&self.shared.state);
         DocumentInfo {
             engine: self.shared.kind,
+            exports: export_choices(self.shared.format),
+            file_extension: self.shared.format.extension().into(),
             surfaces: state.surfaces.iter().map(SurfaceInfo::from).collect(),
             complete: state.complete,
             partial: state.partial,
@@ -853,7 +901,18 @@ impl MobileSession {
 
     /// Write the document as it is now into the staging folder.
     pub fn export_document(&self) -> Result<StagedFile, MobileError> {
-        self.ask(|core| core.export())
+        self.ask(|core| core.export(None))
+    }
+
+    #[tracing::instrument(skip_all)]
+    pub fn export_as(&self, extension: String) -> Result<StagedFile, MobileError> {
+        let format = maktab_protocol::web::LocalFormat::from_extension(&extension)
+            .ok_or(MobileError::Unsupported)?;
+        if format.engine() != self.shared.format.engine() {
+            return Err(MobileError::Unsupported);
+        }
+        tracing::info!(name:"document.export",format=format.as_str());
+        self.ask(move |core| core.export(Some(format)))
     }
 
     /// Check every signature of the file that was opened.
@@ -888,14 +947,20 @@ impl MobileSession {
     }
 
     /// First frame for a socket to `host`, which must be the host of the home region.
+    #[tracing::instrument(skip_all)]
     pub fn sync_connect(&self, host: String, now_ms: u64) -> Result<Vec<u8>, MobileError> {
         maktab_protocol::mobile::pin_document_host(self.shared.env.region, &host)
             .map_err(|_| MobileError::Unsupported)?;
-        self.ask(move |core| core.store()?.connect(now_ms))
+        self.ask(move |core| {
+            core.check_sync_account()?;
+            core.store()?.connect(now_ms)
+        })
     }
 
+    #[tracing::instrument(skip_all)]
     pub fn sync_receive(&self, frame: Vec<u8>, now_ms: u64) -> Result<SyncStep, MobileError> {
         self.ask(move |core| {
+            core.check_sync_account()?;
             let step = core.store()?.receive(&frame, now_ms)?;
             core.show_saved()?;
             Ok(step)
@@ -903,7 +968,10 @@ impl MobileSession {
     }
 
     pub fn sync_tick(&self, now_ms: u64) -> Result<SyncStep, MobileError> {
-        self.ask(move |core| core.store()?.tick(now_ms))
+        self.ask(move |core| {
+            core.check_sync_account()?;
+            core.store()?.tick(now_ms)
+        })
     }
 
     pub fn sync_disconnect(&self) -> Result<(), MobileError> {
@@ -1195,10 +1263,31 @@ impl Core {
         self.shared.events.notify_all();
     }
 
+    fn check_sync_account(&self) -> Result<(), MobileError> {
+        if self.scope.account != *lock(&self.shared.env.account) {
+            return Err(MobileError::PermissionLost);
+        }
+        Ok(())
+    }
+
     fn journal_path(&self, vault: &Vault) -> PathBuf {
-        vault
-            .journals
-            .join(format!("{}.sqlite", self.scope.document.0.simple()))
+        // The service document ID is shared by collaborators. Its journal is private
+        // to one account on this device. Preserve the original local-only names.
+        let mut name = self.scope.document.0;
+        if !self.scope.account.0.is_nil() {
+            let mut scope = self.scope.region.as_str().as_bytes().to_vec();
+            scope.extend_from_slice(self.scope.account.0.as_bytes());
+            scope.extend_from_slice(name.as_bytes());
+            let digest = maktab_crypto::blob::hkdf_sha256_32(
+                &scope,
+                &vault.name_key[..],
+                b"maktab.mobile.journal.v1",
+            );
+            let mut id = [0; 16];
+            id.copy_from_slice(&digest[..16]);
+            name = Uuid::from_bytes(id);
+        }
+        vault.journals.join(format!("{}.sqlite", name.simple()))
     }
 
     /// The journal, made with the first edit. A document that is only read leaves no trace.
@@ -1401,13 +1490,21 @@ impl Core {
         Ok(bytes)
     }
 
-    fn export(&mut self) -> Result<StagedFile, MobileError> {
+    fn export(
+        &mut self,
+        format: Option<maktab_protocol::web::LocalFormat>,
+    ) -> Result<StagedFile, MobileError> {
         let env = Arc::clone(&self.shared.env);
         let _scratch = env
             .governor
             .reserve(MemoryPool::Scratch, SCRATCH_PER_RENDER)?;
         // An unchanged document leaves exactly as it came.
-        let mut bytes = if self.edited {
+        let mut bytes = if let Some(output) = format.filter(|f| *f != self.shared.format) {
+            if self.engine.truncated() {
+                return Err(MobileError::Unsupported);
+            }
+            self.engine.export_as(output)?
+        } else if self.edited {
             self.engine.export()?
         } else {
             self.original()?

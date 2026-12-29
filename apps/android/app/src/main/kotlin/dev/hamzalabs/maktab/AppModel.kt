@@ -60,6 +60,19 @@ class AppModel(application: Application, private val saved: SavedStateHandle) : 
         }
     }
 
+    fun openShared(item: dev.hamzalabs.maktab.auth.SharedDocument) = open(null, item.title, item) {
+        try {
+            val bytes = signIn.resource("/v1/mobile/documents/"+item.id+"/content", limit = 64 * 1024 * 1024)
+            DocumentSource.Staged(core.stageBytes(bytes))
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: java.io.IOException) {
+            throw MobileException.Offline()
+        } catch (error: Exception) {
+            throw if (error is MobileException) error else MobileException.PermissionLost()
+        }
+    }
+
     fun openSample(sample: SampleDocument) = open("sample:${sample.engine.name}:${sample.arabic}", sample.title) {
         DocumentSource.Sample(sample.engine, sample.arabic)
     }
@@ -77,6 +90,7 @@ class AppModel(application: Application, private val saved: SavedStateHandle) : 
         private set
 
     fun openUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         if (uris.size == 1) return openUri(uris.first())
         viewModelScope.launch {
             try {
@@ -108,7 +122,7 @@ class AppModel(application: Application, private val saved: SavedStateHandle) : 
         }
     }
 
-    private fun open(place: String?, title: String?, source: suspend () -> DocumentSource) {
+    private fun open(place: String?, title: String?, shared: dev.hamzalabs.maktab.auth.SharedDocument? = null, source: suspend () -> DocumentSource) {
         closeAll()
         if (place != null) saved[PLACE] = place
         if (title != null) saved[TITLE] = title
@@ -118,8 +132,12 @@ class AppModel(application: Application, private val saved: SavedStateHandle) : 
             try {
                 val from = source()
                 staged = (from as? DocumentSource.Staged)?.id
-                val session = core.open(from)
-                viewer = ViewerModel(core, session, saved.get<String>(TITLE).orEmpty(), staged, viewModelScope)
+                val ext = saved.get<String>(TITLE)?.substringAfterLast('.', "")?.lowercase()
+                val typed = if (from is DocumentSource.Staged && ext in setOf("md", "txt", "tsv", "csv")) {
+                    DocumentSource.Typed(from.id, ext.orEmpty())
+                } else from
+                val session = core.open(typed, shared?.id)
+                viewer = ViewerModel(core, session, saved.get<String>(TITLE).orEmpty(), staged, viewModelScope, shared, signIn)
             } catch (error: MobileException) {
                 staged?.let(core::discard)
                 saved.remove<String>(PLACE)
