@@ -195,7 +195,7 @@ export class Model {
         }
       }
       // Loro looks through all that is not committed yet.
-      if(places.size%200===0) doc.commit();
+      if(places.size%20===0) doc.commit();
     }
     doc.commit();
     const model=new Model(loro,{id,peer:GENESIS_PEER,doc});
@@ -219,20 +219,24 @@ export class Model {
       frontier:this.loro.encodeFrontiers(this.doc.oplogFrontiers())};
   }
 
-  /** Everything there is, for a screen that has nothing. In one go: node by node takes Loro longer. */
+  /** Everything there is, for a screen that has nothing. From node to node: to look one up by its
+      id Loro goes through all of them, and as JSON the tree takes several times as long. */
   all() {
     const upserts=[], registry=new Set(this.doc.getMap("texts_registry").keys());
-    const walk=(nodes,parent)=>{
+    const walk=(nodes,above,parent)=>{
       let after=null;
-      for(const {id:tid,meta,children} of nodes) {
-        const id=meta.entity_id, attrs={};
+      for(const node of nodes) {
+        const meta=Object.fromEntries(node.data.entries()), children=node.children(), id=meta.entity_id, attrs={};
         for(const [key,value] of Object.entries(meta)) if(key.startsWith("attr:")) attrs[key.slice(5)]=value;
-        upserts.push({tid,fresh:true,id,parent,after,kind:meta.node_kind,attrs,...registry.has(id)?this.words(id):{text:""}});
+        upserts.push({tid:node.id,place:spot(node,above),fresh:true,id,parent,after,kind:meta.node_kind,attrs});
         after=id;
-        walk(children,id);
+        if(children) walk(children,node,id);
       }
     };
-    walk(this.tree.toJSON(),null);
+    walk(this.tree.roots(),null,null);
+    // The texts come after all nodes and in the order they are stored in, by name: to go back and
+    // forth, Loro unpacks the same blocks again and again.
+    for(const node of [...upserts].sort((a,b)=>a.id<b.id?-1:1)) Object.assign(node,registry.has(node.id)?this.words(node.id):{text:""});
     return {upserts,removed:[]};
   }
   /** What is different on the screen since the last time: only what is there now, and nothing
@@ -253,7 +257,9 @@ export class Model {
     // went into something deleted is gone as well.
     const removed=[...new Set([...gone,...placed])].filter(tid=>this.tree.isNodeDeleted(tid)).map(tid=>this.names.get(tid)).filter(Boolean);
     const upserts=[], done=new Set();
-    const node=tid=>this.tree.getNodeByID(tid);
+    // One by one Loro looks each up among all.
+    const many=placed.size>30 && new Map(this.tree.getNodes({withDeleted:false}).map(node=>[node.id,node]));
+    const node=tid=>many?many.get(tid):this.tree.getNodeByID(tid);
     // Siblings in the order they have now, so that each finds the one before it in place.
     const families=new Map();
     for(const tid of placed) {
@@ -275,7 +281,7 @@ export class Model {
         done.add(child.id);
         const fresh=!this.names.has(child.id), id=this.names.get(child.id)??child.data.get("entity_id");
         order.splice(index,0,id);
-        upserts.push({tid:child.id,fresh,id,parent:above,after:index?order[index-1]:null,
+        upserts.push({tid:child.id,place:spot(child,parent),fresh,id,parent:above,after:index?order[index-1]:null,
           ...fresh?{kind:child.data.get("node_kind"),...this.look(child),...this.words(id)}:{}});
         if(fresh) { attrs.delete(child.id); texts.delete(id); }
         // What comes back brings along what is in it.
@@ -309,7 +315,7 @@ export class Model {
     return {attrs};
   }
   words(id) {
-    const delta=this.doc.getText("text:"+id).toDelta();
+    const held=this.doc.getText("text:"+id), delta=held.toDelta(); held.free();
     const text=delta.map(part=>part.insert).join("");
     return {text,...delta.some(part=>part.attributes) && {runs:delta.map(({insert,attributes})=>
       ({text:insert,...attributes && Object.keys(attributes).length && {marks:attributes}}))}};
@@ -358,9 +364,9 @@ export class Model {
       };
       forget(id);
     }
-    const upserts=changes.upserts.map(({tid,fresh,reserved,...patch})=>{
+    const upserts=changes.upserts.map(({tid,place,fresh,reserved,...patch})=>{
       if(fresh){ this.places.set(patch.id,tid); this.names.set(tid,patch.id); this.known.set(patch.id,tid); }
-      if(tid){ const node=this.tree.getNodeByID(tid); this.spots.set(patch.id,spot(node,node.parent())); }
+      if(tid) this.spots.set(patch.id,place);
       return patch;
     });
     for(const {id,text,attrs} of upserts) {
