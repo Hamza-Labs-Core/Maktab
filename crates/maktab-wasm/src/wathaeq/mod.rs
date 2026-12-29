@@ -1510,3 +1510,35 @@ fn build_blank_pdf() -> Result<Vec<u8>, WebErrorCode> {
         .finish_compact(web_wathaeq_limits())
         .map_err(|e| map_wathaeq_error(&e))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn viewing_and_unchanged_export_defer_the_incremental_save_copy() {
+        let bytes = build_blank_pdf().unwrap();
+        let mut pdf = WathaeqSession::new();
+        pdf.open(LocalFormat::Pdf, &bytes).unwrap();
+        let slot = pdf.pdf_inspect().unwrap().pages[0].slot;
+        assert_eq!(pdf.pdf_page_meta(0).unwrap().slot, slot);
+        assert_eq!(pdf.export(LocalFormat::Pdf).unwrap(), bytes);
+        assert!(pdf.edit_session.is_none());
+
+        pdf.apply(
+            &Op {
+                id: [1; 16],
+                command: Command::Pdf(PdfEdit::Rotate(vec![slot], 90)),
+            },
+            &FontStore::new(),
+        )
+        .unwrap();
+        assert!(pdf.edit_session.is_some());
+        let edited = pdf.export(LocalFormat::Pdf).unwrap();
+        assert!(edited.starts_with(&bytes));
+        assert!(edited.len() > bytes.len());
+        pdf.open(LocalFormat::Pdf, &edited).unwrap();
+        assert_eq!(pdf.pdf_page_meta(0).unwrap().effective_rotation(), 90);
+        assert!(pdf.edit_session.is_none());
+    }
+}

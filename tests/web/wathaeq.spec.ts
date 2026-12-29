@@ -445,12 +445,9 @@ function make600PagePdf(): Buffer {
   return makeFlatePdf(pages, [], "", "/MediaBox [0 0 612 792]");
 }
 
-/**
- * Pages with a picture that is too large, and one of 7.5 MiB that every copy of a page
- * without the first has to carry. The file has each picture once.
- */
+/** All pages lose Im0. Each ordinary copy keeps one shared image, the last keeps five. */
 function makeTooLargePicturesPdf(pages: number): Buffer {
-  const side = 2800;
+  const MIB = 1024 * 1024;
   const image = (size: number, data: Buffer) => Buffer.concat([
     Buffer.from(
       `<< /Type /XObject /Subtype /Image /Width ${size} /Height ${size} /ColorSpace /DeviceGray /BitsPerComponent 8 /Length ${data.length} >>\nstream\n`,
@@ -459,14 +456,29 @@ function makeTooLargePicturesPdf(pages: number): Buffer {
     data,
     Buffer.from("\nendstream", "latin1"),
   ]);
-  const page: FlatePageSpec = {
-    extraResources: "/XObject << /Im0 900 0 R /Im1 901 0 R >>",
-    content: "0.9 0.1 0.1 rg 0 0 612 792 re f q 100 0 0 100 0 692 cm /Im0 Do Q q 1 0 0 1 300 300 cm /Im1 Do Q",
-  };
-  return makeFlatePdf(Array(pages).fill(page), [
+  const side = 2800;
+  const lastSide = 2700;
+  const kept = Array.from({ length: 5 }, (_, i) => 902 + i);
+  const images: Array<[number, Buffer]> = [
     [900, image(60_000, Buffer.from("1234"))],
     [901, image(side, Buffer.alloc(side * side, 0x55))],
-  ]);
+  ];
+  for (const id of kept) {
+    images.push([id, image(lastSide, Buffer.alloc(lastSide * lastSide, id - 900))]);
+  }
+
+  // Every kept stream must be used by the content and small enough to pass
+  // preflight on its own. Their raw bytes alone push the last copy over 32 MiB.
+  assert.ok(images.every(([, object]) => object.length < 16 * MIB));
+  assert.ok(kept.length * lastSide * lastSide > 32 * MIB);
+  const page = (ids: number[]): FlatePageSpec => ({
+    extraResources: "/XObject << /Im0 900 0 R " + ids.map(id => `/Im${id} ${id} 0 R`).join(" ") + " >>",
+    content: "0.9 0.1 0.1 rg 0 0 612 792 re f q 100 0 0 100 0 692 cm /Im0 Do Q " +
+      ids.map((id, i) => `q 1 0 0 1 ${300 + i} 300 cm /Im${id} Do Q`).join(" "),
+  });
+  const pdf = makeFlatePdf([...Array(pages - 1).fill(page([901])), page(kept)], images);
+  assert.ok(pdf.length < 64 * MIB);
+  return pdf;
 }
 
 const arabicRotatedPdf = makeArabicRotated12PagePdf();
