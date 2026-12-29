@@ -4,6 +4,7 @@
 //! isolation, formats quota counters and 30-day Trash countdowns in Arabic-Indic or ASCII
 //! digits, and maps Drive error codes to localized messages.
 
+pub mod agents;
 pub mod history;
 pub mod sharing;
 
