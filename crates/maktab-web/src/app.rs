@@ -842,6 +842,7 @@ pub fn AppShell() -> impl IntoView {
                 let name = supervisor
                     .read_value()
                     .active_source()
+                    .filter(|source| source.format == format)
                     .map(suggested_name)
                     .unwrap_or_else(|| format!("maktab-copy.{}", format.extension()));
                 if downloads.offer(&bytes, &name, format.mime_type()).is_ok() {
@@ -2005,13 +2006,20 @@ pub fn AppShell() -> impl IntoView {
                         shara2e7_state.update(|st| st.drop_stuck_texts(&left_out));
                     }
                     // Saved in its own format: nothing is lost by closing it now.
-                    if matches!(format, LocalFormat::Drawio | LocalFormat::MaktabDiagram)
-                        && is_rosoom_document.get_untracked()
+                    if matches!(
+                        format,
+                        LocalFormat::Drawio
+                            | LocalFormat::MaktabDiagram
+                            | LocalFormat::Odg
+                            | LocalFormat::Fodg
+                    ) && is_rosoom_document.get_untracked()
                     {
                         rosoom_state.update(|st| {
                             st.saved_rev = st.summary.as_ref().map_or(0, |s| s.rev);
                         });
-                    } else if format == LocalFormat::Pptx && is_shara2e7_document.get_untracked() {
+                    } else if matches!(format, LocalFormat::Pptx | LocalFormat::Odp)
+                        && is_shara2e7_document.get_untracked()
+                    {
                         shara2e7_state.update(|st| {
                             st.saved_rev = st.summary.as_ref().map_or(0, |s| s.rev);
                         });
@@ -2124,7 +2132,13 @@ pub fn AppShell() -> impl IntoView {
         let host = engine_host.get_value();
         // A picture of a diagram is not the file that is edited on.
         let keeps_diagram = is_rosoom_document.get_untracked()
-            && matches!(format, LocalFormat::Drawio | LocalFormat::MaktabDiagram);
+            && matches!(
+                format,
+                LocalFormat::Drawio
+                    | LocalFormat::MaktabDiagram
+                    | LocalFormat::Odg
+                    | LocalFormat::Fodg
+            );
         let sent = if is_shara2e7_document.get_untracked() || keeps_diagram {
             // What the file would lose is said before it is written.
             host.losses_when_idle(format, locale.get_untracked() == Locale::Ar)
@@ -2469,13 +2483,14 @@ pub fn AppShell() -> impl IntoView {
         // committed change as one edit, so an IME preedit never reaches the worker.
         match sup.active_source() {
             Some(source) => {
-                let pdf_doc =
-                    source.engine == WebEngine::Wathaeq && !source.original_bytes.is_empty();
+                let pdf_doc = source.engine == WebEngine::Wathaeq
+                    && (!source.original_bytes.is_empty() || source.format == LocalFormat::Xfdf);
                 if is_pdf_document.get_untracked() != pdf_doc {
                     is_pdf_document.set(pdf_doc);
                 }
-                let sheet_doc =
-                    source.engine == WebEngine::Jadawel && !source.original_bytes.is_empty();
+                let sheet_doc = source.engine == WebEngine::Jadawel
+                    && (!source.original_bytes.is_empty()
+                        || matches!(source.format, LocalFormat::Ods | LocalFormat::Tsv));
                 if is_sheet_document.get_untracked() != sheet_doc {
                     is_sheet_document.set(sheet_doc);
                 }
@@ -2530,7 +2545,20 @@ pub fn AppShell() -> impl IntoView {
                     );
                     greeting.set_value(Some((document().active_element(), false)));
                     let document = if source.original_bytes.is_empty() {
-                        if source.format == LocalFormat::Docx {
+                        if matches!(
+                            source.format,
+                            LocalFormat::Docx
+                                | LocalFormat::Odt
+                                | LocalFormat::Markdown
+                                | LocalFormat::Tsv
+                                | LocalFormat::Ods
+                                | LocalFormat::Odp
+                                | LocalFormat::Xfdf
+                                | LocalFormat::Drawio
+                                | LocalFormat::Odg
+                                | LocalFormat::Fodg
+                                | LocalFormat::Svg
+                        ) {
                             // A new document is a real one from its first keystroke.
                             DocSource::New {
                                 format: source.format,
@@ -2662,7 +2690,7 @@ pub fn AppShell() -> impl IntoView {
         TruncatedSheet,
         TruncatedDeck,
         FlattenedDeck,
-        ExcelCopy,
+        OdsCopy,
         Original,
         Session,
         /// The engine is still writing the last edits into the file.
@@ -2735,7 +2763,7 @@ pub fn AppShell() -> impl IntoView {
                 } else if g.is_truncated() {
                     TruncatedSheet
                 } else if source.format == LocalFormat::Ods {
-                    ExcelCopy
+                    OdsCopy
                 } else {
                     Sheet(source.format)
                 }
@@ -2753,7 +2781,7 @@ pub fn AppShell() -> impl IntoView {
                 } else if st.needs_separate_copy_warning() {
                     FlattenedDeck
                 } else if st.summary.as_ref().is_some_and(|s| s.editing) {
-                    Scene(LocalFormat::Pptx)
+                    Scene(source.format)
                 } else {
                     NoWriter
                 }
@@ -3522,11 +3550,11 @@ pub fn AppShell() -> impl IntoView {
                 }
                 .to_owned(),
             ),
-            SavePlan::ExcelCopy => Some(
+            SavePlan::OdsCopy => Some(
                 if ar {
-                    "ستُحفظ النسخة المعدّلة كملف Excel ‏(.xlsx)."
+                    "ستُحفظ النسخة المعدّلة بصيغة OpenDocument ‏(.ods)."
                 } else {
-                    "The edited copy will be saved as an Excel file (.xlsx)."
+                    "Save the edited copy as an OpenDocument spreadsheet (.ods)."
                 }
                 .to_owned(),
             ),
@@ -3595,15 +3623,19 @@ pub fn AppShell() -> impl IntoView {
                 return;
             }
             SavePlan::Pdf => {
-                if engine_host.get_value().export(LocalFormat::Pdf).is_err() {
+                let format = supervisor
+                    .read_value()
+                    .active_source()
+                    .map_or(LocalFormat::Pdf, |source| source.format);
+                if engine_host.get_value().export(format).is_err() {
                     say(|s| &s.save_failed);
                 }
                 return;
             }
-            SavePlan::ExcelCopy => {
+            SavePlan::OdsCopy => {
                 if let Some(message) = untrack(save_reason) {
                     if agreed(&message) {
-                        sheet_input(SheetInput::Save(LocalFormat::Xlsx));
+                        sheet_input(SheetInput::Save(LocalFormat::Ods));
                     }
                 }
                 return;
@@ -4661,7 +4693,7 @@ pub fn AppShell() -> impl IntoView {
             class="visually-hidden-input"
             node_ref=file_input_ref
             multiple=true
-            accept=".txt,.md,.csv,.svg,.pdf,.docx,.odt,.xlsx,.ods,.pptx,.odp,.mktb,.bin"
+            accept=".txt,.md,.csv,.tsv,.svg,.drawio,.odg,.fodg,.pdf,.xfdf,.docx,.odt,.xlsx,.ods,.pptx,.odp,.mktb,.bin"
             on:change=on_file_input_change
         />
 
@@ -4724,6 +4756,15 @@ pub fn AppShell() -> impl IntoView {
                         }
                     ></button>
                     {tip("tip-save-top", save_description, shortcut_label(CommandId::SaveCopy))}
+                    <Show when=live(move || is_pdf_document.get())>
+                        <button type="button" class="btn"
+                            disabled=live(move || pdf_edit_pending.get() || !pdf_viewer.with(|v| v.can_export_copy()))
+                            on:click=move |_| {
+                                if engine_host.get_value().export(LocalFormat::Xfdf).is_err() {
+                                    say(|s| &s.save_failed);
+                                }
+                            }>{live(move || if ar() {"تنزيل التعليقات بصيغة XFDF"} else {"Download XFDF notes"})}</button>
+                    </Show>
 
                     <button
                         type="button"
@@ -5004,7 +5045,7 @@ pub fn AppShell() -> impl IntoView {
                                 <span>{tr(|s| &s.open_file)}</span>
                             </button>
                         </div>
-                        <p class="drop-formats">".pdf · .docx · .xlsx · .pptx · .drawio · .svg · .mktb · .txt"</p>
+                        <p class="drop-formats">".pdf · .xfdf · .docx · .odt · .md · .txt · .xlsx · .ods · .csv · .tsv · .pptx · .odp · .odg · .drawio · .svg · .mktb"</p>
                     </div>
 
                     // Keyed editor surface remains mounted across language toggles so active

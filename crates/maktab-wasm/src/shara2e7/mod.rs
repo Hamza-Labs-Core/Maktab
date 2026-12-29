@@ -1492,6 +1492,16 @@ impl EngineSession for Shara2e7Session {
         }
     }
 
+    fn create_as(&mut self, format: LocalFormat, rtl: bool) -> Result<Meta, WebErrorCode> {
+        if !matches!(format, LocalFormat::Pptx | LocalFormat::Odp) {
+            return Err(WebErrorCode::Unsupported);
+        }
+        let mut meta = self.create(rtl)?;
+        self.format = format;
+        meta.format = format;
+        Ok(meta)
+    }
+
     fn create(&mut self, rtl: bool) -> Result<Meta, WebErrorCode> {
         let started = (self.clock)();
         self.cancel.store(false, Ordering::SeqCst);
@@ -1590,12 +1600,16 @@ impl EngineSession for Shara2e7Session {
             );
             return Ok(self.original_bytes.clone());
         }
-        if format != LocalFormat::Pptx || self.truncated {
+        if !matches!(format, LocalFormat::Pptx | LocalFormat::Odp) || self.truncated {
             return Err(WebErrorCode::UnsafeExport);
         }
         let Shara2e7Doc::Editing { session, flattened } = doc else {
             return Err(WebErrorCode::UnsafeExport);
         };
+        if format == LocalFormat::Odp {
+            return shara2e7_core::write::write_odp_bytes(session, None)
+                .map_err(|e| map_shara2e7_err(&e));
+        }
         let fallback = if *flattened {
             SceneFallbackReason::Flattened
         } else if self.format == LocalFormat::Odp {

@@ -1,5 +1,7 @@
 // This module is only requested after a local recovery file is chosen.
 const formats = {
+  md: ["nosos", "md"], tsv: ["jadawel", "tsv"], xfdf: ["wathaeq", "xfdf"],
+  odg: ["rosoom", "odg"], fodg: ["rosoom", "fodg"],
   blank: ["nosos", "docx"], plain_text: ["nosos", "txt"], docx: ["nosos", "docx"], odt: ["nosos", "odt"],
   csv: ["jadawel", "csv"], xlsx: ["jadawel", "xlsx"], ods: ["jadawel", "ods"],
   pptx: ["shara2e7", "pptx"], odp: ["shara2e7", "odp"], pdf: ["wathaeq", "pdf"],

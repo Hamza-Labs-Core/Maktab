@@ -541,6 +541,13 @@ function drawing(body,slides,svg=false) {
     const reference=id=>parent+"."+id;
     function walk(group) {
       for(const shape of group.kids) {
+        if(svg && shape.name==="g" && shape.attrs["data-maktab"]==="labelled-box"
+           && shape.kids.length===2 && shape.kids[0].name==="rect" && shape.kids[1].name==="text") {
+          const box=shape.kids[0];
+          box.attrs["aria-label"]=formatted(visible(shape.kids[1])).text;
+          walk({kids:[box]});
+          continue;
+        }
         if(["g","group"].includes(shape.name)){ walk(shape); continue; }
         if(!["frame","custom-shape","rect","ellipse","circle","text","line","connector","path","polygon","polyline"].includes(shape.name)) continue;
         const a=shape.attrs, dim=(key,fallback)=>lengthPt(a["svg:"+key]??a[key],fallback);
@@ -611,18 +618,20 @@ function packageOdf(family,body) {
 function wordsFile(nodes,ext) {
   const lines=nodes.filter(n=>n.kind!=="table").map(({text,runs,attrs})=>{
     const level=/^Heading([1-6])$/.exec(attrs.style)?.[1];
-    const line=(runs?.length?runs:[{text}]).map(({text,marks={}})=>{
+    const line=(runs?.length?runs:[{text:text??""}]).map(({text,marks={}})=>{
       const mark=(marks.bold?"**":"")+(marks.italic?"*":"");
       const name=(marks.bold?"Bold":"")+(marks.italic?"Italic":"");
+      if(ext==="txt") return text;
       if(ext==="md") return mark+text+mark;
       const safe=escapeXml(text).replaceAll("\n","<text:line-break/>").replaceAll("\t","<text:tab/>");
       return name?'<text:span text:style-name="'+name+'">'+safe+'</text:span>':safe;
     }).join("");
+    if(ext==="txt") return line;
     if(ext==="md") return (level?"#".repeat(+level)+" ":attrs.list?"  ".repeat(+attrs.list)+"- ":"")+line;
     const p=level?'<text:h text:outline-level="'+level+'">'+line+'</text:h>':"<text:p>"+line+"</text:p>";
     return attrs.list?"<text:list><text:list-item>"+p+"</text:list-item></text:list>":p;
   });
-  return ext==="md"?encodeFile(lines.join("\n")):packageOdf("text",lines.join(""));
+  return ext==="md"||ext==="txt"?encodeFile(lines.join("\n")):packageOdf("text",lines.join(""));
 }
 function gridFile(nodes,ext) {
   const odf=ext==="ods", sep=ext==="tsv"?"\t":",";
@@ -639,7 +648,12 @@ function gridFile(nodes,ext) {
     need(budget>=0,"too_large");
     const lines=Array.from(rows,row=>{
       const values=Array.from(row??[],(value="")=>{
-        if(!odf) return '"'+value.replaceAll('"','""')+'"';
+        if(!odf) {
+          // Formulae supported by the live grid are arithmetic or local range calculations.
+          const arithmetic=/^=(?:(?:SUM|AVERAGE|MIN|MAX|COUNT|ROUND)\(|\$?[A-Z]{1,3}\$?\d+|[\d.,: $()+*/^-])+$/i;
+          if(/^\s*[=+@-]/.test(value)&&!arithmetic.test(value)&&!/^[-+]\d+(?:\.\d+)?$/.test(value)) value="'"+value;
+          return '"'+value.replaceAll('"','""')+'"';
+        }
         if(!value) return "<table:table-cell/>";
         if(value.startsWith("=")) {
           const formula=value.replace(/\b([A-Z]+\d+)(?::([A-Z]+\d+))?\b/g,(_,a,b)=>b?"[."+a+":."+b+"]":"[."+a+"]");
@@ -673,7 +687,7 @@ function sceneFile(nodes,ext) {
         const [x1,y1]=point(a.from),[x2,y2]=point(a.to);
         return '<line stroke="#333" x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'" aria-label="'+label+'"/>';
       }
-      return '<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" fill="'+escapeXml(a.fill??"#ffffff")+'" stroke="#333"/><text x="'+x+'" y="'+(y+16)+'">'+label+'</text>';
+      return '<g data-maktab="labelled-box"><rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" fill="'+escapeXml(a.fill??"#ffffff")+'" stroke="#333"/><text x="'+x+'" y="'+(y+16)+'">'+label+'</text></g>';
     }).join("");
     if(ext==="odp") return '<draw:page draw:name="'+name+'" draw:master-page-name="Default">'+parts+'</draw:page>';
     return ext==="svg"?parts:'<diagram name="'+name+'"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'+parts+'</root></mxGraphModel></diagram>';
@@ -681,7 +695,7 @@ function sceneFile(nodes,ext) {
   if(ext==="odp") return packageOdf("presentation",body);
   return encodeFile(ext==="svg"?'<svg xmlns="http://www.w3.org/2000/svg">'+body+'</svg>':"<mxfile>"+body+"</mxfile>");
 }
-export const formats={nosos:["odt","md"],jadawel:["ods","csv","tsv"],shara2e7:["odp"],rosoom:["drawio","svg"],wathaeq:["xfdf","md"]};
+export const formats={nosos:["odt","md","txt"],jadawel:["ods","csv","tsv"],shara2e7:["odp"],rosoom:["drawio","svg"],wathaeq:["xfdf","md"]};
 export function exportFile(view,threads,ext) {
   if(ext==="json") return encodeFile(write(view,threads));
   need(formats[view.app]?.includes(ext),"unsupported");
@@ -696,4 +710,12 @@ export function exportFile(view,threads,ext) {
     return '<text page="'+page+'" rect="'+[x,y,x+20,y+20].join(",")+'"><contents>'+escapeXml(text)+'</contents></text>';
   });
   return encodeFile(ext==="md"?notes.join("\n\n"):'<xfdf xmlns="http://ns.adobe.com/xfdf/"><annots>'+notes.join("")+'</annots></xfdf>');
+}
+
+/** Use the same visible-content writers locally, without joining or creating a room. */
+export async function convertLocal(bytes,ending,ext) {
+  if(ending===ext) return bytes;
+  const doc=await read(bytes,ending);
+  need(doc.app!=="wathaeq","unsupported"); // PDF notes require the annotation worker.
+  return exportFile({app:doc.app,list:()=>doc.nodes.map(({ref,attrs={},...node})=>({...node,id:ref,attrs}))},[],ext);
 }

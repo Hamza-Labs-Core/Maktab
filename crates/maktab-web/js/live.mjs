@@ -3,7 +3,7 @@
 import { cellPlace } from "./live-document.mjs";
 import { Session, edits } from "./live-session.mjs";
 import { journal, seed } from "./live-journal.mjs";
-import { blank, read, formats, exportFile } from "./live-files.mjs";
+import { blank, read, formats, exportFile, convertLocal } from "./live-files.mjs";
 import { action, arrange, cellName, color, el, input, reword, tr, view } from "./live-view.mjs";
 
 const request=(path,body)=>fetch(path,{method:body?"POST":"GET",headers:{"content-type":"application/json"},
@@ -310,9 +310,28 @@ export function mount({loro,wasm,recovery},launch) {
     catch(error){ throw Error(error.message==="budget_exceeded"?"413":"unsupported"); }
     await join((await api("/v1/live",made)).id);
   });
+  function localDownloads(app) {
+    downloads.replaceChildren();
+    if(!globalThis.maktabLocalCopy || !Object.hasOwn(formats,app) || app==="wathaeq") return;
+    const output=el("select");
+    output.setAttribute("aria-label",tr("Download format","صيغة التنزيل"));
+    for(const ext of formats[app]) output.append(new Option(ext.toUpperCase(),ext));
+    const save=action(tr("Download locally","تنزيل محلي"),run(async()=>{
+      const ext=output.value;
+      const {bytes,ending}=await current();
+      const result=await convertLocal(bytes,ending,ext);
+      const link=el("a");
+      Object.assign(link,{href:URL.createObjectURL(new Blob([result])),download:"maktab-copy."+ext});
+      link.click();
+      setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+    }));
+    downloads.append(el("p",tr("A local copy keeps visible content. Formatting, notes and comments may be lost.",
+      "تحتفظ النسخة المحلية بالمحتوى الظاهر وقد تفقد التنسيق والملاحظات والتعليقات.")),output,save);
+  }
   function begin() {
     const app=document.querySelector("#main-workspace")?.dataset.editor, file=el("input"), pick=el("label",tr("Share a file: ","مشاركة ملف: "));
     title.textContent=label();
+    localDownloads(app);
     file.type="file";
     file.accept=".docx,.xlsx,.pptx,.pdf,.csv,.tsv,.txt,.md,.odt,.ods,.odp,.odg,.svg,.drawio,.mktb,.json";
     file.onchange=share(async()=>{ const [chosen]=file.files; return chosen && {bytes:new Uint8Array(await chosen.arrayBuffer()),ending:chosen.name.split(".").at(-1).toLowerCase()}; });

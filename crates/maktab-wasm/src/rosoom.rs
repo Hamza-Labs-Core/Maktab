@@ -1252,7 +1252,10 @@ impl RosoomSession {
         register_fonts(fonts, &mut self.registered_epoch);
 
         // If standalone SVG was opened before Base fonts finished installing, reparse with SvgFonts.
-        if self.format == LocalFormat::Svg && self.svg_fonts_epoch != fonts.epoch() {
+        if self.format == LocalFormat::Svg
+            && matches!(self.doc.as_ref(), Some(RosoomDoc::ReadOnly(_)))
+            && self.svg_fonts_epoch != fonts.epoch()
+        {
             if let Some(svg_fonts) = build_svg_fonts(fonts) {
                 if let Ok(parsed) = svg_fonts.parse(&self.original_bytes) {
                     self.doc = Some(RosoomDoc::ReadOnly(parsed));
@@ -1553,7 +1556,19 @@ impl EngineSession for RosoomSession {
                     rosoom_core::parse(bytes).map(RosoomDoc::ReadOnly)
                 }
             }
-            LocalFormat::Svg => rosoom_core::parse(bytes).map(RosoomDoc::ReadOnly),
+            LocalFormat::Odg | LocalFormat::Fodg => {
+                DiagramSession::from_odg(bytes).map(|(session, omitted)| {
+                    self.left_out = !omitted.is_empty();
+                    RosoomDoc::Editable(Box::new(session))
+                })
+            }
+            LocalFormat::Svg => {
+                if let Some(session) = drawing::editable_svg(bytes) {
+                    Ok(RosoomDoc::Editable(Box::new(session)))
+                } else {
+                    rosoom_core::parse(bytes).map(RosoomDoc::ReadOnly)
+                }
+            }
             _ => return Err(WebErrorCode::Unsupported),
         };
 
@@ -1599,6 +1614,23 @@ impl EngineSession for RosoomSession {
                 Err(code)
             }
         }
+    }
+
+    fn create_as(&mut self, format: LocalFormat, rtl: bool) -> Result<Meta, WebErrorCode> {
+        if !matches!(
+            format,
+            LocalFormat::Drawio
+                | LocalFormat::Svg
+                | LocalFormat::MaktabDiagram
+                | LocalFormat::Odg
+                | LocalFormat::Fodg
+        ) {
+            return Err(WebErrorCode::Unsupported);
+        }
+        let mut meta = self.create(rtl)?;
+        self.format = format;
+        meta.format = format;
+        Ok(meta)
     }
 
     fn create(&mut self, _rtl: bool) -> Result<Meta, WebErrorCode> {
@@ -1709,6 +1741,16 @@ impl EngineSession for RosoomSession {
             return Err(WebErrorCode::UnsafeExport);
         };
 
+        if matches!(format, LocalFormat::Odg | LocalFormat::Fodg) {
+            if self.left_out || session.import_simplified() {
+                return Err(WebErrorCode::UnsafeExport);
+            }
+            return drawing::odg(session, format == LocalFormat::Fodg)
+                .ok_or(WebErrorCode::UnsafeExport);
+        }
+        if format == LocalFormat::Svg && self.format == format {
+            return drawing::svg(session).ok_or(WebErrorCode::UnsafeExport);
+        }
         let (action, fallback, result) = match format {
             LocalFormat::Drawio | LocalFormat::MaktabDiagram => {
                 let fb = if session.import_simplified() {
@@ -1962,3 +2004,5 @@ impl EngineSession for RosoomSession {
         Ok(redrawn)
     }
 }
+#[path = "../../open-formats/drawing.rs"]
+mod drawing;

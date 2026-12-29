@@ -65,6 +65,7 @@ fn format_hint(format: LocalFormat) -> &'static str {
         LocalFormat::Xlsx => "workbook.xlsx",
         LocalFormat::Ods => "workbook.ods",
         LocalFormat::Csv => "sheet.csv",
+        LocalFormat::Tsv => "sheet.tsv",
         _ => "workbook.xlsx",
     }
 }
@@ -584,6 +585,19 @@ impl EngineSession for JadawelSession {
         })
     }
 
+    fn create_as(&mut self, format: LocalFormat, rtl: bool) -> Result<Meta, WebErrorCode> {
+        if !matches!(
+            format,
+            LocalFormat::Xlsx | LocalFormat::Ods | LocalFormat::Csv | LocalFormat::Tsv
+        ) {
+            return Err(WebErrorCode::Unsupported);
+        }
+        let mut meta = self.create(rtl)?;
+        self.original_format = format;
+        meta.format = format;
+        Ok(meta)
+    }
+
     fn create(&mut self, rtl: bool) -> Result<Meta, WebErrorCode> {
         let started = (self.telemetry_clock)();
         let mut sess = EditSession::new_blank(rtl);
@@ -1072,11 +1086,19 @@ impl EngineSession for JadawelSession {
                 );
                 Ok(bytes)
             }
-            LocalFormat::Csv
-                if self.original_format == LocalFormat::Csv
+            LocalFormat::Ods => {
+                jadawel_core::write_ods(sess.workbook()).map_err(|e| map_jadawel_error(&e))
+            }
+            LocalFormat::Csv | LocalFormat::Tsv
+                if matches!(self.original_format, LocalFormat::Csv | LocalFormat::Tsv)
                     && sess.workbook().sheets.len() == 1 =>
             {
                 let opts = CsvExportOptions {
+                    delimiter: if format == LocalFormat::Tsv {
+                        b'\t'
+                    } else {
+                        b','
+                    },
                     neutralize_formula_injection: true,
                     ..CsvExportOptions::default()
                 };

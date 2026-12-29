@@ -695,6 +695,20 @@ impl EngineSession for WathaeqSession {
     fn open(&mut self, format: LocalFormat, bytes: &[u8]) -> Result<Meta, WebErrorCode> {
         self.cancel.store(false, Ordering::SeqCst);
         let started = (self.clock)();
+        if format == LocalFormat::Xfdf {
+            if bytes.len() > web_wathaeq_limits().max_input_bytes {
+                return Err(WebErrorCode::Limit);
+            }
+            let mut meta = self.create(false)?;
+            let session = self
+                .edit_session
+                .as_mut()
+                .ok_or(WebErrorCode::Unsupported)?;
+            wathaeq_core::marks::exchange::import(session, bytes)
+                .map_err(|_| WebErrorCode::BadFrame)?;
+            meta.format = format;
+            return Ok(meta);
+        }
         if format != LocalFormat::Pdf {
             return Err(WebErrorCode::Unsupported);
         }
@@ -810,6 +824,16 @@ impl EngineSession for WathaeqSession {
                 Err(code)
             }
         }
+    }
+
+    fn create_as(&mut self, format: LocalFormat, rtl: bool) -> Result<Meta, WebErrorCode> {
+        if !matches!(format, LocalFormat::Pdf | LocalFormat::Xfdf) {
+            return Err(WebErrorCode::Unsupported);
+        }
+        let mut meta = self.create(rtl)?;
+
+        meta.format = format;
+        Ok(meta)
     }
 
     fn create(&mut self, _rtl: bool) -> Result<Meta, WebErrorCode> {
@@ -1007,7 +1031,7 @@ impl EngineSession for WathaeqSession {
 
     fn export(&self, format: LocalFormat) -> Result<Vec<u8>, WebErrorCode> {
         let started = (self.clock)();
-        if format != LocalFormat::Pdf {
+        if !matches!(format, LocalFormat::Pdf | LocalFormat::Xfdf) {
             return Err(WebErrorCode::UnsafeExport);
         }
         let slots = self.slots.as_ref().ok_or(WebErrorCode::Conflict)?;
@@ -1050,6 +1074,14 @@ impl EngineSession for WathaeqSession {
             return Err(WebErrorCode::UnsafeExport);
         }
 
+        if format == LocalFormat::Xfdf {
+            let (marks, partial) = session.marks();
+            if partial {
+                return Err(WebErrorCode::UnsafeExport);
+            }
+            return wathaeq_core::marks::exchange::export(&marks, false)
+                .map_err(|_| WebErrorCode::UnsafeExport);
+        }
         if !slots.is_dirty() {
             let bytes = self.original_bytes.clone();
             tracing::info!(
