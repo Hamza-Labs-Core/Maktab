@@ -13,7 +13,7 @@ struct MaktabApp: App {
 struct RootView: View {
     let model: AppModel
     @Environment(\.scenePhase) private var phase
-    // Kept by the system for the next start. Nothing here says what is in a document.
+    // Kept by the system for the next start, on this device: which document, and its name.
     @SceneStorage("place") private var place = ""
     @SceneStorage("title") private var title = ""
 

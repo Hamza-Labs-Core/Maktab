@@ -55,7 +55,7 @@ final class PenRecognizer: UIGestureRecognizer {
             return PenPoint(
                 x: at.x,
                 y: at.y,
-                pressure: pencil ? touch.force / touch.maximumPossibleForce : nil,
+                pressure: pencil ? Double(touch.force / touch.maximumPossibleForce) : nil,
                 altitude: touch.altitudeAngle,
                 time: touch.timestamp
             )
