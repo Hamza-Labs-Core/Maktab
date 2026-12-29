@@ -71,17 +71,17 @@ jobs:
           toolchain: ${{ env.STABLE_RUST }}
           targets: ${{ matrix.target != 'host' && matrix.target || '' }}
       - run: bash scripts/mobile/build-android.sh core ${{ matrix.target }}
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: maktab-android-core-${{ matrix.target }}
           path: target/mobile-core
           if-no-files-found: error
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         if: matrix.target == 'host'
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
         if: matrix.target == 'host'
         with:
           gradle-version: "8.11.1"
@@ -93,7 +93,7 @@ jobs:
           bash scripts/mobile/build-android.sh package
           cd apps/android
           gradle --no-daemon --continue testDebugUnitTest lintDebug
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: ${{ failure() && matrix.target == 'host' }}
         with:
           name: maktab-android-reports
@@ -108,7 +108,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           pattern: maktab-android-core-*
           path: target/mobile-core
@@ -124,11 +124,11 @@ jobs:
           "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang" \
             -shared -Wl,-z,max-page-size=4096 -o "$RUNNER_TEMP/small.so" "$RUNNER_TEMP/small.c"
           ! python3 scripts/mobile/check_elf_alignment.py "$RUNNER_TEMP/small.so" > /dev/null
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
         with:
           gradle-version: "8.11.1"
       - name: Build the app
@@ -147,17 +147,17 @@ jobs:
             -keyalg RSA -validity 2 -dname CN=check
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/check.keystore" --ks-pass pass:emulator \
             --out "$RUNNER_TEMP/app-release-check.apk" "$apk"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: maktab-android-debug-apk
           path: apps/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: maktab-android-test-apk
           path: apps/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           if-no-files-found: error
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: maktab-android-release-check-apk
           path: ${{ runner.temp }}/app-release-check.apk
@@ -173,7 +173,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           pattern: maktab-android-*-apk
           path: apk
@@ -185,7 +185,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Android Debug and Release crashes, sample PSS, rendering, Arabic and pen
         run: bash scripts/mobile/android-emulator-test.sh apk/app-debug.apk apk/app-debug-androidTest.apk apk/app-release-check.apk pictures
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: ${{ !cancelled() }}
         with:
           name: maktab-android-pictures
@@ -206,7 +206,7 @@ jobs:
           toolchain: ${{ env.STABLE_RUST }}
           targets: ${{ matrix.target != 'host' && matrix.target || '' }}
       - run: bash scripts/mobile/build-ios.sh core ${{ matrix.target }}
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: maktab-ios-core-${{ matrix.target }}
           path: target/mobile-core
@@ -217,7 +217,8 @@ jobs:
           bash scripts/mobile/build-ios.sh package
           cd apps/ios
           swift --version
-          swift test -Xswiftc -strict-concurrency=complete
+          # Omit unused Rust functions and their unwind tables from the macOS test binary.
+          swift test -Xswiftc -strict-concurrency=complete -Xlinker -dead_strip
 
   ios-swift6-macos:
     needs: ios-core
@@ -240,7 +241,7 @@ jobs:
             fi
           done
           exit 1
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           pattern: maktab-ios-core-*
           path: target/mobile-core
@@ -279,7 +280,7 @@ jobs:
       - name: iOS Release crashes, physical footprint, rendering, Arabic and pen
         if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
         run: bash scripts/mobile/ios-simulator-test.sh Release
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
         with:
           name: maktab-ios-pictures
