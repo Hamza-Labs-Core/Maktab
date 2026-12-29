@@ -506,11 +506,15 @@ fn binary_formats_are_copy_only_and_text_rejects_invalid_utf8() {
         Pptx,
         Odp,
         MaktabDiagram,
+        Odg,
         PlainText,
+        Markdown,
+        Csv,
+        Tsv,
     ] {
         let bytes: &[u8] = match format {
             Pdf => b"%PDF-1.7\n",
-            PlainText => &invalid,
+            PlainText | Markdown | Csv | Tsv => &invalid,
             _ => b"PK\x03\x04original",
         };
         let mut sup = SessionSupervisor::mount(InMemorySessionPort::default(), None, &["en"]);
@@ -893,4 +897,19 @@ fn an_edited_deck_or_diagram_asks_before_it_is_closed_or_replaced() {
         assert!(!sup.pending_close(), "{name}");
         assert!(sup.active_source().is_none(), "{name}");
     }
+}
+
+#[test]
+fn incomplete_ods_needs_a_confirmed_excel_copy() {
+    let open = |bytes: &[u8]| {
+        LocalSource::from_bytes("table.ods", bytes, 1, PickerMode::Input, false, 4096).unwrap()
+    };
+    assert!(open(b"PK\x03\x04content.xml").needs_excel_copy());
+    // A literal in document content does not constitute a manifest.
+    assert!(open(b"PK\x03\x04content.xml META-INF/manifest.xml").needs_excel_copy());
+    let mut header = [0u8; 30];
+    header[..4].copy_from_slice(b"PK\x03\x04");
+    header[26] = 21;
+    assert!(!open(&[&header[..], b"META-INF/manifest.xml"].concat()).needs_excel_copy());
+    assert!(!LocalSource::blank(WebEngine::Jadawel, "table.ods").needs_excel_copy());
 }

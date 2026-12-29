@@ -31,6 +31,34 @@ class StagingTest {
         }
     }
 
+    @Test
+    fun sharedTextUsesUtf8ByteLimitsAndPreservesWhitespace() {
+        val text = "  مرحبا\n"
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        assertThrows(MobileException.BudgetExceeded::class.java) {
+            staging.takeText("over", text, bytes.size.toLong() - 1)
+        }
+        assertThrows(MobileException.Unsupported::class.java) {
+            staging.takeText("blank", " \t\n")
+        }
+        staging.takeText("note", text, bytes.size.toLong())
+        assertEquals(listOf("note"), files())
+        assertArrayEquals(bytes, staging.folder.resolve("note").readBytes())
+    }
+
+    @Test
+    fun coldStartSweepsAbandonedInboxCopiesAndKeepsTheRestoredDocument() {
+        val active = "A".repeat(32)
+        val queued = "_b-1".repeat(8)
+        for (name in listOf(active, queued, "unrelated")) {
+            staging.take(name, byteArrayOf(1).inputStream())
+        }
+        staging.sweepOrphans(active)
+        assertEquals(setOf(active, "unrelated"), files().toSet())
+        staging.sweepOrphans(null)
+        assertEquals(listOf("unrelated"), files())
+    }
+
     @Before
     fun open() {
         staging = Staging(folder.newFolder("staging"))

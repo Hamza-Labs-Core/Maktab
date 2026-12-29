@@ -226,6 +226,32 @@ mod tests {
     use crate::demo;
 
     #[test]
+    fn long_flat_odf_prologues_are_recognised_before_text_hints() {
+        let document = |padding, kind| {
+            format!(
+            "<?xml version=\"1.0\"?>\n<office:document xmlns:office=\"urn:office\" xmlns:x=\"urn:{}\"\n office:mimetype=\"application/vnd.oasis.opendocument.{kind}\">\n</office:document>",
+            "x".repeat(padding)
+        )
+        };
+        let drawing = document(2048, "graphics");
+        for hint in ["", "fodg", "txt", "md", "csv", "tsv"] {
+            assert_eq!(
+                identify(drawing.as_bytes(), hint),
+                Some((EngineKind::Rosoom, LocalFormat::Fodg))
+            );
+            for other in [
+                document(2048, "text"),
+                document(8192, "graphics"),
+                "<?xml version=\"1.0\"?>\n<unknown/>".into(),
+                "\u{feff}  <office:document>\na,b\nc,d".into(),
+            ] {
+                assert_eq!(sniff(other.as_bytes()), None);
+                assert_eq!(identify(other.as_bytes(), hint), None);
+            }
+        }
+    }
+
+    #[test]
     fn every_sample_is_recognised_by_its_content() {
         for engine in EngineKind::ALL {
             for arabic in [false, true] {

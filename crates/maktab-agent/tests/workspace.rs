@@ -555,6 +555,8 @@ fn nothing_outside_the_folder_can_be_reached() {
     copy("~$Plan.docx");
     copy("id_rsa");
     copy("notes.txt");
+    copy("requirements.txt");
+    copy("CMakeLists.TXT");
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
@@ -582,6 +584,8 @@ fn nothing_outside_the_folder_can_be_reached() {
         ".hidden.docx",
         "id_rsa",
         "notes.txt",
+        "requirements.txt",
+        "CMakeLists.TXT",
         "missing.docx",
         "link.docx",
         "linked/Sample.docx",

@@ -3532,3 +3532,26 @@ fn changes_are_drawn_as_anew(w: u32, h: u32, scale: u32) {
         Reply::Scene(SceneReply::Redrawn(None))
     );
 }
+
+#[test]
+fn open_drawing_exports_are_editable_but_standalone_svg_is_a_preview() {
+    use maktab_wasm::dispatch::EngineSession;
+    let mut session = RosoomSession::default();
+    for format in [LocalFormat::Odg, LocalFormat::Fodg, LocalFormat::Svg] {
+        session.create_as(format, false).unwrap();
+        let bytes = session.export(format).unwrap();
+        if format == LocalFormat::Odg {
+            assert_eq!(maktab_protocol::web::odf_format(&bytes), Some(format));
+            let parts = support::unzip(&bytes);
+            assert_eq!(parts["mimetype"], format.mime_type().as_bytes());
+            assert!(parts.contains_key("content.xml"));
+            assert!(parts.contains_key("META-INF/manifest.xml"));
+        }
+        let opened = session.open(format, &bytes).unwrap();
+        assert!(opened.editable);
+        assert_eq!(session.export(format).unwrap(), bytes);
+    }
+    let picture = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="80"><rect width="50" height="40"/></svg>"#;
+    assert!(!session.open(LocalFormat::Svg, picture).unwrap().editable);
+    assert_eq!(session.export(LocalFormat::Svg).unwrap(), picture);
+}

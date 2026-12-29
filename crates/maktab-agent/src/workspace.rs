@@ -628,3 +628,17 @@ fn open_document_endings_and_app_boundaries() {
     }
     assert_eq!(app_of(Path::new("a.odt.exe")), None);
 }
+
+#[test]
+fn folder_discovery_skips_unstructured_text_but_includes_drawing_and_annotation_files() {
+    for name in ["notes.txt", "requirements.txt", "CMakeLists.TXT"] {
+        assert_eq!(discovered_app_of(Path::new(name)), None);
+    }
+    for (name, app) in [
+        ("notes.md", AppType::Nosos),
+        ("drawing.FODG", AppType::Rosoom),
+        ("marks.xfdf", AppType::Wathaeq),
+    ] {
+        assert_eq!(discovered_app_of(Path::new(name)), Some(app));
+    }
+}
