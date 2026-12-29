@@ -1495,12 +1495,24 @@ fn build_editable_page_summary(
             look: rosoom_look::of_edge(page, edge, open.contains(&edge.id)),
         });
     }
+    // Rosoom now models a group with no explicit size as a node fitted to
+    // its children. A shape filling that same box can cover the group label.
+    let labels: HashMap<_, _> = page
+        .nodes
+        .iter()
+        .filter(|node| node.group && !node.label.is_empty())
+        .map(|node| (node.id, node.bounds))
+        .collect();
+    let hides_a_label = !labels.is_empty()
+        && page.nodes.iter().any(|node| {
+            !node.group && node.group_id.and_then(|id| labels.get(&id)) == Some(&node.bounds)
+        });
     Ok(DiagramPageSummary {
         index: p_idx as u32,
         name: clip_utf8(&page.name, MAX_SCENE_NAME_BYTES),
         width_bits: page.width.max(1.0).to_bits(),
         height_bits: page.height.max(1.0).to_bits(),
-        hides_a_label: page.hides_a_label(),
+        hides_a_label,
         nodes,
         edges,
     })
