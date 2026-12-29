@@ -2,6 +2,7 @@ package dev.hamzalabs.maktab
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.os.Debug
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -43,12 +44,15 @@ class AppTest {
 
     private val model get() = ViewModelProvider(rule.activity)[AppModel::class.java]
 
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+
+    /** Private to the app. `run-as` gets them out of a debug build. */
+    private val folder = File(instrumentation.targetContext.filesDir, "pictures").apply { mkdirs() }
+
     private fun picture(name: String): Bitmap {
         rule.waitForIdle()
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
         Thread.sleep(400)
         val shot = instrumentation.uiAutomation.takeScreenshot()
-        val folder = File(instrumentation.targetContext.getExternalFilesDir(null), "pictures").apply { mkdirs() }
         File(folder, "$name.png").outputStream().use { shot.compress(Bitmap.CompressFormat.PNG, 100, it) }
         return shot
     }
@@ -81,6 +85,13 @@ class AppTest {
         }
     }
 
+    /** What the process needs now. The test itself is in it, too. */
+    private fun note(name: String) {
+        val now = Debug.MemoryInfo().also(Debug::getMemoryInfo)
+        val parts = listOf("java-heap", "native-heap", "graphics").joinToString { "$it ${now.getMemoryStat("summary.$it").toInt() / 1024}" }
+        File(folder, "memory.txt").appendText("$name: ${now.totalPss / 1024} MiB ($parts)\n")
+    }
+
     private fun colours(shot: Bitmap): Int {
         val seen = HashSet<Int>()
         for (y in shot.height / 4 until shot.height * 3 / 4 step 5) {
@@ -99,6 +110,7 @@ class AppTest {
                 open(engine)
                 val shot = picture("${engine.name.lowercase()}-${language.tag}")
                 assertTrue("$engine is empty", colours(shot) > 20)
+                note("${engine.name.lowercase()}-${language.tag}")
                 rule.runOnUiThread { model.goHome() }
                 rule.waitForIdle()
             }

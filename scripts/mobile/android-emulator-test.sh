@@ -36,9 +36,9 @@ done
 "$adb" install -r "$app"
 "$adb" install -r -t "$tests"
 "$adb" shell am instrument -w "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee "$pictures/result.txt"
-"$adb" shell dumpsys meminfo "$package" > "$pictures/memory.txt" || true
 "$adb" logcat -d -s AndroidRuntime:E DEBUG:F libc:F TestRunner:E > "$pictures/crashes.txt" || true
-"$adb" pull "/sdcard/Android/data/$package/files/pictures/." "$pictures/" || true
+"$adb" exec-out run-as "$package" tar -cf - -C files pictures | tar -xf - -C "$pictures" --strip-components=1 || true
+cat "$pictures/memory.txt" || true
 
 # The names of the samples come out of the core.
 "$adb" uninstall "$package" > /dev/null
