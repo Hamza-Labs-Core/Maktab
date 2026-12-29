@@ -18,6 +18,14 @@ public struct PageRegion: Equatable, Sendable {
     public let y: Int
     public let width: Int
     public let height: Int
+
+    public init(page: Int, x: Int, y: Int, width: Int, height: Int) {
+        self.page = page
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
 }
 
 /// Where pages stand: below each other and centred, or one alone.
