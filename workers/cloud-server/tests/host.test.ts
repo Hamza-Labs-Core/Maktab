@@ -1,104 +1,160 @@
 import { registerHooks } from "node:module";
 import { strict as assert } from "node:assert";
 import test from "node:test";
-import { identify, initial } from "../src/live.ts";
-import { edit } from "../../../crates/maktab-web/js/live-model.mjs";
+import { allows, loro } from "./harness.ts";
+import { PROTOCOL as LIVE, authorize, edits, identify, seat, validateUpgrade } from "../src/live.ts";
+import { PROTOCOL as COLLAB, Outbound } from "../../../crates/maktab-web/js/live-wire.mjs";
+import { Model } from "../../../crates/maktab-web/js/live-document.mjs";
 
-// Stub transport bindings only. These tests run without a DB, secrets, or network.
-const imports = new Map([
+// Only what Cloudflare and the network provide is replaced. The Worker, the Durable Object, the
+// room and the statements they send are the real ones. These tests have no database or secret.
+const g=globalThis as any;
+g.loro=loro; g.allows=allows;
+const imports=new Map([
   ["cloudflare:workers","export class DurableObject { constructor(ctx,env){Object.assign(this,{ctx,env})} }"],
-  ["@neondatabase/serverless","export const neon=()=>globalThis.fixture.sql"],
+  ["loro-crdt","export const {LoroDoc,Cursor,VersionVector,encodeFrontiers,decodeFrontiers}=globalThis.loro"],
+  ["@neondatabase/serverless","export const neon=()=>globalThis.sql"],
   ["./auth.ts","export const account=async req=>req.headers.get('x-fixture')?{sub:req.headers.get('x-fixture'),digest:'session'}:null;export const auth=()=>{throw Error()}"],
-  ["./policy.ts","export const allows=role=>!!role"],
+  ["./policy.ts","export const allows=globalThis.allows"],
 ]);
-const hooks=registerHooks({
-  resolve(specifier,ctx,next){
-    if(imports.has(specifier)) return {shortCircuit:true,url:"data:text/javascript,"+encodeURIComponent(imports.get(specifier))};
-    return next(specifier,ctx);
-  }
-});
-const {default:host,DocumentRoom}=await import("../src/index.ts");
+const hooks=registerHooks({resolve(specifier,ctx,next) {
+  if(imports.has(specifier) && ctx.parentURL?.includes("/src/")) return {shortCircuit:true,url:"data:text/javascript,"+encodeURIComponent(imports.get(specifier)!)};
+  return next(specifier,ctx);
+}});
+const {default:host,DocumentRoom}=await import("../src/index.ts") as any;
 hooks.deregister();
-const id="af81117a-bc7c-411e-b777-12f9af801171";
-const origin="https://example.test";
-const url="/v1/live/"+id;
-const request=(path,body?,subject="alice")=>new Request(origin+path,{
-  headers:{origin,"content-type":"application/json","x-fixture":subject},
-  method:body?"POST":"GET",body:body?JSON.stringify(body):undefined,
-});
 
-function fixture(){
-  const row={state:initial("nosos",{body:"hidden"}),policy:{owner:"alice",grants:{},links:{}}};
-  const calls=[],blobs=new Map(),storage=new Map(),sockets=[];
-  storage.put=storage.set.bind(storage);
+const origin="https://example.test";
+const nodes=[{ref:"0",kind:"paragraph",text:"hidden"}];
+const request=(path:string,body?:any,subject="alice",headers={})=>new Request(origin+path,{method:body?"POST":"GET",
+  body:body && JSON.stringify(body),headers:{origin,"content-type":"application/json","x-fixture":subject,...headers}});
+
+async function fixture({reject="" }={}) {
+  const id="af81117a-bc7c-411e-b777-12f9af801171";
+  const calls:[string,any[]][]=[], blobs=new Map<string,any>(), storage:any=new Map(), sockets:any[]=[], changes:any[]=[];
+  const row:any={rev:"0",policy:{owner:"alice",grants:{},links:{}}};
+  storage.put=async(k:string,v:any)=>storage.set(k,v);
+  storage.list=async()=>new Map(storage);
   storage.getAlarm=async()=>null;
   storage.setAlarm=async()=>{};
-  const db={
-    sql:async(parts,...args)=>{
-      const text=parts.join("?").trim();
-      calls.push(text);
-      if(text.startsWith("SELECT state")) return [structuredClone(row)];
-      if(text.startsWith("SELECT 1")) return [{}];
-      if(text.startsWith("SELECT subject")) return [];
-      if(text.startsWith("INSERT INTO maktab_live.uploads") || text.startsWith("DELETE FROM maktab_live.uploads")) return [];
-      if(text.startsWith("INSERT INTO maktab_live.rooms")) throw Object.assign(Error(),{code:"MK429"});
-      if(text.startsWith("WITH written")){
-        row.state=JSON.parse(args[0]);
-        return [{rev:row.state.rev}];
-      }
-      throw Error("unexpected SQL");
+  g.sql=async(parts:string[],...args:any[])=>{
+    const text=parts.join("?").replace(/\s+/g," ").trim();
+    calls.push([text,args]);
+    if(text.startsWith("SELECT rev,policy")) return row.checkpoint?[structuredClone(row)]:[];
+    if(text.startsWith("SELECT digest")) return JSON.parse(args[0]).map((digest:string)=>({digest}));
+    if(text.startsWith("SELECT rev,id,encode")) return changes.filter(c=>c.rev>args[1]).slice(0,args[2]);
+    if(text.startsWith("SELECT rev,subject") || text.startsWith("SELECT subject")) return [];
+    if(text.startsWith("INSERT INTO maktab_live.uploads") || text.startsWith("DELETE FROM maktab_live")) return [];
+    if(text.startsWith("INSERT INTO maktab_live.rooms")) {
+      if(reject) throw Object.assign(Error("SECRET sql text"),{code:reject});
+      Object.assign(row,{policy:JSON.parse(args[2]),checkpoint:JSON.parse(args[4])});
+      return [{id:args[5]}];
     }
+    if(text.startsWith("WITH written")) {
+      const [,,,,change,subject,,,,offer,data]=args;
+      row.rev=String(Number(row.rev)+1);
+      changes.push({rev:Number(row.rev),id:change,subject,offer,data});
+      return [{rev:row.rev}];
+    }
+    throw Error("unexpected SQL "+text);
   };
-  globalThis.fixture=db;
-  const env={LIVE_ENABLED:"true",ORIGIN:origin,BLOBS:{
-    put:async(key,bytes)=>blobs.set(key,bytes),
-    delete:async key=>blobs.delete(key),
-  },ROOMS:{idFromName:name=>name,get:room=>{assert.equal(room,id);return instance;}}};
-  const instance=new DocumentRoom({storage,getWebSockets:()=>sockets},env);
-  return {row,env,instance,blobs,storage,calls,sockets};
+  const instances=new Map<string,any>();
+  const env={LIVE_ENABLED:"true",ORIGIN:origin,BLOBS:{put:async(k:string,v:any)=>blobs.set(k,v),delete:async(k:string)=>blobs.delete(k),
+    get:async(k:string)=>blobs.has(k)?new Response(blobs.get(k)):null},
+    ROOMS:{idFromName:(name:string)=>name,get:(room:string)=>{
+      if(!instances.has(room)) instances.set(room,new DocumentRoom({storage,getWebSockets:()=>sockets,waitUntil(){},acceptWebSocket(){}},env));
+      return instances.get(room);
+    }}} as any;
+  /** Put one document there, as `alice`. */
+  const open=async()=>{
+    const res=await host.fetch(request("/v1/live",{app:"nosos",nodes}),env);
+    assert.equal(res.status,201);
+    return (await res.json()).id;
+  };
+  return {id,row,env,blobs,storage,calls,sockets,open,room:(id:string)=>env.ROOMS.get(id)};
 }
+
 test("off and wrong-origin requests stop before SQL or R2",async()=>{
-  const {env,blobs,calls}=fixture();
-  const req=request("/v1/live",{app:"nosos",fields:{body:"a"}});
+  const {env,blobs,calls}=await fixture();
+  const req=request("/v1/live",{app:"nosos",nodes});
   assert.equal((await host.fetch(req,{...env,LIVE_ENABLED:"false"})).status,403);
   req.headers.set("origin","https://example.org");
   assert.equal((await host.fetch(req,env)).status,403);
   assert.equal(blobs.size+calls.length,0);
 });
-test("a rejected share cannot leave its original in R2",async()=>{
-  const {env,blobs}=fixture();
-  const res=await host.fetch(request("/v1/live",{app:"nosos",fields:{body:"a"}}),env);
-  assert.equal(res.status,429);
+
+test("a rejected share cannot leave its original in R2, and says nothing about the database",async()=>{
+  for(const [reject,status] of [["MK429",429],["MK413",413]] as const) {
+    const {env,blobs}=await fixture({reject});
+    const res=await host.fetch(request("/v1/live",{app:"nosos",nodes}),env);
+    assert.equal(res.status,status);
+    assert.ok(!(await res.text()).includes("SECRET"));
+    assert.equal(blobs.size,0);
+  }
+  const {env,blobs}=await fixture();
+  for(const body of [{app:"nosos"},{app:"other",nodes},{app:"nosos",nodes:[{ref:"0",kind:"sheet"}]},{app:"nosos",nodes:[{ref:"0",kind:"paragraph",hidden:"x"}]}])
+    assert.equal((await host.fetch(request("/v1/live",body),env)).status,400);
   assert.equal(blobs.size,0);
 });
+
 test("passcode failures are bounded per link, including across object restarts",async()=>{
-  const {row,env}=fixture();
-  const secret=id.replaceAll("-","")+"a".repeat(64);
-  const digest=await identify(secret);
-  row.policy.links[digest]={expires:Date.now()+10000,pass:"unknown"};
-  for(let i=0;i<5;i++) assert.equal((await host.fetch(request("/s/"+secret,{password:"bad"},""),env)).status,403);
-  assert.equal((await host.fetch(request("/s/"+secret,{password:"bad"},""),env)).status,429);
+  const f=await fixture();
+  const id=await f.open(), secret=id.replaceAll("-","")+"a".repeat(64), digest=await identify(secret);
+  f.row.policy.links[digest]={expires:Date.now()+10000,pass:"unknown"};
+  for(let i=0;i<5;i++) assert.equal((await host.fetch(request("/s/"+secret,{password:"bad"},""),f.env)).status,403);
+  assert.equal((await host.fetch(request("/s/"+secret,{password:"bad"},""),f.env)).status,429);
+  const opened=await host.fetch(request("/s/"+secret,undefined,""),f.env);
+  assert.deepEqual([opened.status,opened.headers.get("location")],[303,origin+"/#s/"+secret]);
 });
-test("a committed edit reaches the current viewer and closes a revoked session",async()=>{
-  const {row,sockets,instance,env}=fixture();
-  const seen=[];
-  row.policy.grants.bob={role:"viewer",expires:Date.now()+30000};
-  function socket(sub){
-    return {deserializeAttachment:()=>({sub,room:id,actor:sub,digest:"session"}),
-      send:bytes=>seen.push([sub,JSON.parse(new TextDecoder().decode(bytes))]),
-      close:code=>seen.push([sub,code])};
-  }
-  const owner=socket("alice");
-  sockets.push(owner,socket("bob"),socket("mallory"));
-  const e=edit("body",row.state.fields.body,"new");
-  await instance.webSocketMessage(owner,new TextEncoder().encode(JSON.stringify(e)).buffer);
-  assert.equal(seen[0][1].ack,e.id);
-  assert.equal(seen[1][1].fields.body.text,"new");
-  assert.ok(!JSON.stringify(seen).includes("hidden"));
-  assert.deepEqual(seen.at(-1),["mallory",4003]);
-  const late=await host.fetch(request(url+"/projection",null,"bob"),env);
+
+test("an edit goes through the object to a viewer as clean JSON, and an ended session is closed",async()=>{
+  const f=await fixture();
+  const id=await f.open(), seen:any[]=[];
+  Object.assign(f.row.policy.grants,{bob:{role:"viewer",expires:Date.now()+30000}});
+  const socket=(sub:string,mode:string)=>{
+    let kept:any={room:id,sub,digest:"session",actor:sub,mode,role:mode==="live"?"viewer":"editor",waiting:false,joined:seen.length,heard:0,said:0,open:true,
+      session:crypto.randomUUID()};
+    return {deserializeAttachment:()=>structuredClone(kept),serializeAttachment:(v:any)=>{kept=structuredClone(v);},
+      send:(b:Uint8Array)=>seen.push([sub,b]),close:(code:number)=>seen.push([sub,code])};
+  };
+  const owner=socket("alice","collab");
+  f.sockets.push(owner,socket("bob","live"),socket("mallory","live"));
+  const bytes=f.blobs.get("initial/"+id), model=new Model(loro,{id,peer:77,bytes}), out=new Outbound(id), stamp=model.stamp();
+  const send=(data:Uint8Array)=>f.room(id).webSocketMessage(owner,data.slice().buffer);
+  await send(out.frame("hello",{codec:stamp.codec,schema:1,peer:77,vector:stamp.vector,frontier:stamp.frontier,last_lsn:0,generation:0,capabilities:0}));
+  const {opId}=await import("../../../crates/maktab-web/js/live-wire.mjs");
+  const [{base,intent,update,counter}]=model.edit(model.list()[0].id,"new");
+  for(const frame of await out.offer({op_id:await opId(id,77,counter),peer:77,counter,base,intent,policy_rev:0},update)) await send(frame);
+  const to=(who:string)=>seen.filter(([sub])=>sub===who).map(([,value])=>value);
+  assert.deepEqual(to("mallory"),[4003]);
+  const patch=JSON.parse(new TextDecoder().decode(to("bob").at(-1)));
+  assert.deepEqual([patch.kind,patch.rev,patch.upserts[0].text],["patch",1,"new"]);
+  assert.ok(!to("bob").some(value=>Buffer.from(value).toString("latin1").includes("hidden")));
+  const late=await host.fetch(request("/v1/live/"+id+"/projection",undefined,"bob"),f.env);
   assert.equal(late.status,200);
   assert.ok(!(await late.text()).includes("hidden"));
-  const refusal=await host.fetch(request(url+"/changes",e,"bob"),env);
-  assert.equal(refusal.status,403);
+  for(const [leaf,status] of [["checkpoint",403],["room",200]] as const)
+    assert.equal((await host.fetch(request("/v1/live/"+id+"/"+leaf,undefined,"bob"),f.env)).status,status);
+  assert.equal((await host.fetch(request("/v1/live/"+id+"/invite",{subject:"eve",role:"owner",expires:Date.now()+9999},"bob"),f.env)).status,403);
+  // No text of the document is in what the statements carry besides the update and its offer.
+  assert.ok(f.calls.filter(([text])=>!text.startsWith("WITH written")).every(([,args])=>!JSON.stringify(args).includes("new")));
+});
+
+test("expired links, stopped rooms, downgraded users, wrong origin and protocol fail closed",async()=>{
+  const meta:any={owner:"owner",grants:{two:{role:"commenter",expires:200}},links:{test:{expires:120}}};
+  assert.equal(authorize(meta,{sub:"two"},100),"commenter");
+  assert.equal(authorize(meta,{sub:"two"},200),null);
+  assert.equal(authorize(meta,{sub:"owner",expires:100},100),null);
+  assert.equal(authorize(meta,{link:"test"},119),"viewer");
+  assert.equal(authorize(meta,{link:"test"},120),null);
+  assert.equal(authorize(meta,{link:"constructor"},1),null);
+  assert.equal(authorize({...meta,stopped:true},{sub:"owner"},100),null);
+  assert.deepEqual(["owner","editor","commenter","viewer",null].map(role=>edits(role as any)),[true,true,false,false,false]);
+  const headers={origin:"https://example.org",upgrade:"websocket","sec-websocket-protocol":LIVE}, both=[LIVE,COLLAB];
+  assert.equal(validateUpgrade(new Headers(headers),headers.origin,both),LIVE);
+  assert.equal(validateUpgrade(new Headers({...headers,"sec-websocket-protocol":COLLAB}),headers.origin,both),COLLAB);
+  assert.equal(validateUpgrade(new Headers(headers),"https://invalid.example",both),null);
+  assert.equal(validateUpgrade(new Headers({...headers,"sec-websocket-protocol":"other"}),headers.origin,both),null);
+  assert.notEqual(await identify("secret"),"secret");
+  assert.deepEqual([seat("editor",99),seat("editor",100),seat("owner",100),seat("commenter",100)],["editor","viewer","owner","commenter"]);
 });

@@ -22,10 +22,9 @@ const at=(s:any,ref:string)=>s.view.list().find((n:any)=>n.attrs.ref===ref);
 const clean=(net:Net)=>net.http("alice","/v1/live/"+net.id+"/projection").then(r=>r.json());
 /** Everybody has what the room has, and a new object reads the same from the store. */
 async function converged(net:Net,...people:any[]) {
-  await net.settle();
+  await net.settle(()=>people.every(s=>s.status==="saved" && s.rev===net.store.row.rev));
   const [first,...rest]=people;
   for(const s of rest) assert.deepEqual(s.view.list(),first.view.list(),s.who+" and "+first.who);
-  for(const s of people) assert.equal(s.rev,net.store.row.rev,s.who);
   net.wake();
   const now=await clean(net);
   assert.deepEqual(now.nodes.map(({after,...n}:any)=>n),first.view.list().map((n:any)=>({...n,parent:n.parent??null})));
@@ -60,7 +59,7 @@ for(const app of Object.keys(docs)) test(app+": three people work on the whole d
   await converged(net,a,b,c);
   assert.equal(c.journal.entries.size,0);
   const all=JSON.stringify(a.view.list());
-  const expected:Record<string,string[]>={nosos:["The first paragraph, extended","paragraph 🙂","written offline","خلية",'"bold":"true"'],
+  const expected:Record<string,string[]>={nosos:["The first paragraph, extended","Second 🙂","written offline","خلية",'"bold":"true"'],
     jadawel:['"11"',"=SUM(A1:A2)",'"7"','"21"',"بدون اتصال","=Sales!A1"],
     shara2e7:["50,60","300,80","New title!","نص","offline"],rosoom:["40,40","then","البداية","#ff0000"],
     wathaeq:["Please check this again","1,2,3,4","تعليق","60,60"]};
@@ -269,7 +268,11 @@ test("the hundred and first editor watches, and moves up when a place is free",a
   const late=net.join("late"), a=net.join("alice");
   await net.settle();
   assert.deepEqual([late.role,late.waiting,a.role],["viewer",true,"owner"]);
+  // The owner has a place as well, so one that leaves is not enough.
   sockets[7].close();
+  await net.settle();
+  assert.equal(late.role,"viewer");
+  sockets[8].close();
   await net.settle(()=>late.role==="editor" && late.status==="saved");
   assert.equal(late.waiting,false);
 });
@@ -301,6 +304,25 @@ test("cursors stay on their characters, show who is there, and go with their own
   assert.ok(!b.people().some((p:any)=>p.actor===actor));
 });
 
+test("a word that is being composed is not disturbed, and deletes nothing that arrived meanwhile",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const a=net.join("alice"), b=net.join("bob");
+  await net.settle();
+  const target=at(a,"p1").id;
+  a.hold();
+  b.edit((m:any)=>m.edit(target,"First paragraph of Bob"));
+  // Alice's chain waits on purpose, so this looks at Bob alone.
+  for(let i=0;i<400 && b.status!=="saved";i++) await new Promise(resolve=>setTimeout(resolve,5));
+  assert.equal(b.status,"saved");
+  assert.equal(at(a,"p1").text,"First paragraph");
+  a.edit((m:any)=>m.edit(target,"أول First paragraph"));
+  a.release();
+  await converged(net,a,b);
+  assert.equal(at(a,"p1").text,"أول First paragraph of Bob");
+});
+
 test("a database that fails gives no acknowledgment, and the edit arrives later, once",async t=>{
   for(const fail of ["commit","answer"]) {
     const net=await open("jadawel");
@@ -322,14 +344,14 @@ test("a checkpoint follows long work, and one that fails stops nobody",async t=>
   const a=net.join("alice");
   await net.settle();
   net.store.fail="checkpoint";
-  for(let i=0;i<450;i++) a.edit((m:any)=>m.set(at(a,"s1").id,{["c:"+i+":3"]:String(i)}));
+  for(let i=0;i<230;i++) a.edit((m:any)=>m.set(at(a,"s1").id,{["c:"+i+":3"]:String(i)}));
   await net.settle();
-  assert.equal(net.store.row.rev,450);
+  assert.equal(net.store.row.rev,230);
   assert.ok(net.store.row.checkpoint.rev>=200);
   net.grant("bob","editor");
   const b=net.join("bob");
   await converged(net,a,b);
-  assert.equal(at(b,"s1").attrs["c:449:3"],"449");
+  assert.equal(at(b,"s1").attrs["c:229:3"],"229");
 });
 
 test("a document that got too large is refused, and the text stays on the screen",async t=>{

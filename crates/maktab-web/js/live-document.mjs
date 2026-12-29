@@ -88,7 +88,7 @@ export function difference(before,after) {
 
 /** The document as a screen shows it, kept up to date with patches. */
 export class Outline {
-  constructor(app){ this.app=app; this.nodes=new Map(); this.children=new Map([["",[]]]); }
+  constructor(app,revision){ this.app=app; this.revision=revision; this.nodes=new Map(); this.children=new Map([["",[]]]); }
   get(id){ return this.nodes.get(id); }
   list() {
     const out=[];
@@ -118,10 +118,8 @@ export class Outline {
     for(const {after,attrs,...patch} of upserts) {
       const node={...this.nodes.get(patch.id)??{attrs:{}},...patch};
       if("text" in patch && !patch.runs) delete node.runs;
-      if(attrs) {
-        node.attrs={...node.attrs,...attrs};
-        for(const [key,value] of Object.entries(attrs)) if(value===null) delete node.attrs[key];
-      }
+      // In place: a sheet can have very many cells.
+      for(const [key,value] of Object.entries(attrs??{})) if(value===null) delete node.attrs[key]; else node.attrs[key]=value;
       this.nodes.set(node.id,node);
       if(after===undefined) continue;
       const parent=node.parent??"";
@@ -134,7 +132,8 @@ export class Outline {
 
 export class Model {
   constructor(loro,{id,peer,bytes,first=false}) {
-    Object.assign(this,{loro,id,known:new Map(),spots:new Map(),places:new Map(),names:new Map(),weights:new Map(),bytes:0});
+    Object.assign(this,{loro,id,peer,known:new Map(),spots:new Map(),places:new Map(),names:new Map(),weights:new Map()});
+    this.bytes=0;
     const doc=this.doc=new loro.LoroDoc();
     doc.setPeerId(String(peer));
     doc.configTextStyle(STYLES);
@@ -145,7 +144,7 @@ export class Model {
     this.app=meta.get("app");
     this.revision=meta.get("revision");
     this.learn();
-    this.outline=new Outline(this.app);
+    this.outline=new Outline(this.app,this.revision);
     // What an edit or an import changed, told right after it.
     this.events=[];
     doc.subscribe(({events})=>this.events.push(...events));
@@ -327,13 +326,14 @@ export class Model {
       if(tid){ const node=this.tree.getNodeByID(tid); this.spots.set(patch.id,spot(node,node.parent())); }
       return patch;
     });
-    this.outline.apply({upserts,removed:changes.removed});
-    for(const {id} of upserts) {
-      const {text="",attrs}=this.get(id);
-      const weight=size(text)+Object.values(attrs).reduce((n,value)=>n+size(value),0);
-      this.bytes+=weight-(this.weights.get(id)??0);
-      this.weights.set(id,weight);
+    for(const {id,text,attrs} of upserts) {
+      const was=this.weights.has(id)?this.get(id):{text:"",attrs:{}};
+      let more=text===undefined?0:size(text)-size(was.text);
+      for(const [key,value] of Object.entries(attrs??{})) more+=size(value??"")-size(was.attrs[key]??"");
+      this.bytes+=more;
+      this.weights.set(id,(this.weights.get(id)??0)+more);
     }
+    this.outline.apply({upserts,removed:changes.removed});
     return {upserts,removed:changes.removed,threads:changes.threads};
   }
   /** An update that the room has accepted already. */
@@ -343,12 +343,13 @@ export class Model {
   }
   /** An update of a person, before anybody else gets it. After a refusal this model is spoiled:
       Loro cannot take an import back, so the room reads the document again. */
-  admit(update,peer) {
+  admit(update,peer,counter) {
     const {success,pending}=this.doc.import(update);
     need(!pending,"need_base");
     need(success.size>0,"duplicate_conflict");
     need(success.size===1 && success.has(String(peer)),"foreign_client_id");
     const {start,end}=success.get(String(peer));
+    need(counter===undefined || start===counter,"duplicate_conflict");
     for(const cid of this.doc.getChangedContainersIn({peer:String(peer),counter:start},end-start)) need(WRITABLE.test(cid),"protected");
     const changes=this.changes();
     this.check(changes);
@@ -374,7 +375,7 @@ export class Model {
       // A move to where it is already changes nothing, and nothing is sent.
       if(before.compare(this.doc.oplogVersion())===0) return [];
       const changes=this.accept(this.changes());
-      return {base,intent:encoder.encode(JSON.stringify(group.length===1?group[0]:{kind:"compound",intents:group})),
+      return {base,counter:before.get(String(this.peer))??0,intent:encoder.encode(JSON.stringify(group.length===1?group[0]:{kind:"compound",intents:group})),
         update:this.doc.export({mode:"update",from:before}),changes};
     });
   }
@@ -523,7 +524,7 @@ export class Model {
     if(kind==="comment") {
       need(words(text) && anchor && (suggestion===undefined || typeof suggestion==="string" && suggestion.length<=LIMITS.note));
       need(!this.locate(anchor).detached && !map.get(id) && map.size<LIMITS.nodes);
-      entry={id,actor,text,anchor,suggestion,resolved:false,replies:[]};
+      entry={id,n:map.size,actor,text,anchor,suggestion,resolved:false,replies:[]};
     } else {
       const raw=map.get(String(thread));
       need(raw);
@@ -544,10 +545,10 @@ export class Model {
   thread(id){ const raw=this.doc.getMap("review_threads").get(String(id)); return raw && JSON.parse(raw); }
   threads() {
     const map=this.doc.getMap("review_threads");
-    return map.keys().sort().map(key=>{
-      const {anchor,...thread}=JSON.parse(map.get(key));
+    return map.values().map(raw=>{
+      const {anchor,...thread}=JSON.parse(raw);
       const {detached,...place}=this.locate(anchor);
       return {...thread,anchor:place,detached};
-    });
+    }).sort((a,b)=>a.n-b.n);
   }
 }

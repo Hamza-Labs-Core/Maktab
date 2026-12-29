@@ -124,7 +124,8 @@ export class Net {
     const events:any[]=[];
     const session:any=new Session({id:this.id,journal,load:async()=>loro,request:(path:string,body?:any)=>this.http(who,path,body),
       open:(path:string,protocol:string)=>session.socketEnd=this.open(who,path,protocol),
-      later:(fn:any,ms:number)=>setTimeout(fn,Math.min(ms,4)),emit:(e:any)=>events.push(e),...rest});
+      // The tests do not wait for a heartbeat.
+      later:(fn:any,ms:number)=>ms!==30000 && setTimeout(fn,Math.min(ms,4)),emit:(e:any)=>events.push(e),...rest});
     Object.assign(session,{events,journal,who});
     this.sessions.push(session);
     this.pending(session.start());
@@ -134,10 +135,12 @@ export class Net {
   online(session:any){ this.down.delete(session.who); }
   /** Until nothing is on its way any more. */
   async settle(until:()=>any=()=>this.sessions.every(s=>["saved","revoked","conflict"].includes(s.status))) {
-    for(let i=0;i<2000;i++) {
-      await Promise.allSettled([...this.busy]);
-      await new Promise(resolve=>setTimeout(resolve,i<20?0:2));
-      if(!this.busy.size && until()) return;
+    const start=Date.now();
+    for(let quiet=0;Date.now()-start<8000;) {
+      await Promise.allSettled([...this.busy,...this.sessions.flatMap(s=>[s.chain,s.writing])]);
+      await new Promise(resolve=>setTimeout(resolve,0));
+      quiet=!this.busy.size && until()?quiet+1:0;
+      if(quiet===3) return;
     }
     throw Error("not settled: "+this.sessions.map(s=>s.who+" "+s.status+" "+s.rev).join(", "));
   }

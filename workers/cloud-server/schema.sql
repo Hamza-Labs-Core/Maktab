@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS maktab_live.rooms (
     bytes bigint NOT NULL CHECK (bytes >= 0), purge_after timestamptz,
     CHECK (owner=policy->>'owner')
 );
+-- The newest whole copy: its number, size, digest and version. The copy itself lies in R2.
+ALTER TABLE maktab_live.rooms ADD COLUMN IF NOT EXISTS checkpoint jsonb;
 CREATE INDEX IF NOT EXISTS live_expiry ON maktab_live.rooms(purge_after) WHERE purge_after IS NOT NULL;
 CREATE TABLE IF NOT EXISTS maktab_live.changes (
     room uuid NOT NULL REFERENCES maktab_live.rooms(id) ON DELETE CASCADE,
@@ -36,6 +38,12 @@ CREATE TABLE IF NOT EXISTS maktab_live.changes (
     committed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY(room,rev), UNIQUE(room,id)
 );
+-- One row is one update of maktab.collab.v1. `offer` is the frame that announced it, `data`
+-- the update itself. A writer number belongs to the first person who used it.
+ALTER TABLE maktab_live.changes
+    ADD COLUMN IF NOT EXISTS peer bigint, ADD COLUMN IF NOT EXISTS counter bigint,
+    ADD COLUMN IF NOT EXISTS offer bytea, ADD COLUMN IF NOT EXISTS data bytea;
+CREATE UNIQUE INDEX IF NOT EXISTS live_writers ON maktab_live.changes(room,peer,counter);
 CREATE OR REPLACE FUNCTION maktab_live.limit_room() RETURNS trigger
 LANGUAGE plpgsql SET search_path=pg_catalog,maktab_live AS $$
 DECLARE cfg maktab_live.settings;

@@ -1,0 +1,311 @@
+// One person in a shared document: the connection, the copy on this device, and the edits that
+// the room has not confirmed yet. It touches no page. The network, the journal and the clock
+// are handed in, so the tests run it as it is against the real room.
+import { CODEC, GENESIS_PEER, Inbound, Outbound, PROTOCOL as COLLAB, SCHEMA_VERSION, opId, same, sha256 } from "./live-wire.mjs";
+import { Model, Outline } from "./live-document.mjs";
+
+const LIVE="maktab.live.v1";
+const encoder=new TextEncoder(), decoder=new TextDecoder("utf-8",{fatal:true});
+export const edits=role=>role==="owner" || role==="editor";
+/** Numbers of writers are never used again, so a tab that was copied is no danger. */
+function writer() {
+  const [high,low]=crypto.getRandomValues(new Uint32Array(2));
+  const peer=(high&0x1fffff)*2**32+low;
+  return peer>GENESIS_PEER?peer:writer();
+}
+
+export class Session {
+  /** `load` gives the Loro module. Only somebody who edits needs it. */
+  constructor({id,journal,load,request,open,emit,later=setTimeout}) {
+    Object.assign(this,{id,journal,load,request,open,emit,later,path:"/v1/live/"+id+"/",status:"pending",reason:null,
+      role:null,waiting:false,app:null,actor:null,rev:-1,head:0,model:null,outline:null,notes:[],outbox:[],unsaved:0,
+      others:new Map(),socket:null,synced:false,lost:false,over:false,attempt:0,turn:0,at:null,
+      chain:Promise.resolve(),writing:Promise.resolve(),gate:null});
+  }
+  get view(){ return this.model?.outline??this.outline; }
+  get threads(){ return this.model?this.model.threads():this.notes; }
+  /** Who else is here, and where they are now. */
+  people() {
+    const out=[];
+    for(const [session,{pin,anchor}] of this.others) {
+      const place=pin && this.model?this.model.locate(pin):anchor;
+      out.push({session,actor:session.replaceAll("-","").slice(0,12),anchor:{target:place.target,start:place.start,end:place.end}});
+    }
+    return out;
+  }
+
+  // ---- Connection ----
+  async start() {
+    try { for(const {key,value} of await this.journal.list()) this.outbox.push({...value,key,fresh:false}); }
+    catch { return this.fail("journal"); }
+    return this.connect();
+  }
+  async connect() {
+    const turn=++this.turn, current=()=>!this.over && turn===this.turn;
+    let info;
+    try {
+      const res=await this.request(this.path+"room");
+      if(!current()) return;
+      if([401,403,404].includes(res.status)) return this.revoke();
+      if(!res.ok) throw Error("unavailable");
+      info=await res.json();
+      if(edits(info.role)) this.loro??=await this.load();
+    } catch { return current() && this.retry(); }
+    if(!current()) return;
+    Object.assign(this,{role:info.role,waiting:info.waiting,app:info.app,actor:info.actor,policy:info.policy_rev});
+    const collab=edits(info.role);
+    if(collab) this.outline=null;
+    else if(this.model || this.outbox.some(item=>item.op)) {
+      // Whoever may only read keeps no history on this device, and has nothing to send.
+      const count=this.outbox.filter(item=>item.op).length;
+      Object.assign(this,{model:null,rev:-1,outbox:[]});
+      await this.journal.clear().catch(()=>{});
+      if(count) this.emit({kind:"unsent",count});
+    }
+    this.emit({kind:"role"});
+    const socket=this.socket=this.open(this.path+"room",collab?COLLAB:LIVE);
+    socket.binaryType="arraybuffer";
+    this.inbound=new Inbound(this.id);
+    this.outbound=new Outbound(this.id);
+    if(collab) socket.onopen=()=>{
+      const peer=this.model?.peer??writer(), stamp=this.model?.stamp();
+      this.peer=peer;
+      this.frame("hello",{codec:CODEC,schema:SCHEMA_VERSION,peer,vector:stamp?.vector??new Uint8Array(1),frontier:stamp?.frontier??new Uint8Array(1),
+        last_lsn:this.model?Math.max(this.rev,0):0,generation:0,capabilities:0});
+    };
+    socket.onmessage=({data})=>{
+      this.chain=this.chain.then(async()=>{
+        await this.gate;
+        if(socket===this.socket) await (collab?this.receive(new Uint8Array(data)):this.read(JSON.parse(decoder.decode(data))));
+      }).catch(()=>{ if(socket===this.socket) socket.close(); });
+    };
+    // After the messages before it: the last one may say why.
+    socket.onclose=({code})=>{ this.chain=this.chain.then(()=>this.closed(socket,code)); };
+  }
+  closed(socket,code) {
+    if(socket!==this.socket) return;
+    this.socket=null;
+    this.synced=false;
+    this.others.clear();
+    for(const item of this.outbox) item.sent=false;
+    this.emit({kind:"people"});
+    if(this.over) return;
+    if(code===4003) return this.revoke();
+    if(code===4002) return this.fail(this.reason??"refused");
+    if(code===4001) return void this.connect();
+    this.retry();
+  }
+  retry() {
+    this.lost=true;
+    this.tell();
+    const turn=this.turn;
+    this.later(()=>{ if(turn===this.turn && !this.over) this.connect(); },Math.min(30000,500*2**this.attempt++)+Math.random()*300);
+  }
+  /** The browser is online again: do not wait for the next try. */
+  wake(){ if(!this.over && !this.socket && this.lost){ this.attempt=0; return this.connect(); } }
+  stop() {
+    this.over=true;
+    this.socket?.close(1000);
+  }
+  end(status) {
+    this.status=status;
+    this.stop();
+    this.journal.clear().catch(()=>{});
+    this.emit({kind:"status",value:status,reason:this.reason});
+  }
+  revoke(){ Object.assign(this,{model:null,outline:null,notes:[]}); this.end("revoked"); }
+  /** Something cannot be merged or kept. The text stays on the screen, so it can be copied. */
+  fail(reason){ this.reason=reason; this.end("conflict"); }
+  tell() {
+    if(this.over) return;
+    const status=!this.synced?(this.lost?"offline":"pending"):this.unsaved?"pending":this.outbox.length?"local":"saved";
+    if(status===this.status) return;
+    this.status=status;
+    this.emit({kind:"status",value:status});
+  }
+  /** Everything up to the room's version is here. Now what is still in the journal goes out. */
+  arrive() {
+    if(this.synced || !this.view || this.rev<this.head) return;
+    Object.assign(this,{synced:true,lost:false,attempt:0});
+    this.flush();
+    this.look(this.at,true);
+    this.tell();
+  }
+  beat(ms) {
+    const {socket}=this;
+    this.quiet=false;
+    const next=()=>this.later(()=>{
+      if(socket!==this.socket || this.over) return;
+      // Not a word since the last time, not even an answer: the connection is dead.
+      if(this.quiet) return socket.close();
+      this.quiet=true;
+      if(edits(this.role)) this.frame("ping",{nonce:Date.now()%2**32}); else socket.send(encoder.encode('{"kind":"ping"}'));
+      next();
+    },ms);
+    next();
+  }
+  frame(kind,body){ this.socket.send(this.outbound.frame(kind,body)); }
+
+  // ---- What arrives ----
+  async receive(bytes) {
+    this.quiet=false;
+    const frame=await this.inbound.next(bytes);
+    if(!frame) return;
+    const {kind,body}=frame;
+    if(kind==="welcome"){ this.head=body.head_lsn; this.session=body.session; this.beat(body.heartbeat_ms); this.arrive(); }
+    else if(kind==="snapshot") {
+      const res=await this.request(this.path+"checkpoint");
+      if(!res.ok) throw Error("unavailable");
+      const copy=new Uint8Array(await res.arrayBuffer());
+      if(copy.length!==body.size || !same(await sha256(copy),body.digest)) throw Error("changed");
+      if(this.model) this.show(this.model.take(copy));
+      else { this.model=new Model(this.loro,{id:this.id,peer:this.peer,bytes:copy}); this.emit({kind:"view"}); }
+      this.rev=Math.max(this.rev,body.at_lsn);
+      this.arrive();
+    } else if(kind==="offer") {
+      if(body.lsn<=this.rev) return;
+      if(!this.model || body.lsn!==this.rev+1) throw Error("gap");
+      this.show(this.model.take(frame.update));
+      this.rev=body.lsn;
+      // Our own: it was written, but the answer got lost.
+      await this.confirm(body.op_id);
+      this.arrive();
+    } else if(kind==="ack"){ this.rev=Math.max(this.rev,body.lsn); await this.confirm(body.op_id); }
+    else if(kind==="presence") this.meet(body.session,body.focus?JSON.parse(decoder.decode(body.selection)):null);
+    else if(kind==="error"){ if(!body.retryable) this.fail(body.code); }
+    else if(kind==="reset"){ Object.assign(this,{model:null,rev:-1}); throw Error("reset"); }
+  }
+  async read(message) {
+    this.quiet=false;
+    const {kind,rev}=message;
+    if(kind==="ready") {
+      this.session=message.session;
+      this.head=rev;
+      if(!this.outline || rev!==this.rev) {
+        const res=await this.request(this.path+"projection");
+        if(!res.ok) throw Error("unavailable");
+        const now=await res.json();
+        this.outline=new Outline(now.app,now.revision);
+        this.outline.apply({upserts:now.nodes,removed:[]});
+        Object.assign(this,{rev:now.rev,notes:now.threads});
+        this.emit({kind:"view"});
+      }
+      this.beat(30000);
+      this.arrive();
+    } else if(kind==="patch") {
+      if(rev<=this.rev) return;
+      if(!this.outline || rev!==this.rev+1) throw Error("gap");
+      this.outline.apply(message);
+      const news=new Map(message.threads.map(thread=>[thread.id,thread]));
+      this.notes=[...this.notes.map(thread=>news.get(thread.id)??thread),...message.threads.filter(({id})=>!this.notes.some(t=>t.id===id))];
+      this.rev=rev;
+      this.show({...message,threads:news.size>0});
+    } else if(kind==="presence" || kind==="leave") this.meet(message.session,message.anchor);
+  }
+  show(patch){ this.emit({kind:"patch",...patch}); }
+  meet(session,anchor) {
+    if(session===this.session) return;
+    if(!anchor) this.others.delete(session);
+    else {
+      let pin;
+      try { pin=this.model?.pin(anchor); } catch { return; }
+      this.others.set(session,{pin,anchor});
+    }
+    this.emit({kind:"people"});
+  }
+
+  // ---- What goes out ----
+  /** Change the document. It shows at once, is kept on this device, and then goes to the room. */
+  edit(change) {
+    if(this.over || !this.model) throw Error("denied");
+    const ops=change(this.model);
+    if(!ops.length) return ops;
+    const {peer}=this.model;
+    for(const {changes} of ops) this.emit({kind:"patch",local:true,...changes});
+    this.keep(async()=>{
+      const items=[];
+      for(const {base,intent,update,counter} of ops)
+        items.push({op:{op_id:await opId(this.id,peer,counter),peer,counter,base,intent,update,sha256:await sha256(update)}});
+      return items;
+    });
+    return ops;
+  }
+  /** Say something about the document: a comment, a reply, or that a thread is settled. */
+  async note({anchor,...note}) {
+    if(this.over || !this.view || this.role==="viewer") throw Error("denied");
+    const place=anchor && (this.model?this.model.pin(anchor):{target:anchor.target,start:anchor.start,end:anchor.end,rev:this.rev});
+    return this.keep(async()=>[{note:{id:crypto.randomUUID(),...note,...place && {anchor:place}}}]);
+  }
+  /** Take what somebody suggested into the text. */
+  accept({id,anchor,detached,suggestion}) {
+    if(detached || suggestion===undefined) throw Error("stale");
+    const text=[...this.view.get(anchor.target).text];
+    text.splice(anchor.start,anchor.end-anchor.start,suggestion);
+    this.edit(model=>model.edit(anchor.target,text.join("")));
+    return this.note({kind:"resolve",thread:id,resolved:true,accepted:true});
+  }
+  /** First on this device, then to the room. What cannot be kept is never sent. */
+  keep(make) {
+    this.unsaved++;
+    this.tell();
+    return this.writing=this.writing.then(async()=>{
+      if(this.over) return;
+      for(const item of await make()) this.outbox.push({...item,key:await this.journal.add(item),fresh:true});
+      this.unsaved--;
+      this.flush();
+      this.tell();
+    }).catch(()=>{ if(!this.over) this.fail("journal"); });
+  }
+  flush() {
+    if(!this.synced || this.over) return;
+    try {
+      for(const item of this.outbox) {
+        if(item.op && !item.fresh){ item.fresh=true; this.show(this.model.take(item.op.update)); }
+        if(item.sent) continue;
+        // A comment waits until the words it is about have arrived.
+        if(item.note){ if(item===this.outbox[0]) this.post(item); return; }
+        const {update,...op}=item.op;
+        this.frame("offer",{...op,bytes:update.length,policy_rev:this.policy});
+        this.frame("update",update);
+        item.sent=true;
+      }
+    } catch { this.fail("need_base"); }
+  }
+  async post(item) {
+    item.sent=true;
+    let status=0;
+    try { status=(await this.request(this.path+"comments",item.note)).status; } catch {}
+    if(this.over) return;
+    if(status>=400 && status<500 && status!==429) this.emit({kind:"refused",note:item.note,status});
+    else if(status!==200) { item.sent=false; this.later(()=>this.flush(),2000); return; }
+    await this.confirm(item.note.id);
+  }
+  async confirm(id) {
+    const item=this.outbox.find(({op,note})=>(op?.op_id??note.id)===id);
+    if(!item) return;
+    this.outbox.splice(this.outbox.indexOf(item),1);
+    // If this fails it is sent once more after a reload, and the room knows it by its id.
+    await this.journal.remove(item.key).catch(()=>{});
+    this.flush();
+    this.tell();
+  }
+  /** Where this person is. At most about eight times a second. */
+  look(anchor,again=false) {
+    this.at=anchor;
+    if(this.looking || !anchor) return;
+    this.looking=true;
+    this.later(()=>{
+      this.looking=false;
+      if(!this.synced || !this.at) return;
+      const now=JSON.stringify(this.at);
+      if(now===this.seen && !again) return;
+      this.seen=now;
+      const {target,start,end}=this.at;
+      if(!this.model) this.socket.send(encoder.encode(JSON.stringify({kind:"presence",anchor:{target,start,end}})));
+      else this.frame("presence",{session:this.session,tick:Date.now(),focus:this.app,selection:encoder.encode(JSON.stringify({surface:this.app,target,start,end}))});
+    },120);
+  }
+  /** While somebody composes a word, what others write waits: the text under it must not move. */
+  hold(){ if(!this.gate) this.gate=new Promise(open=>{this.release=()=>{this.gate=null;this.release=()=>{};open();};}); }
+  release(){}
+}

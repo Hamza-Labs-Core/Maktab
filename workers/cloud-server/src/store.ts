@@ -1,0 +1,105 @@
+// What lasts of a room: rows in Neon, whole copies in R2.
+import { neon } from "@neondatabase/serverless";
+import { bytesOf, hex } from "./room.ts";
+import type { Mark, Row, Store } from "./room.ts";
+
+export type Sql=(parts:TemplateStringsArray,...values:any[])=>Promise<any[]>;
+export type Blobs=Pick<R2Bucket,"get"|"put"|"delete"|"list">;
+/** The first version has a place of its own and stays. Each checkpoint takes that of the one before. */
+export const blob=(room:string,rev:number)=>rev?"checkpoint/"+room+"/"+rev:"initial/"+room;
+export const connect=(url:string)=>neon(url) as unknown as Sql;
+
+export function database(sql:Sql,blobs:Blobs,room:string):Store {
+  return {
+    async read() {
+      const [row]=await sql`SELECT rev,policy,checkpoint FROM maktab_live.rooms
+        WHERE id=${room} AND purge_after IS NULL AND checkpoint IS NOT NULL`;
+      return row?{rev:Number(row.rev),policy:row.policy,checkpoint:row.checkpoint} as Row:null;
+    },
+    async signedIn(digests) {
+      const rows=await sql`SELECT digest FROM maktab_live.sessions
+        WHERE digest IN (SELECT jsonb_array_elements_text(${JSON.stringify(digests)}::jsonb)) AND expires>now()`;
+      return new Set(rows.map(row=>row.digest));
+    },
+    async base(rev) {
+      const found=await blobs.get(blob(room,rev));
+      if(!found) throw Error("missing");
+      return new Uint8Array(await found.arrayBuffer());
+    },
+    async since(rev,limit) {
+      const rows=await sql`SELECT rev,id,encode(offer,'hex') AS offer,encode(data,'hex') AS data FROM maktab_live.changes
+        WHERE room=${room} AND rev>${rev} ORDER BY rev LIMIT ${limit}`;
+      return rows.map(row=>({rev:Number(row.rev),id:row.id,offer:bytesOf(row.offer),update:bytesOf(row.data)}));
+    },
+    async find(id) {
+      const [row]=await sql`SELECT rev,subject,encode(data,'hex') AS data FROM maktab_live.changes WHERE room=${room} AND id=${id}`;
+      return row?{rev:Number(row.rev),subject:row.subject,update:bytesOf(row.data)}:null;
+    },
+    async writer(peer) {
+      const [row]=await sql`SELECT subject FROM maktab_live.changes WHERE room=${room} AND peer=${peer} LIMIT 1`;
+      return row?.subject??null;
+    },
+    /** One statement: the row of the change and the new number of the room, or neither. */
+    async commit({rev,id,subject,digest,kind,peer,counter,offer,update,bytes}) {
+      const rows=await sql`WITH written AS (
+          UPDATE maktab_live.rooms SET rev=rev+1,bytes=${bytes}
+          WHERE id=${room} AND rev=${rev-1} AND purge_after IS NULL
+          AND EXISTS(SELECT 1 FROM maktab_live.sessions WHERE digest=${digest??""} AND expires>now())
+          RETURNING rev)
+        INSERT INTO maktab_live.changes(room,rev,id,subject,event,peer,counter,offer,data)
+          SELECT ${room}::uuid,rev,${id}::uuid,${subject}::text,${JSON.stringify({kind})}::jsonb,${peer}::bigint,${counter}::bigint,
+            decode(${hex(offer)},'hex'),decode(${hex(update)},'hex') FROM written RETURNING rev`;
+      return rows.length===1;
+    },
+    async checkpoint(mark:Mark,bytes,previous) {
+      await blobs.put(blob(room,mark.rev),bytes);
+      await sql`UPDATE maktab_live.rooms SET checkpoint=${JSON.stringify(mark)}::jsonb WHERE id=${room} AND purge_after IS NULL`;
+      if(previous) await blobs.delete(blob(room,previous));
+    },
+    async policy(policy,rev) {
+      const rows=await sql`UPDATE maktab_live.rooms SET policy=${JSON.stringify(policy)}::jsonb,
+        purge_after=CASE WHEN ${!!policy.stopped}::boolean THEN now() ELSE NULL END
+        WHERE id=${room} AND rev=${rev} AND purge_after IS NULL RETURNING id`;
+      return rows.length===1;
+    },
+  };
+}
+
+/** Put a new document up. The key is noted first, so a request that breaks off leaves nothing behind. */
+export async function share(sql:Sql,blobs:Blobs,id:string,owner:string,app:string,bytes:number,copy:Uint8Array,mark:Mark) {
+  const policy={owner,grants:{},links:{}};
+  await sql`INSERT INTO maktab_live.uploads(id) VALUES(${id})`;
+  await blobs.put(blob(id,0),copy);
+  try {
+    const [created]=await sql`INSERT INTO maktab_live.rooms(id,owner,state,policy,bytes,checkpoint)
+      SELECT id,${owner}::text,${JSON.stringify({app})}::jsonb,${JSON.stringify(policy)}::jsonb,${bytes}::bigint,${JSON.stringify(mark)}::jsonb
+      FROM maktab_live.uploads WHERE id=${id} AND created_at>now()-interval '1 hour' RETURNING id`;
+    if(!created) throw Error("expired");
+  } catch(error:any) {
+    // Only a definitive refusal permits immediate deletion. After an unknown SQL
+    // outcome the sweeper looks for a committed room first.
+    if(error.code==="MK413" || error.code==="MK429") {
+      await blobs.delete(blob(id,0));
+      await sql`DELETE FROM maktab_live.uploads WHERE id=${id}`;
+    }
+    throw error;
+  }
+  await sql`DELETE FROM maktab_live.uploads WHERE id=${id}`.catch(()=>console.warn("live.upload.cleanup.pending"));
+}
+
+/** Every hour: sessions that ended, uploads that broke off, and rooms whose time in Trash is over. */
+export async function sweep(sql:Sql,blobs:Blobs) {
+  await sql`DELETE FROM maktab_live.sessions WHERE expires<=now()`;
+  const abandoned=await sql`SELECT u.id,r.id IS NULL AS orphan FROM maktab_live.uploads u
+    LEFT JOIN maktab_live.rooms r ON r.id=u.id WHERE u.created_at<now()-interval '24 hours' LIMIT 100`;
+  for(const {id,orphan} of abandoned) {
+    if(orphan) await blobs.delete(blob(id,0));
+    await sql`DELETE FROM maktab_live.uploads WHERE id=${id}`;
+  }
+  const due=await sql`SELECT id FROM maktab_live.rooms WHERE purge_after<=now() LIMIT 100`;
+  for(const {id} of due) {
+    const copies=await blobs.list({prefix:"checkpoint/"+id+"/"});
+    await blobs.delete([blob(id,0),...copies.objects.map(({key})=>key)]);
+    await sql`DELETE FROM maktab_live.rooms WHERE id=${id} AND purge_after<=now()`;
+  }
+}
