@@ -49,7 +49,7 @@
     <string name="approve_title">وافِق ببصمتك أو بوجهك</string>
     <string name="approve_detail">جرّب ذلك على هذا الملف. يبقى المفتاح في هاتفك ولا يُرسل أي شيء.</string>
     <string name="approve_action">جرّب الآن</string>
-    <string name="approve_done">نجحت التجربة، ويمكنك الموافقة على المستندات من هذا الهاتف.</string>
+    <string name="approve_done">نجحت التجربة، وهاتفك جاهز للموافقة على المستندات.</string>
     <string name="approve_prompt">وافِق على هذا المستند</string>
     <string name="approve_unavailable">فعّل القفل بالبصمة أو الوجه من إعدادات الهاتف أولًا.</string>
 
