@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run the app and its tests on an emulator with Android 11 for 32-bit x86, the smallest phone we
-# support in practice, and keep the pictures the tests take. Then start the release build, whose
-# code is shrunk, to see that it still reaches the core.
+# support in practice, and keep the pictures the tests take. Then open every sample in the release
+# build, whose code is shrunk, and note what memory it needs.
 #   android-emulator-test.sh app-debug.apk app-debug-androidTest.apk app-release.apk <pictures>
 set -euo pipefail
 app="$1" tests="$2" release="$3" pictures="$4"
@@ -40,21 +40,54 @@ done
 "$adb" exec-out run-as "$package" tar -cf - -C files pictures | tar -xf - -C "$pictures" --strip-components=1 || true
 cat "$pictures/memory.txt" || true
 
+screen() { "$adb" exec-out uiautomator dump /dev/tty 2> /dev/null || true; }
+# Wait until the screen shows $1.
+shows() {
+  for _ in $(seq 30); do
+    case "$(screen)" in *"$1"*) return 0 ;; esac
+    sleep 1
+  done
+  echo "Never seen: $1"
+  return 1
+}
+# Tap what begins with the text $1.
+press() {
+  local left top right bottom
+  read -r left top right bottom < <(screen | grep -o "<node [^>]*\"$1[^>]*>" | head -1 |
+    sed 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/')
+  [ -n "$bottom" ] || { echo "Not on the screen: $1"; return 1; }
+  "$adb" shell input tap $(((left + right) / 2)) $(((top + bottom) / 2))
+}
+
 # The names of the samples come out of the core.
 "$adb" uninstall "$package" > /dev/null
 "$adb" install "$release"
 "$adb" shell am start -W -n "$package/.MainActivity"
-started=no
-for _ in $(seq 20); do
-  case "$("$adb" exec-out uiautomator dump /dev/tty 2> /dev/null || true)" in
-    *"Loom Yard"*) started=yes; break ;;
-  esac
-  sleep 2
-done
-"$adb" exec-out screencap -p > "$pictures/release-home.png"
+opened=0
+if shows "Loom Yard"; then
+  "$adb" exec-out screencap -p > "$pictures/release-home.png"
+  for name in "Loom Yard" Sales Tideline Agreement "Contract approval"; do
+    press "$name" && shows '"Back"' || break
+    sleep 5
+    "$adb" exec-out screencap -p > "$pictures/release-${name// /-}.png"
+    # An empty page has a handful of colours.
+    "$adb" exec-out screencap | python3 -c '
+import struct, sys
+raw = sys.stdin.buffer.read()
+width, height = struct.unpack("<II", raw[:8])
+pixels = len(raw) - width * height * 4
+seen = {raw[at:at + 4] for y in range(height // 4, height * 3 // 4, 5)
+        for at in range(pixels + y * width * 4, pixels + (y + 1) * width * 4, 20)}
+sys.exit(len(seen) <= 20)' || { echo "Nothing is drawn: $name"; break; }
+    { echo "$name"; "$adb" shell dumpsys meminfo "$package" | sed -n '/App Summary/,/TOTAL/p'; } | tee -a "$pictures/release-memory.txt"
+    "$adb" shell input keyevent BACK
+    shows "Open a file" || break
+    opened=$((opened + 1))
+  done
+fi
 "$adb" logcat -d -s AndroidRuntime:E DEBUG:F libc:F > "$pictures/release-crashes.txt" || true
-echo "The release build lists the samples: $started"
+echo "The release build opened $opened of 5 samples"
 
 # The runner reports failures only in its text.
 grep -q '^OK (' "$pictures/result.txt"
-test "$started" = yes
+test "$opened" = 5
