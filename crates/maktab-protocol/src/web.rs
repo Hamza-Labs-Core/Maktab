@@ -22,8 +22,11 @@ pub mod text;
 /// Default tab memory allowance for local anonymous sessions (64 MiB).
 pub const DEFAULT_SESSION_MEMORY_ALLOWANCE: u64 = 64 * 1024 * 1024;
 
-/// Maximum bounded prefix inspected during main-thread magic sniffing.
-pub const MAGIC_SNIFF_MAX_BYTES: usize = 128;
+/// The file picker and the retained copy must inspect the same text preamble.
+/// Complete UTF-8 and markup validation belong to the editor and its worker.
+pub const MAGIC_SNIFF_MAX_BYTES: usize = 64;
+/// The first STORED ODF member includes a 38-byte header before the media type.
+const ODF_SNIFF_MAX_BYTES: usize = 128;
 
 /// Five independent local WASM engines owned by Maktab.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
@@ -490,7 +493,8 @@ pub fn detect_local_format(
         _ => return Err(WebErrorCode::Unsupported),
     };
 
-    if odf_format(prefix).is_some_and(|declared| declared != format) {
+    let package = &magic_prefix[..magic_prefix.len().min(ODF_SNIFF_MAX_BYTES)];
+    if odf_format(package).is_some_and(|declared| declared != format) {
         return Err(WebErrorCode::Unsupported);
     }
     let engine = format.engine();

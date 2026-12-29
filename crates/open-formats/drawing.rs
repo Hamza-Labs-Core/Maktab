@@ -11,8 +11,6 @@ fn xml(text: &str) -> String {
 
 /// Flat ODF or a stored ZIP. The media type must come before all other parts.
 pub fn odg(session: &DiagramSession, flat: bool) -> Option<Vec<u8>> {
-    use std::io::{Cursor, Write};
-    use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
     let mime = "application/vnd.oasis.opendocument.graphics";
     let root = if flat { "document" } else { "document-content" };
     let mut body = format!(
@@ -58,17 +56,50 @@ pub fn odg(session: &DiagramSession, flat: bool) -> Option<Vec<u8>> {
     let manifest = format!(
         r#"<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3"><manifest:file-entry manifest:full-path="/" manifest:media-type="{mime}"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/></manifest:manifest>"#
     );
-    let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
-    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-    for (part, data) in [
+    // Fixed, ASCII member names and STORED data only. Keep the worker's existing
+    // dependency set and borrow the XML until it is copied into the final buffer.
+    let parts = [
         ("mimetype", mime),
         ("content.xml", body.as_str()),
         ("META-INF/manifest.xml", manifest.as_str()),
-    ] {
-        archive.start_file(part, stored).ok()?;
-        archive.write_all(data.as_bytes()).ok()?;
+    ];
+    let mut archive = Vec::new();
+    let mut directory = Vec::new();
+    for (name, data) in parts {
+        let offset = u32::try_from(archive.len()).ok()?;
+        let size = u32::try_from(data.len()).ok()?;
+        let mut crc = flate2::Crc::new();
+        crc.update(data.as_bytes());
+        // The local and directory records share version, flags, method, DOS time
+        // and date (1980-01-01), CRC, sizes, name length and zero extra fields.
+        archive.extend_from_slice(b"PK\x03\x04");
+        directory.extend_from_slice(b"PK\x01\x02\x14\x00");
+        for record in [&mut archive, &mut directory] {
+            record.extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 33, 0]);
+            record.extend_from_slice(&crc.sum().to_le_bytes());
+            record.extend_from_slice(&size.to_le_bytes());
+            record.extend_from_slice(&size.to_le_bytes());
+            record.extend_from_slice(&u16::try_from(name.len()).ok()?.to_le_bytes());
+            record.extend_from_slice(&[0; 2]);
+        }
+        archive.extend_from_slice(name.as_bytes());
+        archive.extend_from_slice(data.as_bytes());
+        directory.extend_from_slice(&[0; 10]); // no comment, disk number or attributes
+        directory.extend_from_slice(&offset.to_le_bytes());
+        directory.extend_from_slice(name.as_bytes());
     }
-    Some(archive.finish().ok()?.into_inner())
+    let offset = u32::try_from(archive.len()).ok()?;
+    let size = u32::try_from(directory.len()).ok()?;
+    let count = u16::try_from(parts.len()).ok()?;
+    archive.extend_from_slice(&directory);
+    archive.extend_from_slice(b"PK\x05\x06");
+    archive.extend_from_slice(&[0; 4]); // single disk
+    archive.extend_from_slice(&count.to_le_bytes());
+    archive.extend_from_slice(&count.to_le_bytes());
+    archive.extend_from_slice(&size.to_le_bytes());
+    archive.extend_from_slice(&offset.to_le_bytes());
+    archive.extend_from_slice(&[0; 2]);
+    Some(archive)
 }
 
 /// Editable SVGs carry an exact rendering and the corresponding diagram. Ignore a
@@ -90,7 +121,7 @@ pub fn svg(session: &DiagramSession) -> Option<Vec<u8>> {
     Some(rendered.into_bytes())
 }
 
-pub fn editable_svg(bytes: &[u8]) -> Option<DiagramSession> {
+pub fn editable_svg(bytes: &[u8], import_shapes: bool) -> Option<DiagramSession> {
     let source = std::str::from_utf8(bytes).ok()?;
     let tree = roxmltree::Document::parse(source).ok()?;
     let root = tree.root_element();
@@ -104,6 +135,10 @@ pub fn editable_svg(bytes: &[u8]) -> Option<DiagramSession> {
     }) {
         let session = DiagramSession::from_drawio(model.text()?.as_bytes()).ok()?;
         return (svg(&session)?.as_slice() == bytes).then_some(session);
+    }
+    // Web Save must not replace an independent illustration with inferred geometry.
+    if !import_shapes {
+        return None;
     }
     // A small, explicitly supported subset. Rich SVGs use the native viewer.
     let mut session = DiagramSession::new_blank(1200., 800.).ok()?;

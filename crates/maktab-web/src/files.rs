@@ -145,6 +145,22 @@ impl LocalSource {
         }
     }
 
+    /// Legacy, incomplete ODS packages can be read, but need the existing
+    /// confirmed Excel conversion. Check the ZIP member header once at open.
+    pub fn needs_excel_copy(&self) -> bool {
+        const MANIFEST: &[u8] = b"META-INF/manifest.xml";
+        self.format == LocalFormat::Ods
+            && !self.original_bytes.is_empty()
+            && !self
+                .original_bytes
+                .windows(30 + MANIFEST.len())
+                .any(|member| {
+                    member.starts_with(b"PK\x03\x04")
+                        && member[26..28] == (MANIFEST.len() as u16).to_le_bytes()
+                        && &member[30..] == MANIFEST
+                })
+    }
+
     /// Empty binary drafts have neither original bytes to copy nor an engine writer yet.
     pub fn can_export(&self) -> bool {
         !self.original_bytes.is_empty() || self.format.supports_plain_text_editing()

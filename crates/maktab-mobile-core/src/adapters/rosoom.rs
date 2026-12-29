@@ -47,7 +47,7 @@ impl RosoomEngine {
                 partial = !omitted.is_empty();
                 Some(session)
             }
-            LocalFormat::Svg => drawing::editable_svg(bytes),
+            LocalFormat::Svg => drawing::editable_svg(bytes, true),
             _ => {
                 Some(DiagramSession::from_drawio(bytes).map_err(|e| from_message(&e.to_string()))?)
             }

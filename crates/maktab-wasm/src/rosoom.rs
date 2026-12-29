@@ -1563,7 +1563,7 @@ impl EngineSession for RosoomSession {
                 })
             }
             LocalFormat::Svg => {
-                if let Some(session) = drawing::editable_svg(bytes) {
+                if let Some(session) = drawing::editable_svg(bytes, false) {
                     Ok(RosoomDoc::Editable(Box::new(session)))
                 } else {
                     rosoom_core::parse(bytes).map(RosoomDoc::ReadOnly)

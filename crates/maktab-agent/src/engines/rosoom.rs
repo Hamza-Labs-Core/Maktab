@@ -1229,7 +1229,7 @@ pub(super) fn package(bytes: &[u8], ext: &str) -> Reply<Vec<u8>> {
         }
         session
     } else {
-        drawing::editable_svg(bytes)
+        drawing::editable_svg(bytes, true)
             .ok_or_else(|| unsupported("this SVG cannot be edited without loss"))?
     };
     save(&session)

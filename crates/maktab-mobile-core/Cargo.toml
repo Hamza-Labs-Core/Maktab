@@ -29,7 +29,7 @@ unsafe_code = "deny"
 all = { level = "deny", priority = -1 }
 
 [dependencies]
-zip = { version = "9.0.5", default-features = false }
+flate2 = "1"
 roxmltree = "0.21"
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc", "zeroize"] }
 maktab-collab.workspace = true

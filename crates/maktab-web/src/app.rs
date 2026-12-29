@@ -444,6 +444,7 @@ pub fn AppShell() -> impl IntoView {
     // took it since. This had it when it was opened.
     // ZIP part names are uncompressed even if the XML is compressed. Defer focus
     // for possible signatures/protection. Only the engine decides editability.
+    let needs_excel_copy = RwSignal::new(false);
     let check_word = RwSignal::new(false);
     let word_pending = move || check_word.get() && engine_view.get().opening;
     let greeting = StoredValue::new_local(None::<(Option<web_sys::Element>, bool)>);
@@ -2532,6 +2533,7 @@ pub fn AppShell() -> impl IntoView {
                     export_stops.set_value(0);
                     save_refused.set(None);
                     let rtl = st.locale == Locale::Ar;
+                    needs_excel_copy.set(source.needs_excel_copy());
                     check_word.set(
                         source.format == LocalFormat::Docx
                             && [b"_xmlsignatures/".as_slice(), b"word/settings.xml"]
@@ -2690,7 +2692,7 @@ pub fn AppShell() -> impl IntoView {
         TruncatedSheet,
         TruncatedDeck,
         FlattenedDeck,
-        OdsCopy,
+        ExcelCopy,
         Original,
         Session,
         /// The engine is still writing the last edits into the file.
@@ -2762,8 +2764,8 @@ pub fn AppShell() -> impl IntoView {
                     Original
                 } else if g.is_truncated() {
                     TruncatedSheet
-                } else if source.format == LocalFormat::Ods {
-                    OdsCopy
+                } else if needs_excel_copy.get() {
+                    ExcelCopy
                 } else {
                     Sheet(source.format)
                 }
@@ -3550,11 +3552,11 @@ pub fn AppShell() -> impl IntoView {
                 }
                 .to_owned(),
             ),
-            SavePlan::OdsCopy => Some(
+            SavePlan::ExcelCopy => Some(
                 if ar {
-                    "ستُحفظ النسخة المعدّلة بصيغة OpenDocument ‏(.ods)."
+                    "ستُحفظ النسخة المعدّلة كملف Excel ‏(.xlsx)."
                 } else {
-                    "Save the edited copy as an OpenDocument spreadsheet (.ods)."
+                    "The edited copy will be saved as an Excel file (.xlsx)."
                 }
                 .to_owned(),
             ),
@@ -3632,10 +3634,10 @@ pub fn AppShell() -> impl IntoView {
                 }
                 return;
             }
-            SavePlan::OdsCopy => {
+            SavePlan::ExcelCopy => {
                 if let Some(message) = untrack(save_reason) {
                     if agreed(&message) {
-                        sheet_input(SheetInput::Save(LocalFormat::Ods));
+                        sheet_input(SheetInput::Save(LocalFormat::Xlsx));
                     }
                 }
                 return;
