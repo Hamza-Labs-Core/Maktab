@@ -1,0 +1,155 @@
+// The real room and the real client session. Only the database, the blob store, sign-in and
+// the network between them are replaced, by the ones in this file.
+import { Room } from "../src/room.ts";
+import { Model } from "../../../crates/maktab-web/js/live-document.mjs";
+import { Session } from "../../../crates/maktab-web/js/live-session.mjs";
+import { createRequire } from "node:module";
+
+export const loro=createRequire(import.meta.url)("loro-crdt");
+export const origin="https://example.test";
+
+/** What a room asks of its database and blob store. */
+export class MemoryStore {
+  row:any; entries:any[]=[]; blobs=new Map<number,Uint8Array>(); signedOut=new Set<string>(); fail=""; trash=false;
+  async read(){ this.trip("read"); return this.trash?null:structuredClone(this.row); }
+  async signedIn(digests:string[]){ return new Set(digests.filter(d=>!this.signedOut.has(d))); }
+  async base(rev:number){ return this.blobs.get(rev)!.slice(); }
+  async since(rev:number,limit:number){ return this.entries.filter(e=>e.rev>rev).slice(0,limit); }
+  async find(id:string){ const e=this.entries.find(e=>e.id===id); return e?{rev:e.rev,subject:e.subject,update:e.update}:null; }
+  async writer(peer:number){ return this.entries.find(e=>e.peer===peer)?.subject??null; }
+  async commit(entry:any){
+    this.trip("commit");
+    if(this.trash || entry.rev!==this.row.rev+1) return false;
+    if(entry.bytes>25000000 && entry.bytes>this.row.bytes) throw Object.assign(Error("size"),{code:"MK413"});
+    this.entries.push(structuredClone(entry));
+    Object.assign(this.row,{rev:entry.rev,bytes:entry.bytes});
+    this.trip("answer");
+    return true;
+  }
+  async checkpoint(mark:any,bytes:Uint8Array){ this.trip("checkpoint"); this.blobs.set(mark.rev,bytes); this.row.checkpoint=mark; }
+  async policy(policy:any,rev:number){
+    if(rev!==this.row.rev) return false;
+    this.row.policy=structuredClone(policy);
+    if(policy.stopped) this.trash=true;
+    return true;
+  }
+  trip(at:string){ if(this.fail===at){ this.fail=""; throw Error("database"); } }
+}
+
+class ServerEnd {
+  attachment:any; open=true; seen:any[]=[]; client:any;
+  send(data:Uint8Array){
+    if(!this.open) throw Error("closed");
+    const copy=data.slice();
+    this.seen.push(copy);
+    queueMicrotask(()=>this.client.onmessage?.({data:copy.buffer}));
+  }
+  close(code=1000){ if(this.open){ this.open=false; this.seen.push(code); queueMicrotask(()=>this.client.end(code)); } }
+  serializeAttachment(value:any){ this.attachment=structuredClone(value); if(JSON.stringify(value).length>2000) throw Error("attachment"); }
+  deserializeAttachment(){ return structuredClone(this.attachment); }
+}
+class ClientEnd {
+  readyState=0; binaryType=""; onopen:any; onmessage:any; onclose:any;
+  net:Net; server:ServerEnd|undefined; who:string;
+  constructor(net:Net,who:string){ this.net=net; this.who=who; }
+  send(data:Uint8Array){
+    if(this.readyState!==1) return;
+    const copy=data.slice().buffer, server=this.server!;
+    this.net.pending(this.net.room.message(server,copy));
+  }
+  end(code:number){ if(this.readyState===3) return; this.readyState=3; this.onclose?.({code}); }
+  close(code=1000){
+    const server=this.server;
+    if(server?.open){ server.open=false; this.net.pending(this.net.room.left(server)); }
+    this.end(code);
+  }
+}
+
+// `permits` and `route` of crates/maktab-server/src/http/live.rs. CI builds the real one.
+export const allows=(role:string,method:string,path:string)=>{
+  const leaf=path.split("/")[4];
+  if(method==="GET") return leaf==="projection" || leaf==="comments" || leaf==="room" && ["owner","editor"].includes(role);
+  if(leaf==="comments") return role!=="viewer";
+  return ["invite","link","stop","revoke"].includes(leaf) && role==="owner";
+};
+
+export class Net {
+  id=crypto.randomUUID(); store=new MemoryStore(); storage=new Map<string,any>();
+  sockets:ServerEnd[]=[]; room!:Room; busy=new Set<Promise<any>>(); down=new Set<string>(); sessions:any[]=[];
+  static async create(app:string,nodes:any[],revision?:string) {
+    const net=new Net();
+    const model=await Model.create(loro,net.id,{app,nodes,revision});
+    const bytes=model.snapshot();
+    net.store.blobs.set(0,bytes);
+    net.store.row={rev:0,bytes:model.bytes,policy:{owner:"alice",grants:{},links:{}},checkpoint:await Room.mark(model,0,bytes)};
+    net.wake();
+    return net;
+  }
+  /** A new object over the same sockets, as after hibernation. */
+  wake() {
+    const storage:any={get:async(k:string)=>this.storage.get(k),put:async(k:string,v:any)=>{this.storage.set(k,v);},
+      delete:async(k:string)=>this.storage.delete(k),getAlarm:async()=>1,setAlarm:async()=>{}};
+    this.room=new Room({id:this.id,loro,store:this.store as any,storage,origin,allows,
+      sockets:()=>this.sockets.filter(s=>s.open) as any,
+      account:async req=>{ const sub=req.headers.get("x-who"); return sub?{sub,digest:"d-"+sub,expires:Date.now()+3600000}:null; },
+      upgrade:(attachment)=>{
+        const server=new ServerEnd();
+        server.serializeAttachment(attachment);
+        this.sockets.push(server);
+        return {status:101,ok:false,end:server} as any;
+      }});
+  }
+  pending(work:Promise<any>){ this.busy.add(work); work.finally(()=>this.busy.delete(work)).catch(()=>{}); return work; }
+  grant(sub:string,role:string|null){ if(role) this.store.row.policy.grants[sub]={role,expires:Date.now()+3600000}; else delete this.store.row.policy.grants[sub]; }
+  async http(who:string,path:string,body?:any) {
+    if(this.down.has(who)) throw TypeError("network");
+    return this.room.fetch(new Request(origin+path,{method:body?"POST":"GET",body:body && JSON.stringify(body),
+      headers:{"content-type":"application/json",origin,"x-who":who}}));
+  }
+  open(who:string,path:string,protocol:string) {
+    const client=new ClientEnd(this,who);
+    this.pending((async()=>{
+      await null;
+      if(this.down.has(who)) return client.end(1006);
+      const res:any=await this.room.fetch(new Request(origin+path,{headers:{origin,upgrade:"websocket","sec-websocket-protocol":protocol,"x-who":who}}));
+      if(res.status!==101) return client.end(1006);
+      client.server=res.end; res.end.client=client;
+      client.readyState=1;
+      client.onopen?.({});
+      await this.room.ready(res.end);
+    })());
+    return client;
+  }
+  join(who:string,{journal=new MemoryJournal(),...rest}:any={}) {
+    const events:any[]=[];
+    const session:any=new Session({id:this.id,journal,load:async()=>loro,request:(path:string,body?:any)=>this.http(who,path,body),
+      open:(path:string,protocol:string)=>session.socketEnd=this.open(who,path,protocol),
+      later:(fn:any,ms:number)=>setTimeout(fn,Math.min(ms,4)),emit:(e:any)=>events.push(e),...rest});
+    Object.assign(session,{events,journal,who});
+    this.sessions.push(session);
+    this.pending(session.start());
+    return session;
+  }
+  offline(session:any){ this.down.add(session.who); session.socketEnd?.close(1006); }
+  online(session:any){ this.down.delete(session.who); }
+  /** Until nothing is on its way any more. */
+  async settle(until:()=>any=()=>this.sessions.every(s=>["saved","revoked","conflict"].includes(s.status))) {
+    for(let i=0;i<2000;i++) {
+      await Promise.allSettled([...this.busy]);
+      await new Promise(resolve=>setTimeout(resolve,i<20?0:2));
+      if(!this.busy.size && until()) return;
+    }
+    throw Error("not settled: "+this.sessions.map(s=>s.who+" "+s.status+" "+s.rev).join(", "));
+  }
+  close(){ for(const s of this.sessions) s.stop(); }
+  /** All that ever left the server for one person, as text. */
+  sent(who:string){ return this.sockets.filter(s=>s.client?.who===who).flatMap(s=>s.seen).filter(v=>typeof v!=="number").map(b=>Buffer.from(b).toString("latin1")); }
+}
+
+export class MemoryJournal {
+  entries=new Map<number,any>(); next=1; fail=false;
+  async list(){ return [...this.entries].map(([key,value])=>({key,value:structuredClone(value)})); }
+  async add(value:any){ if(this.fail) throw Error("full"); this.entries.set(this.next,structuredClone(value)); return this.next++; }
+  async remove(key:number){ this.entries.delete(key); }
+  async clear(){ this.entries.clear(); }
+}
