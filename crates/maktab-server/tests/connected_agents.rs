@@ -113,6 +113,7 @@ fn a_document_outside_the_grant_does_not_exist_for_an_agent() {
 
 #[test]
 fn an_ended_a_removed_or_a_paused_grant_stops_every_tool() {
+    type StopGrant<'a> = &'a dyn Fn(&World, &Agent);
     let ended = |world: &World, _: &Agent| world.clock.advance(30 * 86_400);
     let change = |change: GrantChange| {
         move |world: &World, agent: &Agent| {
@@ -122,7 +123,7 @@ fn an_ended_a_removed_or_a_paused_grant_stops_every_tool() {
                 .unwrap();
         }
     };
-    let cases: [(&dyn Fn(&World, &Agent), &str); 3] = [
+    let cases: [(StopGrant<'_>, &str); 3] = [
         (&ended, "grant_expired"),
         (&change(GrantChange::Revoke), "grant_revoked"),
         (
