@@ -1,0 +1,10 @@
+"title" = "Maktab";
+"receiving" = "Taking the file…";
+"cancel" = "Cancel";
+"close" = "Done";
+"done" = "It is in Maktab now. Open the app to read it.";
+"openFirst" = "Open Maktab once, then share the file again.";
+"tooMany" = "Share no more than 10 files at a time.";
+"tooLarge" = "This is too large. A file may have up to 512 MB.";
+"unavailable" = "The other app did not hand over a file.";
+"storage" = "The file could not be saved. Check the free space on the device.";

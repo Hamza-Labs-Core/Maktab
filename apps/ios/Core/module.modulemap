@@ -1,0 +1,8 @@
+module MaktabMobileFFI {
+    header "MaktabMobileFFI.h"
+    header "mk_pixels.h"
+    export *
+    use "Darwin"
+    use "_Builtin_stdbool"
+    use "_Builtin_stdint"
+}

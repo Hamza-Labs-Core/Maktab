@@ -44,17 +44,45 @@ jobs:
         with:
           arguments: --all-features
 
-  android-16kb-apk:
+  # Each library takes about ten minutes, so they are built next to each other.
+  android-core:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-linux-android, x86_64-linux-android, i686-linux-android]
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: ${{ env.STABLE_RUST }}
-          targets: aarch64-linux-android, x86_64-linux-android, i686-linux-android
-      - name: Build the core for three ABIs and generate the Kotlin bindings
-        run: bash scripts/mobile/build-android.sh
+          targets: ${{ matrix.target }}
+      - run: bash scripts/mobile/build-android.sh core ${{ matrix.target }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: maktab-android-core-${{ matrix.target }}
+          path: target/mobile-core
+          if-no-files-found: error
+
+  android-16kb-apk:
+    needs: android-core
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: ${{ env.STABLE_RUST }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: maktab-android-core-*
+          path: target/mobile-core
+          merge-multiple: true
+      - name: Generate the Kotlin bindings and put the core into the app
+        run: bash scripts/mobile/build-android.sh package
+      - name: Every library of the core is aligned to 16 KiB
+        run: python3 scripts/mobile/check_elf_alignment.py apps/android/app/src/main/jniLibs/*/libmaktab_mobile.so
       - name: The alignment check refuses a 4 KiB library
         run: |
           ndk="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
@@ -120,4 +148,99 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: maktab-android-pictures
+          path: pictures
+
+  ios-core:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [host, aarch64-apple-ios, aarch64-apple-ios-sim]
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: ${{ env.STABLE_RUST }}
+          targets: ${{ matrix.target != 'host' && matrix.target || '' }}
+      - run: bash scripts/mobile/build-ios.sh core ${{ matrix.target }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: maktab-ios-core-${{ matrix.target }}
+          path: target/mobile-core
+          if-no-files-found: error
+
+  ios-swift6-macos:
+    needs: ios-core
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Choose the newest Xcode that has its simulator here
+        run: |
+          runtimes="$(xcrun simctl list runtimes)"
+          for xcode in $(ls -d /Applications/Xcode_*.app | sort -rV); do
+            sdk="$(DEVELOPER_DIR="$xcode/Contents/Developer" xcrun --sdk iphonesimulator --show-sdk-version 2>/dev/null)" || continue
+            if grep -q "iOS $sdk " <<< "$runtimes"; then
+              echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+              echo "IOS_VERSION=$sdk" >> "$GITHUB_ENV"
+              echo "$xcode with iOS $sdk"
+              exit 0
+            fi
+          done
+          exit 1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: maktab-ios-core-*
+          path: target/mobile-core
+          merge-multiple: true
+      - name: Put the core and its Swift bindings into the app
+        run: bash scripts/mobile/build-ios.sh package
+      - name: Test the package with Swift 6 and complete concurrency checks
+        working-directory: apps/ios
+        run: |
+          swift --version
+          swift test -Xswiftc -strict-concurrency=complete
+      - name: Make the Xcode project
+        if: ${{ !cancelled() }}
+        env:
+          XCODEGEN: 2.49.1
+          XCODEGEN_SHA256: 85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN/xcodegen.zip"
+          echo "$XCODEGEN_SHA256  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          cd apps/ios/App
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
+      - name: Build the app and the Share Extension for iPhones
+        if: ${{ !cancelled() }}
+        run: |
+          xcodebuild build -quiet -project apps/ios/App/Maktab.xcodeproj -scheme Maktab -configuration Release \
+            -destination generic/platform=iOS -derivedDataPath "$RUNNER_TEMP/device" CODE_SIGNING_ALLOWED=NO
+      - name: The Share Extension has no engine in it
+        if: ${{ !cancelled() }}
+        run: bash scripts/mobile/check_share_extension.sh "$RUNNER_TEMP/device/Build/Products/Release-iphoneos/Maktab.app"
+      - name: Build for the simulator
+        if: ${{ !cancelled() }}
+        run: |
+          phone="$(xcrun simctl list devices available "iOS $IOS_VERSION" | grep -E '^ +iPhone [0-9]+ ' | tail -n 1 | grep -oE '[0-9A-F-]{36}')"
+          echo "PHONE=$phone" >> "$GITHUB_ENV"
+          xcrun simctl boot "$phone"
+          xcodebuild build-for-testing -quiet -project apps/ios/App/Maktab.xcodeproj -scheme Maktab \
+            -destination "id=$phone" -derivedDataPath "$RUNNER_TEMP/simulator" CODE_SIGN_IDENTITY=-
+      - name: Open every kind of document, edit Arabic and write with a pen
+        if: ${{ !cancelled() }}
+        run: |
+          xcodebuild test-without-building -project apps/ios/App/Maktab.xcodeproj -scheme Maktab \
+            -destination "id=$PHONE" -derivedDataPath "$RUNNER_TEMP/simulator" -resultBundlePath "$RUNNER_TEMP/result.xcresult"
+      - name: Take the pictures out of the result
+        if: ${{ !cancelled() }}
+        run: |
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/result.xcresult" --output-path pictures
+          python3 scripts/mobile/ios_pictures.py pictures
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !cancelled() }}
+        with:
+          name: maktab-ios-pictures
           path: pictures

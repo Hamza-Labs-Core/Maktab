@@ -29,4 +29,6 @@ shots/
 /apps/ios/Artifacts/
 /apps/ios/Generated/
 /apps/ios/Package.resolved
-/apps/ios/*.xcodeproj/
+/apps/ios/App/*.xcodeproj/
+/apps/ios/App/*/Info.plist
+/apps/ios/App/*/*.entitlements
