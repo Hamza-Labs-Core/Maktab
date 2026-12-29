@@ -54,7 +54,7 @@ fun ScanScreen(model: ScanModel, onBack: () -> Unit, onDone: (String, String) ->
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { model.taken(context, it) }
     LaunchedEffect(Unit) { model.restore(context) }
     LaunchedEffect(model.refused, model.failure) {
-        model.refused?.let { notes.showSnackbar(context.getString(R.string.scan_refused, it)) }
+        model.refused?.let { notes.showSnackbar(context.getString(R.string.scan_refused, it.toString())) }
         model.failure?.let { notes.showSnackbar(context.getString(words(it))) }
         model.refused = null
         model.failure = null
@@ -124,7 +124,7 @@ fun ScanScreen(model: ScanModel, onBack: () -> Unit, onDone: (String, String) ->
                                 Image(it.asImageBitmap(), null, Modifier.fillMaxWidth().aspectRatio(0.75f), contentScale = ContentScale.Crop)
                             }
                             Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(stringResource(R.string.scan_page, index + 1), Modifier.weight(1f))
+                                Text(stringResource(R.string.scan_page, "${index + 1}"), Modifier.weight(1f))
                                 ToolButton(R.drawable.ic_delete, R.string.scan_remove, enabled = !model.working) { model.remove(context, page) }
                             }
                         }

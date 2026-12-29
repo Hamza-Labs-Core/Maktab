@@ -96,7 +96,7 @@ fun SignSheet(model: ViewerModel, activity: FragmentActivity, onClose: () -> Uni
                 colors = CardDefaults.cardColors(containerColor = ground, contentColor = ink),
             ) {
                 Column(Modifier.padding(16.dp)) {
-                    Text(stringResource(R.string.sign_revision, index + 1), style = MaterialTheme.typography.titleMedium)
+                    Text(stringResource(R.string.sign_revision, "${index + 1}"), style = MaterialTheme.typography.titleMedium)
                     Text(stringResource(detail(signature.state)))
                     if (signature.timestamp) Text(stringResource(R.string.sign_timestamp))
                     val covers = if (signature.coversWholeDocument) R.string.sign_covers else R.string.sign_covers_part

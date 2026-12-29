@@ -113,7 +113,7 @@ fun ViewerScreen(model: ViewerModel, activity: FragmentActivity, onBack: () -> U
                     if (sheets && info.surfaces.size > 1) {
                         ScrollableTabRow(page, edgePadding = 8.dp, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
                             info.surfaces.indices.forEach { index ->
-                                Tab(index == page, { page = index }, text = { Text(stringResource(R.string.sheet, index + 1)) })
+                                Tab(index == page, { page = index }, text = { Text(stringResource(R.string.sheet, "${index + 1}")) })
                             }
                         }
                     }
@@ -134,7 +134,7 @@ fun ViewerScreen(model: ViewerModel, activity: FragmentActivity, onBack: () -> U
                         model.save?.let { SaveBadge(it) }
                         if (!sheets && info.surfaces.size > 1) {
                             Text(
-                                stringResource(R.string.page_count, page + 1, info.surfaces.size),
+                                stringResource(R.string.page_count, "${page + 1}", "${info.surfaces.size}"),
                                 Modifier.padding(horizontal = 12.dp).testTag("page"),
                                 style = MaterialTheme.typography.labelLarge,
                             )
