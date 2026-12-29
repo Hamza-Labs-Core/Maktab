@@ -22,6 +22,7 @@ pub mod limits;
 #[cfg(feature = "nosos")]
 pub mod nosos;
 pub mod pixels;
+pub mod recovery;
 #[cfg(feature = "rosoom")]
 pub mod rosoom;
 #[cfg(feature = "rosoom")]

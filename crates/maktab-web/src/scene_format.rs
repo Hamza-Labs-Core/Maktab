@@ -386,6 +386,7 @@ impl Format {
         }
         let note = mk(d, "p", "shape-note", "shapeFontNote");
         let _ = form.append_child(&note);
+        let _ = form.append_child(&mk(d, "p", "shape-note", "shapeLookNote"));
         let _ = form.append_child(&self.row(d, bag, Field::Color));
         self.side_row(d, bag, &form);
         self.paint_rows(d, bag, &form);
@@ -874,6 +875,18 @@ pub(crate) fn sync(d: &Document, st: &Shara2e7EditorState, s: &LocaleStrings) {
             set_value(&el, &value.unwrap_or_default());
         }
     }
+    let no_outline = look.is_none_or(|look| look.outline.is_none());
+    if let Some(note) = by_id("shapeLookNote") {
+        set_flag(&note, "hidden", !connector);
+        set_text(
+            &note,
+            if connector {
+                &s.slide_note_connector
+            } else {
+                ""
+            },
+        );
+    }
     let look = look.filter(|_| !connector);
     show_letters(
         d,
@@ -887,12 +900,15 @@ pub(crate) fn sync(d: &Document, st: &Shara2e7EditorState, s: &LocaleStrings) {
     let no_fill =
         look.is_none_or(|look| look.fill.is_none() && look.fill_kind.is_none()) || is_line;
     show_button(d, NONE[0].0, icons::NONE, &s.shape_no_fill, None, no_fill);
-    let no_outline = look.is_none_or(|look| look.outline.is_none());
     show_button(
         d,
         NONE[1].0,
         icons::NONE,
-        &s.shape_no_outline,
+        if connector {
+            &s.shape_no_line
+        } else {
+            &s.shape_no_outline
+        },
         None,
         no_outline,
     );

@@ -35,7 +35,7 @@ jobs:
         with:
           node-version: "22"
       - name: Run edge-gateway and web shell contract tests
-        run: node --test --experimental-strip-types workers/edge-gateway/tests/static.test.ts tests/web/shell.spec.ts
+        run: node --test --experimental-strip-types workers/edge-gateway/tests/static.test.ts tests/web/shell.spec.ts tests/web/recovery.test.mjs
 
   # The required check. It passes only when the release was built within its limits and
   # every browser passed its tests, so a skipped or cancelled job fails it too.
@@ -306,6 +306,7 @@ jobs:
         id: playwright
         run: |
           npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.0 ws@8.23.4 pngjs@7.0.0
+          npm ci --prefix workers/cloud-server --ignore-scripts
           echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
       - name: Cache Playwright browsers
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
@@ -317,6 +318,8 @@ jobs:
         run: bash scripts/ci/install-browsers.sh chromium firefox webkit
       - name: Check shared typing, local undo, offline reload, remote cursors and export
         run: MAKTAB_LOCAL_SHARED=1 node --test tests/shared-notes/live.spec.mjs
+      - name: Write whole documents of all five apps together in three browsers
+        run: MAKTAB_LOCAL_SHARED=1 node --test --experimental-strip-types tests/shared-notes/live-panel.spec.ts
 
   web-captures:
     needs: web-shell-build

@@ -1,0 +1,345 @@
+// The panel of a shared document. The launcher asks for it when somebody shares a document or
+// opens a shared one, so the cold start carries nothing of it.
+import { cellPlace } from "./live-document.mjs";
+import { Session, edits } from "./live-session.mjs";
+import { journal, seed } from "./live-journal.mjs";
+import { blank, read, write } from "./live-files.mjs";
+import { action, arrange, cellName, color, el, input, reword, tr, view } from "./live-view.mjs";
+
+const request=(path,body)=>fetch(path,{method:body?"POST":"GET",headers:{"content-type":"application/json"},
+  body:body?JSON.stringify(body):undefined,credentials:"same-origin",cache:"no-store",redirect:"error"});
+async function api(path,body) {
+  const response=await request(path,body);
+  if(!response.ok) throw Error(String(response.status));
+  return response.json();
+}
+const once=fn=>{ let running; return ()=>running??=fn().catch(error=>{ running=undefined; throw error; }); };
+const STATUS={saved:["Saved","تم الحفظ"],local:["Saved on this device","تم الحفظ على هذا الجهاز"],offline:["Offline","غير متصل"],
+  revoked:["No longer shared","لم تعد المشاركة متاحة"],conflict:["Not saved","لم يتم الحفظ"],pending:["Saving…","جارٍ الحفظ…"]};
+const WRONG={
+  403:["You have no access to this document.","لا تملك صلاحية الوصول إلى هذا المستند."],
+  401:["Sign in, then try again.","سجّل الدخول ثم أعد المحاولة."],
+  409:["The document changed meanwhile. Try again.","تغيّر المستند في هذه الأثناء. أعد المحاولة."],
+  413:["This document is too large to share.","هذا المستند أكبر من أن تتم مشاركته."],
+  429:["You have reached your limit for shared documents.","وصلت إلى الحد الأقصى للمستندات المشتركة."],
+  budget_exceeded:["The shared document is full. This change was not made.","المستند المشترك ممتلئ. لم يتم هذا التغيير."],
+  invalid:["This value is not possible here.","هذه القيمة غير ممكنة هنا."],
+  unsupported:["This kind of file cannot be shared yet.","لا يمكن مشاركة هذا النوع من الملفات بعد."],
+  nothing:["No document is open.","لا يوجد مستند مفتوح."],
+  partial:["Not all of your latest edits could be read. Save the document and choose the file.","تعذّرت قراءة كل تعديلاتك الأخيرة. احفظ المستند ثم اختر الملف."]};
+
+/** `loro`, `wasm` and `recovery` are the pinned files that are only loaded when they are needed. */
+export function mount({loro,wasm,recovery},launch) {
+  const label=()=>tr("Share","مشاركة");
+  const panel=el("dialog",null,"live-panel"), head=el("header"), title=el("h2"), status=el("output"), people=el("div",null,"live-people");
+  const message=el("p",null,"live-message"), content=el("div",null,"live-content"), side=el("aside"), comments=el("section"), admin=el("section");
+  panel.setAttribute("aria-label",label());
+  status.setAttribute("role","status");
+  message.setAttribute("role","alert");
+  head.append(title,status,people,action(tr("Close","إغلاق"),()=>panel.close()));
+  side.append(comments,admin);
+  panel.append(head,message,content,side);
+  document.body.append(panel);
+  // The application under the panel has shortcuts of its own. Here they mean nothing.
+  for(const event of ["keydown","keyup","keypress","beforeinput","input","copy","cut","paste"]) panel.addEventListener(event,e=>e.stopPropagation());
+  // Safari lets waiting work run between this event and the change it announces, and forgets the
+  // change when that work touches the field. So what others write waits until the key is through.
+  // It has to be the first listener that hears of it: the work begins when one is done.
+  window.addEventListener("beforeinput",event=>{ const go=panel.contains(event.target) && session?.hold(); if(go) setTimeout(go); },true);
+  const signin=el("a",tr("Sign in","تسجيل الدخول"));
+  // In a tab of its own: this one may hold a document that is not saved.
+  Object.assign(signin,{href:"/v1/live/login",target:"_blank",rel:"noopener"});
+  let session, shown, last, kept=true, marked=[], waiting;
+
+  const say=(words,...more)=>message.replaceChildren(...words?[words]:[],...more.flatMap(part=>[" ",part]));
+  const run=fn=>async()=>{
+    try { say(); await fn(); }
+    catch(error) {
+      if(error.name==="AbortError") return;
+      const {message:code}=error;
+      say(tr(...WRONG[code]??["That did not work. Try again.","تعذّر إكمال الطلب. أعد المحاولة."]),...code==="401"?[signin]:[]);
+      // An owner can only invite an account that they can name.
+      if(code==="403") api("/v1/live").then(({subject})=>message.append(" ",tr("Your account ID: ","معرّف حسابك: "),el("code",subject)),()=>message.append(" ",signin));
+    }
+  };
+  const ctx={
+    get session(){ return session; },
+    view:()=>last=session.view??last,
+    node:id=>ctx.view()?.get(id),
+    edits:()=>edits(session.role) && !!session.model && !session.over,
+    look(anchor){ session.look(anchor); shown?.looked?.(); about(); },
+    write(change) {
+      try { return session.edit(change); }
+      catch(error){ say(tr(...WRONG[error.message]??WRONG.invalid)); return false; }
+    },
+    /** Who else is where. */
+    marks() {
+      for(const [box,name] of marked){ box.classList.remove("live-here",name); delete box.dataset.who; }
+      marked=[];
+      for(const {session:id,actor,anchor} of session.people()) for(const box of shown?.boxes(anchor.target,anchor.start)??[]) {
+        box.classList.add("live-here",color(id));
+        box.dataset.who=actor.slice(0,6);
+        marked.push([box,color(id)]);
+      }
+    },
+  };
+  /** The words, the cell or the thing that an anchor is about. */
+  function quote({target,start,end}) {
+    const node=ctx.node(target);
+    if(!node) return "";
+    if(node.kind==="sheet") return node.attrs.name+"!"+cellName(...cellPlace(start));
+    const text=[...node.text??""];
+    return (start===end?text.slice(0,40):text.slice(start,end)).join("") || node.attrs.name || "";
+  }
+  const load=once(async()=>{ const module=await import(loro); await module.default({module_or_path:wasm}); return module; });
+
+  // ---- People and state ----
+  function state(value,reason) {
+    kept=value!=="conflict";
+    status.textContent=tr(...STATUS[value]);
+    status.dataset.state=value;
+    launch.textContent=label()+" · "+status.textContent;
+    if(value==="conflict") say(reason==="budget_exceeded"?tr(...WRONG.budget_exceeded):tr("Your last changes could not be merged. Keep a copy of them.","تعذّر دمج تغييراتك الأخيرة. احتفظ بنسخة منها."),
+      action(tr("Save a copy","حفظ نسخة"),run(async()=>{ await keep(); kept=true; })));
+    if(!session.over) return;
+    shown?.freeze();
+    for(const part of [comments,admin,people]) part.replaceChildren();
+  }
+  const chips=new Map();
+  function present() {
+    const here=session.people();
+    for(const id of chips.keys()) if(!here.some(({session})=>session===id)) chips.delete(id);
+    arrange(people,here.map(({session:id,actor,anchor})=>{
+      // The same one while they move about, or a click on it would be lost.
+      if(!chips.has(id)){ const chip=action(actor.slice(0,6),()=>shown?.show(chips.get(id).anchor)), at=el("span"); chip.className="live-person "+color(id); chip.append(at); chips.set(id,{chip,at}); }
+      const entry=chips.get(id), {chip,at}=entry, words=quote(anchor);
+      entry.anchor=anchor;
+      chip.title=actor+(words?" · "+words:"");
+      reword(at,words.slice(0,24));
+      at.hidden=!words;
+      return chip;
+    }));
+    ctx.marks();
+  }
+
+  // ---- Comments and suggestions ----
+  const entries=new Map();
+  const place=el("p",null,"live-about"), fresh=input(tr("Comment on the selection","علّق على التحديد")), change=el("textarea"), suggest=el("input"), choice=el("label");
+  change.setAttribute("aria-label",tr("Suggested text","النص المقترح"));
+  change.dir="auto";
+  change.hidden=true;
+  suggest.type="checkbox";
+  choice.append(suggest,tr("Suggest other words","اقتراح كلمات أخرى"));
+  suggest.onchange=()=>{ change.hidden=!suggest.checked; if(suggest.checked) change.value=quote(session.at); };
+  const send=run(async()=>{
+    const {at}=session, text=fresh.value.trim();
+    if(!at || !text) return fresh.focus();
+    await session.note({kind:"comment",anchor:at,text,...suggest.checked && {suggestion:change.value}});
+    fresh.value=change.value="";
+    change.hidden=!(suggest.checked=false);
+  });
+  const add=action(tr("Comment","تعليق"),send);
+  fresh.onkeydown=event=>{ if(event.key==="Enter" && !event.isComposing) send(); };
+  function about() {
+    const at=session.at, node=at && ctx.node(at.target);
+    place.textContent=node?tr("About: ","حول: ")+quote(at):tr("Select something to comment on it.","حدّد شيئًا للتعليق عليه.");
+    // Other words need words that they can stand in for.
+    const words=!!node && at.end>at.start;
+    choice.hidden=!words;
+    if(!words) change.hidden=!(suggest.checked=false);
+  }
+  /** What one keeps while it is there: somebody may be writing the reply or pressing a button. */
+  function thread(id) {
+    const reply=input(tr("Write a reply","اكتب ردًا")), answer=run(async()=>{ const text=reply.value.trim(); if(!text) return; reply.value=""; await session.note({kind:"reply",thread:id,text}); });
+    reply.onkeydown=event=>{ if(event.key==="Enter" && !event.isComposing) answer(); };
+    const entry={node:el("article"),reply,jump:action("",()=>shown?.show(entry.item.anchor)),answer:action(tr("Reply","رد"),answer),
+      accept:action(tr("Accept","قبول"),run(()=>session.accept(entry.item))),
+      settle:action("",run(()=>session.note({kind:"resolve",thread:id,resolved:!entry.item.resolved})))};
+    return entry;
+  }
+  function tell({item,node,reply,jump,answer,accept,settle}) {
+    const {anchor,detached,suggestion,resolved}=item, may=session.role!=="viewer" && !session.over;
+    node.classList.toggle("live-settled",resolved);
+    reword(jump,detached?tr("Its text is gone","حُذف نصّه"):quote(anchor).slice(0,60)||tr("Go there","الانتقال إليه"));
+    jump.disabled=detached;
+    reword(settle,resolved?tr("Reopen","إعادة الفتح"):tr("Resolve","حلّ"));
+    arrange(node,[el("strong",item.actor.slice(0,6)),jump,el("p",item.text),
+      ...suggestion===undefined?[]:[el("p",(suggestion?tr("Suggested: ","المقترح: ")+suggestion:tr("Suggested: delete it","المقترح: حذفه"))+(item.accepted?" · "+tr("accepted","قُبل"):""),"live-suggestion")],
+      ...item.replies.map(reply=>el("p",reply.actor.slice(0,6)+" · "+reply.text)),
+      ...may?[reply,answer]:[],
+      ...may && suggestion!==undefined && !resolved && !detached && ctx.edits()?[accept]:[],
+      ...may && (ctx.edits() || item.actor===session.actor)?[settle]:[]]);
+  }
+  const heading=el("h3",tr("Comments","التعليقات"));
+  function discuss() {
+    clearTimeout(waiting);
+    if(session.over) return;
+    const now=session.threads.map(item=>{
+      const key=JSON.stringify([item,quote(item.anchor),session.role,!!session.model]);
+      if(!entries.has(item.id)) entries.set(item.id,thread(item.id));
+      const entry=entries.get(item.id);
+      if(entry.key!==key) tell(Object.assign(entry,{key,item}));
+      return entry.node;
+    });
+    arrange(comments,[heading,...session.role==="viewer"?[]:[place,fresh,choice,change,add],...now]);
+  }
+
+  // ---- Who may do what ----
+  /** A copy as a file. True if it is known to be there. */
+  async function keep() {
+    const text=write(ctx.view(),session.threads), suggestedName="shared-"+ctx.view().app+".json";
+    if(!window.showSaveFilePicker) {
+      const link=el("a");
+      Object.assign(link,{href:URL.createObjectURL(new Blob([text])),download:suggestedName});
+      link.click();
+      setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+      return false;
+    }
+    const handle=await window.showSaveFilePicker({suggestedName}), file=await handle.createWritable();
+    await file.write(text);
+    await file.close();
+    if(await (await handle.getFile()).text()!==text) throw Error("changed");
+    return true;
+  }
+  function manage() {
+    if(session.role!=="owner" || session.over) return admin.replaceChildren();
+    if(admin.firstChild) return;
+    const subject=input(tr("Account ID","معرّف الحساب")), role=el("select"), expiry=input(tr("Access ends","تنتهي الصلاحية"),"datetime-local");
+    const password=input(tr("Passcode (optional)","رمز المرور (اختياري)"),"password"), url=input(tr("Link to send","الرابط للإرسال"),"url"), links=el("div");
+    role.setAttribute("aria-label",tr("Access","الصلاحية"));
+    for(const [key,en,ar] of [["viewer","View","عرض"],["commenter","Comment","تعليق"],["editor","Edit","تعديل"]]) role.append(new Option(tr(en,ar),key));
+    url.readOnly=true;
+    password.autocomplete="new-password";
+    const week=new Date(Date.now()+7*864e5);
+    expiry.value=new Date(week-week.getTimezoneOffset()*60000).toISOString().slice(0,16);
+    const ask=(leaf,body)=>api("/v1/live/"+session.id+"/"+leaf,body);
+    const grant=leaf=>run(async()=>{
+      const expires=Date.parse(expiry.value);
+      if(!(expires>Date.now())) return expiry.focus();
+      if(leaf==="invite" && !subject.value.trim()) return subject.focus();
+      const made=await ask(leaf,leaf==="link"?{expires,...password.value && {password:password.value}}:{expires,subject:subject.value.trim(),role:role.value});
+      password.value="";
+      url.value=made.url;
+      url.focus();
+      url.select();
+      if(made.link) {
+        const row=el("p",tr("View link until ","رابط عرض حتى ")+new Date(expires).toLocaleString(document.documentElement.lang));
+        row.append(" ",action(tr("Revoke link","إلغاء الرابط"),run(async()=>{ await ask("revoke",{link:made.link}); row.remove(); if(url.value===made.url) url.value=""; })));
+        links.append(row);
+      }
+    });
+    const stop=action(tr("Save and stop sharing","حفظ وإيقاف المشاركة"),run(async()=>{
+      if(session.status!=="saved") throw Error("409");
+      const {rev}=session;
+      const end=run(async()=>{ if(session.status!=="saved" || session.rev!==rev) throw Error("409"); await ask("stop",{savedRev:rev}); });
+      if(await keep()) await end();
+      else say(tr("Check that the file is in your downloads.","تأكّد من وجود الملف في التنزيلات."),action(tr("I have the file. Stop sharing","لديّ الملف. أوقف المشاركة"),end));
+    }));
+    admin.append(el("h3",tr("People","الأشخاص")),expiry,subject,role,action(tr("Invite","دعوة"),grant("invite")),
+      action(tr("Revoke access","إلغاء الصلاحية"),run(async()=>{ if(subject.value.trim()) await ask("revoke",{subject:subject.value.trim()}); else subject.focus(); })),
+      password,action(tr("Create view link","إنشاء رابط عرض"),grant("link")),url,links,
+      el("p",tr("A stopped document stays in the Trash for 30 days.","يبقى المستند الموقوف في المهملات ٣٠ يومًا.")),stop);
+  }
+
+  // ---- The session ----
+  const heard={
+    view() {
+      shown=null;
+      const made=view(ctx);
+      shown=made;
+      content.replaceChildren(made.root);
+      made.role();
+      present();
+      about();
+      discuss();
+    },
+    patch(patch) {
+      shown?.patch(patch);
+      clearTimeout(waiting);
+      if(patch.threads) discuss(); else waiting=setTimeout(discuss,300);
+    },
+    status:({value,reason})=>state(value,reason),
+    people:present,
+    role() {
+      title.textContent={nosos:"Nosos",jadawel:"Jadawel",shara2e7:"Shara2e7",rosoom:"Rosoom",wathaeq:"Wathaeq"}[session.app];
+      say(session.waiting?tr("100 people are editing. You can watch until a place opens.","يحرّر ١٠٠ شخص الآن. يمكنك المشاهدة حتى يتاح مكان."):"");
+      if(shown){ shown.role(); discuss(); }
+      manage();
+    },
+    refused({note,status}) {
+      if(note.text && !fresh.value) fresh.value=note.text;
+      say(tr(...status===409?["The text changed meanwhile. Select it again.","تغيّر النص في هذه الأثناء. حدّده من جديد."]:["This comment was not accepted.","لم يُقبل هذا التعليق."]));
+    },
+    unsent:({count})=>say(tr(count+" changes were not sent: you can no longer edit this document.","لم يُرسل "+count+" من التغييرات: لم يعد بإمكانك تعديل هذا المستند.")),
+  };
+  async function join(id) {
+    const kept=await journal(id,seed(id));
+    session=new Session({id,journal:kept,load,request,emit:event=>heard[event.kind](event),
+      open:(path,protocol)=>new WebSocket(location.origin.replace(/^http/,"ws")+path,protocol),later:(fn,ms)=>setTimeout(fn,ms)});
+    // The id alone opens nothing. It brings this tab back here after a reload.
+    history.replaceState(null,"","#live/"+id);
+    content.replaceChildren(el("p",tr("Opening…","جارٍ الفتح…")));
+    state("pending");
+    await session.start();
+  }
+  window.addEventListener("online",()=>session?.wake());
+  window.addEventListener("beforeunload",event=>{ if(session?.unsaved && !session.over || !kept) event.preventDefault(); });
+
+  // ---- The beginning ----
+  /** What the application has open, with everything that was typed. */
+  async function current() {
+    const copy=await globalThis.maktabLocalCopy?.();
+    if(!copy) throw Error("nothing");
+    const {restore,unpack}=await import(recovery), data=unpack(new Uint8Array(copy));
+    const {result,partial}=data.count===0 && data.original.length?{result:data.original}:await restore(data);
+    if(!result || partial) throw Error("partial");
+    return {bytes:new Uint8Array(result),ending:data.ext};
+  }
+  const share=source=>run(async()=>{
+    const found=await source();
+    if(!found) return;
+    let made;
+    if(found.nodes) made=found;
+    else try { made=await read(found.bytes,found.ending); }
+    catch(error){ throw Error(error.message==="budget_exceeded"?"413":"unsupported"); }
+    await join((await api("/v1/live",made)).id);
+  });
+  function begin() {
+    const app=document.querySelector("#main-workspace")?.dataset.editor, file=el("input"), pick=el("label",tr("Share a file: ","مشاركة ملف: "));
+    title.textContent=label();
+    file.type="file";
+    file.accept=".docx,.xlsx,.pptx,.pdf,.csv,.txt,.md,.drawio,.mktb,.json";
+    file.onchange=share(async()=>{ const [chosen]=file.files; return chosen && {bytes:new Uint8Array(await chosen.arrayBuffer()),ending:chosen.name.split(".").at(-1).toLowerCase()}; });
+    pick.append(file);
+    const start=el("div",null,"live-begin");
+    content.replaceChildren(start);
+    start.append(
+      el("p",tr("The text, cells, shapes and notes of the whole document are shared. Everybody who may edit can also see its history.",
+        "تتم مشاركة نصوص المستند كله وخلاياه وأشكاله وملاحظاته. يمكن لكل من يحق له التعديل عرض سجله أيضًا.")),
+      el("p",tr("Speaker notes, comments inside the file and its properties are not shared. Your own file is not changed.",
+        "لا تتم مشاركة ملاحظات المتحدث ولا التعليقات داخل الملف ولا خصائصه. ولا يتغيّر ملفك.")),
+      ...globalThis.maktabLocalCopy?[action(tr("Share the open document","مشاركة المستند المفتوح"),share(current))]:[],
+      pick,...["nosos","jadawel","shara2e7","rosoom"].includes(app)?[action(tr("Start an empty one","بدء مستند فارغ"),share(async()=>blank(app)))]:[],signin);
+  }
+  function open(){ if(!panel.open) panel.showModal(); if(!session) begin(); }
+  launch.onclick=open;
+  const link=/^#s\/([a-f0-9]{96})$/.exec(location.hash), invited=/^#live\/([a-f0-9-]{36})$/.exec(location.hash);
+  if(link) {
+    // The secret must not stay in the address or in the history.
+    history.replaceState(null,"","/");
+    panel.showModal();
+    title.textContent=label();
+    const pass=input(tr("Passcode, if you were given one","رمز المرور إن أُعطيت واحدًا"),"password");
+    content.append(pass,action(tr("Open the shared document","فتح المستند المشترك"),run(async()=>{
+      const {id}=await api("/s/"+link[1],{password:pass.value});
+      pass.value="";
+      await join(id);
+    })));
+  } else if(invited) {
+    panel.showModal();
+    title.textContent=label();
+    const enter=run(async()=>{ await api("/v1/live/"+invited[1]+"/room"); await join(invited[1]); });
+    content.append(action(tr("Try again","إعادة المحاولة"),enter));
+    enter();
+  } else open();
+}

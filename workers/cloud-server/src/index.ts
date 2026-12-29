@@ -1,0 +1,98 @@
+import { DurableObject } from "cloudflare:workers";
+import * as loro from "loro-crdt";
+import { account, auth } from "./auth.ts";
+import { allows } from "./policy.ts";
+import { Room, TOKEN, denied, fault, payload, respond, roomOf } from "./room.ts";
+import { connect, database, share, sweep } from "./store.ts";
+import { LIMITS, Model } from "../../../crates/maktab-web/js/live-document.mjs";
+
+export interface Env {
+  ROOMS:DurableObjectNamespace<DocumentRoom>;
+  BLOBS:R2Bucket;
+  DATABASE_URL:string;
+  LIVE_ENABLED:string;
+  OIDC_CLIENT_ID:string;
+  OIDC_CLIENT_SECRET:string;
+  ORIGIN:string;
+}
+
+export default {
+  async fetch(req:Request,env:Env) {
+    const url=new URL(req.url);
+    if(env.LIVE_ENABLED!=="true" || url.origin!==env.ORIGIN) return denied();
+    if((req.method!=="GET" || req.headers.has("upgrade")) && req.headers.get("origin")!==env.ORIGIN) return denied();
+    try {
+      if(/^\/v1\/live\/(login|callback|logout)$/.test(url.pathname)) return await auth(req,env);
+      if(url.pathname==="/v1/live" && ["GET","POST"].includes(req.method)) {
+        const owner=await account(req,env);
+        if(!owner) return respond({error:"login"},401);
+        // Whoever wants to be invited has to know what to tell the owner.
+        if(req.method==="GET") return respond({subject:owner.sub});
+        const {app,nodes,revision}=await payload(req,LIMITS.bytes*2);
+        const id=crypto.randomUUID();
+        let model;
+        try { model=await Model.create(loro,id,{app,nodes,revision}); } catch { throw Error("body"); }
+        if(model.full) throw Object.assign(Error("size"),{code:"MK413"});
+        const copy=model.snapshot();
+        await share(connect(env.DATABASE_URL),env.BLOBS,id,owner.sub,app,model.bytes,copy,await Room.mark(model,0,copy));
+        console.info("live.create.ok");
+        return respond({id},201);
+      }
+      // The secret goes on in the fragment, which no server and no log gets to see.
+      if(TOKEN.test(url.pathname) && req.method==="GET") return new Response(null,{status:303,headers:{
+        Location:env.ORIGIN+"/#s/"+url.pathname.slice(3),"Referrer-Policy":"no-referrer","Cache-Control":"no-store"}});
+      const room=roomOf(url.pathname);
+      return room?await env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(req):respond({error:"missing"},404);
+    } catch(error) { return fault(error); }
+  },
+  async scheduled(_event:ScheduledController,env:Env) {
+    if(env.LIVE_ENABLED!=="true") return;
+    await sweep(connect(env.DATABASE_URL),env.BLOBS);
+    console.info("live.sweep.ok");
+  },
+};
+
+/** One room, on the sockets and the storage of a Durable Object. */
+export class DocumentRoom extends DurableObject<Env> {
+  private room:Room|undefined;
+  private at(id:string) {
+    return this.room??=new Room({id,loro,origin:this.env.ORIGIN,storage:this.ctx.storage,allows,
+      store:database(connect(this.env.DATABASE_URL),this.env.BLOBS,id),
+      sockets:()=>this.ctx.getWebSockets(),
+      account:req=>account(req,this.env),
+      upgrade:(peer,protocol)=>{
+        const [client,server]=Object.values(new WebSocketPair());
+        this.ctx.acceptWebSocket(server);
+        server.serializeAttachment(peer);
+        this.ctx.waitUntil(this.at(id).ready(server));
+        return new Response(null,{status:101,webSocket:client,headers:{"Sec-WebSocket-Protocol":protocol}});
+      }});
+  }
+  async fetch(req:Request) {
+    const id=roomOf(new URL(req.url).pathname);
+    return id?this.at(id).fetch(req):denied();
+  }
+  async webSocketMessage(socket:WebSocket,message:ArrayBuffer|string) {
+    await this.at(socket.deserializeAttachment().room).message(socket,message);
+  }
+  async webSocketClose(socket:WebSocket) {
+    socket.close();
+    await this.at(socket.deserializeAttachment().room).left(socket);
+  }
+  /** Forget tickets and wrong passcodes when their time is over. */
+  async alarm() {
+    const store=this.ctx.storage;
+    let startAfter:string|undefined, next=Infinity;
+    for(;;) {
+      const page=await store.list<{expires:number}>({startAfter,limit:100});
+      const expired:string[]=[];
+      for(const [key,item] of page) {
+        startAfter=key;
+        if(item.expires<=Date.now()) expired.push(key); else next=Math.min(next,item.expires);
+      }
+      if(expired.length) await store.delete(expired);
+      if(page.size<100) break;
+    }
+    if(Number.isFinite(next)) await store.setAlarm(Math.min(next,Date.now()+60000));
+  }
+}

@@ -2756,6 +2756,12 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
   background: transparent;
   animation: none;
 }
+/* Retry belongs to the chrome. Inserting a row here would move the page and caret. */
+.workspace-window:has(.active.editor-view) { position: relative; }
+.workspace-window > #retryDownload {
+  position: absolute; inset-inline-end: 12px; inset-block-end: 12px;
+  z-index: 5; background: var(--bg-card); border: 1px solid var(--border-card);
+}
 .workspace-window:has(.active.editor-view) > :not(.editor-view) { flex: none; }
 .active.editor-view { min-height: 260px; }
 .active.editor-view .engine-panel { flex: 1; min-height: 0; gap: 0; }
@@ -2910,11 +2916,24 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
     flex-direction: column; align-items: stretch;
   }
   .document-status:has(:is(#engineRecover, #engineDiscard):not([hidden])) .engine-bar > * { gap: 8px; padding-inline: 8px; }
-  .document-status:has(:is(#engineRecover, #engineDiscard):not([hidden])) .engine-actions { overflow: auto hidden; scrollbar-width: none; }
+  .document-status:has(:is(#engineRecover, #engineDiscard):not([hidden])) .engine-actions {
+    flex-wrap: wrap; overflow: visible;
+  }
+  .document-status:has(:is(#engineRecover, #engineDiscard):not([hidden])) .engine-actions .btn {
+    max-width: 100%; white-space: normal; height: auto; min-height: 32px;
+  }
   .document-status:has(:is(#engineRecover, #engineDiscard):not([hidden])) .engine-texts { flex: none; }
   .document-status .statusbar { padding-inline: 5px; }
   .document-status:has(#editorMeta) .status-group { gap: 4px; }
   .document-status #statusFile { max-width: 32vw; }
+}
+
+@media (max-width: 480px) {
+  .document-status:has(:is(#engineRecover, #engineDiscard):not([hidden])) .engine-bar { flex-basis: 100%; }
+  .document-status:has(:is(#engineRecover, #engineDiscard):not([hidden])) .editor-meta { margin-inline: 8px; }
+  .document-status:has(:is(#engineRecover, #engineDiscard):not([hidden])) .engine-actions .btn {
+    flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; padding-inline: 4px;
+  }
 }
 
 /* Scene controls and the worker canvas share one grid without reparenting the canvas. */

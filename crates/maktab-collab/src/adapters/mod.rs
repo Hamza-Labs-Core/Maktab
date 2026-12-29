@@ -1,6 +1,7 @@
 //! Native projections. Stable IDs come from the replicated document.
 #![deny(unsafe_code)]
 pub mod jadawel;
+pub mod live;
 pub mod nosos;
 pub mod rosoom;
 pub mod shara2e7;

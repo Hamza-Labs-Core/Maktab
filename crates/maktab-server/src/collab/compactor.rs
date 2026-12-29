@@ -56,7 +56,8 @@ impl Default for CompactionConfig {
         Self {
             batch_threshold: FULL_COMPACTION_BATCH_THRESHOLD,
             tail_bytes_threshold: FULL_COMPACTION_TAIL_BYTES,
-            prune_covered_hot_rows: true,
+            // A checkpoint does not archive the ordered history (S09-01).
+            prune_covered_hot_rows: false,
         }
     }
 }

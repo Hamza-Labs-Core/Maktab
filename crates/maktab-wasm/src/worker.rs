@@ -123,6 +123,62 @@ pub fn run() {
     let listener = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
         let data = event.data();
         let field = |name: &str| Reflect::get(&data, &name.into()).unwrap_or(JsValue::UNDEFINED);
+        if let Some(format) = field("recover").as_string() {
+            // Use a fresh engine. A bundle cannot affect an existing dispatcher.
+            let reply = Object::new();
+            let recovered = (|| {
+                use crate::dispatch::EngineSession;
+                use maktab_protocol::web::{detect_local_format, frame::CommandFamily};
+                let original = field("original").dyn_into::<ArrayBuffer>().ok()?;
+                let operations = field("operations").dyn_into::<ArrayBuffer>().ok()?;
+                if u64::from(original.byte_length()) > max_input
+                    || operations.byte_length() > 32 * 1024 * 1024
+                    || format.len() > 8
+                {
+                    return None;
+                }
+                let src = Uint8Array::new(&original).to_vec();
+                let mut session = crate::session(engine, now_ms);
+                let meta = if src.is_empty() {
+                    let rtl = field("rtl").as_bool().unwrap_or(false);
+                    if format == "docx" {
+                        session.create_as(maktab_protocol::web::LocalFormat::Docx, rtl)
+                    } else {
+                        session.create(rtl)
+                    }
+                } else {
+                    let (app, kind) = detect_local_format(
+                        &format!("copy.{format}"),
+                        &src,
+                        src.len() as u64,
+                        max_input,
+                    )
+                    .ok()?;
+                    if engine != app {
+                        return None;
+                    }
+                    session.open(kind, &src)
+                }
+                .ok()?;
+                if !meta.editable {
+                    return None;
+                }
+                let fonts = crate::fonts::FontStore::new();
+                let applied =
+                    crate::recovery::replay(&Uint8Array::new(&operations).to_vec(), |op| {
+                        op.command.family() == CommandFamily::of_engine(engine)
+                            && session.apply(&op, &fonts).is_ok()
+                    });
+                let bytes = session.export(meta.format).ok()?;
+                Reflect::set(&reply, &"applied".into(), &(applied as u32).into()).ok()?;
+                Some(Uint8Array::from(bytes.as_slice()).buffer())
+            })();
+            if let Some(bytes) = recovered {
+                let _ = Reflect::set(&reply, &"result".into(), &bytes);
+            }
+            let _ = reply_scope.post_message(&reply);
+            return;
+        }
         // An oversized or missing header decodes as an empty one and is rejected.
         let mut header = match field("header").dyn_into::<ArrayBuffer>() {
             Ok(buffer) if buffer.byte_length() as usize <= MAX_HEADER_BYTES => {

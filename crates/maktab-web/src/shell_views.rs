@@ -365,6 +365,8 @@ pub fn EngineBarView(
             let _ = buttons.append_child(child);
         }
         let texts = mk(&d, "div", "engine-texts", "");
+        attr(&texts, "role", "group");
+        attr(&texts, "aria-labelledby", "engineStatus");
         for child in [
             &status,
             &mode_el,

@@ -102,6 +102,19 @@ function bodiesOf(wasm) {
 
 /** The module with its functions in this order. `order` has the old place of each. */
 export function reorder(wasm, order) {
+  for (const [kind, body] of sections(wasm)) {
+    // Even an otherwise valid extension may carry function references.
+    if (![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].includes(kind)) throw unknown("section " + kind);
+    if (kind === 4) {
+      entries(body, at => {
+        if (![0x70, 0x6f].includes(body[at])) throw unknown("a table with an initializer or unknown type");
+        const flags = body[at + 1];
+        if (flags !== 0 && flags !== 1) throw unknown("table limits");
+        const min = past(body, at + 2);
+        return flags ? past(body, min) : min;
+      });
+    }
+  }
   const imported = WebAssembly.Module.imports(new WebAssembly.Module(wasm)).filter(({ kind }) => kind === "function").length;
   const place = new Map(order.map((old, index) => [imported + old, imported + index]));
   if (place.size !== bodiesOf(wasm).length || order.length !== place.size) throw Error("Not every function has one place");
@@ -234,7 +247,7 @@ export function alikeOrder(wasm) {
 }
 
 /** The module with functions that look alike side by side, if that makes it smaller. */
-export function sortFunctions(wasm) {
+export function sortFunctions(wasm, warn = console.warn) {
   if (!bodiesOf(wasm).length) return wasm;
   const order = alikeOrder(wasm);
   const out = reorder(wasm, order);
@@ -242,7 +255,9 @@ export function sortFunctions(wasm) {
   order.forEach((old, index) => (back[old] = index));
   if (!reorder(out, back).equals(wasm)) throw Error("The old order does not give the old module");
   const packed = bytes => gzipSync(bytes, { level: 9 }).length;
-  return packed(out) < packed(wasm) ? out : wasm;
+  if (packed(out) < packed(wasm)) return out;
+  warn("Warning: function sorting gave no gain in gzip size. Keeping the original launcher.");
+  return wasm;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

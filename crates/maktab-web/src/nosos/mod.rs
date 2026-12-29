@@ -1484,6 +1484,11 @@ mod wired {
             }
         }
 
+        /// Keep a key for a document whose protection status is still unknown.
+        pub fn pending_key(&self, key: &str) {
+            self.act(&mut |doc| doc.text(key, (0, 0)));
+        }
+
         /// A document that has just opened is ready to type in, as in Word, unless the
         /// keyboard went to something else since. `opener` is what had it then. On a phone that
         /// would bring the keys up over the page: there it waits for a tap.

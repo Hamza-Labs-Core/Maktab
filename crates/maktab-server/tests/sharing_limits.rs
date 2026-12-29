@@ -249,6 +249,17 @@ fn stop_revokes_and_restore_keeps_old_access_off() {
         return;
     };
     let item = doc(&w, "stop");
+    let mut settings = w.db.connect_superuser();
+    assert_eq!(
+        settings
+            .query_one("SELECT trash_days FROM sharing_settings", &[])
+            .unwrap()
+            .get::<_, i32>(0),
+        30
+    );
+    settings
+        .execute("UPDATE sharing_settings SET trash_days=17", &[])
+        .unwrap();
     // This fixture represents a future trusted publisher. No runtime role can insert it.
     let mut fixture = w.db.connect_superuser();
     fixture.batch_execute("UPDATE sharing_settings SET enabled=true;
@@ -340,7 +351,7 @@ INSERT INTO acl_entries SELECT tenant_id,workspace_id,item_id,'user',gen_random_
     assert_eq!(live(&w), 0);
     assert!(fixture
         .query_one(
-            "SELECT purge_after=trashed_at+interval '720 hours' FROM drive_items WHERE item_id=$1",
+            "SELECT purge_after=trashed_at+interval '408 hours' FROM drive_items WHERE item_id=$1",
             &[&item.0]
         )
         .unwrap()

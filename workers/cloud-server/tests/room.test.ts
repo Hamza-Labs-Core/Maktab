@@ -1,0 +1,397 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { Net, MemoryJournal, loro, origin } from "./harness.ts";
+import { LIMITS, Model } from "../../../crates/maktab-web/js/live-document.mjs";
+import { Outbound, PROTOCOL, opId, sha256 } from "../../../crates/maktab-web/js/live-wire.mjs";
+
+const docs:Record<string,any[]>={
+  nosos:[{ref:"p0",kind:"paragraph",text:"العنوان",attrs:{align:"center"}},{ref:"p1",kind:"paragraph",text:"First paragraph"},
+    {ref:"p2",kind:"paragraph",text:"Second paragraph"},{ref:"t",kind:"table"},{ref:"t1",parent:"t",kind:"cell",attrs:{row:"0",col:"0"},text:"cell"}],
+  jadawel:[{ref:"s1",kind:"sheet",attrs:{name:"Sales","c:0:0":"10","c:1:0":"20"}},{ref:"s2",kind:"sheet",attrs:{name:"Costs"}}],
+  shara2e7:[{ref:"a",kind:"slide"},{ref:"a1",parent:"a",kind:"shape",attrs:{at:"10,10",size:"200,40"},text:"Title"},
+    {ref:"b",kind:"slide"},{ref:"b1",parent:"b",kind:"shape",attrs:{at:"5,5",size:"90,90"},text:"Body"}],
+  rosoom:[{ref:"g",kind:"page"},{ref:"n1",parent:"g",kind:"node",attrs:{shape:"rect",at:"0,0",size:"80,40"},text:"Start"},
+    {ref:"n2",parent:"g",kind:"node",attrs:{shape:"rect",at:"200,0",size:"80,40"},text:"End"},
+    {ref:"c1",parent:"g",kind:"connector",attrs:{from:"n1",to:"n2"},text:"next"},{ref:"h",kind:"page"}],
+  wathaeq:[{ref:"1",kind:"page",attrs:{name:"1",size:"595,842"}},{ref:"2",kind:"page",attrs:{name:"2",size:"595,842"}},
+    {ref:"n",parent:"1",kind:"note",attrs:{at:"30,40"},text:"Check this"}],
+};
+const revision="ab".repeat(32);
+const open=(app:string)=>Net.create(app,docs[app],app==="wathaeq"?revision:undefined);
+const at=(s:any,ref:string)=>s.view.list().find((n:any)=>n.attrs.ref===ref);
+const clean=(net:Net)=>net.http("alice","/v1/live/"+net.id+"/projection").then(r=>r.json());
+/** Everybody has what the room has, and a new object reads the same from the store. */
+async function converged(net:Net,...people:any[]) {
+  await net.settle(()=>people.every(s=>s.status==="saved" && s.rev===net.store.row.rev));
+  const [first,...rest]=people;
+  for(const s of rest) assert.deepEqual(s.view.list(),first.view.list(),s.who+" and "+first.who);
+  net.wake();
+  const now=await clean(net);
+  assert.deepEqual(now.nodes.map(({after,...n}:any)=>n),first.view.list().map((n:any)=>({...n,parent:n.parent??null})));
+}
+
+// What each of three people does: the first two at the same time, the third without a connection.
+const work:Record<string,((m:any,at:(ref:string)=>string)=>any)[][]>={
+  nosos:[[(m,at)=>m.edit(at("p1"),"The first paragraph"),(m,at)=>m.split(at("p2"),6).ops,(m,at)=>m.edit(at("t1"),"خلية")],
+    [(m,at)=>m.edit(at("p1"),"First paragraph, extended"),(m,at)=>m.set(at("p2"),{align:"end"})],
+    [(m,at)=>m.edit(at("p2"),"Second paragraph 🙂"),(m,at)=>m.create("paragraph",{after:at("p0"),text:"written offline"}).ops,(m,at)=>m.format(at("p0"),0,3,"bold",true)]],
+  jadawel:[[(m,at)=>m.set(at("s1"),{"c:0:0":"11","c:2:0":"=SUM(A1:A2)"})],[(m,at)=>m.set(at("s2"),{"c:0:0":"7"}),(m,at)=>m.set(at("s1"),{"c:1:0":"21"})],
+    [(m,at)=>m.set(at("s1"),{"c:0:1":"بدون اتصال"}),m=>m.create("sheet",{attrs:{name:"Offline","c:5:5":"=Sales!A1"}}).ops]],
+  shara2e7:[[(m,at)=>m.edit(at("a1"),"New title"),(m,at)=>m.set(at("a1"),{at:"50,60"})],[(m,at)=>m.set(at("a1"),{size:"300,80"}),(m,at)=>m.edit(at("b1"),"نص")],
+    [(m,at)=>m.edit(at("a1"),"Title!"),(m,at)=>m.create("shape",{parent:at("b"),attrs:{at:"1,1",size:"9,9"},text:"offline"}).ops]],
+  rosoom:[[(m,at)=>m.set(at("n1"),{at:"40,40"}),(m,at)=>m.edit(at("c1"),"then")],[(m,at)=>m.edit(at("n1"),"البداية"),(m,at)=>m.set(at("n1"),{fill:"#ff0000"})],
+    [(m,at)=>{const n=m.create("node",{parent:at("h"),attrs:{at:"0,0",size:"10,10"},text:"x"});return [...n.ops,...m.create("connector",{parent:at("g"),attrs:{from:at("n2"),to:n.id}}).ops];}]],
+  wathaeq:[[(m,at)=>m.edit(at("n"),"Check this again"),(m,at)=>m.create("highlight",{parent:at("2"),attrs:{areas:"1,2,3,4",color:"#ffff00"}}).ops],
+    [(m,at)=>m.create("comment",{parent:at("1"),attrs:{at:"7,8"},text:"تعليق"}).ops],[(m,at)=>m.edit(at("n"),"Please check this"),(m,at)=>m.set(at("n"),{at:"60,60"})]],
+};
+for(const app of Object.keys(docs)) test(app+": three people work on the whole document, one of them offline",async t=>{
+  const net=await open(app);
+  t.after(()=>net.close());
+  net.grant("bob","editor"); net.grant("carol","editor");
+  const [a,b,c]=["alice","bob","carol"].map(who=>net.join(who));
+  await net.settle();
+  net.offline(c);
+  await net.settle(()=>c.status==="offline");
+  for(const [i,s] of [a,b,c].entries()) for(const step of work[app][i]) s.edit((m:any)=>step(m,ref=>at(s,ref).id));
+  await net.settle(()=>[a,b].every(s=>s.status==="saved") && c.journal.entries.size>0);
+  assert.equal(c.status,"offline");
+  net.online(c);
+  await converged(net,a,b,c);
+  assert.equal(c.journal.entries.size,0);
+  const all=JSON.stringify(a.view.list());
+  const expected:Record<string,string[]>={nosos:["The first paragraph, extended","Second 🙂","written offline","خلية",'"bold":"true"'],
+    jadawel:['"11"',"=SUM(A1:A2)",'"7"','"21"',"بدون اتصال","=Sales!A1"],
+    shara2e7:["50,60","300,80","New title!","نص","offline"],rosoom:["40,40","then","البداية","#ff0000"],
+    wathaeq:["Please check this again","1,2,3,4","تعليق","60,60"]};
+  for(const word of expected[app]) assert.ok(all.includes(word),word);
+  if(app==="wathaeq") assert.equal(a.view.revision,revision);
+  // Somebody who comes later gets the same from the checkpoint and the rows after it.
+  net.grant("dave","editor");
+  await converged(net,a,net.join("dave"));
+});
+
+test("viewers and commenters follow live, and nothing that was deleted ever reaches them",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("vera","viewer"); net.grant("carl","commenter");
+  const a=net.join("alice"), v=net.join("vera"), c=net.join("carl");
+  await net.settle();
+  assert.deepEqual([a.role,v.role,c.role],["owner","viewer","commenter"]);
+  a.edit((m:any)=>m.edit(at(a,"p1").id,"TOPSECRET draft"));
+  a.edit((m:any)=>m.edit(at(a,"p1").id,"public"));
+  await converged(net,a,v,c);
+  const late=net.join("vera");
+  await converged(net,a,late);
+  assert.equal(at(late,"p1").text,"public");
+  const readers=[...net.sent("vera"),...net.sent("carl")];
+  assert.ok(readers.length>4);
+  // The first version of the paragraph was public to those who were there. Nobody gets frames.
+  assert.ok(readers.every(text=>text.startsWith("{")));
+  assert.ok(!JSON.stringify(await (await net.http("vera","/v1/live/"+net.id+"/projection")).json()).includes("TOPSECRET"));
+  for(const who of ["vera","carl"]) {
+    assert.equal((await net.http(who,"/v1/live/"+net.id+"/checkpoint")).status,403);
+    const denied=net.open(who,"/v1/live/"+net.id+"/room",PROTOCOL);
+    await net.settle(()=>denied.readyState===3);
+  }
+  assert.throws(()=>v.edit((m:any)=>m.edit(at(v,"p1").id,"no")));
+});
+
+test("a comment and a suggestion of a commenter land on the words that were seen, and an editor accepts",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("carl","commenter"); net.grant("cora","commenter"); net.grant("vera","viewer"); net.grant("bob","editor");
+  const a=net.join("alice"), b=net.join("bob"), c=net.join("carl"), v=net.join("vera"), other=net.join("cora");
+  await net.settle();
+  const target=at(c,"p1").id, seen=c.rev;
+  // Alice writes in front of the words while Carl still looks at the old version.
+  a.edit((m:any)=>m.edit(target,"🙂 The First paragraph"));
+  await net.settle();
+  const old=await net.http("carl","/v1/live/"+net.id+"/comments",{id:crypto.randomUUID(),kind:"comment",
+    anchor:{target,start:6,end:15,rev:seen},text:"نص أفضل؟",suggestion:"line"});
+  assert.equal(old.status,200);
+  await net.settle(()=>[a,b,c,v].every(s=>s.threads.length===1));
+  const words=(s:any,t=s.threads[0])=>[...at(s,"p1").text].slice(t.anchor.start,t.anchor.end).join("");
+  for(const s of [a,b,c,v]) assert.equal(words(s),"paragraph",s.who);
+  const [thread]=c.threads;
+  await c.note({kind:"reply",thread:thread.id,text:"see above"});
+  await net.settle(()=>v.threads[0].replies.length===1);
+  // Somebody else's thread is not for a commenter to close, and accepting is for editors.
+  assert.equal((await net.http("cora","/v1/live/"+net.id+"/comments",{id:crypto.randomUUID(),kind:"resolve",thread:thread.id,resolved:true})).status,403);
+  assert.equal((await net.http("carl","/v1/live/"+net.id+"/comments",{id:crypto.randomUUID(),kind:"resolve",thread:thread.id,resolved:true,accepted:true})).status,403);
+  assert.equal((await net.http("vera","/v1/live/"+net.id+"/comments",{id:crypto.randomUUID(),kind:"reply",thread:thread.id,text:"x"})).status,403);
+  b.accept(b.threads[0]);
+  await converged(net,a,b,c,v,other);
+  assert.equal(at(v,"p1").text,"🙂 The First line");
+  assert.deepEqual([c.threads[0].resolved,c.threads[0].accepted],[true,true]);
+  assert.deepEqual(a.threads,c.threads);
+});
+
+test("an update in another name, with another id or of another shape is refused",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("mallory","editor");
+  const a=net.join("alice");
+  await net.settle();
+  a.edit((m:any)=>m.edit(at(a,"p1").id,"mine"));
+  await net.settle();
+  const before=net.store.row.rev;
+  /** A person with their own client, who can send any frame. */
+  async function forge(make:(model:any)=>any,{peer=a.model.peer+1,change=(o:any)=>o,hello={}}:any={}) {
+    const client:any=net.open("mallory","/v1/live/"+net.id+"/room",PROTOCOL), seen:any[]=[];
+    client.onmessage=({data}:any)=>seen.push(Buffer.from(data));
+    let code=0; client.onclose=(e:any)=>{code=e.code;};
+    await net.settle(()=>client.readyState===1);
+    const model=new Model(loro,{id:net.id,peer,bytes:a.model.snapshot()}), out=new Outbound(net.id);
+    const stamp=model.stamp();
+    client.send(out.frame("hello",{codec:stamp.codec,schema:1,peer,vector:stamp.vector,frontier:stamp.frontier,last_lsn:before,generation:0,capabilities:0,...hello}));
+    await net.settle(()=>seen.length>0 || code>0);
+    if(!code) {
+      const {base,intent,update,counter}=make(model);
+      const [offer,bytes]=await out.offer(change({op_id:await opId(net.id,peer,counter),peer,counter,base,intent,policy_rev:0}),update);
+      client.send(offer); client.send(bytes);
+      await net.settle(()=>code>0);
+    }
+    client.close();
+    return code;
+  }
+  const typed=(m:any)=>m.edit(m.list()[1].id,"forged")[0];
+  assert.equal(await forge(typed,{peer:a.model.peer}),4002,"Alice's writer");
+  assert.equal(await forge(typed,{peer:1}),4002,"the writer of the room");
+  assert.equal(await forge(typed,{change:(o:any)=>({...o,op_id:crypto.randomUUID()})}),4002,"made-up id");
+  assert.equal(await forge(m=>{ m.doc.getMap("review_threads").set("x","{}"); const before=m.doc.oplogVersion(); const op=typed(m);
+    return {...op,counter:0,update:m.doc.export({mode:"update",from:new loro.VersionVector(null)})}; }),4002,"comments");
+  assert.equal(await forge(m=>({...typed(m),update:new Uint8Array([1,2,3])})),4002,"rubbish");
+  assert.equal(await forge(typed,{hello:{codec:"other"}}),4002,"another codec");
+  assert.equal(net.store.row.rev,before);
+  await net.settle();
+  assert.equal(at(a,"p1").text,"mine");
+  // The same person may write as themselves.
+  const client=net.join("mallory");
+  await net.settle();
+  client.edit((m:any)=>m.edit(at(client,"p1").id,"ours"));
+  await converged(net,a,client);
+});
+
+test("an acknowledgment that was lost, a reload and a second tab never write twice",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  const journal=new MemoryJournal();
+  const first=net.join("alice",{journal});
+  await net.settle();
+  const target=at(first,"p1").id;
+  // The room commits and the connection is gone before its answer arrives.
+  first.socketEnd.onmessage=()=>{};
+  first.edit((m:any)=>m.edit(target,"First paragraph once"));
+  await net.settle(()=>net.store.row.rev===1);
+  assert.equal(journal.entries.size,1);
+  net.offline(first);
+  first.edit((m:any)=>m.edit(target,"First paragraph once, offline"));
+  await net.settle(()=>journal.entries.size===2);
+  // The page is loaded again, twice, with the same journal.
+  first.stop();
+  net.online(first);
+  const again=net.join("alice",{journal}), twin=net.join("alice",{journal});
+  net.sessions.shift();
+  await converged(net,again,twin);
+  assert.equal(at(again,"p1").text,"First paragraph once, offline");
+  assert.equal(net.store.row.rev,2);
+  assert.equal(journal.entries.size,0);
+});
+
+test("without room in the journal nothing is sent and nothing counts as saved",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  const a=net.join("alice");
+  await net.settle();
+  a.journal.fail=true;
+  a.edit((m:any)=>m.edit(at(a,"p1").id,"lost"));
+  await net.settle(()=>a.status==="conflict");
+  assert.equal(net.store.row.rev,0);
+  assert.ok(!a.events.slice(-1).some((e:any)=>["saved","local"].includes(e.value)));
+});
+
+test("a revoked person is out at once, and a new role starts over with what it may see",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  const share=(leaf:string,body:any)=>net.http("alice","/v1/live/"+net.id+"/"+leaf,body);
+  const expires=Date.now()+3600000;
+  for(const subject of ["bob","carol"]) assert.equal((await share("invite",{subject,role:"editor",expires})).status,200);
+  const a=net.join("alice"), b=net.join("bob"), c=net.join("carol");
+  await net.settle();
+  b.edit((m:any)=>m.edit(at(b,"p1").id,"HISTORY"));
+  b.edit((m:any)=>m.edit(at(b,"p1").id,"now"));
+  await net.settle();
+  assert.equal((await share("revoke",{subject:"carol"})).status,200);
+  assert.equal((await share("invite",{subject:"bob",role:"viewer",expires})).status,200);
+  await net.settle(()=>c.status==="revoked" && b.role==="viewer" && b.status==="saved");
+  assert.equal(b.model,null);
+  assert.equal(at(b,"p1").text,"now");
+  assert.equal(c.view,null);
+  const after=net.sent("carol").length;
+  a.edit((m:any)=>m.edit(at(a,"p1").id,"later"));
+  await converged(net,a,b);
+  assert.equal(net.sent("carol").length,after);
+  assert.equal((await net.http("carol","/v1/live/"+net.id+"/room")).status,403);
+  // Signing out counts from the next message on.
+  net.store.signedOut.add("d-bob");
+  a.edit((m:any)=>m.edit(at(a,"p1").id,"private again"));
+  await net.settle(()=>net.sockets.every(s=>!s.open || s.client.who==="alice"));
+  assert.ok(!net.sent("bob").join().includes("private again"));
+});
+
+test("a link opens a view, can have a passcode, and ends when it is revoked",async t=>{
+  const net=await open("rosoom");
+  t.after(()=>net.close());
+  const share=(leaf:string,body:any)=>net.http("alice","/v1/live/"+net.id+"/"+leaf,body);
+  const made:any=await (await share("link",{expires:Date.now()+3600000,password:"سر"})).json();
+  const path=new URL(made.url).pathname;
+  const enter=(password:string)=>net.room.fetch(new Request(origin+path,{method:"POST",body:JSON.stringify({password}),headers:{"content-type":"application/json",origin}}));
+  assert.equal((await enter("wrong")).status,403);
+  const res=await enter("سر");
+  assert.equal(res.status,200);
+  const cookie=res.headers.get("set-cookie")!.split(";")[0];
+  const look=(leaf:string)=>net.room.fetch(new Request(origin+"/v1/live/"+net.id+"/"+leaf,{headers:{cookie}}));
+  const info:any=await (await look("room")).json();
+  assert.deepEqual([info.role,info.app],["viewer","rosoom"]);
+  assert.equal((await look("checkpoint")).status,403);
+  assert.equal((await share("revoke",{link:made.link})).status,200);
+  assert.equal((await look("projection")).status,403);
+});
+
+test("the hundred and first editor watches, and moves up when a place is free",async t=>{
+  const net=await open("jadawel");
+  t.after(()=>net.close());
+  for(let i=0;i<100;i++) net.grant("e"+i,"editor");
+  net.grant("late","editor");
+  const sockets=Array.from({length:100},(_,i)=>net.open("e"+i,"/v1/live/"+net.id+"/room",PROTOCOL));
+  await net.settle(()=>sockets.every(s=>s.readyState===1));
+  const late=net.join("late"), a=net.join("alice");
+  await net.settle();
+  assert.deepEqual([late.role,late.waiting,a.role],["viewer",true,"owner"]);
+  // The owner has a place as well, so one that leaves is not enough.
+  sockets[7].close();
+  await net.settle();
+  assert.equal(late.role,"viewer");
+  sockets[8].close();
+  await net.settle(()=>late.role==="editor" && late.status==="saved");
+  assert.equal(late.waiting,false);
+});
+
+test("cursors stay on their characters, show who is there, and go with their owner",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor"); net.grant("vera","viewer");
+  const a=net.join("alice"), b=net.join("bob"), v=net.join("vera");
+  await net.settle();
+  const target=at(a,"p1").id;
+  a.look({target,start:6,end:15});
+  await net.settle(()=>b.people().length===1 && v.people().length===1);
+  assert.deepEqual(b.people()[0].anchor,{target,start:6,end:15});
+  b.edit((m:any)=>m.edit(target,"The First paragraph"));
+  await net.settle();
+  assert.deepEqual(b.people()[0].anchor,{target,start:10,end:19});
+  v.look({target,start:0,end:0});
+  await net.settle(()=>a.people().length===1);
+  const actor=b.people()[0].actor;
+  // Somebody who comes later sees who is there already, also after the object slept.
+  net.wake();
+  const late=net.join("bob");
+  await net.settle(()=>late.people().length===2);
+  assert.ok(late.people().some((p:any)=>p.actor===actor));
+  a.look({target:"nowhere",start:-1,end:"x"});
+  net.offline(a);
+  await net.settle(()=>b.people().length===1);
+  assert.ok(!b.people().some((p:any)=>p.actor===actor));
+});
+
+test("a word that is being composed is not disturbed, and deletes nothing that arrived meanwhile",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const a=net.join("alice"), b=net.join("bob");
+  await net.settle();
+  const target=at(a,"p1").id;
+  // A change of Bob is already being read when the word begins, and a key goes down and up in it.
+  let word:any;
+  const {inbound}=a, next=inbound.next.bind(inbound);
+  inbound.next=async(bytes:Uint8Array)=>{ const frame=await next(bytes); if(frame?.kind==="offer") word??=a.hold(); return frame; };
+  b.edit((m:any)=>m.edit(target,"First paragraph of Bob"));
+  // Alice's chain waits on purpose, so this looks at Bob alone.
+  for(let i=0;i<400 && b.status!=="saved";i++) await new Promise(resolve=>setTimeout(resolve,5));
+  assert.equal(b.status,"saved");
+  a.hold()();
+  await new Promise(resolve=>setTimeout(resolve,20));
+  assert.equal(at(a,"p1").text,"First paragraph");
+  a.edit((m:any)=>m.edit(target,"أول First paragraph"));
+  word();
+  word();
+  await converged(net,a,b);
+  assert.equal(at(a,"p1").text,"أول First paragraph of Bob");
+});
+
+test("a database that fails gives no acknowledgment, and the edit arrives later, once",async t=>{
+  for(const fail of ["commit","answer"]) {
+    const net=await open("jadawel");
+    t.after(()=>net.close());
+    net.grant("bob","editor");
+    const a=net.join("alice"), b=net.join("bob");
+    await net.settle();
+    net.store.fail=fail;
+    a.edit((m:any)=>m.set(at(a,"s1").id,{"c:9:9":"kept"}));
+    await converged(net,a,b);
+    assert.equal(net.store.row.rev,1);
+    assert.equal(at(b,"s1").attrs["c:9:9"],"kept");
+  }
+});
+
+test("a checkpoint follows long work, and one that fails stops nobody",async t=>{
+  const net=await open("jadawel");
+  t.after(()=>net.close());
+  const a=net.join("alice");
+  await net.settle();
+  net.store.fail="checkpoint";
+  for(let i=0;i<230;i++) a.edit((m:any)=>m.set(at(a,"s1").id,{["c:"+i+":3"]:String(i)}));
+  await net.settle();
+  assert.equal(net.store.row.rev,230);
+  assert.ok(net.store.row.checkpoint.rev>=200);
+  net.grant("bob","editor");
+  const b=net.join("bob");
+  await converged(net,a,b);
+  assert.equal(at(b,"s1").attrs["c:229:3"],"229");
+});
+
+test("a document that got too large is refused, and the text stays on the screen",async t=>{
+  const net=await open("nosos");
+  const {bytes}=LIMITS;
+  t.after(()=>{net.close();LIMITS.bytes=bytes;});
+  net.grant("bob","editor");
+  const a=net.join("alice"), b=net.join("bob");
+  await net.settle();
+  LIMITS.bytes=a.model.bytes+500;
+  assert.throws(()=>a.edit((m:any)=>m.edit(at(a,"p1").id,"x".repeat(600))),/budget_exceeded/);
+  // Each of them stays below the limit, both together do not.
+  net.offline(a);
+  await net.settle(()=>a.status==="offline");
+  a.edit((m:any)=>m.edit(at(a,"p1").id,"x".repeat(400)));
+  b.edit((m:any)=>m.create("paragraph",{text:"y".repeat(400)}).ops);
+  await net.settle(()=>b.status==="saved");
+  net.online(a);
+  await net.settle(()=>a.status==="conflict");
+  assert.equal(a.reason,"budget_exceeded");
+  assert.equal(at(a,"p1").text.length,400);
+  assert.equal(net.store.row.rev,1);
+  assert.equal(b.status,"saved");
+});
+
+test("sharing stops only for the version that was saved",async t=>{
+  const net=await open("shara2e7");
+  t.after(()=>net.close());
+  const a=net.join("alice"), stop=(savedRev:number)=>net.http("alice","/v1/live/"+net.id+"/stop",{savedRev});
+  await net.settle();
+  a.edit((m:any)=>m.edit(at(a,"a1").id,"changed"));
+  await net.settle();
+  assert.equal((await stop(0)).status,409);
+  assert.equal((await stop(1)).status,200);
+  await net.settle(()=>a.status==="revoked");
+  assert.equal((await net.http("alice","/v1/live/"+net.id+"/room")).status,403);
+});

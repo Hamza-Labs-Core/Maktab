@@ -220,21 +220,42 @@ impl Candidate {
         reading.bytes(&self.file, &prefix).await
     }
 
+    pub fn recovery(&self) -> bool {
+        let name = self.file.name().to_ascii_lowercase();
+        name.starts_with("maktab-recovery") && name.ends_with(".bin")
+    }
+
     pub async fn admit(&self, remaining: u64, reading: Reading) -> Result<(), WebErrorCode> {
         let start = self.start(reading).await?;
+        if self.recovery() && self.size() <= remaining && start.first() == Some(&b'{') {
+            return Ok(());
+        }
         detect_local_format(&self.file.name(), &start, self.size(), remaining)?;
         Ok(())
     }
 
     /// Called only for the selected entry, after prefix and aggregate admission.
     pub async fn load(&self, reading: Reading) -> Result<LocalSource, WebErrorCode> {
-        let bytes = reading.bytes(&self.file, &self.file).await?;
+        let file = if self.recovery() {
+            invoke(
+                &js_sys::global(),
+                "maktabRecover",
+                &Array::of1(self.file.as_ref()),
+            )
+            .await
+            .map_err(|err| picker_error(&err))?
+            .dyn_into::<File>()
+            .map_err(|_| WebErrorCode::BadFrame)?
+        } else {
+            self.file.clone()
+        };
+        let bytes = reading.bytes(&file, &file).await?;
         LocalSource::from_bytes(
-            &self.file.name(),
+            &file.name(),
             &bytes,
             self.file.last_modified() as u64,
             self.mode,
-            self.handle.is_some(),
+            self.handle.is_some() && !self.recovery(),
             DEFAULT_SESSION_MEMORY_ALLOWANCE,
         )
     }

@@ -1,0 +1,519 @@
+// One shared document: its live copy, the people in it, and the order of everything. It asks
+// a store for what has to last. The Durable Object gives it Neon and R2, the tests give it memory.
+import { CODEC, EPOCH, GENESIS_PEER, Inbound, LIMITS, Outbound, PROTOCOL as COLLAB, SCHEMA_VERSION, decodeFrame, isUuid, opId, same, sha256 }
+  from "../../../crates/maktab-web/js/live-wire.mjs";
+import { Model } from "../../../crates/maktab-web/js/live-document.mjs";
+import { PROTOCOL as LIVE, authorize, edits, identify, seat, validateUpgrade } from "./live.ts";
+import type { Identity, Meta, Role } from "./live.ts";
+
+/** A snapshot in the blob store, and what a client needs to know to trust it. */
+export type Mark = {rev:number,id:string,size:number,digest:string,vector:string,frontier:string};
+export type Row = {rev:number,policy:Meta,checkpoint:Mark};
+export type Entry = {rev:number,id:string,offer:Uint8Array,update:Uint8Array};
+export type Commit = Entry & {subject:string,digest?:string,kind:string,peer:number,counter:number,bytes:number};
+export interface Store {
+  read():Promise<Row|null>;
+  signedIn(digests:string[]):Promise<Set<string>>;
+  base(rev:number):Promise<Uint8Array>;
+  since(rev:number,limit:number):Promise<Entry[]>;
+  find(id:string):Promise<{rev:number,subject:string,update:Uint8Array}|null>;
+  writer(peer:number):Promise<string|null>;
+  commit(entry:Commit):Promise<boolean>;
+  checkpoint(mark:Mark,bytes:Uint8Array,previous:number):Promise<void>;
+  policy(policy:Meta,rev:number):Promise<boolean>;
+}
+export interface Socket {
+  send(data:Uint8Array):void;
+  close(code?:number,reason?:string):void;
+  serializeAttachment(value:unknown):void;
+  deserializeAttachment():any;
+}
+export interface Storage {
+  get<T>(key:string):Promise<T|undefined>;
+  put(key:string,value:unknown):Promise<void>;
+  delete(key:string):Promise<unknown>;
+  getAlarm():Promise<number|null>;
+  setAlarm(time:number):Promise<void>;
+}
+// What a socket carries through hibernation. `heard` and `said` count its frames, `at` is its cursor.
+type Peer = Identity & {room:string,session:string,actor:string,mode:"collab"|"live",role:Role,joined:number,waiting:boolean,
+  heard:number,said:number,open:boolean,at?:string};
+type Person = Identity & {actor:string};
+type Options = {id:string,loro:any,store:Store,storage:Storage,origin:string,sockets:()=>Socket[],
+  allows:(role:string,method:string,path:string)=>boolean,account:(req:Request)=>Promise<Identity|null>,
+  upgrade:(peer:unknown,protocol:string)=>Response};
+
+const TAIL=500, CHECKPOINT=200, REMEMBERED=1000, LIGHT=5000;
+const ROLE=4001, REFUSED=4002, REVOKED=4003;
+const encoder=new TextEncoder(), strict=new TextDecoder("utf-8",{fatal:true,ignoreBOM:false});
+const json=(value:unknown)=>encoder.encode(JSON.stringify(value));
+export const hex=(bytes:Uint8Array)=>Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
+export const bytesOf=(text:string)=>Uint8Array.from(text.match(/../g)??[],pair=>parseInt(pair,16));
+export const respond=(payload:unknown,status=200)=>Response.json(payload,{status,headers:{
+  "cache-control":"no-store","referrer-policy":"no-referrer","x-content-type-options":"nosniff"}});
+export const denied=()=>respond({error:"denied"},403);
+export const fault=(error:any)=>{
+  if(error?.code==="MK413" || error?.code==="MK429") return respond({error:"limit"},error.code==="MK413"?413:429);
+  if(error?.message==="body") return respond({error:"invalid"},400);
+  console.warn("live.request.failed");
+  return respond({error:"unavailable"},503);
+};
+export async function payload(req:Request,max=65536):Promise<any> {
+  const reader=req.body?.getReader();
+  if(!reader || req.headers.get("content-type")!=="application/json") throw Error("body");
+  const chunks:Uint8Array[]=[];
+  for(let size=0;;) {
+    const {done,value}=await reader.read();
+    if(done) break;
+    size+=value.byteLength;
+    if(size>max){ await reader.cancel(); throw Object.assign(Error("size"),{code:"MK413"}); }
+    chunks.push(value);
+  }
+  try {
+    const value=JSON.parse(await new Blob(chunks).text());
+    if(value && typeof value==="object" && !Array.isArray(value)) return value;
+  } catch {}
+  throw Error("body");
+}
+async function passcode(value:string,salt:string) {
+  const key=await crypto.subtle.importKey("raw",encoder.encode(value),"PBKDF2",false,["deriveBits"]);
+  const bits=await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt:encoder.encode(salt),iterations:100000},key,256);
+  return btoa(String.fromCharCode(...new Uint8Array(bits)));
+}
+const decodeOffer=(bytes:Uint8Array)=>decodeFrame(bytes).body;
+const only=(value:object,...keys:string[])=>Object.keys(value).every(key=>keys.includes(key));
+const uuid=(s:string)=>[s.slice(0,8),s.slice(8,12),s.slice(12,16),s.slice(16,20),s.slice(20)].join("-");
+const ROUTE=/^\/v1\/live\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(room|checkpoint|projection|comments|invite|link|stop|revoke)$/;
+export const TOKEN=/^\/s\/([0-9a-f]{32})([0-9a-f]{64})$/;
+/** The room that a path is about. */
+export const roomOf=(path:string)=>{ const token=TOKEN.exec(path); return token?uuid(token[1]):ROUTE.exec(path)?.[1]; };
+
+export class Room {
+  private model:any=null;
+  private rev=-1;
+  private row:{value:Row,at:number}|null=null;
+  // The version that somebody had on the screen when they put a comment on some words.
+  private versions=new Map<number,any>();
+  private shown=new Map<string,string>();
+  private writers=new Map<number,string>();
+  private inbound=new Map<string,Inbound>();
+  private unsure=false;
+  private tail:Promise<unknown>=Promise.resolve();
+  private o:Options;
+  constructor(options:Options){ this.o=options; }
+
+  static async mark(model:any,rev:number,bytes:Uint8Array):Promise<Mark> {
+    const {vector,frontier}=model.stamp();
+    return {rev,id:crypto.randomUUID(),size:bytes.length,digest:hex(await sha256(bytes)),vector:hex(vector),frontier:hex(frontier)};
+  }
+  /** Requests and messages go one after the other, also while the store is asked. */
+  private ordered<T>(fn:()=>Promise<T>):Promise<T> {
+    const next=this.tail.then(fn);
+    this.tail=next.then(()=>{},()=>{});
+    return next;
+  }
+  private async read(age=0) {
+    if(!this.row || Date.now()-this.row.at>=age) {
+      const value=await this.o.store.read();
+      this.row=value && {value,at:Date.now()};
+    }
+    return this.row?.value??null;
+  }
+  /** The live copy at the version of the row. */
+  private async load(row:Row) {
+    if(this.model && this.rev===row.rev) return this.model;
+    this.model=null;
+    const {store,loro,id}=this.o;
+    const model=new Model(loro,{id,peer:GENESIS_PEER,bytes:await store.base(row.checkpoint.rev)});
+    this.versions.clear();
+    for(let rev=row.checkpoint.rev;;) {
+      this.versions.set(rev,model.doc.frontiers());
+      if(rev===row.rev) break;
+      const entries=await store.since(rev,TAIL);
+      if(!entries.length) throw Error("missing");
+      for(const entry of entries){ model.take(entry.update); this.versions.set(rev=entry.rev,model.doc.frontiers()); }
+    }
+    this.shown=new Map(model.threads().map((t:any)=>[t.id,JSON.stringify(t)]));
+    this.rev=row.rev;
+    console.info("live.room.loaded");
+    return this.model=model;
+  }
+
+  // ---- People ----
+  private peers() {
+    return this.o.sockets().map(socket=>({socket,peer:socket.deserializeAttachment() as Peer})).filter(({peer})=>peer.open)
+      .sort((a,b)=>a.peer.joined-b.peer.joined);
+  }
+  private note(socket:Socket,change:Partial<Peer>) {
+    const peer:Peer={...socket.deserializeAttachment(),...change};
+    socket.serializeAttachment(peer);
+    return peer;
+  }
+  private drop(socket:Socket,code:number,reason:string) {
+    const {session,at}=socket.deserializeAttachment() as Peer;
+    this.note(socket,{open:false,at:undefined});
+    this.inbound.delete(session);
+    try { socket.close(code,reason); } catch {}
+    if(at) this.everyone(undefined,...this.presence({session}));
+  }
+  /** Whoever lost their access leaves, and whoever has another one starts again with it. */
+  private async review(row:Row) {
+    const people=this.peers();
+    const digests=[...new Set(people.map(({peer})=>peer.digest).filter(d=>d!==undefined))];
+    const signed=digests.length?await this.o.store.signedIn(digests):new Set<string>();
+    let editing=0;
+    const others=[];
+    for(const {socket,peer} of people) {
+      const role=peer.digest!==undefined && !signed.has(peer.digest)?null:authorize(row.policy,peer,Date.now());
+      if(!role) this.drop(socket,REVOKED,"revoked");
+      else if(peer.mode==="live") others.push({socket,peer,role});
+      else if(edits(role)) editing++;
+      else this.drop(socket,ROLE,"role");
+    }
+    for(const {socket,peer,role} of others) {
+      const next=seat(role,editing);
+      if(edits(next)) editing++;
+      if(next!==peer.role) this.drop(socket,ROLE,"role");
+    }
+  }
+  private say(socket:Socket,kind:string,body:any,update?:Uint8Array) {
+    const out=new Outbound(this.o.id,EPOCH,socket.deserializeAttachment().said);
+    try {
+      socket.send(out.frame(kind,body));
+      if(update) socket.send(out.frame("update",update));
+      this.note(socket,{said:out.seq});
+    } catch { this.drop(socket,1011,"closed"); }
+  }
+  private tell(socket:Socket,value:unknown) {
+    try { socket.send(json(value)); } catch { this.drop(socket,1011,"closed"); }
+  }
+  /** One thing for everybody else: a frame for those who edit, JSON for those who read. */
+  private everyone(source:Socket|undefined,frame:[string,any,Uint8Array?]|null,value:unknown) {
+    for(const {socket,peer} of this.peers()) {
+      if(peer.session===source?.deserializeAttachment().session) continue;
+      if(peer.mode==="live") this.tell(socket,value);
+      else if(frame && peer.heard>0) this.say(socket,...frame);
+    }
+  }
+  private presence({session,at}:{session:string,at?:string},tick=Date.now()):[[string,any],unknown] {
+    const {surface="",...anchor}=at?JSON.parse(at):{};
+    return [["presence",{session,tick,focus:surface,...at && {selection:encoder.encode(at)}}],
+      at?{kind:"presence",session,anchor}:{kind:"leave",session}];
+  }
+  private async look(socket:Socket,peer:Peer,row:Row,value:any) {
+    let at:string|undefined;
+    if(value) {
+      const model=await this.load(row), {surface=model.app,target,start,end}=value;
+      // A cursor on something that was just deleted is no reason to throw anybody out.
+      if(!only(value,"surface","target","start","end") || surface!==model.app || !model.get(target) ||
+        ![start,end].every(n=>Number.isInteger(n) && n>=0 && n<2**32) || start>end) return;
+      at=JSON.stringify({surface,target,start,end});
+    }
+    this.note(socket,{at});
+    this.everyone(socket,...this.presence({session:peer.session,at}));
+  }
+
+  // ---- Edits ----
+  /** Write one change down, and only then tell anybody. */
+  private async commit(row:Row,person:Person,change:Omit<Commit,"rev"|"offer"|"subject"|"digest"|"bytes">,offer:any,patch:any,source?:Socket) {
+    const rev=row.rev+1;
+    const body={...offer,lsn:rev,policy_rev:row.policy.rev??0};
+    const entry:Commit={...change,rev,subject:person.sub!,digest:person.digest,bytes:this.model.bytes,
+      offer:new Outbound(this.o.id).frame("offer",body)};
+    this.unsure=true;
+    if(!await this.o.store.commit(entry)) throw Error("lost");
+    this.unsure=false;
+    row.rev=this.rev=rev;
+    this.versions.set(rev,this.model.doc.frontiers());
+    this.versions.delete(rev-REMEMBERED);
+    console.info("live.commit.ok");
+    if(source) this.say(source,"ack",{op_id:change.id,lsn:rev,sha256:body.sha256,vector:this.model.stamp().vector});
+    await this.review(row);
+    const threads=this.model.threads().filter((t:any)=>{
+      const now=JSON.stringify(t), news=this.shown.get(t.id)!==now;
+      this.shown.set(t.id,now);
+      return news;
+    });
+    this.everyone(source,["offer",body,change.update],{kind:"patch",rev,upserts:patch.upserts,removed:patch.removed,threads});
+    if(rev-row.checkpoint.rev>=CHECKPOINT) await this.save(row);
+    return rev;
+  }
+  private async save(row:Row) {
+    try {
+      const bytes=this.model.snapshot(), mark=await Room.mark(this.model,row.rev,bytes);
+      await this.o.store.checkpoint(mark,bytes,row.checkpoint.rev);
+      row.checkpoint=mark;
+      console.info("live.checkpoint.ok");
+    } catch { console.warn("live.checkpoint.failed"); }
+  }
+  /** The store failed. Whether a change was written may not be known: then all connect again,
+      and get what they miss by its number. */
+  private broken() {
+    this.model=null; this.row=null;
+    if(this.unsure) for(const {socket} of this.peers()) this.drop(socket,1011,"unavailable");
+    this.unsure=false;
+  }
+  private refuse(socket:Socket,code:string,op_id?:string) {
+    this.say(socket,"error",{code,retryable:false,...op_id && {op_id}});
+    this.drop(socket,REFUSED,code);
+    console.info("live.refused");
+  }
+  /** Whether a writer number is free, or already belongs to this person. */
+  private async owns(peer:number,sub:string) {
+    if(peer<=GENESIS_PEER) return false;
+    const owner=this.writers.get(peer)??await this.o.store.writer(peer);
+    if(owner) this.writers.set(peer,owner);
+    return !owner || owner===sub;
+  }
+  private async offer(socket:Socket,peer:Peer,row:Row,{epoch,body,update}:any) {
+    const {op_id,base,intent,counter}=body, writer=body.peer;
+    const refuse=(code:string)=>this.refuse(socket,code,op_id);
+    if(epoch!==EPOCH || base.epoch!==EPOCH) return refuse("stale_epoch");
+    if(!await this.owns(writer,peer.sub!)) return refuse("foreign_client_id");
+    if(op_id!==await opId(this.o.id,writer,counter??-1).catch(()=>null)) return refuse("invalid_frame");
+    const prior=await this.o.store.find(op_id);
+    if(prior) {
+      if(prior.subject!==peer.sub || !same(prior.update,update)) return refuse("duplicate_conflict");
+      return this.say(socket,"ack",{op_id,lsn:prior.rev,sha256:body.sha256,vector:(await this.load(row)).stamp().vector});
+    }
+    const model=await this.load(row);
+    let patch;
+    try { patch=model.admit(update,writer,counter); }
+    catch(error:any) {
+      this.model=null;
+      return refuse(/^(need_base|duplicate_conflict|foreign_client_id|protected|budget_exceeded)$/.test(error?.message)?error.message:"invalid_frame");
+    }
+    this.writers.set(writer,peer.sub!);
+    const {bytes,sha256}=body;
+    try {
+      await this.commit(row,peer,{id:op_id,kind:"edit",peer:writer,counter,update},
+        {op_id,peer:writer,counter,base,intent,bytes,sha256},patch,socket);
+    } catch(error:any) {
+      // The database may allow less than the model does. To send it again would not help.
+      if(error?.code!=="MK413") throw error;
+      this.unsure=false;
+      this.model=null;
+      refuse("budget_exceeded");
+    }
+  }
+  /** What came after `rev`, or the checkpoint and what came after that. */
+  private async catchUp(socket:Socket,row:Row,rev:number|null) {
+    let entries=rev===null?[]:await this.o.store.since(rev,TAIL+1);
+    if(rev===null || entries.length>TAIL) {
+      const {rev:at_lsn,id,size,digest,vector,frontier}=row.checkpoint;
+      this.say(socket,"snapshot",{checkpoint_id:id,at_lsn,size,digest:bytesOf(digest),manifest:bytesOf(digest),
+        stamp:{codec:CODEC,schema:SCHEMA_VERSION,epoch:EPOCH,vector:bytesOf(vector),frontier:bytesOf(frontier)}});
+      entries=await this.o.store.since(at_lsn,row.rev-at_lsn);
+    }
+    for(const entry of entries) this.say(socket,"offer",decodeOffer(entry.offer),entry.update);
+  }
+  private async hello(socket:Socket,peer:Peer,row:Row,{codec,schema,peer:writer,last_lsn}:any) {
+    if(codec!==CODEC || schema!==SCHEMA_VERSION) return this.refuse(socket,"codec_mismatch");
+    if(!await this.owns(writer,peer.sub!)) return this.refuse(socket,"foreign_client_id");
+    this.say(socket,"welcome",{session:peer.session,codec,schema,head_lsn:row.rev,floor_lsn:row.checkpoint.rev,
+      vector:(await this.load(row)).stamp().vector,generation:row.policy.rev??0,limits:LIMITS,heartbeat_ms:30000});
+    // Zero is also a client with nothing. It cannot have more than there is.
+    await this.catchUp(socket,row,last_lsn>0 && last_lsn<=row.rev?last_lsn:null);
+    this.greet(socket,peer);
+  }
+  private greet(socket:Socket,{session,mode}:Peer) {
+    for(const {peer} of this.peers()) if(peer.at && peer.session!==session) {
+      const [[kind,body],value]=this.presence(peer);
+      mode==="live"?this.tell(socket,value):this.say(socket,kind,body);
+    }
+  }
+
+  // ---- Sockets ----
+  /** A new connection. Editors begin with a HELLO, the others are told where the document is. */
+  async ready(socket:Socket) {
+    return this.ordered(async()=>{
+      const peer:Peer=socket.deserializeAttachment(), row=await this.read(LIGHT);
+      if(peer.mode!=="live" || !row) return;
+      this.tell(socket,{kind:"ready",rev:row.rev,session:peer.session});
+      this.greet(socket,peer);
+    }).catch(()=>this.drop(socket,1011,"unavailable"));
+  }
+  async message(socket:Socket,data:ArrayBuffer|string) {
+    return this.ordered(async()=>{
+      let peer:Peer=socket.deserializeAttachment();
+      if(!peer.open) return;
+      if(typeof data==="string") return this.drop(socket,1003,"invalid");
+      let frame:any;
+      try {
+        if(peer.mode==="live") {
+          if(data.byteLength>LIMITS.max_presence_bytes) throw Error("size");
+          frame=JSON.parse(strict.decode(data));
+          if(!["presence","ping"].includes(frame?.kind) || !only(frame,"kind","anchor")) throw Error("kind");
+        } else {
+          const inbound=this.inbound.get(peer.session)??new Inbound(this.o.id,peer.heard);
+          this.inbound.set(peer.session,inbound);
+          frame=await inbound.next(new Uint8Array(data));
+          peer=this.note(socket,{heard:inbound.seq});
+          if(!frame) return;
+          if((frame.kind==="hello")!==(frame.seq===1)) throw Error("order");
+          if(frame.kind==="presence") frame.anchor=frame.body.focus && frame.body.selection &&
+            JSON.parse(strict.decode(frame.body.selection));
+        }
+      } catch { return peer.mode==="live"?this.drop(socket,REFUSED,"invalid_frame"):this.refuse(socket,"invalid_frame"); }
+      // A cursor or a ping changes nothing that lasts. For the rest, access is asked for again.
+      const light=["presence","ping"].includes(frame.kind);
+      const row=await this.read(light?LIGHT:0);
+      const signed=light || peer.digest===undefined || (await this.o.store.signedIn([peer.digest])).has(peer.digest);
+      const role=row && signed && authorize(row.policy,peer,Date.now());
+      if(!row || !role) return this.drop(socket,REVOKED,"revoked");
+      if(peer.mode==="collab" && !edits(role)) return this.drop(socket,ROLE,"role");
+      if(frame.kind==="ping") peer.mode==="live"?this.tell(socket,{kind:"pong"}):this.say(socket,"pong",frame.body);
+      else if(frame.kind==="presence") await this.look(socket,peer,row,frame.anchor);
+      else if(frame.kind==="hello") await this.hello(socket,peer,row,frame.body);
+      else if(frame.kind==="offer") await this.offer(socket,peer,row,frame);
+      else if(frame.kind==="need") await this.catchUp(socket,row,Math.min(frame.body.after_lsn,row.rev));
+      else if(frame.kind!=="pong") this.refuse(socket,"invalid_frame");
+    }).catch(()=>{
+      this.broken();
+      console.warn("live.message.failed");
+      this.drop(socket,1011,"unavailable");
+    });
+  }
+  async left(socket:Socket) {
+    return this.ordered(async()=>{
+      const peer:Peer=socket.deserializeAttachment();
+      this.note(socket,{open:false});
+      this.inbound.delete(peer.session);
+      this.everyone(socket,...this.presence({session:peer.session}));
+      const row=await this.read();
+      if(!row) return;
+      await this.review(row);
+      if(!this.peers().length && this.model && this.rev===row.rev && row.rev>row.checkpoint.rev) await this.save(row);
+    }).catch(()=>console.warn("live.leave.failed"));
+  }
+
+  // ---- Requests ----
+  /** A comment, a reply or a decision. The room writes it, in the name of who is signed in. */
+  private async remark(person:Person,role:Role,row:Row,body:any) {
+    const {id,kind,anchor,thread,accepted,resolved,text,suggestion}=body;
+    if(!isUuid(id) || !only(body,...{comment:["id","kind","anchor","text","suggestion"],reply:["id","kind","thread","text"],
+      resolve:["id","kind","thread","resolved","accepted"]}[kind as "comment"]??[])) return respond({error:"invalid"},400);
+    const prior=await this.o.store.find(id);
+    if(prior) return prior.subject===person.sub?respond({rev:prior.rev}):denied();
+    const model=await this.load(row);
+    if(kind==="resolve" && !edits(role) && (accepted || model.thread(thread)?.actor!==person.actor)) return denied();
+    let place;
+    if(kind==="comment") try {
+      // An editor names the characters themselves, the others the version they were looking at.
+      if(!anchor || typeof anchor!=="object" || !model.get(anchor.target)) throw Error("stale");
+      if("rev" in anchor) {
+        const version=this.versions.get(anchor.rev);
+        if(!version) throw Error("stale");
+        place=model.shift(anchor,version);
+      } else {
+        const {target,left,first,last,cell}=anchor;
+        if(cell!==undefined && !(Number.isInteger(cell) && cell>=0 && cell<2**32)) throw Error("stale");
+        place=JSON.parse(JSON.stringify({target,left,first,last,cell}));
+        if(model.locate(place).detached) throw Error("stale");
+      }
+    } catch { return respond({error:"stale"},409); }
+    const {vector,...base}=model.stamp(), counter=model.doc.oplogVersion().get(String(GENESIS_PEER))??0;
+    let update:Uint8Array;
+    try { update=model.review({id,kind,anchor:place,thread,accepted,resolved,text,suggestion},person.actor); }
+    catch { this.model=null; return respond({error:"invalid"},400); }
+    const rev=await this.commit(row,person,{id,kind,peer:GENESIS_PEER,counter,update},{op_id:id,peer:GENESIS_PEER,counter,
+      base:{...base,vector},intent:json({kind:"review",id}),bytes:update.length,sha256:await sha256(update)},{upserts:[],removed:[]});
+    return respond({rev});
+  }
+  private async manage(action:string,row:Row,body:any) {
+    const policy=structuredClone(row.policy), {expires}=body;
+    let result={};
+    if(action==="stop") {
+      if(body.savedRev!==row.rev) return respond({error:"changed"},409);
+      Object.assign(policy,{stopped:true,links:{},grants:{}});
+    } else if(action==="revoke") {
+      if(typeof body.subject==="string") delete policy.grants[body.subject];
+      if(typeof body.link==="string") delete policy.links[body.link];
+    } else {
+      if(!Number.isSafeInteger(expires) || expires<=Date.now()) return denied();
+      if(action==="invite") {
+        if(typeof body.subject!=="string" || !["viewer","editor","commenter"].includes(body.role) || !/^[a-zA-Z0-9_.@:-]{1,200}$/.test(body.subject)
+          || Object.hasOwn(Object.prototype,body.subject)) return denied();
+        policy.grants[body.subject]={role:body.role,expires};
+        result={url:this.o.origin+"/#live/"+this.o.id};
+      } else {
+        const {password}=body;
+        if(password!==undefined && (typeof password!=="string" || encoder.encode(password).length>512)) return denied();
+        const secret=this.o.id.replaceAll("-","")+hex(crypto.getRandomValues(new Uint8Array(32)));
+        const digest=await identify(secret);
+        policy.links[digest]={expires,pass:password?await passcode(password,digest):undefined};
+        result={url:this.o.origin+"/s/"+secret,link:digest};
+      }
+    }
+    policy.rev=(policy.rev??0)+1;
+    if(!await this.o.store.policy(policy,row.rev)) return respond({error:"changed"},409);
+    row.policy=policy;
+    await this.review(row);
+    console.info("live.policy.ok");
+    return respond(result);
+  }
+  /** Open a share link: a passcode if it has one, then a ticket for this browser. */
+  private async enter(token:string,row:Row,req:Request) {
+    const {storage,id}=this.o;
+    const digest=await identify(token), link=Object.hasOwn(row.policy.links,digest) && row.policy.links[digest];
+    if(!link || link.expires<=Date.now()) return denied();
+    const {password}=await payload(req,1024);
+    if(link.pass) {
+      const bucket="fail/"+digest, prior=await storage.get<{expires:number,count:number}>(bucket);
+      const failures=prior && prior.expires>Date.now()?prior:{expires:Date.now()+300000,count:0};
+      if(failures.count>=5) return respond({error:"limit"},429);
+      if(typeof password!=="string" || !password || await passcode(password,digest)!==link.pass) {
+        await this.remember(bucket,{...failures,count:failures.count+1});
+        return denied();
+      }
+      await storage.delete(bucket);
+    }
+    const ticket=crypto.randomUUID();
+    await this.remember("ticket/"+await identify(ticket),{link:digest,expires:Math.min(link.expires,Date.now()+3600000)});
+    return new Response(JSON.stringify({id}),{headers:{"content-type":"application/json","cache-control":"no-store",
+      "set-cookie":"__Host-live_"+id+"="+ticket+"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=3600"}});
+  }
+  private async remember(key:string,value:{expires:number,link?:string,count?:number}) {
+    if(!await this.o.storage.getAlarm()) await this.o.storage.setAlarm(Date.now()+60000);
+    await this.o.storage.put(key,value);
+  }
+  async fetch(req:Request):Promise<Response> {
+    const {id,store,storage,origin,allows,account}=this.o;
+    return this.ordered(async()=>{
+      const path=new URL(req.url).pathname, token=TOKEN.exec(path), action=ROUTE.exec(path)?.[2];
+      const row=await this.read();
+      if(!row || roomOf(path)!==id) return denied();
+      if(token) return req.method==="POST"?this.enter(token[1]+token[2],row,req):denied();
+      const ticket=req.headers.get("cookie")?.split(";").map(v=>v.trim()).find(s=>s.startsWith("__Host-live_"+id+"="))?.split("=")[1];
+      const who=await account(req);
+      const link=ticket && await storage.get<Identity>("ticket/"+await identify(ticket));
+      const identity=who && authorize(row.policy,who,Date.now())?who:link;
+      const role=identity && authorize(row.policy,identity,Date.now());
+      // The content routes are those of the Rust policy: a whole copy with its history is for
+      // whoever may be in the room, what is on the page now is for all.
+      const upgrade=req.headers.has("upgrade") && validateUpgrade(req.headers,origin,[COLLAB,LIVE]);
+      const leaf=action==="checkpoint" || action==="room" && upgrade===COLLAB?"room":action==="room"?"projection":action;
+      if(!identity || !role || !allows(role,req.method,"/v1/live/"+id+"/"+leaf)) return denied();
+      const actor=(await identify(id+("sub" in identity?identity.sub:ticket))).slice(0,12);
+      if(action==="room") {
+        const place=seat(role,this.peers().filter(({peer})=>peer.mode==="collab").length), waiting=place!==role;
+        if(!req.headers.has("upgrade")) return respond({role:place,waiting,rev:row.rev,app:(await this.load(row)).app,policy_rev:row.policy.rev??0,actor});
+        if(!upgrade || upgrade===COLLAB && !edits(place)) return denied();
+        const session=uuid(actor+hex(crypto.getRandomValues(new Uint8Array(10))));
+        const {sub,link,expires,digest}=identity;
+        const peer:Peer={room:id,sub,link,expires,digest,session,actor,role:place,waiting,mode:upgrade===COLLAB?"collab":"live",joined:Date.now(),
+          heard:0,said:0,open:true};
+        return this.o.upgrade(peer,upgrade);
+      }
+      if(action==="checkpoint") return new Response(await store.base(row.checkpoint.rev) as BodyInit,{headers:{"content-type":"application/octet-stream",
+        "cache-control":"no-store","x-content-type-options":"nosniff"}});
+      if(req.method==="GET") {
+        const model=await this.load(row);
+        return respond({rev:row.rev,role,app:model.app,revision:model.revision,nodes:model.outline.whole().upserts,threads:model.threads()});
+      }
+      const body=await payload(req);
+      if(action==="comments") return this.remark({...identity,actor},role,row,body);
+      return role==="owner"?this.manage(action!,row,body):denied();
+    }).catch(error=>{ if(error?.code==="MK413") this.unsure=false; this.broken(); return fault(error); });
+  }
+}

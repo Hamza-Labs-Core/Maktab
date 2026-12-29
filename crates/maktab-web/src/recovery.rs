@@ -207,12 +207,25 @@ impl Journal {
 /// canonical encoding. It contains document content, so it is only ever offered as an
 /// explicit local download with a sensitive-content warning. It is never uploaded.
 pub fn recovery_bundle(source: &DocSource, journal: &Journal, drafts: &[Op]) -> Vec<u8> {
+    recovery_for_worker(source, journal, drafts, "")
+}
+
+pub(crate) fn recovery_for_worker(
+    source: &DocSource,
+    journal: &Journal,
+    drafts: &[Op],
+    worker: &str,
+) -> Vec<u8> {
     let (format, original): (&str, &[u8]) = match source {
-        DocSource::Blank { .. } | DocSource::New { .. } => ("blank", &[]),
+        DocSource::Blank { .. } => ("blank", &[]),
+        DocSource::New { format, .. } => (format.as_str(), &[]),
         DocSource::Bytes { format, bytes } => (format.as_str(), bytes),
     };
     let mut bundle = serde_json::json!({
         "version": 2,
+        "release": maktab_protocol::web::frame::WEB_RELEASE,
+        "worker": worker,
+        "rtl": matches!(source, DocSource::Blank { rtl: true } | DocSource::New { rtl: true, .. }),
         "format": format,
         "originalBytes": original.len(),
         "acknowledged": journal.len(),

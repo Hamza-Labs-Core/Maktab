@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { type BrowserType, chromium, firefox, type Page, webkit } from "playwright";
+import { unpack } from "../../crates/maktab-web/js/recovery.mjs";
 import { portsDrawio, portsOpener } from "./diagram-kit.ts";
 import { closeDocument, locales, open, serve, setLang } from "./nosos-kit.ts";
 import { holdReads, type Lang } from "./nosos-typing-kit.ts";
@@ -48,8 +49,19 @@ const pickerGives = (page: Page, files: Texts) => page.evaluate(files => {
 }, files);
 
 const isOpen = async (page: Page, name: string, text: string) => {
-  await page.waitForFunction(name => document.querySelector("#docFilename")?.textContent?.includes(name), name.split(".")[0]!);
-  await page.waitForFunction(text => document.querySelector<HTMLTextAreaElement>("#editorSurface")?.value === text, text);
+  await page.waitForFunction(([stem, value]) =>
+    document.querySelector("#docFilename")?.textContent?.includes(stem!) &&
+    document.querySelector<HTMLTextAreaElement>("#editorSurface")?.value === value, [name.split(".")[0]!, text])
+    .catch(async cause => {
+      const state = await page.evaluate(() => ({
+        hasName: Boolean(document.querySelector("#docFilename")?.textContent),
+        characters: document.querySelector<HTMLTextAreaElement>("#editorSurface")?.value.length,
+        question: !!document.querySelector('.confirm-dialog[aria-labelledby="dirtyTitle"]'),
+        waiting: document.querySelector("#queuedFiles")?.childElementCount,
+        hasMessage: Boolean(document.querySelector("#toast")?.textContent),
+      }));
+      throw new Error("Open timed out " + JSON.stringify(state), { cause });
+    });
 };
 
 /**
@@ -159,6 +171,48 @@ for (const engine of [chromium, firefox, webkit]) {
     const s = locales[lang] as Record<string, string>;
     const about = (key: string, ...files: string[]) =>
       s[key]!.replace("{files}", files.join(" · ")).replace("{file}", files[0]!).replace("{max}", "128");
+
+    test(`${name} ${lang} reopen a local recovery bundle as a new document`, async t => {
+      const page = await launcher(t, engine, lang);
+      const original = "first";
+      const draft = "مسودة 🙂";
+      const head = JSON.stringify({ version: 1, format: "plain_text",
+        originalBytes: Buffer.byteLength(original), draftBytes: Buffer.byteLength(draft) });
+      await choose(page, [["maktab-recovery.bin", head + "\n" + original + draft]]);
+      const dialog = page.locator("dialog[open]");
+      assert.equal(await dialog.locator("a").getAttribute("download"), "original.txt");
+      await dialog.getByRole("button").first().click();
+      await isOpen(page, "recovered.txt", draft);
+      assert.equal(await dialog.count(), 0);
+    });
+
+    test(`${name} ${lang} the share panel gets the open document with the edits, and nothing without one`, async t => {
+      const page = await launcher(t, engine, lang);
+      const copy = () => page.evaluate(() => {
+        const bytes = (globalThis as unknown as { maktabLocalCopy(): Uint8Array | null }).maktabLocalCopy();
+        return bytes && [...bytes];
+      });
+      /** The engine starts a moment after the text is on the screen. */
+      const holding = async (right: (data: ReturnType<typeof unpack>) => boolean) => {
+        for (let i = 0; ; i++) {
+          const bytes = await copy(), data = bytes && unpack(Uint8Array.from(bytes));
+          if (data && right(data)) return data;
+          assert.ok(i < 100, "the launcher gives the document with its edits");
+          await page.waitForTimeout(50);
+        }
+      };
+      assert.equal(await copy(), null);
+      await choose(page, [["notes.txt", "first"]]);
+      await isOpen(page, "notes.txt", "first");
+      const untouched = await holding(() => true);
+      assert.equal(new TextDecoder().decode(untouched.original), "first");
+      assert.deepEqual([untouched.app, untouched.ext, untouched.count], ["nosos", "txt", 0]);
+      await page.locator("#editorSurface").press("End");
+      await page.keyboard.type(" مرحبا");
+      const edited = await holding(data => data.count! > 0);
+      assert.equal(new TextDecoder().decode(edited.original), "first");
+      assert.ok(edited.operations!.length > 0);
+    });
 
     test(`${name} ${lang} while a file is read the buttons, the shortcut and the palette choose another one`, async t => {
       const page = await launcher(t, engine, lang);

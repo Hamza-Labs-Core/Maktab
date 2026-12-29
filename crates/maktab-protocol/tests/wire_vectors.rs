@@ -74,16 +74,16 @@ fn golden_36_byte_header_round_trips_byte_for_byte() {
     assert_eq!(parsed.body, FrameBody::Update(vec![0xde, 0xad, 0xbe, 0xef]));
 }
 
-#[test]
-fn all_twelve_frame_kinds_round_trip_deterministically() {
-    let doc = sample_doc();
+/// One frame of each kind, with the epoch it is sent in. The web client is held to the same
+/// ones, in the same order, by `workers/cloud-server/tests/wire.test.ts`.
+fn sample_frames() -> Vec<(u32, FrameBody)> {
     let op_id = OperationId(Uuid::from_u128(0xAA01));
     let actor = ActorId(Uuid::from_u128(0xBB02));
     let session = Uuid::from_u128(0xCC03);
     let cp_id = Uuid::from_u128(0xDD04);
     let raw = vec![10, 20, 30, 40];
 
-    let frames = vec![
+    vec![
         (
             0u32,
             FrameBody::Hello(HelloPayload {
@@ -188,9 +188,29 @@ fn all_twelve_frame_kinds_round_trip_deterministically() {
         ),
         (2, FrameBody::Ping(PingPongPayload { nonce: 0x1234_5678 })),
         (2, FrameBody::Pong(PingPongPayload { nonce: 0x1234_5678 })),
-    ];
+    ]
+}
 
-    for (idx, (epoch, body)) in frames.into_iter().enumerate() {
+/// Bytes written by neither codec: `tests/fixtures/collab/frames.txt` has a kind and the hex
+/// of its frame in each line.
+#[test]
+fn every_frame_kind_matches_the_vectors_shared_with_the_web_client() {
+    let doc = sample_doc();
+    let golden = include_str!("../../../tests/fixtures/collab/frames.txt");
+    let frames = sample_frames();
+    assert_eq!(golden.lines().count(), frames.len());
+    for (idx, ((epoch, body), line)) in frames.into_iter().zip(golden.lines()).enumerate() {
+        let bytes = encode_frame(doc, epoch, (idx + 1) as u32, &body).expect("encode frame");
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let (kind, expected) = line.trim().split_once(' ').expect("kind and frame");
+        assert_eq!(hex, expected, "{kind}");
+    }
+}
+
+#[test]
+fn all_twelve_frame_kinds_round_trip_deterministically() {
+    let doc = sample_doc();
+    for (idx, (epoch, body)) in sample_frames().into_iter().enumerate() {
         let seq = (idx + 1) as u32;
         let bytes1 = encode_frame(doc, epoch, seq, &body).expect("encode frame");
         let bytes2 = encode_frame(doc, epoch, seq, &body).expect("deterministic re-encode");

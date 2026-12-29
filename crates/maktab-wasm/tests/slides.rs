@@ -1217,7 +1217,6 @@ fn what_an_object_does_not_have_is_refused() {
     let connector = [
         LookChange::Fill(Some([1, 2, 3])),
         LookChange::Fill(None),
-        LookChange::Outline(None),
         LookChange::Bold(true),
         LookChange::Size(200),
         LookChange::Color([1, 2, 3]),

@@ -127,7 +127,7 @@ pub struct Migration {
 /// `0611_search_templates` -> `0612_comments_mentions` -> `0803_collab_log` ->
 /// `0804_sharing_limits` -> `0803_sign` -> `0804_fields` -> `0613_pdf_exports` ->
 /// `0613_history` -> `0614_history_audit` -> `0805_provider` -> `0806_automation` ->
-/// `0807_integrations`.
+/// `0807_integrations` -> `0901_history_guard`.
 /// The storage migrations come last: they change the Drive and gateway tables, so they
 /// run after `0301_drive_blob_grants`. `0501_collab_genesis` keeps the slot after
 /// `0402_devices` it took when collab landed (it touches no Drive table); every migration
@@ -244,5 +244,9 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0807_integrations",
         sql: include_str!("../migrations/0807_integrations.sql"),
+    },
+    Migration {
+        id: "0901_history_guard",
+        sql: include_str!("../migrations/0901_history_guard.sql"),
     },
 ];
