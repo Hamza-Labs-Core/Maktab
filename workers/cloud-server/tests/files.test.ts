@@ -129,7 +129,7 @@ async function saved(doc:any,format:string) {
   return bytes;
 }
 test("Markdown headings, lists, Arabic and emphasis survive editing and ODT export",async()=>{
-  const doc=await read(encode("# ?????\n- **bold** and *italic*"),"md");
+  const doc=await read(encode("# عنوان\n- **bold** and *italic*"),"md");
   assert.equal(doc.nodes[0].attrs.style,"Heading1");
   assert.equal(doc.nodes[0].attrs.dir,"rtl");
   assert.equal(doc.nodes[1].attrs.list,"0");
@@ -137,7 +137,7 @@ test("Markdown headings, lists, Arabic and emphasis survive editing and ODT expo
   assert.equal(doc.nodes[1].runs.at(-1).marks.italic,"true");
   for(const ext of ["md","odt"]) {
     const copy=await read(await saved(doc,ext),ext);
-    assert.deepEqual(copy.nodes.map((n:any)=>n.text),["?????","bold and italic"]);
+    assert.deepEqual(copy.nodes.map((n:any)=>n.text),["عنوان","bold and italic"]);
     assert.equal(copy.nodes[1].runs[0].marks.bold,"true");
   }
 });

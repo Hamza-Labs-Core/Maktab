@@ -229,9 +229,9 @@ async function xlsx(zip) {
   }
   return {app:"jadawel",nodes};
 }
-function csv(text) {
+function csv(text,delimiter) {
   const first=text.slice(0,text.indexOf("\n")+1 || undefined), attrs={name:"Sheet1"};
-  const comma=[",",";","\t"].sort((a,b)=>first.split(b).length-first.split(a).length)[0];
+  const comma=delimiter??[",",";","\t"].sort((a,b)=>first.split(b).length-first.split(a).length)[0];
   let row=0, col=0, at=0;
   while(at<text.length) {
     let value="";
@@ -426,13 +426,274 @@ export async function read(bytes,ending) {
   if(ending==="xlsx") return xlsx(unzip(bytes));
   if(ending==="pptx") return pptx(unzip(bytes));
   if(ending==="pdf") return pdf(bytes);
+  if(["odt","ods","odp","odg"].includes(ending)) return openDocument(bytes,ending);
+  if(ending==="md") return markdown(text());
+  if(ending==="tsv") return csv(text(),"\t");
+  if(ending==="svg"&&bytes.length) {
+    const svg=xml(text());
+    need(svg.name==="svg");
+    return drawing(svg,false,true);
+  }
   if(ending==="csv") return csv(text());
   if(["drawio","mktb"].includes(ending) && /^\s*(<\?xml[^>]*>\s*)?<mx/.test(text().slice(0,300).replace(/^\ufeff/,""))) return drawio(text());
-  if(ending==="txt" || ending==="md") return {app:"nosos",nodes:text().split(/\r?\n/).map((line,i)=>({ref:String(i),kind:"paragraph",text:line}))};
+  if(ending==="txt") return {app:"nosos",nodes:text().split(/\r?\n/).map((line,i)=>({ref:String(i),kind:"paragraph",text:line}))};
   if(ending==="json") {
     const {maktab,app,nodes,revision}=JSON.parse(text());
     need(maktab===1 && Array.isArray(nodes),"unsupported");
     return {app,nodes,revision};
   }
   throw Error("unsupported");
+}
+
+// Shared readers only import visible elements. In particular, do not walk change
+// histories, annotations, SVG scripts, external resources or presentation notes.
+const rtl=text=>/^[^\p{L}]*[\u0590-\u08ff]/u.test(text)?{dir:"rtl"}:{};
+function markdown(source) {
+  const nodes=source.split(/\r?\n/).map((line,i)=>{
+    const match=/^(?:(#{1,6})|(\s*)(?:[-*+]|\d+[.)]))\s+/.exec(line);
+    const body=line.slice(match?.[0].length??0), attrs=rtl(body), parts=[];
+    if(match?.[1]) attrs.style="Heading"+match[1].length;
+    else if(match) attrs.list=String(Math.min(9,Math.floor(match[2].length/2)));
+    let at=0;
+    for(const m of body.matchAll(/(\*\*|__|\*|_)([^*_]+?)\1/g)) {
+      if(at<m.index) parts.push({text:body.slice(at,m.index),marks:{}});
+      parts.push({text:m[2],marks:{[m[1].length===2?"bold":"italic"]:"true"}});
+      at=m.index+m[0].length;
+    }
+    if(at<body.length) parts.push({text:body.slice(at),marks:{}});
+    return {ref:String(i),kind:"paragraph",attrs,...formatted(parts)};
+  });
+  return {app:"nosos",nodes};
+}
+function visible(node,marks={},out=[]) {
+  for(const kid of node.kids) {
+    if(typeof kid==="string") { if(kid) out.push({text:kid,marks}); continue; }
+    if(["span","a","tspan"].includes(kid.name)) {
+      const style=kid.attrs["text:style-name"]??"";
+      visible(kid,{...marks,.../bold|strong/i.test(style)&&{bold:"true"},.../italic|emphasis/i.test(style)&&{italic:"true"}},out);
+    } else if(["tab","line-break","s"].includes(kid.name)) {
+      const n=Number(kid.attrs["text:c"]??1);
+      need(Number.isInteger(n)&&n>0&&n<=4096,"too_large");
+      out.push({text:kid.name==="tab"?"\t":kid.name==="s"?" ".repeat(n):"\n",marks});
+    }
+  }
+  return out;
+}
+function odt(body) {
+  const nodes=[];
+  function walk(node,level=-1) {
+    for(const kid of node.kids) {
+      if(["section","list","list-item"].includes(kid.name)) walk(kid,level+Number(kid.name==="list"));
+      if(!["h","p"].includes(kid.name)) continue;
+      const parts=formatted(visible(kid)), attrs=rtl(parts.text);
+      if(level>=0) attrs.list=String(Math.min(level,9));
+      if(kid.name==="h") attrs.style="Heading"+(kid.attrs["text:outline-level"]??1);
+      nodes.push({ref:String(nodes.length),kind:"paragraph",attrs,...parts});
+    }
+  }
+  walk(body);
+  return {app:"nosos",nodes};
+}
+function ods(body) {
+  let remaining=100000, bytes=25000000;
+  const repeat=(node,axis,max)=>{
+    const n=Number(node.attrs["table:number-"+axis+"-repeated"]??1);
+    need(Number.isSafeInteger(n)&&n>0&&n<=max,"too_large");
+    return n;
+  };
+  const nodes=body.all("table").map((table,index)=>{
+    const attrs={name:table.attrs["table:name"]??"Sheet"+(index+1)};
+    let row=0;
+    for(const line of table.all("table-row")) {
+      const rows=repeat(line,"rows",1048576-row);
+      let col=0;
+      for(const cell of line.kids) {
+        if(!["table-cell","covered-table-cell"].includes(cell.name)) continue;
+        const cols=repeat(cell,"columns",16384-col), a=cell.attrs, formula=a["table:formula"];
+        let value=a["office:value"]??a["office:date-value"]??a["office:boolean-value"]??a["office:string-value"]??
+          cell.all("p").map(p=>formatted(visible(p)).text).join("\n");
+        if(formula) value=formula.replace(/^(of|oooc):=/,"=").replace(/\[\.([A-Z$0-9]+)(?::\.([A-Z$0-9]+))?\]/gi,(_,x,y)=>y?x+":"+y:x);
+        else if(/^[=']/.test(value)) value="'"+value;
+        if(value) {
+          remaining-=rows*cols;
+          bytes-=value.length*rows*cols;
+          need(remaining>=0&&bytes>=0,"too_large");
+          for(let y=0;y<rows;y++) for(let x=0;x<cols;x++) attrs["c:"+(row+y)+":"+(col+x)]=formula?shift(value,y,x):value;
+        }
+        col+=cols;
+      }
+      row+=rows;
+    }
+    return {ref:String(index+1),kind:"sheet",attrs};
+  });
+  return {app:"jadawel",nodes};
+}
+function lengthPt(input,fallback=0) {
+  const m=/^(-?[\d.]+)(pt|px|cm|mm|in)?$/.exec(input);
+  if(!m) return fallback;
+  return Math.round(Number(m[1])*({pt:1,px:.75,cm:72/2.54,mm:72/25.4,in:72}[m[2]]??1)*100)/100;
+}
+function drawing(body,slides,svg=false) {
+  const nodes=[];
+  for(const [i,page] of (svg?[body]:body.all("page")).entries()) {
+    const parent="p"+i;
+    nodes.push({kind:slides?"slide":"page",ref:parent,attrs:{name:page.attrs["draw:name"]??String(i+1),size:slides?"960,540":pair(lengthPt(page.attrs.width,1100),lengthPt(page.attrs.height,850))}});
+    const reference=id=>parent+"."+id;
+    function walk(group) {
+      for(const shape of group.kids) {
+        if(["g","group"].includes(shape.name)){ walk(shape); continue; }
+        if(!["frame","custom-shape","rect","ellipse","circle","text","line","connector","path","polygon","polyline"].includes(shape.name)) continue;
+        const a=shape.attrs, dim=(key,fallback)=>lengthPt(a["svg:"+key]??a[key],fallback);
+        const ref=reference(a["draw:id"]??a["xml:id"]??a.id??"item-"+nodes.length);
+        const line=["connector","line"].includes(shape.name);
+        const text=shape.name==="text"?formatted(visible(shape)).text:(shape.one("text-box")??shape).all("p").map(p=>formatted(visible(p)).text).join("\n")||a["aria-label"]||"";
+        const attrs={...rtl(text)};
+        if(line&&!slides) {
+          attrs.from=a["draw:start-shape"]?reference(a["draw:start-shape"]):pair(dim("x1"),dim("y1"));
+          attrs.to=a["draw:end-shape"]?reference(a["draw:end-shape"]):pair(dim("x2"),dim("y2"));
+        } else {
+          attrs.at=pair(dim("x",dim("cx")-dim("r")),dim("y",dim("cy")-dim("r")));
+          attrs.size=pair(dim("width",dim("r")*2||100),dim("height",dim("r")*2||40));
+          attrs.shape=line?"line":shape.name;
+          if(/^#[0-9a-f]{6}$/i.test(a.fill)) attrs.fill=a.fill.toLowerCase();
+        }
+        nodes.push({ref,parent,kind:slides?"shape":line?"connector":"node",attrs,text});
+      }
+    }
+    walk(page);
+  }
+  return {app:slides?"shara2e7":"rosoom",nodes};
+}
+async function openDocument(bytes,ending) {
+  const zip=unzip(bytes), family={odt:"text",ods:"spreadsheet",odp:"presentation",odg:"graphics"}[ending];
+  if(zip.has("mimetype")) need(await zip.text("mimetype")==="application/vnd.oasis.opendocument."+family);
+  const body=xml(await zip.text("content.xml")).one("body",ending==="odg"?"drawing":family);
+  need(body);
+  return ending==="odt"?odt(body):ending==="ods"?ods(body):drawing(body,ending==="odp");
+}
+
+const encodeFile=s=>new TextEncoder().encode(s);
+const escapeXml=s=>String(s??"").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g,"").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
+// ZIP method 0, no extra fields. ODF clients can identify the document at offset 38.
+function packageOdf(family,body) {
+  const mime="application/vnd.oasis.opendocument."+family;
+  const urn="urn:oasis:names:tc:opendocument:xmlns:";
+  const ns=Object.entries({office:"office",text:"text",draw:"drawing",svg:"svg-compatible",table:"table",style:"style",fo:"xsl-fo-compatible"})
+    .map(([prefix,name])=>'xmlns:'+prefix+'="'+urn+name+':1.0"').join(" ");
+  const styles=["Bold","Italic","BoldItalic"].map(name=>'<style:style style:family="text" style:name="'+name+'"><style:text-properties '+
+    (name.includes("Bold")?'fo:font-weight="bold" ':"")+(name.includes("Italic")?'fo:font-style="italic"':"")+'/></style:style>').join("");
+  const files={mimetype:mime,"content.xml":'<office:document-content '+ns+' xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2" office:version="1.3"><office:automatic-styles>'+styles+
+    '</office:automatic-styles><office:body><office:'+family+'>'+body+'</office:'+family+'></office:body></office:document-content>',
+    "META-INF/manifest.xml":'<manifest:manifest xmlns:manifest="'+urn+'manifest:1.0" manifest:version="1.3"><manifest:file-entry manifest:full-path="/" manifest:media-type="'+mime+
+      '"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/></manifest:manifest>'};
+  const parts=[],directory=[];
+  let offset=0;
+  for(const [path,contents] of Object.entries(files)) {
+    const data=encodeFile(contents), name=encodeFile(path);
+    let crc=-1;
+    for(const byte of data) {
+      crc^=byte;
+      for(let j=0;j<8;j++) crc=(crc>>>1)^((crc&1)?0xedb88320:0);
+    }
+    const header=new Uint8Array(30), entry=new Uint8Array(46), h=new DataView(header.buffer), d=new DataView(entry.buffer);
+    h.setUint32(0,0x04034b50,true); h.setUint16(4,20,true); h.setUint16(12,33,true);
+    h.setUint32(14,~crc,true); h.setUint32(18,data.length,true); h.setUint32(22,data.length,true); h.setUint16(26,name.length,true);
+    d.setUint32(0,0x02014b50,true); d.setUint16(4,20,true); entry.set(header.subarray(4),6); d.setUint32(42,offset,true);
+    parts.push(header,name,data); directory.push(entry,name);
+    offset+=30+name.length+data.length;
+  }
+  const size=directory.reduce((n,item)=>n+item.length,0), out=new Uint8Array(offset+size+22), end=new DataView(out.buffer,offset+size);
+  end.setUint32(0,0x06054b50,true); end.setUint16(8,3,true); end.setUint16(10,3,true); end.setUint32(12,size,true); end.setUint32(16,offset,true);
+  let at=0;
+  for(const item of [...parts,...directory]) {out.set(item,at);at+=item.length;}
+  return out;
+}
+function wordsFile(nodes,ext) {
+  const lines=nodes.filter(n=>n.kind!=="table").map(({text,runs,attrs})=>{
+    const level=/^Heading([1-6])$/.exec(attrs.style)?.[1];
+    const line=(runs?.length?runs:[{text}]).map(({text,marks={}})=>{
+      const mark=(marks.bold?"**":"")+(marks.italic?"*":"");
+      const name=(marks.bold?"Bold":"")+(marks.italic?"Italic":"");
+      if(ext==="md") return mark+text+mark;
+      const safe=escapeXml(text).replaceAll("\n","<text:line-break/>").replaceAll("\t","<text:tab/>");
+      return name?'<text:span text:style-name="'+name+'">'+safe+'</text:span>':safe;
+    }).join("");
+    if(ext==="md") return (level?"#".repeat(+level)+" ":attrs.list?"  ".repeat(+attrs.list)+"- ":"")+line;
+    const p=level?'<text:h text:outline-level="'+level+'">'+line+'</text:h>':"<text:p>"+line+"</text:p>";
+    return attrs.list?"<text:list><text:list-item>"+p+"</text:list-item></text:list>":p;
+  });
+  return ext==="md"?encodeFile(lines.join("\n")):packageOdf("text",lines.join(""));
+}
+function gridFile(nodes,ext) {
+  const odf=ext==="ods", sep=ext==="tsv"?"\t":",";
+  need(odf||nodes.length===1,"unsupported");
+  let budget=1000000;
+  const sheets=nodes.map(({attrs})=>{
+    const rows=[];
+    for(const [key,value] of Object.entries(attrs)) if(key.startsWith("c:")) {
+      const [,r,c]=key.split(":").map(Number);
+      need(r<1048576&&c<16384,"too_large");
+      (rows[r]??=[])[c]=value;
+    }
+    budget-=rows.length+rows.reduce((n,row)=>n+row.length,0);
+    need(budget>=0,"too_large");
+    const lines=Array.from(rows,row=>{
+      const values=Array.from(row??[],(value="")=>{
+        if(!odf) return '"'+value.replaceAll('"','""')+'"';
+        if(!value) return "<table:table-cell/>";
+        if(value.startsWith("=")) {
+          const formula=value.replace(/\b([A-Z]+\d+)(?::([A-Z]+\d+))?\b/g,(_,a,b)=>b?"[."+a+":."+b+"]":"[."+a+"]");
+          return '<table:table-cell table:formula="of:'+escapeXml(formula)+'" office:value-type="float"/>';
+        }
+        const type=/^-?\d+(\.\d+)?$/.test(value)?'float" office:value="'+value:'string';
+        return '<table:table-cell office:value-type="'+type+'"><text:p>'+escapeXml(value.replace(/^'(?=[='])/,""))+'</text:p></table:table-cell>';
+      });
+      return odf?"<table:table-row>"+values.join("")+"</table:table-row>":values.join(sep);
+    });
+    return odf?'<table:table table:name="'+escapeXml(attrs.name)+'">'+lines.join("")+'</table:table>':lines.join("\r\n");
+  });
+  return odf?packageOdf("spreadsheet",sheets.join("")):encodeFile(sheets[0]);
+}
+function sceneFile(nodes,ext) {
+  const pages=new Map(), byId=new Map(nodes.map(n=>[n.id,n]));
+  for(const n of nodes) if(!n.parent) pages.set(n.id,[]); else pages.get(n.parent)?.push(n);
+  need(ext!=="svg"||pages.size===1,"unsupported");
+  const body=Array.from(pages,([id,items])=>{
+    const name=escapeXml(byId.get(id).attrs.name);
+    const parts=items.map(({attrs:a,id,kind,text})=>{
+      const [x,y]=(a.at??"0,0").split(",").map(Number), [w,h]=(a.size??"100,40").split(",").map(Number), label=escapeXml(text);
+      const edge=kind==="connector";
+      if(ext==="odp") return '<draw:frame svg:x="'+x+'pt" svg:y="'+y+'pt" svg:width="'+w+'pt" svg:height="'+h+'pt"><draw:text-box><text:p>'+label+'</text:p></draw:text-box></draw:frame>';
+      if(ext==="drawio") {
+        const ends=edge?'edge="1" source="'+escapeXml(a.from)+'" target="'+escapeXml(a.to)+'"':'vertex="1"';
+        return '<mxCell parent="1" id="'+escapeXml(id)+'" value="'+label+'" '+ends+'><mxGeometry as="geometry" x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'"/></mxCell>';
+      }
+      if(edge) {
+        const point=key=>(byId.get(key)?.attrs.at??key??"0,0").split(",").map(Number);
+        const [x1,y1]=point(a.from),[x2,y2]=point(a.to);
+        return '<line stroke="#333" x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'" aria-label="'+label+'"/>';
+      }
+      return '<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" fill="'+escapeXml(a.fill??"#ffffff")+'" stroke="#333"/><text x="'+x+'" y="'+(y+16)+'">'+label+'</text>';
+    }).join("");
+    if(ext==="odp") return '<draw:page draw:name="'+name+'" draw:master-page-name="Default">'+parts+'</draw:page>';
+    return ext==="svg"?parts:'<diagram name="'+name+'"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'+parts+'</root></mxGraphModel></diagram>';
+  }).join("");
+  if(ext==="odp") return packageOdf("presentation",body);
+  return encodeFile(ext==="svg"?'<svg xmlns="http://www.w3.org/2000/svg">'+body+'</svg>':"<mxfile>"+body+"</mxfile>");
+}
+export const formats={nosos:["odt","md"],jadawel:["ods","csv","tsv"],shara2e7:["odp"],rosoom:["drawio","svg"],wathaeq:["xfdf","md"]};
+export function exportFile(view,threads,ext) {
+  if(ext==="json") return encodeFile(write(view,threads));
+  need(formats[view.app]?.includes(ext),"unsupported");
+  const nodes=view.list();
+  if(view.app==="nosos") return wordsFile(nodes,ext);
+  if(view.app==="jadawel") return gridFile(nodes,ext);
+  if(view.app!=="wathaeq") return sceneFile(nodes,ext);
+  const pages=new Map(nodes.filter(n=>!n.parent).map((n,i)=>[n.id,i]));
+  const notes=nodes.filter(n=>n.parent).map(({parent,attrs,text})=>{
+    const page=pages.get(parent), [x,y]=(attrs.at??attrs.areas??"0,0").split(",").map(Number);
+    if(ext==="md") return "## "+(page+1)+"\n\n"+text;
+    return '<text page="'+page+'" rect="'+[x,y,x+20,y+20].join(",")+'"><contents>'+escapeXml(text)+'</contents></text>';
+  });
+  return encodeFile(ext==="md"?notes.join("\n\n"):'<xfdf xmlns="http://ns.adobe.com/xfdf/"><annots>'+notes.join("")+'</annots></xfdf>');
 }
