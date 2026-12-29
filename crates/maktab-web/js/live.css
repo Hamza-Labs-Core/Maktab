@@ -1,0 +1,29 @@
+.live-panel {
+  max-inline-size: min(36rem, 92vw);
+  max-block-size: 90dvh;
+  background: var(--bg-card);
+  color: inherit;
+  border: 1px solid var(--border-card);
+  border-radius: 12px;
+  overflow: auto;
+}
+.live-panel > *, .live-panel section > * { margin-block: 6px; }
+.live-panel textarea, .live-panel pre, .live-panel input, .live-panel select {
+  display: block;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  font: inherit;
+  color: inherit;
+  background: inherit;
+  border: 1px solid var(--border-card);
+  padding: 8px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.live-avatar {
+  display: inline-grid; place-content: center;
+  inline-size: 2rem; block-size: 2rem;
+  background: var(--accent-nosos); color: white;
+  border-radius: 50%;
+}
+.live-selection { overflow-wrap: anywhere; }

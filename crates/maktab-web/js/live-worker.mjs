@@ -2,7 +2,7 @@ import { Replica } from "./replica.mjs";
 
 const encoder = new TextEncoder();
 const post = (kind,value)=>self.postMessage({kind,value});
-let socket,replica,stopped=false,attempt=0,room;
+let socket,replica,stopped=false,attempt=0,room,version=0;
 let serial=Promise.resolve();
 function ordered(fn){
   serial=serial.then(fn).catch(()=>{
@@ -27,7 +27,7 @@ function connect() {
     if(msg.kind==="snapshot") {
       attempt=0;
       await replica.receive(msg);
-      post("snapshot",{...msg,fields:replica.fields});
+      post("snapshot",{...msg,fields:replica.fields,version});
     } else post(msg.kind,msg);
   });
   socket.onclose=({code})=>{
@@ -72,7 +72,7 @@ self.onmessage=({data})=>ordered(async()=>{
     room=data.room;
     replica=await journal(data.seed);
     connect();
-  } else if(data.kind==="edit") await replica.write(data.target,data.text);
+  } else if(data.kind==="edit") { await replica.write(data.target,data.text); version=data.version; }
   else if(data.kind==="presence") send({...data,id:crypto.randomUUID()});
   else if(["comment","resolve","reply"].includes(data.kind)) await replica.push({...data,id:crypto.randomUUID()});
 });

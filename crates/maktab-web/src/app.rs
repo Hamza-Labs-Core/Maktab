@@ -2478,6 +2478,10 @@ pub fn AppShell() -> impl IntoView {
                     && CommandFamily::of_engine(source.engine) == CommandFamily::Text;
                 if engine_session.get_value() != Some(st.session) {
                     engine_session.set_value(Some(st.session));
+                    if let Some(panel) = document().get_element_by_id("enginePanel") {
+                        let _ =
+                            panel.set_attribute("data-local-session", &st.generation.to_string());
+                    }
                     pdf_edit_pending.set(false);
                     pdf_viewer.update(WathaeqViewerState::reset);
                     pdf_search.update(WathaeqSearchState::clear);

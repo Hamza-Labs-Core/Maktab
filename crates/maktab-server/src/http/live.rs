@@ -1,6 +1,7 @@
 //! Transport-independent live endpoints shared with the edge adapter. Only editors
 //! may upgrade to the raw CRDT stream. Lower privileges use current projections.
 use super::{Method, RequestHead};
+use crate::auth::session::SessionManager;
 use crate::collab::{
     validate_ws_upgrade_at, AuthenticatedSession, CheckpointBlobStore, CollabSocketSession,
     RoomActor, RoomPolicyGuard, RoomRow, RoomWalStore, UpgradeAuth, WsMessage, WsUpgradeRequest,
@@ -69,6 +70,7 @@ pub fn route(method: Method, path: &str) -> Option<Endpoint> {
 /// The session comes from the regional BFF. The host supplies its configured
 /// origin and the transport's TLS flag, independent of any forwarding headers.
 pub fn upgrade(
+    sessions: &SessionManager,
     head: &RequestHead,
     expected_origin: &str,
     tls: bool,
@@ -86,6 +88,15 @@ pub fn upgrade(
         || head.path() != format!("/v1/live/{}/room", room.scope.doc_id.0)
         || !header("upgrade")?.eq_ignore_ascii_case("websocket")
         || !session.can_write()
+    {
+        return Err(WireErrorCode::Denied);
+    }
+    let active = sessions
+        .authenticate(head)
+        .map_err(|_| WireErrorCode::Denied)?;
+    if active.actor() != session.actor_id
+        || active.tenant() != room.scope.tenant_id
+        || session.auth_session != crate::collab::AuthSessionRef::WebSession(active.session_id())
     {
         return Err(WireErrorCode::Denied);
     }
@@ -126,4 +137,54 @@ pub fn current<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard>(
 ) -> Result<Vec<Visible>, WireErrorCode> {
     crate::collab::authorize_session_for_room_at(session, room.room(), false, Some(now_ms))?;
     Ok(project(surface, &room.project()?))
+}
+
+/// Regional account requests use the existing discussion routes so mentions,
+/// optimistic revisions, and ACL checks are identical in every app.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn comments(
+    sessions: &SessionManager,
+    service: &crate::drive::comments::Discussions<'_>,
+    mut tx: crate::drive::pg::PgDriveTx<'_>,
+    site: &super::origin::RegionalSite,
+    head: &RequestHead,
+    body: &[u8],
+) -> Result<
+    (super::ResponseHead, Vec<u8>),
+    (super::ResponseHead, maktab_protocol::drive::DriveApiError),
+> {
+    use crate::drive::http::{bilingual_error_response, handle_comments};
+    use maktab_protocol::drive::DriveErrorCode;
+    let denied = || bilingual_error_response(DriveErrorCode::Forbidden.into());
+    let active = if head.method == Method::Get {
+        sessions.authenticate(head)
+    } else {
+        sessions.verify_mutation(head)
+    }
+    .map_err(|_| denied())?;
+    if tx.scoped().scope().tenant_id != active.tenant() {
+        return Err(denied());
+    }
+    tracing::info!(name: "live.comments", "authenticated discussion request");
+    handle_comments(service, tx, site, active.actor(), head, body)
+}
+
+/// The locator has already selected the primary. Settle even a refusal, which
+/// can carry an attempt count. The caller receives the cookie only after commit.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn redeem(
+    gateway: &crate::drive::share_gateway::ShareGateway,
+    mut tx: crate::drive::pg::PgDriveTx<'_>,
+    location: crate::drive::share_gateway::LinkLocation,
+    input: &crate::drive::share_gateway::Redemption<'_>,
+) -> Result<
+    crate::drive::share_gateway::Gate<crate::drive::share_gateway::OpaqueSession>,
+    crate::drive::DriveError,
+> {
+    if tx.scoped().scope() != location.scope {
+        return Err(maktab_protocol::drive::DriveErrorCode::Forbidden.into());
+    }
+    let outcome = gateway.redeem(&mut tx.scoped(), location, input)?;
+    tracing::info!(name:"live.redeem", "settling link redemption");
+    outcome.settle(|| tx.commit())
 }

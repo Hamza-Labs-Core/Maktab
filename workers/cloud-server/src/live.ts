@@ -56,7 +56,7 @@ export function initial(app:string,values:Record<string,string>):State {
 }
 
 function anchor(doc:State,a?:Anchor) {
-  requireValid(a && only(a,["target","start","end"]) && Object.hasOwn(doc.fields,a.target)
+  requireValid(a && typeof a.target==="string" && only(a,["target","start","end"]) && Object.hasOwn(doc.fields,a.target)
     && Number.isInteger(a.start) && Number.isInteger(a.end) && a.start>=0 &&
     a.start<=a.end && a.end<=doc.fields[a.target].ids.length);
   return {target:a.target,start:a.start,end:a.end};

@@ -1571,6 +1571,7 @@ dependencies = [
  "tokio-postgres-rustls",
  "tracing",
  "uuid",
+ "wasm-bindgen",
  "zeroize",
 ]
 

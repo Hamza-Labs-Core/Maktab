@@ -69,7 +69,7 @@ export interface EngineInputs {
   readonly fonts: string;
 }
 
-export function stageRelease(build: string, dir = output, engines?: EngineInputs) {
+export function stageRelease(build: string, dir = output, engines?: EngineInputs, live = process.env.MAKTAB_LIVE === "1") {
   const manifestPath = join(dir, "manifest.json");
   const assets: Record<string, AssetEntry> = {
     "/": { contentType: "text/html; charset=utf-8", immutable: false },
@@ -133,6 +133,30 @@ export function stageRelease(build: string, dir = output, engines?: EngineInputs
     .replaceAll("maktab-web_bg.wasm", binary);
   const module = emit("maktab-web", "js", jsType, glue);
   const recovery = emitLazy("recovery", "js", jsType, readFileSync(join(web, "js/recovery.mjs"), "utf8"));
+  let liveBoot = "";
+  if (live) {
+    const script = (name: string) => readFileSync(join(web, "js", name + ".mjs"), "utf8");
+    const model = emitLazy("live-model", "js", jsType, script("live-model"));
+    const replica = emitLazy("live-replica", "js", jsType, script("replica").replace("./live-model.mjs", model));
+    const worker = emitLazy("live-worker", "js", jsType, script("live-worker").replace("./replica.mjs", replica));
+    const panel = emitLazy("live-panel", "js", jsType, script("live"));
+    const style = emitLazy("live-panel", "css", "text/css; charset=utf-8", minifyCss(readFileSync(join(web, "js/live.css"), "utf8")));
+    liveBoot = `const share=document.createElement("button");
+share.type="button";share.className="btn";share.id="liveShare";
+share.textContent=document.documentElement.lang==="ar"?"مشاركة":"Share";
+document.querySelector(".toolbar-row")?.append(share);
+async function openLive(){
+  share.disabled=true;
+  try {
+    const panel=await import("${panel}");
+    const link=document.createElement("link");
+    link.rel="stylesheet";link.href="${style}";document.head.append(link);
+    panel.mount("${worker}",share);
+  } finally { share.disabled=false; }
+}
+share.onclick=openLive;
+if(location.hash.startsWith("#s/")||location.hash.startsWith("#live/")) await openLive();`;
+  }
   const boot = emit("launcher", "js", jsType, `import init from "${module}";
 const hex = document.querySelector('meta[name="maktab-manifest-sha256"]').content;
 const digest = btoa(String.fromCharCode(...hex.match(/../g).map(pair => parseInt(pair, 16))));
@@ -143,6 +167,7 @@ if (!response.ok) throw Error("Release unavailable");
 globalThis.maktabManifest = Object.freeze({ json: await response.text(), sha256: hex });
 globalThis.maktabRecover = async file => (await import("${recovery}")).recover(file);
 await init({ module_or_path: "${binary}" });
+${liveBoot}
 `);
   const workers: Record<string, string> = {};
   const packs: PackEntry[] = [];

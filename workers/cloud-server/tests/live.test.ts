@@ -29,6 +29,7 @@ for (const app of ["nosos", "jadawel", "shara2e7", "rosoom", "wathaeq"]) {
     assert.throws(()=>commit(reply,"three","viewer"));
     assert.throws(()=>commit({...reply,delta:"hidden edit"},"two","commenter"));
     const rev=doc.rev;
+    assert.throws(()=>commit({kind:"presence",anchor:{...range,target:["1"]}}));
     commit({kind:"presence",anchor:{...range,end:0}});
     assert.equal(doc.rev,rev);
     assert.throws(()=>commit({kind:"presence",anchor:{...range,target:"missing"}}));
