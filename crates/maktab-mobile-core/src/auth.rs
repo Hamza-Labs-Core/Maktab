@@ -194,7 +194,7 @@ struct Draft {
 
 impl ProofKey for Draft {
     fn public_jwk(&self) -> PublicJwk {
-        self.key.clone()
+        self.key
     }
 
     fn sign_es256(&self, input: &[u8]) -> Result<[u8; 64], KeyError> {

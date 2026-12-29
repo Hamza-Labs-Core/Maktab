@@ -869,6 +869,11 @@ impl MobileSession {
         })
     }
 
+    /// SHA-256 of the file that was opened. An approval names the file by it.
+    pub fn fingerprint(&self) -> Result<Vec<u8>, MobileError> {
+        self.ask(|core| Ok(core.sha256.to_vec()))
+    }
+
     /// The bytes to sign with the device key, only if the request means the file shown here.
     pub fn prepare_approval(
         &self,
@@ -912,6 +917,8 @@ impl MobileSession {
 
     /// End the document. Tiles that are on the screen stay readable until they are released.
     /// A second call does nothing.
+    // Kotlin gives every object a `close` of its own.
+    #[uniffi::method(name = "shutdown")]
     pub fn close(&self) {
         self.shut();
     }

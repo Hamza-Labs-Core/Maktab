@@ -294,6 +294,8 @@ impl MobileRuntime {
     }
 
     /// Close every document. The host does this before the process ends.
+    // Kotlin gives every object a `close` of its own.
+    #[uniffi::method(name = "shutdown")]
     pub fn close(&self) {
         for session in self.open_sessions() {
             session.close();
