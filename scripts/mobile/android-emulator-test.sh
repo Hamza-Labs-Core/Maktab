@@ -38,7 +38,6 @@ done
 "$adb" shell am instrument -w "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee "$pictures/result.txt"
 "$adb" logcat -d -s AndroidRuntime:E DEBUG:F libc:F TestRunner:E > "$pictures/crashes.txt" || true
 "$adb" exec-out run-as "$package" tar -cf - -C files pictures | tar -xf - -C "$pictures" --strip-components=1 || true
-cat "$pictures/memory.txt" || true
 
 screen() { "$adb" exec-out uiautomator dump /dev/tty 2> /dev/null || true; }
 # Wait until the screen shows $1.
@@ -79,7 +78,12 @@ pixels = len(raw) - width * height * 4
 seen = {raw[at:at + 4] for y in range(height // 4, height * 3 // 4, 5)
         for at in range(pixels + y * width * 4, pixels + (y + 1) * width * 4, 20)}
 sys.exit(len(seen) <= 20)' || { echo "Nothing is drawn: $name"; break; }
-    { echo "$name"; "$adb" shell dumpsys meminfo "$package" | sed -n '/App Summary/,/TOTAL/p'; } | tee -a "$pictures/release-memory.txt"
+    # The whole process must stay below the 180 MiB of the design.
+    memory="$("$adb" shell dumpsys meminfo "$package" | tr -d '\r' | sed -n '/App Summary/,/TOTAL/p')"
+    printf '%s\n%s\n' "$name" "$memory" >> "$pictures/release-memory.txt"
+    total="$(sed -n 's/^ *TOTAL[A-Z ]*: *\([0-9]*\).*/\1/p' <<< "$memory")"
+    echo "$name: $((total / 1024)) MiB"
+    [ "$total" -gt 0 ] && [ "$total" -le $((180 * 1024)) ] || { echo "More than 180 MiB"; break; }
     "$adb" shell input keyevent BACK
     shows "Open a file" || break
     opened=$((opened + 1))

@@ -2,7 +2,6 @@ package dev.hamzalabs.maktab
 
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.os.Debug
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -87,14 +86,6 @@ class AppTest {
         }
     }
 
-    /** What the process needs now. The test itself is in it, too. */
-    private fun note(name: String) {
-        val now = Debug.MemoryInfo().also(Debug::getMemoryInfo)
-        val parts = listOf("java-heap", "native-heap", "code", "graphics", "private-other", "system")
-            .joinToString { "$it ${now.getMemoryStat("summary.$it").toInt() / 1024}" }
-        File(folder, "memory.txt").appendText("$name: ${now.totalPss / 1024} MiB ($parts)\n")
-    }
-
     private fun colours(shot: Bitmap): Int {
         val seen = HashSet<Int>()
         for (y in shot.height / 4 until shot.height * 3 / 4 step 5) {
@@ -113,7 +104,6 @@ class AppTest {
                 open(engine)
                 val shot = picture("${engine.name.lowercase()}-${language.tag}")
                 assertTrue("$engine is empty", colours(shot) > 20)
-                note("${engine.name.lowercase()}-${language.tag}")
                 rule.runOnUiThread { model.goHome() }
                 rule.waitForIdle()
             }
