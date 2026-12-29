@@ -115,7 +115,7 @@ final class AppTests: XCTestCase {
         XCTAssertTrue(app.buttons["undo"].waitForExistence(timeout: 10))
         keep("pen-en")
         app.buttons["undo"].tap()
-        XCTAssertTrue(app.buttons["undo"].waitForNonExistence(withTimeout: 10))
+        XCTAssertTrue(app.buttons["undo"].waitForNonExistence(timeout: 10))
         app.buttons["pen"].tap()
         paper.pinch(withScale: 2, velocity: 2)
         paper.swipeUp()
