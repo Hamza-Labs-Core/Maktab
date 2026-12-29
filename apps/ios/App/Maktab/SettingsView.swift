@@ -55,7 +55,9 @@ struct SettingsView: View {
             Text(words(.regionEu)).tag("eu")
             Text(words(.regionUs)).tag("us")
         }
-        TextField(words(.organisation), text: $organisation)
+        Text(words(.organisation)).font(.subheadline).padding(.top, 4).accessibilityHidden(true)
+        TextField("", text: $organisation)
+            .accessibilityLabel(words(.organisation))
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .keyboardType(.asciiCapable)
@@ -65,10 +67,10 @@ struct SettingsView: View {
             let name = organisation.trimmingCharacters(in: .whitespaces).lowercased()
             Task { await model.signIn.begin(region: region, organisation: name, browser: model.browser) }
         } label: {
-            Text(words(.signIn)).font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6)
+            Text(words(.signIn)).frame(maxWidth: .infinity)
         }
-        .buttonStyle(.borderedProminent)
-        .tint(Color(hex: 0x7C3AED))
+        .buttonStyle(Filled())
+        .padding(.top, 4)
         .disabled(organisation.trimmingCharacters(in: .whitespaces).isEmpty || model.signIn.state == .working)
         if let note { Text(words(note)).font(.callout) }
     }

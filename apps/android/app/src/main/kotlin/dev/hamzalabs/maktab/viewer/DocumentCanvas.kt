@@ -274,7 +274,7 @@ class DocumentCanvas(context: Context, private val model: ViewerModel) : View(co
     private companion object {
         /** Points between two pages. */
         const val GAP = 10.0
-        const val SHEET_ZOOM = 1.3f
+        const val SHEET_ZOOM = 0.9f
         const val MAX_ZOOM = 8f
         const val STEPS = 8
         const val INK_TOLERANCE = 0.35f

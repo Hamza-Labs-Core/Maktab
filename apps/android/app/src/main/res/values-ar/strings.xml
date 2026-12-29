@@ -19,8 +19,8 @@
     <string name="undo">تراجع</string>
     <string name="signatures">التواقيع</string>
     <string name="page_colour">لون الصفحة</string>
-    <string name="page_count">%1$d من %2$d</string>
-    <string name="sheet">ورقة %1$d</string>
+    <string name="page_count">%1$s من %2$s</string>
+    <string name="sheet">ورقة %1$s</string>
     <string name="partial">في هذا الملف شيء لا يظهر هنا.</string>
     <string name="exported">حُفظت النسخة.</string>
     <string name="ink_left_out">حُفظت النسخة من دون خطوط القلم، فهذا النوع من الملفات لا يحملها بعد.</string>
@@ -33,16 +33,16 @@
     <string name="scan_first_detail">نزيل من كل صورة المكان والوقت ونوع الهاتف.</string>
     <string name="scan_add">أضف صفحة</string>
     <string name="scan_finish">أنشئ ملف PDF</string>
-    <string name="scan_page">صفحة %1$d</string>
+    <string name="scan_page">صفحة %1$s</string>
     <string name="scan_remove">احذف</string>
-    <string name="scan_refused">صورة الصفحة %1$d تالفة، صوّرها من جديد.</string>
+    <string name="scan_refused">صورة الصفحة %1$s تالفة، صوّرها من جديد.</string>
 
     <string name="sign_none">لم يوقّع أحد هذا الملف.</string>
     <string name="sign_signed_detail">لم يتغير الملف منذ توقيعه، لكن هوية الموقّع غير مؤكدة على هذا الهاتف.</string>
     <string name="sign_verified_detail">لم يتغير الملف منذ توقيعه، وهوية الموقّع مؤكدة.</string>
     <string name="sign_modified_detail">تغيّر الملف بعد توقيعه، فلا تعتمد عليه.</string>
     <string name="sign_unavailable_detail">لا يمكن التحقق من هذا التوقيع هنا.</string>
-    <string name="sign_revision">التوقيع %1$d</string>
+    <string name="sign_revision">التوقيع %1$s</string>
     <string name="sign_timestamp">وقته موثوق</string>
     <string name="sign_covers">يشمل الملف كله</string>
     <string name="sign_covers_part">أُضيف شيء بعده</string>

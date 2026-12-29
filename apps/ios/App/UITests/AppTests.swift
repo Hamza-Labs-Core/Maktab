@@ -88,6 +88,8 @@ final class AppTests: XCTestCase {
         app.buttons["edit"].tap()
         let block = app.buttons["block"].firstMatch
         XCTAssertTrue(block.waitForExistence(timeout: 20))
+        // The sheet is turned round like the screen below it: the name on the right.
+        XCTAssertGreaterThan(app.staticTexts["اختر فقرة أو خلية"].frame.midX, app.buttons["close"].frame.midX)
         keep("edit-blocks-ar")
         block.tap()
         let editor = app.textViews["editor"]

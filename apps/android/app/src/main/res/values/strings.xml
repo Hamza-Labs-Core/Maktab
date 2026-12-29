@@ -19,8 +19,8 @@
     <string name="undo">Undo</string>
     <string name="signatures">Signatures</string>
     <string name="page_colour">Page colour</string>
-    <string name="page_count">%1$d of %2$d</string>
-    <string name="sheet">Sheet %1$d</string>
+    <string name="page_count">%1$s of %2$s</string>
+    <string name="sheet">Sheet %1$s</string>
     <string name="partial">Something in this file cannot be shown here.</string>
     <string name="exported">The copy is saved.</string>
     <string name="ink_left_out">The copy is saved without your pen strokes. This kind of file cannot hold them yet.</string>
@@ -33,16 +33,16 @@
     <string name="scan_first_detail">Place, time and phone model are removed from every picture.</string>
     <string name="scan_add">Add a page</string>
     <string name="scan_finish">Make the PDF</string>
-    <string name="scan_page">Page %1$d</string>
+    <string name="scan_page">Page %1$s</string>
     <string name="scan_remove">Remove</string>
-    <string name="scan_refused">Page %1$d is damaged. Take it again.</string>
+    <string name="scan_refused">Page %1$s is damaged. Take it again.</string>
 
     <string name="sign_none">Nobody has signed this file.</string>
     <string name="sign_signed_detail">The file has not changed since it was signed. The identity of the signer is not confirmed on this phone.</string>
     <string name="sign_verified_detail">The file has not changed since it was signed, and the identity of the signer is confirmed.</string>
     <string name="sign_modified_detail">The file was changed after it was signed. Do not rely on it.</string>
     <string name="sign_unavailable_detail">This signature cannot be checked here.</string>
-    <string name="sign_revision">Signature %1$d</string>
+    <string name="sign_revision">Signature %1$s</string>
     <string name="sign_timestamp">With a trusted time</string>
     <string name="sign_covers">Covers the whole file</string>
     <string name="sign_covers_part">Something was added after it</string>

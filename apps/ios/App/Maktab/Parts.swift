@@ -28,6 +28,22 @@ struct ToolButton: View {
     }
 }
 
+/// A wide button with words. White on purple, whatever colour the text around it has.
+struct Filled: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.palette) private var palette
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.headline)
+            .foregroundStyle(enabled ? Color.white : palette.soft)
+            .padding(.horizontal, 22)
+            .padding(.vertical, 14)
+            .background(enabled ? Color(hex: 0x7C3AED) : palette.raised, in: .capsule)
+            .opacity(configuration.isPressed ? 0.8 : 1)
+    }
+}
+
 /// The bar above a screen. It turns round with the language, unlike the paper.
 struct TopBar<Leading: View, Trailing: View>: View {
     @ViewBuilder let leading: Leading

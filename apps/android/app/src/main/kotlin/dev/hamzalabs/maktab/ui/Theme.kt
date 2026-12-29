@@ -4,13 +4,16 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 enum class Appearance { SYSTEM, LIGHT, DARK }
 
@@ -70,6 +73,21 @@ private val Dark = darkColorScheme(
     onErrorContainer = Color(0xFFFBE4E1),
 )
 
+/** Without the extra space between letters, which pulls joined Arabic letters apart. */
+private val Letters = Typography().run {
+    fun TextStyle.joined() = copy(letterSpacing = 0.sp)
+    copy(
+        titleMedium = titleMedium.joined(),
+        titleSmall = titleSmall.joined(),
+        bodyLarge = bodyLarge.joined(),
+        bodyMedium = bodyMedium.joined(),
+        bodySmall = bodySmall.joined(),
+        labelLarge = labelLarge.joined(),
+        labelMedium = labelMedium.joined(),
+        labelSmall = labelSmall.joined(),
+    )
+}
+
 @Composable
 fun isDark(appearance: Appearance): Boolean = when (appearance) {
     Appearance.SYSTEM -> isSystemInDarkTheme()
@@ -81,6 +99,7 @@ fun isDark(appearance: Appearance): Boolean = when (appearance) {
 fun MaktabTheme(dark: Boolean, content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = if (dark) Dark else Light,
+        typography = Letters,
         shapes = Shapes(
             small = RoundedCornerShape(8.dp),
             medium = RoundedCornerShape(14.dp),

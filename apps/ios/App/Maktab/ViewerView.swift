@@ -56,10 +56,14 @@ struct ViewerView: View {
         .notes($note)
         .onChange(of: palette.dark) { turned = false }
         .sheet(item: $panel) { panel in
-            switch panel {
-            case .edit: EditView(model: model)
-            case .signatures: SignView(model: model, region: app.settings.region)
+            Group {
+                switch panel {
+                case .edit: EditView(model: model)
+                case .signatures: SignView(model: model, region: app.settings.region)
+                }
             }
+            .dressed(app.settings)
+            .preferredColorScheme(app.settings.appearance.scheme)
         }
         .sheet(item: $offer) { made in
             FileSaver(file: made.file) { saved in

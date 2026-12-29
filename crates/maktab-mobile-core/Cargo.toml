@@ -45,7 +45,7 @@ uniffi = "=0.31.2"
 uuid.workspace = true
 zeroize = "1"
 # The engines at the commits the web workers use. `scripts/ci/engines.py` checks that they
-# stay equal. Without their bundled fonts: this crate registers its own three faces.
+# stay equal. Without their bundled fonts: this crate registers its own.
 # A line stays between the engines, so that two of them can move at the same time.
 wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "9913222831a5f89870f4bc04b5f3652cb4d493ac", default-features = false }
 wathaeq-render = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "9913222831a5f89870f4bc04b5f3652cb4d493ac", default-features = false }

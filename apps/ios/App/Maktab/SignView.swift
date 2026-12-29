@@ -53,10 +53,9 @@ struct SignView: View {
                     Text(words(.approveTitle)).font(.headline)
                     Text(words(.approveDetail)).foregroundStyle(palette.soft)
                     Button { Task { await approve() } } label: {
-                        Text(words(.approveAction)).font(.headline).padding(.horizontal, 12).padding(.vertical, 6)
+                        Text(words(.approveAction))
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color(hex: 0x7C3AED))
+                    .buttonStyle(Filled())
                     .disabled(working)
                     if let note { Text(note).accessibilityIdentifier("approval") }
                 }

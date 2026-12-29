@@ -10,7 +10,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -34,9 +33,10 @@ import dev.hamzalabs.maktab.R
 import dev.hamzalabs.maktab.auth.SignInState
 import dev.hamzalabs.maktab.ui.Appearance
 import dev.hamzalabs.maktab.ui.Language
+import dev.hamzalabs.maktab.ui.Sheet
 
 @Composable
-fun SettingsSheet(model: AppModel, activity: FragmentActivity, onClose: () -> Unit) = ModalBottomSheet(onClose) {
+fun SettingsSheet(model: AppModel, activity: FragmentActivity, onClose: () -> Unit) = Sheet(onClose) {
     val settings = model.settings
     Column(
         Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).navigationBarsPadding().padding(bottom = 24.dp),

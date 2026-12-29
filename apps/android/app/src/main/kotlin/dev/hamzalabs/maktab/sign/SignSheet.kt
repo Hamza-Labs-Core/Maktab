@@ -17,7 +17,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,6 +44,7 @@ import dev.hamzalabs.maktab.core.generated.checkApproval
 import dev.hamzalabs.maktab.ui.LocalDark
 import dev.hamzalabs.maktab.ui.LocalRegion
 import dev.hamzalabs.maktab.ui.words
+import dev.hamzalabs.maktab.ui.Sheet
 import dev.hamzalabs.maktab.viewer.ViewerModel
 import kotlinx.coroutines.launch
 import java.security.SecureRandom
@@ -81,8 +81,8 @@ private fun colours(state: SignatureState): Pair<Color, Color> {
 }
 
 @Composable
-fun SignSheet(model: ViewerModel, activity: FragmentActivity, onClose: () -> Unit) = ModalBottomSheet(onClose) {
-    val summary = model.signatures ?: return@ModalBottomSheet
+fun SignSheet(model: ViewerModel, activity: FragmentActivity, onClose: () -> Unit) = Sheet(onClose) {
+    val summary = model.signatures ?: return@Sheet
     Column(
         Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).navigationBarsPadding().padding(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),

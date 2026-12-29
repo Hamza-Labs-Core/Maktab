@@ -111,12 +111,13 @@ fn sniff_package(bytes: &[u8]) -> Option<EngineKind> {
 
 /// Estimated bytes of input, model and fonts while a document is open.
 pub fn model_cost(kind: EngineKind, input: u64) -> u64 {
+    let fonts = crate::fonts::REGISTRY_BYTES;
     let (factor, fixed) = match kind {
         // Read in place; page content is decoded into scratch.
         EngineKind::Wathaeq => (1, 2 << 20),
         // Compressed XML grows several times when it becomes a model.
-        EngineKind::Nosos | EngineKind::Jadawel | EngineKind::Shara2e7 => (4, 6 << 20),
-        EngineKind::Rosoom => (6, 4 << 20),
+        EngineKind::Nosos | EngineKind::Jadawel | EngineKind::Shara2e7 => (4, fonts + (4 << 20)),
+        EngineKind::Rosoom => (6, fonts + (2 << 20)),
     };
     input.saturating_mul(factor).saturating_add(fixed)
 }

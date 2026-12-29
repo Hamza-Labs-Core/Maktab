@@ -11,7 +11,7 @@ import UIKit
 final class DocumentCanvas: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     /// Points between two pages.
     private static let gap = 10.0
-    private static let sheetZoom = 1.3
+    private static let sheetZoom = 0.9
     private static let maxZoom = 8.0
     private static let darkPaper = UIColor(hex: 0x1C1A1B)
 

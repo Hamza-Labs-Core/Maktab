@@ -27,7 +27,12 @@ targets:
   Maktab:
     type: application
     platform: iOS
-    sources: [Maktab]
+    sources:
+      - Maktab
+      # The licences of the fonts inside the core travel with them.
+      - path: ../../../crates/maktab-mobile-core/assets/fonts/licences
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: MaktabMobile
         product: MaktabKit

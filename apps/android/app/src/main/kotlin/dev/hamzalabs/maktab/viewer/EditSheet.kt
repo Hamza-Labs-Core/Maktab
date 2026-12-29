@@ -11,10 +11,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -38,6 +36,7 @@ import dev.hamzalabs.maktab.core.generated.EditBlock
 import dev.hamzalabs.maktab.core.generated.EditTarget
 import dev.hamzalabs.maktab.core.generated.MobileException
 import dev.hamzalabs.maktab.core.generated.TextChange
+import dev.hamzalabs.maktab.ui.Sheet
 import dev.hamzalabs.maktab.ui.ToolButton
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -46,7 +45,7 @@ import kotlinx.coroutines.sync.withLock
 /** Choose a paragraph or a cell and type. Every finished word is saved at once. */
 @Composable
 fun EditSheet(model: ViewerModel, onError: (MobileException) -> Unit, onClose: () -> Unit) =
-    ModalBottomSheet(onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    Sheet(onClose, whole = true) {
         val blocks = remember { mutableStateListOf<EditBlock>() }
         var loaded by remember { mutableStateOf(false) }
         var chosen by remember { mutableStateOf<Int?>(null) }

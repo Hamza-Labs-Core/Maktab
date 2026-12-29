@@ -3,11 +3,13 @@ package dev.hamzalabs.maktab
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Debug
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
@@ -124,6 +126,8 @@ class AppTest {
         open(EngineKind.NOSOS)
         rule.onNodeWithTag("edit").performClick()
         rule.waitUntil(60_000) { rule.onAllNodesWithTag("block").fetchSemanticsNodes().isNotEmpty() }
+        // The sheet is a window of its own and still speaks the language of the app.
+        rule.onNodeWithText("اختر فقرة أو خلية").assertIsDisplayed()
         picture("edit-blocks-ar")
         rule.onAllNodesWithTag("block").onFirst().performClick()
         rule.onNodeWithTag("editor").performTextInput("مرحبًا 😀 ")

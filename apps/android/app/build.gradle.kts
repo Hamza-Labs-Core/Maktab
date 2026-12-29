@@ -38,6 +38,8 @@ android {
 
     // The bindings that scripts/mobile/build-android.sh generates.
     sourceSets["main"].kotlin.srcDir("src/generated/kotlin")
+    // The licences of the fonts inside the core travel with them.
+    sourceSets["main"].assets.srcDir("../../../crates/maktab-mobile-core/assets/fonts/licences")
 
     packaging {
         // Stored as they are, so the system maps them from the package at 16 KiB pages.
