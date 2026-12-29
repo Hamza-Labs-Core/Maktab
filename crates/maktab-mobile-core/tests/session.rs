@@ -103,28 +103,30 @@ fn equal_requests_share_a_job_and_a_cancelled_one_is_silent() {
     let session = host.sample(EngineKind::Wathaeq, true);
     settled(&session);
     // Something to do, so that the others wait.
-    for col in 0..3 {
-        session.request_tile(tile(col, 3), 1, 0).unwrap();
-    }
+    let mut missing: Vec<u64> = (0..3)
+        .map(|col| session.request_tile(tile(col, 3), 1, 0).unwrap())
+        .collect();
     let one = session.request_tile(tile(1, 1), 1, 9).unwrap();
     let two = session.request_tile(tile(1, 1), 1, 9).unwrap();
     let cancelled = session.request_tile(tile(2, 1), 1, 10).unwrap();
     let silent = session.cancel_job(cancelled);
     assert_eq!(one, two);
-    let mut jobs = Vec::new();
-    loop {
-        let events = session.poll_events(16, 400).unwrap();
-        if events.is_empty() {
-            break;
-        }
-        for event in events {
+    missing.push(one);
+    if !silent {
+        // The worker had it already.
+        missing.push(cancelled);
+    }
+    let until = Instant::now() + Duration::from_secs(60);
+    while !missing.is_empty() {
+        assert!(Instant::now() < until, "{missing:?}");
+        for event in session.poll_events(16, 1_000).unwrap() {
             if let MobileEvent::TileReady { job_id, .. } = event {
-                jobs.push(job_id);
+                let at = missing.iter().position(|job| *job == job_id);
+                missing.swap_remove(at.expect("only what was asked for, and once"));
             }
         }
     }
-    assert_eq!(jobs.iter().filter(|job| **job == one).count(), 1);
-    assert_eq!(jobs.contains(&cancelled), !silent);
+    assert!(session.poll_events(16, 50).unwrap().is_empty());
     assert!(!session.cancel_job(cancelled));
 }
 
