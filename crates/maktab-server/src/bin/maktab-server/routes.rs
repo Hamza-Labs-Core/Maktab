@@ -162,3 +162,14 @@ mod tests {
         assert_eq!(refusal(&site, "/mcpx", &own), DriveErrorCode::NotFound);
     }
 }
+
+#[test]
+fn mobile_gateway_does_not_forward_arbitrary_routes() {
+    assert!(mobile_path("/auth/native/refresh"));
+    assert!(mobile_path("/v1/sign/trust-list"));
+    assert!(mobile_path(
+        "/v1/sign/envelopes/c048c763-31c3-4a92-8d46-4e1872a11da9/approve"
+    ));
+    assert!(!mobile_path("/auth/native/../internal"));
+    assert!(!mobile_path("/v1/sign/envelopes/fake/approve"));
+}

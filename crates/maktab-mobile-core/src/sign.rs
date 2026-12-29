@@ -478,3 +478,21 @@ pub fn check_approval(
 pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
     Digest32::of(bytes).0
 }
+
+#[test]
+fn all_five_badges_and_regional_challenge_binding() {
+    for (badge, state) in [
+        (SignatureBadge::Verified, SignatureState::Verified),
+        (SignatureBadge::Signed, SignatureState::Signed),
+        (SignatureBadge::Modified, SignatureState::Modified),
+        (SignatureBadge::Unavailable, SignatureState::Unavailable),
+        (SignatureBadge::Unsigned, SignatureState::Unsigned),
+    ] {
+        let result = SignatureSummary::new(badge, vec![]);
+        assert_eq!(result.state, state);
+        if state == SignatureState::Verified {
+            assert_eq!(result.label_ar, "موثّق");
+        }
+    }
+    assert!(decode_approval(b"{}".to_vec(), "bad".into(), "me-ksa".into(), 42).is_err());
+}

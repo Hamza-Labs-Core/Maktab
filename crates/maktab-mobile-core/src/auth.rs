@@ -246,3 +246,16 @@ pub fn finish_proof(input: Vec<u8>, signature_der: Vec<u8>) -> Result<String, Mo
         ))
     })
 }
+
+#[test]
+fn native_response_is_bounded_and_dpop_only() {
+    let response = |kind: &str| {
+        serde_json::to_vec(&serde_json::json!({"token_type":kind,"access_token":"canary","refresh_token":"other","expires_in":60,"device_id":"c048c763-31c3-4a92-8d46-4e1872a11da9"})).unwrap()
+    };
+    assert!(native_tokens(response("Bearer"), 10).is_err());
+    assert!(native_tokens(vec![0; MAX_RESPONSE_BYTES + 1], 10).is_err());
+    assert_eq!(
+        native_tokens(response("DPoP"), 10).unwrap().expires_unix,
+        70
+    );
+}

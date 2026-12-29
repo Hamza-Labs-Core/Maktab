@@ -163,3 +163,27 @@ mod tests {
         }
     }
 }
+
+#[test]
+fn open_documents_are_detected_before_embedded_office_objects() {
+    for (mime, engine) in [
+        ("text", EngineKind::Nosos),
+        ("spreadsheet", EngineKind::Jadawel),
+        ("graphics", EngineKind::Rosoom),
+        ("presentation", EngineKind::Shara2e7),
+    ] {
+        let mut bytes = b"PK\x03\x04".to_vec();
+        bytes.resize(30, 0);
+        bytes[26] = 8;
+        let kind = format!("application/vnd.oasis.opendocument.{mime}");
+        bytes[18] = kind.len() as u8;
+        bytes[22] = bytes[18];
+        bytes.extend_from_slice(format!("mimetype{kind}word/document.xml").as_bytes());
+        assert_eq!(sniff(&bytes), Some(engine));
+    }
+    assert_eq!(
+        sniff(b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"),
+        Some(EngineKind::Rosoom)
+    );
+    assert_eq!(sniff(b"a\tb\n1\t2"), Some(EngineKind::Jadawel));
+}

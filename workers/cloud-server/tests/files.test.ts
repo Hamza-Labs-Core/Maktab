@@ -167,7 +167,7 @@ test("ODF slides and drawings retain text, geometry and connector references",as
 });
 test("PDF notes export as escaped XFDF and readable Markdown",async()=>{
   const pdf=await open(desktop+"agreement-en.pdf");
-  pdf.nodes.push({kind:"note",ref:"note",parent:"1",attrs:{at:"10,10",size:"20,20"},text:"A & <B>"});
+  pdf.nodes.push({kind:"note",ref:"note",parent:"1",attrs:{at:"10,10"},text:"A & <B>"});
   assert.match(new TextDecoder().decode(await saved(pdf,"xfdf")),/A &amp; &lt;B&gt;/);
   assert.match(new TextDecoder().decode(await saved(pdf,"md")),/A & <B>/);
 });

@@ -514,3 +514,25 @@ fn trim_incomplete_utf8_tail(prefix: &[u8]) -> &[u8] {
         }
     }
 }
+
+#[test]
+fn open_format_routing_and_package_conflicts() {
+    for (name, bytes, format) in [
+        ("a.tsv", &b"x\ty"[..], LocalFormat::Tsv),
+        ("a.odg", b"PK\x03\x04", LocalFormat::Odg),
+        ("a.xfdf", b"<xfdf/>", LocalFormat::Xfdf),
+    ] {
+        assert_eq!(
+            detect_local_format(name, bytes, bytes.len() as u64, 4096),
+            Ok((format.engine(), format))
+        );
+    }
+    let mut prefix = [0u8; 30];
+    prefix[..4].copy_from_slice(b"PK\x03\x04");
+    prefix[26] = 8;
+    let mime = b"application/vnd.oasis.opendocument.text";
+    prefix[18] = mime.len() as u8;
+    prefix[22] = prefix[18];
+    let bytes = [&prefix[..], b"mimetype", mime].concat();
+    assert!(detect_local_format("bad.ods", &bytes, bytes.len() as u64, 4096).is_err());
+}

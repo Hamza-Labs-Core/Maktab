@@ -18,6 +18,19 @@ class StagingTest {
     val folder = TemporaryFolder()
     private lateinit var staging: Staging
 
+    @Test
+    fun batchDeduplicatesAndRollsBackOnAggregateOverflow() {
+        val ids = listOf("first","second","first")
+        assertThrows(MobileException.BudgetExceeded::class.java) {
+            staging.batch(ids, { it }, 5) { ByteArray(3).inputStream() }
+        }
+        assertEquals(emptyList<String>(), files())
+        assertEquals(listOf("first","second"), staging.batch(ids, { it }, 6) { ByteArray(3).inputStream() })
+        assertThrows(MobileException.BudgetExceeded::class.java) {
+            staging.batch((0..Staging.MAX_ITEMS).toList(), { it.toString() }) { byteArrayOf(1).inputStream() }
+        }
+    }
+
     @Before
     fun open() {
         staging = Staging(folder.newFolder("staging"))

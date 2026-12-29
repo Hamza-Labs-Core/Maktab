@@ -593,3 +593,21 @@ fn store(path: &Path, now: Loaded, mut commit: Commit) -> Reply<bool> {
     }
     Ok(true)
 }
+
+#[test]
+fn open_document_endings_and_app_boundaries() {
+    for (ext, app) in [
+        ("odt", AppType::Nosos),
+        ("MD", AppType::Nosos),
+        ("txt", AppType::Nosos),
+        ("csv", AppType::Jadawel),
+        ("tsv", AppType::Jadawel),
+        ("ods", AppType::Jadawel),
+        ("odp", AppType::Shara2e7),
+        ("odg", AppType::Rosoom),
+        ("svg", AppType::Rosoom),
+    ] {
+        assert_eq!(app_of(Path::new(&format!("a.{ext}"))), Some(app));
+    }
+    assert_eq!(app_of(Path::new("a.odt.exe")), None);
+}
