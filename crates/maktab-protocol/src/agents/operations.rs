@@ -27,7 +27,7 @@ use alloc::{
     vec::Vec,
 };
 use core::fmt;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
 type Reply<T> = Result<T, AgentError>;
@@ -353,6 +353,18 @@ macro_rules! calls {
             pub const fn tool(&self) -> AgentTool {
                 match self {
                     $(Self::$name(_) => AgentTool::$name,)+
+                }
+            }
+        }
+
+        impl AgentTool {
+            /// Read the arguments of this tool.
+            pub fn read_call<'de, D: Deserializer<'de>>(
+                self,
+                arguments: D,
+            ) -> Result<AgentCall, D::Error> {
+                match self {
+                    $(Self::$name => $name::deserialize(arguments).map(AgentCall::$name),)+
                 }
             }
         }

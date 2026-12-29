@@ -1,0 +1,34 @@
+[package]
+name = "maktab-agent"
+description = "Agent tools for local documents: five engines, MCP over stdio and a command line"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# The engines are the commits that maktab-wasm uses. `scripts/ci/engines.py` checks that.
+[dependencies]
+base64 = "0.22"
+jadawel-core = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "052358635b0ad0f888bb545acf948dc9f7be1f02", default-features = false }
+maktab-protocol.workspace = true
+nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "4244211e2613111da9e74bd385a74ad77df3834a", default-features = false }
+rosoom-core = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "c51fb9c26628c932ed55d2e77fa99cc515657bc9", default-features = false }
+serde = { workspace = true, features = ["std"] }
+serde_json.workspace = true
+sha2 = "0.10"
+shara2e7-core = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "3e93461795c9ee7b586fcac7718523bbf2c410a5", default-features = false }
+tracing = { workspace = true, features = ["std"] }
+uuid.workspace = true
+wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "9913222831a5f89870f4bc04b5f3652cb4d493ac", default-features = false }
+
+# Files, logs and the program exist only outside the browser.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+maktab-crypto.workspace = true
+tempfile = "3"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
+
+[[bin]]
+name = "maktab-agent"
+path = "src/bin/maktab-agent.rs"
