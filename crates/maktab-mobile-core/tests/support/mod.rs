@@ -109,7 +109,7 @@ impl Picture {
             .as_chunks::<4>()
             .0
             .iter()
-            .filter(|pixel| *pixel != paper)
+            .filter(|pixel| **pixel != paper)
             .count()
     }
 }

@@ -36,7 +36,7 @@ jobs:
           toolchain: ${{ env.STABLE_RUST }}
           components: rustfmt, clippy
       - run: cargo fmt --check
-      - run: cargo clippy -p maktab-mobile-core -p maktab-protocol --all-targets -- -D warnings
+      - run: cargo clippy -p maktab-mobile-core -p maktab-protocol --all-targets --keep-going -- -D warnings
       # A lint does not hide what the tests say.
       - if: ${{ !cancelled() }}
         run: cargo test -p maktab-mobile-core --all-targets --no-fail-fast

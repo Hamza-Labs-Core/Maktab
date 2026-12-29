@@ -153,7 +153,7 @@ fn a_proof_made_in_two_steps_is_one_the_server_accepts() {
             break key;
         }
     };
-    let point = key.verifying_key().to_encoded_point(false);
+    let point = key.verifying_key().to_sec1_point(false);
     let url = "https://eu.maktab.hamzalabs.dev/auth/native/exchange";
     let input = proof_input(
         url.into(),
