@@ -122,12 +122,18 @@ jobs:
           gradle-version: "8.11.1"
       - name: Build the app
         working-directory: apps/android
-        run: gradle --no-daemon assembleDebug assembleDebugAndroidTest
+        run: gradle --no-daemon assembleDebug assembleDebugAndroidTest assembleRelease
       - name: Every library of the package is aligned to 16 KiB
         run: |
-          apk=apps/android/app/build/outputs/apk/debug/app-debug.apk
-          python3 scripts/mobile/check_elf_alignment.py --expect libmaktab_mobile.so --expect libjnidispatch.so "$apk"
-          "$(ls -d "$ANDROID_HOME"/build-tools/3[5-9]* | sort -V | tail -n 1)/zipalign" -c -P 16 -v 4 "$apk"
+          tools="$(ls -d "$ANDROID_HOME"/build-tools/3[5-9]* | sort -V | tail -n 1)"
+          for apk in debug/app-debug.apk release/app-release-unsigned.apk; do
+            apk="apps/android/app/build/outputs/apk/$apk"
+            python3 scripts/mobile/check_elf_alignment.py --expect libmaktab_mobile.so --expect libjnidispatch.so "$apk"
+            "$tools/zipalign" -c -P 16 -v 4 "$apk"
+          done
+          # Signed with the key for debugging, so that the emulator takes it. It is not for people.
+          "$tools/apksigner" sign --ks ~/.android/debug.keystore --ks-pass pass:android \
+            --out "$RUNNER_TEMP/app-release-check.apk" "$apk"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: maktab-android-debug-apk
@@ -137,6 +143,12 @@ jobs:
         with:
           name: maktab-android-test-apk
           path: apps/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: maktab-android-release-check-apk
+          path: ${{ runner.temp }}/app-release-check.apk
+          retention-days: 3
           if-no-files-found: error
 
   # The x86 slice on the emulator that developers use, with the real core and real documents.
@@ -159,7 +171,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Open every kind of document, edit Arabic and write with a pen
-        run: bash scripts/mobile/android-emulator-test.sh apk/app-debug.apk apk/app-debug-androidTest.apk pictures
+        run: bash scripts/mobile/android-emulator-test.sh apk/app-debug.apk apk/app-debug-androidTest.apk apk/app-release-check.apk pictures
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() }}
         with:
