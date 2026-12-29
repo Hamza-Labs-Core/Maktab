@@ -33,7 +33,7 @@ env:
 jobs:
   mobile-core-linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -48,6 +48,12 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
           arguments: --all-features
+      - name: Debug core render, leases and peak RSS
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/app_smoke.py debug --core-only
+      - name: Mobile release core render, leases and peak RSS
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/app_smoke.py mobile-release --core-only
 
   # Each library takes about ten minutes, so they are built next to each other. `host` is the
   # one for this machine: with it the unit tests run while the others are still being built.
@@ -177,7 +183,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Open every kind of document, edit Arabic and write with a pen
+      - name: Android Debug and Release crashes, sample PSS, rendering, Arabic and pen
         run: bash scripts/mobile/android-emulator-test.sh apk/app-debug.apk apk/app-debug-androidTest.apk apk/app-release-check.apk pictures
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() }}
@@ -259,25 +265,20 @@ jobs:
             -destination generic/platform=iOS -derivedDataPath "$RUNNER_TEMP/device" CODE_SIGNING_ALLOWED=NO
       - name: The Share Extension has no engine in it
         run: bash scripts/mobile/check_share_extension.sh "$RUNNER_TEMP/device/Build/Products/Release-iphoneos/Maktab.app"
-      - name: Build for the simulator
+      - name: Boot the iPhone simulator
         id: simulator
         if: ${{ !cancelled() && steps.device.outcome == 'success' }}
         run: |
           phone="$(xcrun simctl list devices available "iOS $IOS_VERSION" | grep -E '^ +iPhone [0-9]+ ' | tail -n 1 | grep -oE '[0-9A-F-]{36}')"
           echo "PHONE=$phone" >> "$GITHUB_ENV"
           xcrun simctl boot "$phone"
-          xcodebuild build-for-testing -quiet -project apps/ios/App/Maktab.xcodeproj -scheme Maktab \
-            -destination "id=$phone" -derivedDataPath "$RUNNER_TEMP/simulator" CODE_SIGN_IDENTITY=-
-      - name: Open every kind of document, edit Arabic and write with a pen
+          xcrun simctl bootstatus "$phone" -b
+      - name: iOS Debug crashes, physical footprint, rendering, Arabic and pen
         if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
-        run: |
-          xcodebuild test-without-building -project apps/ios/App/Maktab.xcodeproj -scheme Maktab \
-            -destination "id=$PHONE" -derivedDataPath "$RUNNER_TEMP/simulator" -resultBundlePath "$RUNNER_TEMP/result.xcresult"
-      - name: Take the pictures out of the result
+        run: bash scripts/mobile/ios-simulator-test.sh Debug
+      - name: iOS Release crashes, physical footprint, rendering, Arabic and pen
         if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
-        run: |
-          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/result.xcresult" --output-path pictures
-          python3 scripts/mobile/ios_pictures.py pictures
+        run: bash scripts/mobile/ios-simulator-test.sh Release
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
         with:

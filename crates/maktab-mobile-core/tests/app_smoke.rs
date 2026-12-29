@@ -71,17 +71,26 @@ fn render_all_formats_and_release_every_lease() {
         }
     }
     let pdf = annotated_pdf();
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="100">
+        <rect x="8" y="8" width="96" height="50" aria-label="Start"/>
+    </svg>"#;
     for (kind, suffix, bytes, exports) in [
         (Nosos, "md", "# عنوان\nCanary".as_bytes(), &["odt"][..]),
         (Nosos, "txt", b"Canary", &[]),
         (Jadawel, "csv", b"Item,Count\nOne,1", &["ods"]),
         (Jadawel, "tsv", b"Item\tCount\nOne\t1", &[]),
-        (Rosoom, "svg", br#"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="100"><rect x="8" y="8" width="96" height="50" aria-label="Start"/></svg>"#, &["odg", "fodg"]),
+        (Rosoom, "svg", svg.as_slice(), &["odg", "fodg"]),
         (Wathaeq, "pdf", pdf.as_slice(), &[]),
     ] {
-        let source = DocumentSource::Typed { id: host.stage(bytes), extension: suffix.into() };
+        let source = DocumentSource::Typed {
+            id: host.stage(bytes),
+            extension: suffix.into(),
+        };
         let session = host.runtime.open_document(source, None).unwrap();
-        let copies: Vec<_> = exports.iter().map(|&ext| (ext, session.export_as(ext.into()).unwrap())).collect();
+        let copies: Vec<_> = exports
+            .iter()
+            .map(|&ext| (ext, session.export_as(ext.into()).unwrap()))
+            .collect();
         check_view(&host, &session, kind, suffix);
         for (ext, file) in copies {
             check_view(&host, &host.open_staged(&file.id).unwrap(), kind, ext);
