@@ -5,7 +5,7 @@
 | Epic | 9 · Live documents, history and agents |
 | Status | Ready to build, not started |
 | Needs first | S09-01, S09-04 and S09-07 for the app, S09-10, S04-02 |
-| Spec and design | [Spec 04](../../spec/04-live-documents-history-and-agents.md) · [Design 09](../../system-design/09-document-history-and-agents-design.md), section 8 |
+| Spec and design | [Spec 04](../../spec/04-live-documents-history-and-agents.md) · [Spec 06](../../spec/06-agent-authoring-review-and-styling.md) · [Design 09](../../system-design/09-document-history-and-agents-design.md), section 8 · [Design 10](../../system-design/10-unified-agent-platform-design.md) |
 
 ## User story
 
