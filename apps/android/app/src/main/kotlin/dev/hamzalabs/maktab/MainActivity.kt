@@ -38,6 +38,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        // After a rotation it was taken before.
         if (savedInstanceState == null) take(intent)
         setContent {
             val dark = isDark(model.settings.appearance)
@@ -84,6 +85,8 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun take(intent: Intent) {
+        // From the list of open apps comes the intent of long ago. What it offered was opened then.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         when (intent.action) {
             Intent.ACTION_VIEW -> {
                 val uri = intent.data ?: return
@@ -92,8 +95,6 @@ class MainActivity : FragmentActivity() {
             Intent.ACTION_SEND ->
                 IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let(model::openUri)
         }
-        // A rotation must not open the file again.
-        setIntent(Intent(Intent.ACTION_MAIN))
     }
 
     private fun hide(hidden: Boolean) {

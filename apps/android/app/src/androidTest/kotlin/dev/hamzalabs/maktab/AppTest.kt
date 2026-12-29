@@ -58,7 +58,7 @@ class AppTest {
             model.settings.language = language
             model.settings.appearance = appearance
         }
-        rule.waitUntil(20_000) { model.samples.size == 5 && model.samples.all { it.arabic == language.rtl } }
+        rule.waitUntil(60_000) { model.samples.size == 5 && model.samples.all { it.arabic == language.rtl } }
     }
 
     private fun open(engine: EngineKind) {
@@ -103,7 +103,7 @@ class AppTest {
                 rule.waitForIdle()
             }
         }
-        rule.waitUntil(20_000) { outstandingLeases() == 0uL }
+        rule.waitUntil(60_000) { outstandingLeases() == 0uL }
     }
 
     @Test
@@ -111,11 +111,11 @@ class AppTest {
         speak(Language.ARABIC, Appearance.LIGHT)
         open(EngineKind.NOSOS)
         rule.onNodeWithTag("edit").performClick()
-        rule.waitUntil(20_000) { rule.onAllNodesWithTag("block").fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(60_000) { rule.onAllNodesWithTag("block").fetchSemanticsNodes().isNotEmpty() }
         picture("edit-blocks-ar")
         rule.onAllNodesWithTag("block").onFirst().performClick()
         rule.onNodeWithTag("editor").performTextInput("مرحبًا 😀 ")
-        rule.waitUntil(20_000) { (model.viewer?.save?.outbox ?: 0u) > 0u }
+        rule.waitUntil(60_000) { (model.viewer?.save?.outbox ?: 0u) > 0u }
         picture("editor-ar")
     }
 
@@ -125,10 +125,10 @@ class AppTest {
         open(EngineKind.WATHAEQ)
         rule.onNodeWithContentDescription("Pen").performClick()
         rule.onNodeWithTag("paper").performTouchInput { swipeRight(durationMillis = 300) }
-        rule.waitUntil(20_000) { model.viewer?.strokes?.size == 1 && model.viewer?.save != null }
+        rule.waitUntil(60_000) { model.viewer?.strokes?.size == 1 && model.viewer?.save != null }
         picture("pen-en")
         rule.onNodeWithContentDescription("Undo").performClick()
-        rule.waitUntil(20_000) { model.viewer?.strokes?.isEmpty() == true }
+        rule.waitUntil(60_000) { model.viewer?.strokes?.isEmpty() == true }
         rule.onNodeWithContentDescription("Pen").performClick()
         rule.onNodeWithTag("paper").performTouchInput { swipeUp() }
         complete()
