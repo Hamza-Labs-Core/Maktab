@@ -24,7 +24,8 @@ private = { ignore = true }
 # The Nosos and Wathaeq engine crates are Hamza Labs' own code under MPL-2.0, linked
 # only into their respective web workers. `imbl` and `imbl-sized-chunks` are Loro 1.21.1's
 # transitive persistent-collection crates under weak file-level MPL-2.0. The exceptions name
-# these crates and nothing else.
+# these crates and nothing else. UniFFI is Mozilla's bridge between the mobile core and Swift
+# and Kotlin, used unmodified.
 exceptions = [
     # S07-03 limits the royalty-free option to the Slint runtime, compiler and test backend.
     { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "slint" },
@@ -53,6 +54,14 @@ exceptions = [
     { allow = ["MPL-2.0"], crate = "shara2e7-core" },
     { allow = ["MPL-2.0"], crate = "shara2e7-render" },
     { allow = ["MPL-2.0"], crate = "maktab-kit" },
+    { allow = ["MPL-2.0"], crate = "uniffi" },
+    { allow = ["MPL-2.0"], crate = "uniffi_bindgen" },
+    { allow = ["MPL-2.0"], crate = "uniffi_core" },
+    { allow = ["MPL-2.0"], crate = "uniffi_internal_macros" },
+    { allow = ["MPL-2.0"], crate = "uniffi_macros" },
+    { allow = ["MPL-2.0"], crate = "uniffi_meta" },
+    { allow = ["MPL-2.0"], crate = "uniffi_pipeline" },
+    { allow = ["MPL-2.0"], crate = "uniffi_udl" },
 ]
 
 [bans]
@@ -66,7 +75,8 @@ deny = [
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-# The engine crates are pinned by commit in `crates/maktab-wasm/Cargo.toml`.
+# The engine crates are pinned by commit in `crates/maktab-wasm/Cargo.toml` and, with the same
+# commits, in `crates/maktab-mobile-core/Cargo.toml`.
 allow-git = [
     "https://github.com/Hamza-Labs-Core/Nosos",
     "https://github.com/Hamza-Labs-Core/Wathaeq",

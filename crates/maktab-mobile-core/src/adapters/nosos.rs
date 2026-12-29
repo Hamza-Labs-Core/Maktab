@@ -1,0 +1,407 @@
+//! Word documents.
+//!
+//! Nosos paints a page from a list of items in points. For a tile the items that touch it are
+//! moved to its origin and painted on a page as large as the tile. Shaping happened when the
+//! page was laid out, so a word that crosses an edge is the same word on both sides.
+
+use super::{extent_for, from_message, trim_bleed, BlockEdit, DocumentEngine, Raster};
+use crate::error::MobileError;
+use crate::text_window::{EditBlock, EditTarget};
+use crate::tiles::{scale_of, PixelRect, Rounding, Surface};
+use nosos_core::edit::{DocPos, DocRange, EditSession};
+use nosos_core::{error_kind, Block, DocumentLayout, ErrorKind, Item, Page, PathCommand, Rect};
+use nosos_text::TabLeader;
+use std::sync::atomic::AtomicBool;
+
+/// Pages laid out in one idle step.
+const PAGES_PER_STEP: usize = 8;
+/// How far a line, a border or an accent can reach over its own box, in points.
+const REACH: f32 = 8.0;
+
+fn fault(message: &'static str) -> MobileError {
+    match error_kind(message) {
+        ErrorKind::Limit => MobileError::BudgetExceeded,
+        ErrorKind::Corrupt | ErrorKind::Unsupported => MobileError::Unsupported,
+        ErrorKind::Other => from_message(message),
+    }
+}
+
+pub(super) struct NososEngine {
+    session: EditSession,
+    layout: DocumentLayout,
+    /// A page of our own to paint tiles from. Only the engine can make one.
+    canvas: Page,
+}
+
+impl NososEngine {
+    pub(super) fn open(bytes: &[u8]) -> Result<Self, MobileError> {
+        let session = EditSession::open(bytes).map_err(fault)?;
+        let layout = first_page(&session)?;
+        let blank = EditSession::new_blank(false);
+        let mut canvas = nosos_core::layout(blank.document())
+            .map_err(fault)?
+            .into_iter()
+            .next()
+            .ok_or(MobileError::Internal)?;
+        canvas.items.clear();
+        Ok(Self {
+            session,
+            layout,
+            canvas,
+        })
+    }
+
+    fn paragraph(&self, block: u32) -> Option<EditBlock> {
+        let index = block as usize;
+        let Some(Block::Paragraph(paragraph)) = self.session.document().blocks.get(index) else {
+            return None;
+        };
+        let text = self.session.paragraph_text(index)?;
+        let declared = paragraph.format.bidi.unwrap_or(paragraph.format.rtl);
+        Some(EditBlock::paragraph(block, text, declared))
+    }
+}
+
+fn first_page(session: &EditSession) -> Result<DocumentLayout, MobileError> {
+    let mut layout = DocumentLayout::new(session.document(), false).map_err(fault)?;
+    layout.ensure_page(session.document(), 0).map_err(fault)?;
+    if layout.pages().is_empty() {
+        return Err(MobileError::Unsupported);
+    }
+    Ok(layout)
+}
+
+impl DocumentEngine for NososEngine {
+    fn surfaces(&self) -> Vec<Surface> {
+        let rtl = self.session.document().section.rtl.unwrap_or(false);
+        self.layout
+            .pages()
+            .iter()
+            .map(|page| {
+                Surface::page(
+                    f64::from(page.width),
+                    f64::from(page.height),
+                    Rounding::Up,
+                    rtl,
+                )
+            })
+            .collect()
+    }
+
+    fn complete(&self) -> bool {
+        self.layout.is_finished()
+    }
+
+    fn truncated(&self) -> bool {
+        self.session.document().truncated || self.layout.layout_stopped()
+    }
+
+    fn advance(&mut self) -> Result<bool, MobileError> {
+        if self.layout.is_finished() {
+            return Ok(false);
+        }
+        let target = self.layout.pages().len() + PAGES_PER_STEP;
+        self.layout
+            .ensure_page(self.session.document(), target)
+            .map_err(fault)?;
+        if self.layout.is_finished() {
+            // Page totals inside the text are only right once every page is known.
+            self.layout
+                .ensure_all(self.session.document())
+                .map_err(fault)?;
+        }
+        Ok(true)
+    }
+
+    fn render(
+        &mut self,
+        surface: u32,
+        zoom_milli: u32,
+        size: (u32, u32),
+        rect: PixelRect,
+        cancel: &AtomicBool,
+    ) -> Result<Raster, MobileError> {
+        let page = self
+            .layout
+            .page(surface as usize)
+            .ok_or(MobileError::Stale)?;
+        let scale = scale_of(zoom_milli);
+        let bled = rect.with_bleed(size);
+        let origin = [bled.x as f32 / scale, bled.y as f32 / scale];
+        self.canvas.width = extent_for(page.width - origin[0], scale, bled.width);
+        self.canvas.height = extent_for(page.height - origin[1], scale, bled.height);
+        let view = Rect {
+            x: origin[0],
+            y: origin[1],
+            w: self.canvas.width,
+            h: self.canvas.height,
+        };
+        self.canvas.items.clear();
+        for item in &page.items {
+            move_item(item, view, page.width, &mut self.canvas.items);
+        }
+        let drawn = nosos_render::render_checked(&self.canvas, scale, cancel).map_err(fault);
+        self.canvas.items.clear();
+        let drawn = drawn?;
+        trim_bleed(
+            drawn.pixmap.data(),
+            (drawn.pixmap.width(), drawn.pixmap.height()),
+            bled,
+            rect,
+            drawn.partial || page.undrawn,
+        )
+    }
+
+    fn editable(&self) -> bool {
+        self.session.ensure_editable().is_ok()
+    }
+
+    fn blocks(&self, first: u32, limit: u32) -> Vec<EditBlock> {
+        let count = self.session.document().blocks.len();
+        (first..u32::try_from(count).unwrap_or(u32::MAX))
+            .filter_map(|block| self.paragraph(block))
+            .take(limit as usize)
+            .collect()
+    }
+
+    fn block(&self, target: EditTarget) -> Option<EditBlock> {
+        match target {
+            EditTarget::Paragraph { block } => self.paragraph(block),
+            EditTarget::Cell { .. } => None,
+        }
+    }
+
+    fn apply(&mut self, edit: &BlockEdit) -> Result<(), MobileError> {
+        let BlockEdit::Paragraph {
+            block,
+            start,
+            end,
+            text,
+        } = edit
+        else {
+            return Err(MobileError::Unsupported);
+        };
+        let block = *block as usize;
+        let range = DocRange::new(DocPos::new(block, *start), DocPos::new(block, *end));
+        if text.is_empty() {
+            self.session.delete_range(range).map_err(fault)?;
+        } else {
+            self.session
+                .replace_selection(range, text, None)
+                .map_err(fault)?;
+        }
+        self.layout = first_page(&self.session)?;
+        Ok(())
+    }
+
+    fn revert(&mut self) -> Result<(), MobileError> {
+        if !self.session.undo() {
+            return Err(MobileError::Internal);
+        }
+        self.layout = first_page(&self.session)?;
+        Ok(())
+    }
+
+    fn export(&self) -> Result<Vec<u8>, MobileError> {
+        nosos_core::write::write_docx(self.session.document()).map_err(fault)
+    }
+}
+
+fn shifted(rect: Rect, view: Rect) -> Rect {
+    Rect {
+        x: rect.x - view.x,
+        y: rect.y - view.y,
+        ..rect
+    }
+}
+
+fn touches(rect: Rect, view: Rect) -> bool {
+    rect.x <= view.x + view.w + REACH
+        && rect.x + rect.w >= view.x - REACH
+        && rect.y <= view.y + view.h + REACH
+        && rect.y + rect.h >= view.y - REACH
+}
+
+/// The box around some points.
+fn around(points: impl IntoIterator<Item = [f32; 2]>) -> Option<Rect> {
+    let mut points = points.into_iter();
+    let first = points.next()?;
+    let (low, high) = points.fold((first, first), |(low, high), [x, y]| {
+        (
+            [low[0].min(x), low[1].min(y)],
+            [high[0].max(x), high[1].max(y)],
+        )
+    });
+    Some(Rect {
+        x: low[0],
+        y: low[1],
+        w: high[0] - low[0],
+        h: high[1] - low[1],
+    })
+}
+
+/// Add `item`, moved so that the corner of `view` is the origin, if it can touch `view`.
+fn move_item(item: &Item, view: Rect, page_width: f32, out: &mut Vec<Item>) {
+    let point = |p: [f32; 2]| [p[0] - view.x, p[1] - view.y];
+    match item {
+        Item::Glyphs {
+            turn,
+            origin,
+            glyphs,
+            color,
+        } => {
+            // No letter is wider or higher than a few times its size.
+            let reach = glyphs
+                .iter()
+                .map(|glyph| {
+                    glyph.size * glyph.fit.max(1.0) * glyph.width_factor.max(1.0) * 3.0
+                        + glyph.y.abs()
+                })
+                .fold(REACH, f32::max);
+            let along = around(glyphs.iter().flat_map(|glyph| {
+                let end = glyph.x + glyph.advance;
+                // Turned text runs down or up from the same origin.
+                match turn {
+                    nosos_core::table::Turn::Horizontal => [
+                        [origin[0] + glyph.x, origin[1]],
+                        [origin[0] + end, origin[1]],
+                    ],
+                    nosos_core::table::Turn::Down => [
+                        [origin[0], origin[1] + glyph.x],
+                        [origin[0], origin[1] + end],
+                    ],
+                    nosos_core::table::Turn::Up => [
+                        [origin[0], origin[1] - glyph.x],
+                        [origin[0], origin[1] - end],
+                    ],
+                }
+            }));
+            let Some(along) = along else { return };
+            let ink = Rect {
+                x: along.x - reach,
+                y: along.y - reach,
+                w: along.w + 2.0 * reach,
+                h: along.h + 2.0 * reach,
+            };
+            if touches(ink, view) {
+                out.push(Item::Glyphs {
+                    turn: *turn,
+                    origin: point(*origin),
+                    glyphs: glyphs.clone(),
+                    color: *color,
+                });
+            }
+        }
+        Item::Rect(rect, color) => {
+            if touches(*rect, view) {
+                out.push(Item::Rect(shifted(*rect, view), *color));
+            }
+        }
+        Item::Highlight(rect, color) => {
+            if touches(*rect, view) {
+                out.push(Item::Highlight(shifted(*rect, view), *color));
+            }
+        }
+        Item::Line(from, to, color) => {
+            if around([*from, *to]).is_some_and(|rect| touches(rect, view)) {
+                out.push(Item::Line(point(*from), point(*to), *color));
+            }
+        }
+        Item::TextLine(from, to, color) => {
+            if around([*from, *to]).is_some_and(|rect| touches(rect, view)) {
+                out.push(Item::TextLine(point(*from), point(*to), *color));
+            }
+        }
+        Item::Leader(gap, baseline, leader, color) => {
+            // The engine starts the pattern at the edge of the page it paints on. Here that is
+            // the edge of a tile, so the marks are placed as on the whole page instead.
+            let mut mark = |from: f32, to: f32, y: f32| {
+                let line = [[from, y], [to, y]];
+                if around(line).is_some_and(|rect| touches(rect, view)) {
+                    out.push(Item::Line(point(line[0]), point(line[1]), *color));
+                }
+            };
+            let (length, step, y) = match leader {
+                TabLeader::Solid => {
+                    if gap.end > gap.start + 1.0 {
+                        mark(gap.start + 1.0, gap.end, *baseline);
+                    }
+                    return;
+                }
+                TabLeader::Dot => (0.9, 3.4, baseline - 0.6),
+                TabLeader::Hyphen => (2.9, 4.0, baseline - 3.0),
+            };
+            let mut at = gap.start.max(0.0) + 1.0;
+            let end = gap.end.min(page_width);
+            if at + 2.0 * step + length > end {
+                return;
+            }
+            while at + length <= end {
+                mark(at, at + length, y);
+                at += step;
+            }
+        }
+        Item::Image(rect, data) => {
+            if touches(*rect, view) {
+                out.push(Item::Image(shifted(*rect, view), data.clone()));
+            }
+        }
+        Item::Adjusted(rect, data, effects) => {
+            if touches(*rect, view) {
+                out.push(Item::Adjusted(
+                    shifted(*rect, view),
+                    data.clone(),
+                    effects.clone(),
+                ));
+            }
+        }
+        Item::Path {
+            commands,
+            fill,
+            stroke,
+        } => {
+            let ends = commands.iter().flat_map(|command| match *command {
+                PathCommand::MoveTo(a) | PathCommand::LineTo(a) => vec![a],
+                PathCommand::CubicTo(a, b, c) => vec![a, b, c],
+                PathCommand::Close => Vec::new(),
+            });
+            let wide = stroke.as_ref().map_or(0.0, |stroke| stroke.width);
+            let near = around(ends).is_some_and(|rect| {
+                touches(
+                    Rect {
+                        x: rect.x - wide,
+                        y: rect.y - wide,
+                        w: rect.w + 2.0 * wide,
+                        h: rect.h + 2.0 * wide,
+                    },
+                    view,
+                )
+            });
+            if near {
+                let commands = commands
+                    .iter()
+                    .map(|command| match *command {
+                        PathCommand::MoveTo(a) => PathCommand::MoveTo(point(a)),
+                        PathCommand::LineTo(a) => PathCommand::LineTo(point(a)),
+                        PathCommand::CubicTo(a, b, c) => {
+                            PathCommand::CubicTo(point(a), point(b), point(c))
+                        }
+                        PathCommand::Close => PathCommand::Close,
+                    })
+                    .collect();
+                out.push(Item::Path {
+                    commands,
+                    fill: *fill,
+                    stroke: stroke.clone(),
+                });
+            }
+        }
+        Item::Placeholder(rect) => {
+            if touches(*rect, view) {
+                out.push(Item::Placeholder(shifted(*rect, view)));
+            }
+        }
+        // Hit targets. They paint nothing.
+        Item::Drawing(..) | Item::Link(..) => {}
+    }
+}

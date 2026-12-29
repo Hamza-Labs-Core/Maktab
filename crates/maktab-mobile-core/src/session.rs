@@ -1,0 +1,1579 @@
+//! One open document: a worker thread that owns the engine, a queue of tiles and a ring of
+//! events.
+//!
+//! The engines are not thread safe and need not be. Nothing but the worker touches them. Every
+//! call of a host either changes the queue under a short lock, or hands the worker a piece of
+//! work and waits for its answer, so it belongs on a background thread of the host.
+
+use crate::adapters::{self, BlockEdit, DocumentEngine};
+use crate::budget::{MemoryGovernor, Permit};
+use crate::collab::{OfflineStore, SaveReport, Saved, Scope, SyncStep};
+use crate::demo::EngineKind;
+use crate::error::{contain, guard, lock, FailureCode, MobileError};
+use crate::ink::{flatten, InkCurve, InkStroke};
+use crate::pixels::{self, byte_len, PixelSlab};
+use crate::scheduler::{Cancel, Job, JobQueue, Wanted};
+use crate::sign::{approval_for, ApprovalRequest, SignatureSummary};
+use crate::source::{self, new_staging_id};
+use crate::text_window::{self, EditBlock, EditTarget};
+use crate::tiles::{
+    plan_viewport, tile_edge, tile_rect, CacheKey, PixelRect, Surface, TileCache, TileKey,
+};
+use maktab_protocol::mobile::{
+    MemoryPool, MAX_ACTIVE_RENDERS, MAX_COMPLETIONS, MAX_QUEUED_JOBS, MIB,
+};
+use maktab_protocol::{ActorId, HomeRegion};
+use maktab_sign_pki::{TrustSnapshot, UnixTime};
+use std::collections::VecDeque;
+use std::fs::OpenOptions;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+/// Memory a render may use besides its tile. Two of them fill the pool.
+const SCRATCH_PER_RENDER: u64 = 12 * MIB;
+/// Shaping and nested groups recurse. The default of a thread is too small for a page of Word.
+const WORKER_STACK: usize = 8 * 1024 * 1024;
+/// Longest wait of one poll, so that a host can end its thread.
+const MAX_WAIT_MS: u32 = 1_000;
+/// Longest stroke in the journal.
+const MAX_INK_BYTES: usize = 256 * 1024;
+/// Most points of one ink annotation. Every curve gives at least one, and a stroke has fewer
+/// curves than this.
+const MAX_INK_POINTS: usize = 32_768;
+/// Most strokes on one document.
+const MAX_STROKES: usize = 4_096;
+/// Most edit blocks in one answer.
+const MAX_BLOCKS: u32 = 200;
+
+/// Keys and folder of what this device keeps.
+pub(crate) struct Vault {
+    pub(crate) journals: PathBuf,
+    pub(crate) journal_key: Zeroizing<[u8; 32]>,
+    pub(crate) name_key: Zeroizing<[u8; 32]>,
+}
+
+/// What all sessions of a runtime share.
+pub(crate) struct Environment {
+    pub(crate) governor: Arc<MemoryGovernor>,
+    pub(crate) cache: TileCache,
+    pub(crate) gate: RenderGate,
+    pub(crate) staging: PathBuf,
+    pub(crate) vault: Option<Vault>,
+    pub(crate) low_memory: bool,
+    pub(crate) account: ActorId,
+    pub(crate) region: HomeRegion,
+    pub(crate) trust: Mutex<Option<TrustSnapshot>>,
+}
+
+impl Environment {
+    /// Room for a tile, taken from the tiles that were not looked at for the longest time.
+    fn tile_permit(&self, bytes: u64) -> Result<Permit, MobileError> {
+        while self.governor.free(MemoryPool::Tiles) < bytes {
+            if !self.cache.evict_oldest() {
+                break;
+            }
+        }
+        self.governor.reserve(MemoryPool::Tiles, bytes)
+    }
+}
+
+/// Lets only so many renders run at once in the whole process.
+#[derive(Default)]
+pub(crate) struct RenderGate {
+    active: Mutex<usize>,
+    left: Condvar,
+}
+
+struct Slot<'a>(&'a RenderGate);
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        *lock(&self.0.active) -= 1;
+        self.0.left.notify_one();
+    }
+}
+
+impl RenderGate {
+    fn enter(&self, cancel: &AtomicBool) -> Result<Slot<'_>, MobileError> {
+        let mut active = lock(&self.active);
+        while *active >= MAX_ACTIVE_RENDERS {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(MobileError::Cancelled);
+            }
+            // Woken when a render ends. The limit is for a cancel, which wakes nobody.
+            active = self
+                .left
+                .wait_timeout(active, Duration::from_millis(20))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        *active += 1;
+        Ok(Slot(self))
+    }
+}
+
+/// A page, sheet, slide or diagram page for the layout of the host.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct SurfaceInfo {
+    pub width: f64,
+    pub height: f64,
+    pub rtl: bool,
+    pub sheet: bool,
+    pub max_zoom_milli: u32,
+}
+
+impl From<&Surface> for SurfaceInfo {
+    fn from(surface: &Surface) -> Self {
+        Self {
+            width: surface.width,
+            height: surface.height,
+            rtl: surface.rtl,
+            sheet: surface.sheet,
+            max_zoom_milli: surface.max_zoom_milli(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct DocumentInfo {
+    pub engine: EngineKind,
+    pub surfaces: Vec<SurfaceInfo>,
+    /// False while pages are still being laid out.
+    pub complete: bool,
+    /// Something in the file was left out to stay inside a limit. The reader must be told.
+    pub partial: bool,
+    pub editable: bool,
+    /// Counts the edits. An edit names the revision it was made on.
+    pub revision: u64,
+}
+
+/// What of a surface is on the screen, in pixels of the zoomed surface.
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct Viewport {
+    pub surface: u32,
+    pub zoom_milli: u32,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    /// Grows with every movement. Requests of an older one are dropped.
+    pub generation: u64,
+    /// Also prepare the tiles around the screen.
+    pub prefetch: bool,
+    /// Tiles the host still shows and does not want again.
+    pub held: Vec<TileKey>,
+}
+
+/// Where a tile goes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct PlannedTile {
+    pub tile: TileKey,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct ViewportPlan {
+    pub tile_edge: u32,
+    pub surface_width: u32,
+    pub surface_height: u32,
+    /// Every tile of the view, the held ones too, the centre first.
+    pub tiles: Vec<PlannedTile>,
+    /// Tiles that found no place in the queue. Ask again when others have arrived.
+    pub omitted: u32,
+}
+
+/// What a host hears from its document.
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
+pub enum MobileEvent {
+    /// Exchange the ticket for pixels, or discard it. It works once.
+    TileReady {
+        job_id: u64,
+        tile: TileKey,
+        generation: u64,
+        ticket: u64,
+        width: u32,
+        height: u32,
+        /// Something was left out of this tile.
+        partial: bool,
+    },
+    TileFailed {
+        job_id: u64,
+        tile: TileKey,
+        generation: u64,
+        error: FailureCode,
+    },
+    /// More pages are known, or the content changed. With `redraw`, tiles on the screen show
+    /// an old state.
+    DocumentChanged {
+        revision: u64,
+        surfaces: u32,
+        complete: bool,
+        redraw: bool,
+    },
+}
+
+/// A change of one paragraph or cell, made when the input method has finished.
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct EditRequest {
+    pub target: EditTarget,
+    pub base_revision: u64,
+    pub start_utf16: u32,
+    pub end_utf16: u32,
+    pub text: String,
+    /// It came from an input method that composes, such as an Arabic one with marks.
+    pub ime: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct EditReceipt {
+    pub revision: u64,
+    pub caret_utf16: u32,
+    /// The block as it is now.
+    pub block: EditBlock,
+    pub save: SaveReport,
+}
+
+/// A stroke with the number it is undone by.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct PlacedStroke {
+    pub id: String,
+    pub surface: u32,
+    pub stroke: InkStroke,
+}
+
+/// A copy in the staging folder, for the host to hand to the system.
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct StagedFile {
+    pub id: String,
+    pub bytes: u64,
+    /// Pen strokes that this format has no place for.
+    pub ink_left_out: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Phase {
+    Open,
+    Closed,
+    /// The worker met a defect. Nothing is answered any more.
+    Failed,
+}
+
+struct Inflight {
+    job: Job,
+    cancel: Arc<AtomicBool>,
+}
+
+struct Ready {
+    job: Job,
+    result: Result<(u64, u32, u32, bool), FailureCode>,
+}
+
+#[derive(Default)]
+struct Changed {
+    pending: bool,
+    redraw: bool,
+}
+
+struct State {
+    phase: Phase,
+    generation: u64,
+    revision: u64,
+    /// Counts everything that makes old tiles wrong.
+    picture: u64,
+    surfaces: Vec<Surface>,
+    complete: bool,
+    partial: bool,
+    editable: bool,
+    queue: JobQueue,
+    inflight: Option<Inflight>,
+    ring: VecDeque<Ready>,
+    changed: Changed,
+    commands: VecDeque<Command>,
+}
+
+type Command = Box<dyn FnOnce(&mut Core) + Send>;
+
+struct Shared {
+    id: u64,
+    kind: EngineKind,
+    env: Arc<Environment>,
+    state: Mutex<State>,
+    work: Condvar,
+    events: Condvar,
+}
+
+/// Where the opened bytes can be read again.
+enum Origin {
+    Sample(&'static [u8]),
+    Staged(PathBuf),
+}
+
+/// Everything that lives on the worker thread.
+struct Core {
+    shared: Arc<Shared>,
+    engine: Box<dyn DocumentEngine>,
+    origin: Origin,
+    sha256: [u8; 32],
+    scope: Scope,
+    store: Option<OfflineStore>,
+    ink: Vec<(Uuid, u32, InkStroke)>,
+    edited: bool,
+    _model: Permit,
+}
+
+enum Step {
+    Close,
+    Command(Command),
+    Render(Job, Arc<AtomicBool>),
+    Advance,
+}
+
+/// What [`MobileSession::open`] needs.
+pub(crate) struct Opening {
+    pub(crate) env: Arc<Environment>,
+    pub(crate) source: source::DocumentSource,
+    pub(crate) document_id: Option<Uuid>,
+}
+
+/// An open document.
+#[derive(uniffi::Object)]
+pub struct MobileSession {
+    shared: Arc<Shared>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl std::fmt::Debug for MobileSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MobileSession")
+            .field("id", &self.shared.id)
+            .field("engine", &self.shared.kind)
+            .finish_non_exhaustive()
+    }
+}
+
+fn next_session() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+impl MobileSession {
+    /// Read, recognise and open a document on a thread of its own.
+    pub(crate) fn open(opening: Opening) -> Result<Arc<Self>, MobileError> {
+        let Opening {
+            env,
+            source,
+            document_id,
+        } = opening;
+        let origin = match source {
+            source::DocumentSource::Sample { engine, arabic } => {
+                Origin::Sample(crate::demo::bytes(engine, arabic))
+            }
+            source::DocumentSource::Staged { id } => {
+                Origin::Staged(source::staged_path(&env.staging, &id)?)
+            }
+        };
+        let length = match &origin {
+            Origin::Sample(bytes) => bytes.len() as u64,
+            Origin::Staged(path) => std::fs::metadata(path)
+                .map_err(|e| MobileError::from_io(&e))?
+                .len(),
+        };
+        if length > source::MAX_INPUT_BYTES {
+            return Err(MobileError::BudgetExceeded);
+        }
+        // The bytes are read under the smallest permit, and the rest is added when the content
+        // has told which engine it needs.
+        let reading = env.governor.reserve(MemoryPool::Model, length)?;
+        let bytes = match &origin {
+            Origin::Sample(bytes) => bytes.to_vec(),
+            Origin::Staged(path) => source::read_staged(path, length)?,
+        };
+        let kind = source::sniff(&bytes).ok_or(MobileError::Unsupported)?;
+        drop(reading);
+        let model = env
+            .governor
+            .reserve(MemoryPool::Model, source::model_cost(kind, length))?;
+        let sha256 = crate::sign::sha256(&bytes);
+        let document = document_id.unwrap_or_else(|| local_document_id(&env, &sha256));
+        let scope = Scope {
+            document: maktab_protocol::DocumentId(document),
+            account: env.account,
+            region: env.region,
+            source: sha256,
+        };
+        let shared = Arc::new(Shared {
+            id: next_session(),
+            kind,
+            env,
+            state: Mutex::new(State {
+                phase: Phase::Open,
+                generation: 0,
+                revision: 0,
+                picture: 0,
+                surfaces: Vec::new(),
+                complete: false,
+                partial: false,
+                editable: false,
+                queue: JobQueue::default(),
+                inflight: None,
+                ring: VecDeque::with_capacity(MAX_COMPLETIONS),
+                changed: Changed::default(),
+                commands: VecDeque::new(),
+            }),
+            work: Condvar::new(),
+            events: Condvar::new(),
+        });
+        let (tell, opened) = mpsc::sync_channel(1);
+        let on_worker = Arc::clone(&shared);
+        let worker = std::thread::Builder::new()
+            .name("maktab-document".into())
+            .stack_size(WORKER_STACK)
+            .spawn(move || {
+                let core = contain("session.open", || {
+                    let engine = adapters::open(kind, bytes)?;
+                    let mut core = Core {
+                        shared: on_worker,
+                        engine,
+                        origin,
+                        sha256,
+                        scope,
+                        store: None,
+                        ink: Vec::new(),
+                        edited: false,
+                        _model: model,
+                    };
+                    core.restore()?;
+                    core.publish();
+                    Ok(core)
+                })
+                .unwrap_or(Err(MobileError::Internal));
+                match core {
+                    Ok(core) => {
+                        let _heard = tell.send(Ok(()));
+                        run(core);
+                    }
+                    Err(error) => {
+                        let _heard = tell.send(Err(error));
+                    }
+                }
+            })
+            .map_err(|_| MobileError::BudgetExceeded)?;
+        let answer = opened.recv().unwrap_or(Err(MobileError::Internal));
+        if let Err(error) = answer {
+            let _ended = worker.join();
+            return Err(error);
+        }
+        Ok(Arc::new(Self {
+            shared,
+            worker: Mutex::new(Some(worker)),
+        }))
+    }
+
+    /// Run `work` on the worker and wait for it.
+    fn ask<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Core) -> Result<T, MobileError> + Send + 'static,
+    ) -> Result<T, MobileError> {
+        let (tell, answer) = mpsc::sync_channel(1);
+        {
+            let mut state = lock(&self.shared.state);
+            state.check()?;
+            state.commands.push_back(Box::new(move |core| {
+                let _heard = tell.send(work(core));
+            }));
+        }
+        self.shared.work.notify_all();
+        // The sender is dropped unused when the worker ends or fails first.
+        answer.recv().unwrap_or(Err(match self.shared.phase() {
+            Phase::Failed => MobileError::Internal,
+            Phase::Open | Phase::Closed => MobileError::Stale,
+        }))
+    }
+
+    pub(crate) fn drop_waiting_tiles(&self) {
+        let mut state = lock(&self.shared.state);
+        state.queue.clear();
+        if let Some(inflight) = &state.inflight {
+            inflight.cancel.store(true, Ordering::Relaxed);
+        }
+        state.ring.clear();
+        drop(state);
+        pixels::revoke_session(self.shared.id);
+        self.shared.work.notify_all();
+    }
+}
+
+/// A name for a file that is only on this device. It is made with a device key, because the
+/// plain digest of a file would tell which file it is.
+fn local_document_id(env: &Environment, sha256: &[u8; 32]) -> Uuid {
+    let key: &[u8] = env
+        .vault
+        .as_ref()
+        .map_or(&[][..], |vault| &vault.name_key[..]);
+    let name = maktab_crypto::blob::hkdf_sha256_32(sha256, key, b"maktab.mobile.document.v1");
+    let mut id = [0; 16];
+    id.copy_from_slice(&name[..16]);
+    uuid::Builder::from_random_bytes(id).into_uuid()
+}
+
+#[uniffi::export]
+impl MobileSession {
+    /// The number that the pixel functions want.
+    pub fn id(&self) -> u64 {
+        self.shared.id
+    }
+
+    pub fn info(&self) -> DocumentInfo {
+        let state = lock(&self.shared.state);
+        DocumentInfo {
+            engine: self.shared.kind,
+            surfaces: state.surfaces.iter().map(SurfaceInfo::from).collect(),
+            complete: state.complete,
+            partial: state.partial,
+            editable: state.editable,
+            revision: state.revision,
+        }
+    }
+
+    /// Ask for the tiles of a new view. It replaces every request of the view before.
+    pub fn request_viewport(&self, viewport: Viewport) -> Result<ViewportPlan, MobileError> {
+        guard("viewport.request", || {
+            let mut state = lock(&self.shared.state);
+            state.check()?;
+            if viewport.generation < state.generation {
+                return Err(MobileError::Stale);
+            }
+            let surface = *state
+                .surfaces
+                .get(viewport.surface as usize)
+                .ok_or(MobileError::Stale)?;
+            let size = surface.pixels(viewport.zoom_milli)?;
+            let edge = tile_edge(self.shared.env.low_memory);
+            let view = PixelRect {
+                x: viewport.x,
+                y: viewport.y,
+                width: viewport.width,
+                height: viewport.height,
+            };
+            let plan = plan_viewport(
+                viewport.surface,
+                viewport.zoom_milli,
+                size,
+                edge,
+                view,
+                viewport.prefetch,
+            );
+            let wanted: Vec<_> = plan
+                .iter()
+                .filter(|tile| !viewport.held.contains(&tile.key))
+                .collect();
+            state.generation = viewport.generation;
+            let follows = |key: &TileKey| wanted.iter().any(|tile| tile.key == *key);
+            state.queue.follow(viewport.generation, follows);
+            if let Some(inflight) = &mut state.inflight {
+                if follows(&inflight.job.key) {
+                    inflight.job.generation = viewport.generation;
+                } else {
+                    inflight.cancel.store(true, Ordering::Relaxed);
+                }
+            }
+            // Finished tiles that are still wanted stay, the others give their memory back.
+            let ring = std::mem::take(&mut state.ring);
+            for mut ready in ring {
+                if follows(&ready.job.key) {
+                    ready.job.generation = viewport.generation;
+                    state.ring.push_back(ready);
+                } else {
+                    self.shared.forget(&ready);
+                }
+            }
+            let mut omitted = 0;
+            for tile in &wanted {
+                let request = Wanted {
+                    key: tile.key,
+                    rect: tile.rect,
+                    size,
+                    generation: viewport.generation,
+                    priority: tile.priority,
+                };
+                if state.is_under_way(&tile.key) {
+                    continue;
+                }
+                match state.queue.push(request) {
+                    Ok((_, None)) => {}
+                    Ok((_, Some(_))) | Err(_) => omitted += 1,
+                }
+            }
+            drop(state);
+            self.shared.work.notify_all();
+            Ok(ViewportPlan {
+                tile_edge: edge,
+                surface_width: size.0,
+                surface_height: size.1,
+                tiles: plan
+                    .iter()
+                    .map(|tile| PlannedTile {
+                        tile: tile.key,
+                        x: tile.rect.x,
+                        y: tile.rect.y,
+                        width: tile.rect.width,
+                        height: tile.rect.height,
+                    })
+                    .collect(),
+                omitted,
+            })
+        })
+    }
+
+    /// Ask for one tile. The same tile asked for twice is drawn once and has one job.
+    pub fn request_tile(
+        &self,
+        tile: TileKey,
+        generation: u64,
+        priority: u32,
+    ) -> Result<u64, MobileError> {
+        guard("tile.request", || {
+            let mut state = lock(&self.shared.state);
+            state.check()?;
+            if generation < state.generation {
+                return Err(MobileError::Stale);
+            }
+            let surface = *state
+                .surfaces
+                .get(tile.surface as usize)
+                .ok_or(MobileError::Stale)?;
+            let size = surface.pixels(tile.zoom_milli)?;
+            let edge = tile_edge(self.shared.env.low_memory);
+            let rect = tile_rect(size, edge, tile.col, tile.row).ok_or(MobileError::Unsupported)?;
+            if generation > state.generation {
+                state.generation = generation;
+                state.queue.clear();
+                if let Some(inflight) = &state.inflight {
+                    if inflight.job.key != tile {
+                        inflight.cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+            if let Some(inflight) = &mut state.inflight {
+                if inflight.job.key == tile && !inflight.cancel.load(Ordering::Relaxed) {
+                    inflight.job.generation = generation;
+                    inflight.job.interest += 1;
+                    return Ok(inflight.job.id);
+                }
+            }
+            let coming = state.ring.len() + usize::from(state.inflight.is_some());
+            if state.queue.len() >= MAX_QUEUED_JOBS && coming >= MAX_COMPLETIONS {
+                // No room to tell anybody that a job lost its place.
+                return Err(MobileError::BudgetExceeded);
+            }
+            let (job, pushed_out) = state.queue.push(Wanted {
+                key: tile,
+                rect,
+                size,
+                generation,
+                priority,
+            })?;
+            if let Some(job) = pushed_out {
+                // The request that lost its place must hear about it.
+                state.ring.push_back(Ready {
+                    job,
+                    result: Err(FailureCode::BudgetExceeded),
+                });
+            }
+            drop(state);
+            self.shared.work.notify_all();
+            Ok(job)
+        })
+    }
+
+    /// Take a request back. `true`: nothing will be heard of this job any more.
+    pub fn cancel_job(&self, job_id: u64) -> bool {
+        contain("job.cancel", || {
+            let mut state = lock(&self.shared.state);
+            match state.queue.cancel(job_id) {
+                Cancel::Removed => return true,
+                Cancel::Shared => return false,
+                Cancel::Unknown => {}
+            }
+            if let Some(inflight) = &mut state.inflight {
+                if inflight.job.id == job_id {
+                    inflight.job.interest = inflight.job.interest.saturating_sub(1);
+                    if inflight.job.interest > 0 {
+                        return false;
+                    }
+                    inflight.cancel.store(true, Ordering::Relaxed);
+                    return true;
+                }
+            }
+            let place = state.ring.iter().position(|ready| ready.job.id == job_id);
+            let ready = place.and_then(|at| state.ring.remove(at));
+            drop(state);
+            if let Some(ready) = &ready {
+                self.shared.forget(ready);
+                self.shared.work.notify_all();
+            }
+            ready.is_some()
+        })
+        .unwrap_or(false)
+    }
+
+    /// Events in the order in which they happened. Waits up to `wait_ms` for the first one.
+    pub fn poll_events(&self, max: u32, wait_ms: u32) -> Result<Vec<MobileEvent>, MobileError> {
+        guard("events.poll", || {
+            let until = Instant::now() + Duration::from_millis(wait_ms.min(MAX_WAIT_MS).into());
+            let mut state = lock(&self.shared.state);
+            loop {
+                if state.changed.pending || !state.ring.is_empty() || state.phase != Phase::Open {
+                    break;
+                }
+                let Some(left) = until
+                    .checked_duration_since(Instant::now())
+                    .filter(|left| !left.is_zero())
+                else {
+                    break;
+                };
+                state = self
+                    .shared
+                    .events
+                    .wait_timeout(state, left)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+            state.check()?;
+            let max = max.clamp(1, MAX_COMPLETIONS as u32) as usize;
+            let mut events = Vec::new();
+            if std::mem::take(&mut state.changed.pending) {
+                events.push(MobileEvent::DocumentChanged {
+                    revision: state.revision,
+                    surfaces: state.surfaces.len() as u32,
+                    complete: state.complete,
+                    redraw: std::mem::take(&mut state.changed.redraw),
+                });
+            }
+            while events.len() < max {
+                let Some(ready) = state.ring.pop_front() else {
+                    break;
+                };
+                let Job {
+                    id: job_id,
+                    key: tile,
+                    generation,
+                    ..
+                } = ready.job;
+                events.push(match ready.result {
+                    Ok((ticket, width, height, partial)) => MobileEvent::TileReady {
+                        job_id,
+                        tile,
+                        generation,
+                        ticket,
+                        width,
+                        height,
+                        partial,
+                    },
+                    Err(error) => MobileEvent::TileFailed {
+                        job_id,
+                        tile,
+                        generation,
+                        error,
+                    },
+                });
+            }
+            drop(state);
+            self.shared.work.notify_all();
+            Ok(events)
+        })
+    }
+
+    /// Give back everything of this document that can be made again.
+    pub fn trim_memory(&self) {
+        let id = self.shared.id;
+        let dropped = self.shared.env.cache.retain(|key| key.session != id);
+        tracing::info!(name: "budget.trim", session = id, count = dropped as u64);
+        let _trimmed = self.ask(|core| {
+            core.engine.trim();
+            Ok(())
+        });
+    }
+
+    /// Paragraphs or filled cells, for the edit sheet.
+    pub fn edit_blocks(&self, first: u32, limit: u32) -> Result<Vec<EditBlock>, MobileError> {
+        let limit = limit.min(MAX_BLOCKS);
+        self.ask(move |core| Ok(core.engine.blocks(first, limit)))
+    }
+
+    pub fn edit_block(&self, target: EditTarget) -> Result<EditBlock, MobileError> {
+        self.ask(move |core| core.engine.block(target).ok_or(MobileError::Stale))
+    }
+
+    /// Change a paragraph or a cell. It is on the device before this returns, or it was not
+    /// made at all.
+    pub fn apply_edit(&self, edit: EditRequest) -> Result<EditReceipt, MobileError> {
+        self.ask(move |core| core.edit(edit))
+    }
+
+    /// Keep a finished pen stroke. `op_id` is a UUID made by the host: with the same one, a
+    /// second call after a lost answer changes nothing.
+    pub fn commit_ink_stroke(
+        &self,
+        surface: u32,
+        op_id: String,
+        stroke: InkStroke,
+    ) -> Result<SaveReport, MobileError> {
+        self.ask(move |core| core.add_ink(surface, &op_id, stroke))
+    }
+
+    pub fn undo_ink_stroke(&self, op_id: String) -> Result<SaveReport, MobileError> {
+        self.ask(move |core| core.remove_ink(&op_id))
+    }
+
+    pub fn ink_strokes(&self, surface: u32) -> Result<Vec<PlacedStroke>, MobileError> {
+        self.ask(move |core| {
+            Ok(core
+                .ink
+                .iter()
+                .filter(|(_, at, _)| *at == surface)
+                .map(|(id, surface, stroke)| PlacedStroke {
+                    id: id.to_string(),
+                    surface: *surface,
+                    stroke: stroke.clone(),
+                })
+                .collect())
+        })
+    }
+
+    /// Write the document as it is now into the staging folder.
+    pub fn export_document(&self) -> Result<StagedFile, MobileError> {
+        self.ask(|core| core.export())
+    }
+
+    /// Check every signature of the file that was opened.
+    pub fn verify_signatures(&self, now_unix: u64) -> Result<SignatureSummary, MobileError> {
+        self.ask(move |core| {
+            let bytes = core.engine.original().ok_or(MobileError::Unsupported)?;
+            let trust = lock(&core.shared.env.trust).clone();
+            Ok(crate::sign::verify(
+                bytes,
+                trust.as_ref(),
+                UnixTime(now_unix),
+            ))
+        })
+    }
+
+    /// The bytes to sign with the device key, only if the request means the file shown here.
+    pub fn prepare_approval(
+        &self,
+        request: ApprovalRequest,
+        now_unix: u64,
+    ) -> Result<Vec<u8>, MobileError> {
+        self.ask(move |core| approval_for(&request, &core.sha256, now_unix))
+    }
+
+    pub fn save_report(&self) -> Result<Option<SaveReport>, MobileError> {
+        self.ask(|core| Ok(core.store.as_ref().map(OfflineStore::report)))
+    }
+
+    /// First frame for a socket to `host`, which must be the host of the home region.
+    pub fn sync_connect(&self, host: String, now_ms: u64) -> Result<Vec<u8>, MobileError> {
+        maktab_protocol::mobile::pin_document_host(self.shared.env.region, &host)
+            .map_err(|_| MobileError::Unsupported)?;
+        self.ask(move |core| core.store()?.connect(now_ms))
+    }
+
+    pub fn sync_receive(&self, frame: Vec<u8>, now_ms: u64) -> Result<SyncStep, MobileError> {
+        self.ask(move |core| {
+            let step = core.store()?.receive(&frame, now_ms)?;
+            core.show_saved()?;
+            Ok(step)
+        })
+    }
+
+    pub fn sync_tick(&self, now_ms: u64) -> Result<SyncStep, MobileError> {
+        self.ask(move |core| core.store()?.tick(now_ms))
+    }
+
+    pub fn sync_disconnect(&self) -> Result<(), MobileError> {
+        self.ask(|core| {
+            if let Some(store) = &mut core.store {
+                store.disconnect();
+            }
+            Ok(())
+        })
+    }
+
+    /// End the document. Tiles that are on the screen stay readable until they are released.
+    /// A second call does nothing.
+    pub fn close(&self) {
+        self.shut();
+    }
+}
+
+impl MobileSession {
+    fn shut(&self) {
+        {
+            let mut state = lock(&self.shared.state);
+            if state.phase == Phase::Open {
+                state.phase = Phase::Closed;
+            }
+            state.queue.clear();
+            state.ring.clear();
+            if let Some(inflight) = &state.inflight {
+                inflight.cancel.store(true, Ordering::Relaxed);
+            }
+        }
+        self.shared.work.notify_all();
+        self.shared.events.notify_all();
+        let worker = lock(&self.worker).take();
+        if let Some(worker) = worker {
+            let _ended = worker.join();
+            tracing::info!(name: "session.close", session = self.shared.id);
+        }
+        // After the worker has ended, so no ticket can follow.
+        let id = self.shared.id;
+        pixels::revoke_session(id);
+        self.shared.env.cache.retain(|key| key.session != id);
+    }
+}
+
+impl Drop for MobileSession {
+    fn drop(&mut self) {
+        self.shut();
+    }
+}
+
+impl State {
+    fn check(&self) -> Result<(), MobileError> {
+        match self.phase {
+            Phase::Open => Ok(()),
+            Phase::Closed => Err(MobileError::Stale),
+            Phase::Failed => Err(MobileError::Internal),
+        }
+    }
+
+    /// The tile is being drawn or waits to be fetched.
+    fn is_under_way(&self, key: &TileKey) -> bool {
+        self.inflight.as_ref().is_some_and(|inflight| {
+            inflight.job.key == *key && !inflight.cancel.load(Ordering::Relaxed)
+        }) || self
+            .ring
+            .iter()
+            .any(|ready| ready.job.key == *key && ready.result.is_ok())
+    }
+}
+
+impl Shared {
+    fn phase(&self) -> Phase {
+        lock(&self.state).phase
+    }
+
+    fn forget(&self, ready: &Ready) {
+        if let Ok((ticket, ..)) = ready.result {
+            pixels::discard(self.id, ticket);
+        }
+    }
+
+    /// Wait for something to do.
+    fn next_step(&self) -> Step {
+        let mut state = lock(&self.state);
+        loop {
+            if state.phase != Phase::Open {
+                return Step::Close;
+            }
+            if let Some(command) = state.commands.pop_front() {
+                return Step::Command(command);
+            }
+            // A host that does not fetch its tiles gets no new ones.
+            if state.ring.len() < MAX_COMPLETIONS {
+                if let Some(job) = state.queue.pop() {
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    state.inflight = Some(Inflight {
+                        job,
+                        cancel: Arc::clone(&cancel),
+                    });
+                    return Step::Render(job, cancel);
+                }
+            }
+            if !state.complete {
+                return Step::Advance;
+            }
+            state = self
+                .work
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Hand a drawn tile over, unless nobody wants it any more.
+    fn deliver(&self, result: Result<(Arc<PixelSlab>, bool), MobileError>) {
+        let mut state = lock(&self.state);
+        let Some(Inflight { job, cancel }) = state.inflight.take() else {
+            return;
+        };
+        if cancel.load(Ordering::Relaxed) || state.phase != Phase::Open {
+            return;
+        }
+        let result = match result {
+            Ok((slab, partial)) => {
+                let (width, height) = (slab.width(), slab.height());
+                let ticket = pixels::issue_ticket(self.id, slab);
+                Ok((ticket, width, height, partial))
+            }
+            Err(error) => Err(error.into()),
+        };
+        state.ring.push_back(Ready { job, result });
+        drop(state);
+        self.events.notify_all();
+    }
+
+    fn fail(&self) {
+        let mut state = lock(&self.state);
+        state.phase = Phase::Failed;
+        state.queue.clear();
+        state.ring.clear();
+        state.inflight = None;
+        // Dropping the commands tells everybody who waits for one.
+        let commands = std::mem::take(&mut state.commands);
+        drop(state);
+        drop(commands);
+        pixels::revoke_session(self.id);
+        self.events.notify_all();
+    }
+}
+
+/// The life of a worker.
+fn run(mut core: Core) {
+    let shared = Arc::clone(&core.shared);
+    loop {
+        let step = shared.next_step();
+        let done = match step {
+            Step::Close => break,
+            Step::Command(command) => contain("session.command", || command(&mut core)),
+            Step::Render(job, cancel) => contain("tile.render", || {
+                let result = core.draw(&job, &cancel);
+                shared.deliver(result);
+            }),
+            Step::Advance => contain("session.advance", || core.advance()),
+        };
+        if done.is_none() {
+            // The engine may be in any state after a panic. It is not asked again.
+            shared.fail();
+            break;
+        }
+    }
+    let commands = std::mem::take(&mut lock(&shared.state).commands);
+    drop(commands);
+}
+
+impl Core {
+    /// Draw one tile, or take it from the cache.
+    fn draw(
+        &mut self,
+        job: &Job,
+        cancel: &AtomicBool,
+    ) -> Result<(Arc<PixelSlab>, bool), MobileError> {
+        let env = Arc::clone(&self.shared.env);
+        let picture = lock(&self.shared.state).picture;
+        let key = CacheKey {
+            session: self.shared.id,
+            revision: picture,
+            tile: job.key,
+        };
+        if let Some(hit) = env.cache.get(&key) {
+            return Ok(hit);
+        }
+        let span = tracing::info_span!(
+            "tile.render",
+            session = self.shared.id,
+            engine = self.shared.kind.as_str(),
+            surface = job.key.surface,
+            zoom_milli = job.key.zoom_milli,
+            width = job.rect.width,
+            height = job.rect.height,
+            outcome = tracing::field::Empty,
+            partial = tracing::field::Empty,
+        );
+        let _entered = span.enter();
+        let result = (|| {
+            let _slot = env.gate.enter(cancel)?;
+            let _scratch = env
+                .governor
+                .reserve(MemoryPool::Scratch, SCRATCH_PER_RENDER)?;
+            let bytes =
+                byte_len(job.rect.width, job.rect.height).ok_or(MobileError::Unsupported)?;
+            let permit = env.tile_permit(bytes as u64)?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err(MobileError::Cancelled);
+            }
+            let raster = self.engine.render(
+                job.key.surface,
+                job.key.zoom_milli,
+                job.size,
+                job.rect,
+                cancel,
+            )?;
+            let slab = PixelSlab::seal(raster.rgba, raster.width, raster.height, permit)?;
+            Ok((slab, raster.partial))
+        })();
+        match &result {
+            Ok((slab, partial)) => {
+                span.record("outcome", "drawn").record("partial", *partial);
+                env.cache.insert(key, Arc::clone(slab), *partial);
+            }
+            Err(error) => {
+                span.record("outcome", error.as_str());
+            }
+        }
+        result
+    }
+
+    /// Lay out some more pages.
+    fn advance(&mut self) {
+        let result = self.engine.advance();
+        let finished = self.engine.complete();
+        let mut state = lock(&self.shared.state);
+        match result {
+            Ok(false) => state.complete = true,
+            Ok(true) => {
+                state.surfaces = self.engine.surfaces();
+                state.complete = finished;
+                state.changed.pending = true;
+                if finished {
+                    // Page totals and references in the text are known only now.
+                    state.picture += 1;
+                    state.changed.redraw = true;
+                }
+            }
+            Err(_) => {
+                // The pages that are known stay readable, and the reader is told.
+                state.complete = true;
+                state.partial = true;
+                state.changed.pending = true;
+            }
+        }
+        drop(state);
+        self.shared.events.notify_all();
+    }
+
+    /// Tell the host side what the engine has now, and make every older tile invalid.
+    fn publish(&mut self) {
+        let surfaces = self.engine.surfaces();
+        let editable =
+            self.shared.env.vault.is_some() && self.engine.editable() && !self.engine.truncated();
+        let mut state = lock(&self.shared.state);
+        state.surfaces = surfaces;
+        state.complete = self.engine.complete();
+        state.partial = self.engine.truncated();
+        state.editable = editable;
+        state.picture += 1;
+        state.changed.pending = true;
+        state.changed.redraw = true;
+        // The rectangles of waiting jobs belong to the old geometry.
+        state.queue.clear();
+        let ring = std::mem::take(&mut state.ring);
+        drop(state);
+        for ready in &ring {
+            self.shared.forget(ready);
+        }
+        let id = self.shared.id;
+        self.shared.env.cache.retain(|key| key.session != id);
+        self.shared.events.notify_all();
+    }
+
+    fn journal_path(&self, vault: &Vault) -> PathBuf {
+        vault
+            .journals
+            .join(format!("{}.sqlite", self.scope.document.0.simple()))
+    }
+
+    /// The journal, made with the first edit. A document that is only read leaves no trace.
+    fn store(&mut self) -> Result<&mut OfflineStore, MobileError> {
+        if self.store.is_none() {
+            let env = Arc::clone(&self.shared.env);
+            let vault = env.vault.as_ref().ok_or(MobileError::KeyLocked)?;
+            std::fs::create_dir_all(&vault.journals).map_err(|e| MobileError::from_io(&e))?;
+            let path = self.journal_path(vault);
+            self.store = Some(OfflineStore::open(&path, &vault.journal_key, self.scope)?);
+        }
+        self.store.as_mut().ok_or(MobileError::Internal)
+    }
+
+    /// Bring back edits of an earlier run.
+    fn restore(&mut self) -> Result<(), MobileError> {
+        let env = Arc::clone(&self.shared.env);
+        let Some(vault) = &env.vault else {
+            return Ok(());
+        };
+        if !self.journal_path(vault).is_file() {
+            return Ok(());
+        }
+        self.store()?;
+        self.apply_saved()?;
+        Ok(())
+    }
+
+    /// After changes from the server.
+    fn show_saved(&mut self) -> Result<(), MobileError> {
+        if self.apply_saved()? {
+            lock(&self.shared.state).revision += 1;
+            self.publish();
+        }
+        Ok(())
+    }
+
+    /// Bring the document to the state of the journal. `true` when something changed.
+    fn apply_saved(&mut self) -> Result<bool, MobileError> {
+        let Some(store) = &self.store else {
+            return Ok(false);
+        };
+        let mut changed = false;
+        let mut ink = Vec::new();
+        for saved in store.saved() {
+            match saved {
+                Saved::Text { target, text } => {
+                    let Some(block) = self.engine.block(target) else {
+                        continue;
+                    };
+                    let Some(change) = text_window::minimal_change(&block.text, &text) else {
+                        continue;
+                    };
+                    let (start, end) = text_window::checked_range(
+                        &block.text,
+                        change.start_utf16,
+                        change.end_utf16,
+                    )?;
+                    let edit = block_edit(target, &block.text, start, end, &change.text);
+                    self.engine.apply(&edit)?;
+                    self.edited = true;
+                    changed = true;
+                }
+                Saved::Ink { surface, id, data } => {
+                    if let Some(stroke) = decode_ink(&data) {
+                        ink.push((id, surface, stroke));
+                    }
+                }
+            }
+        }
+        self.ink = ink;
+        Ok(changed)
+    }
+
+    fn edit(&mut self, edit: EditRequest) -> Result<EditReceipt, MobileError> {
+        let span = tracing::info_span!(
+            "ime.commit",
+            session = self.shared.id,
+            engine = self.shared.kind.as_str(),
+            ime = edit.ime,
+            outcome = tracing::field::Empty,
+        );
+        let _entered = span.enter();
+        let result = self.edit_inner(&edit);
+        span.record(
+            "outcome",
+            result.as_ref().map_or_else(|e| e.as_str(), |_| "saved"),
+        );
+        result
+    }
+
+    fn edit_inner(&mut self, edit: &EditRequest) -> Result<EditReceipt, MobileError> {
+        let revision = lock(&self.shared.state).revision;
+        if edit.base_revision != revision {
+            return Err(MobileError::Stale);
+        }
+        if !self.engine.editable() || !text_window::is_plain_insert(&edit.text) {
+            return Err(MobileError::Unsupported);
+        }
+        if self.engine.truncated() {
+            // Writing back a file that was not read whole would lose the rest.
+            return Err(MobileError::Partial);
+        }
+        let before = self.engine.block(edit.target).ok_or(MobileError::Stale)?;
+        let (start, end) =
+            text_window::checked_range(&before.text, edit.start_utf16, edit.end_utf16)?;
+        self.store()?;
+        let change = block_edit(edit.target, &before.text, start, end, &edit.text);
+        self.engine.apply(&change)?;
+        let after = self
+            .engine
+            .block(edit.target)
+            .ok_or(MobileError::Internal)?;
+        let saved = self
+            .store()?
+            .record_text(edit.target, &before.text, &after.text, edit.ime);
+        if let Err(error) = saved {
+            // Not on the device, so it must not look as if it were.
+            self.engine.revert()?;
+            self.publish();
+            return Err(error);
+        }
+        self.edited = true;
+        let revision = {
+            let mut state = lock(&self.shared.state);
+            state.revision += 1;
+            state.revision
+        };
+        self.publish();
+        let caret_utf16 = text_window::caret_from(&after.text, start + edit.text.len());
+        let save = self.store()?.report();
+        tracing::info!(name: "sync.enqueue", session = self.shared.id, outbox = save.outbox);
+        Ok(EditReceipt {
+            revision,
+            caret_utf16,
+            block: after,
+            save,
+        })
+    }
+
+    fn add_ink(
+        &mut self,
+        surface: u32,
+        op_id: &str,
+        stroke: InkStroke,
+    ) -> Result<SaveReport, MobileError> {
+        let id = stroke_id(op_id)?;
+        stroke.check()?;
+        let known = lock(&self.shared.state)
+            .surfaces
+            .get(surface as usize)
+            .copied()
+            .ok_or(MobileError::Stale)?;
+        let inside = |x: f32, y: f32| {
+            (0.0..=known.width).contains(&f64::from(x))
+                && (0.0..=known.height).contains(&f64::from(y))
+        };
+        if !stroke
+            .curves
+            .iter()
+            .any(|curve| inside(curve.x0, curve.y0) || inside(curve.x3, curve.y3))
+        {
+            return Err(MobileError::Unsupported);
+        }
+        if self.ink.iter().any(|(known, ..)| *known == id) {
+            return Ok(self.store()?.report());
+        }
+        if self.ink.len() >= MAX_STROKES {
+            return Err(MobileError::BudgetExceeded);
+        }
+        let data = encode_ink(&stroke);
+        if data.len() > MAX_INK_BYTES {
+            return Err(MobileError::BudgetExceeded);
+        }
+        let store = self.store()?;
+        store.record_ink(surface, id, &data)?;
+        let report = store.report();
+        self.ink.push((id, surface, stroke));
+        Ok(report)
+    }
+
+    fn remove_ink(&mut self, op_id: &str) -> Result<SaveReport, MobileError> {
+        let id = stroke_id(op_id)?;
+        let store = self.store()?;
+        store.remove_ink(id)?;
+        let report = store.report();
+        self.ink.retain(|(known, ..)| *known != id);
+        Ok(report)
+    }
+
+    /// The bytes as they were opened, if nobody changed the file since.
+    fn original(&self) -> Result<Vec<u8>, MobileError> {
+        let bytes = match &self.origin {
+            Origin::Sample(bytes) => bytes.to_vec(),
+            Origin::Staged(path) => source::read_staged(path, source::MAX_INPUT_BYTES)?,
+        };
+        if crate::sign::sha256(&bytes) != self.sha256 {
+            return Err(MobileError::Stale);
+        }
+        Ok(bytes)
+    }
+
+    fn export(&mut self) -> Result<StagedFile, MobileError> {
+        let env = Arc::clone(&self.shared.env);
+        let _scratch = env
+            .governor
+            .reserve(MemoryPool::Scratch, SCRATCH_PER_RENDER)?;
+        // An unchanged document leaves exactly as it came.
+        let mut bytes = if self.edited {
+            self.engine.export()?
+        } else {
+            self.original()?
+        };
+        let mut ink_left_out = self.ink.len() as u32;
+        if self.shared.kind == EngineKind::Wathaeq && !self.ink.is_empty() {
+            bytes = draw_ink(bytes, &self.ink)?;
+            ink_left_out = 0;
+        }
+        let id = new_staging_id()?;
+        write_new(&env.staging, &id, &bytes)?;
+        Ok(StagedFile {
+            id,
+            bytes: bytes.len() as u64,
+            ink_left_out,
+        })
+    }
+}
+
+/// Write a whole file under a temporary name first.
+pub(crate) fn write_new(folder: &Path, id: &str, bytes: &[u8]) -> Result<(), MobileError> {
+    let io = |error: std::io::Error| MobileError::from_io(&error);
+    let part = folder.join(format!("{id}.part"));
+    let written = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&part)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&part, folder.join(id))
+    })();
+    if written.is_err() {
+        let _gone = std::fs::remove_file(&part);
+    }
+    written.map_err(io)
+}
+
+fn stroke_id(op_id: &str) -> Result<Uuid, MobileError> {
+    Uuid::parse_str(op_id)
+        .ok()
+        .filter(|id| !id.is_nil())
+        .ok_or(MobileError::Unsupported)
+}
+
+fn block_edit(target: EditTarget, before: &str, start: usize, end: usize, text: &str) -> BlockEdit {
+    match target {
+        EditTarget::Paragraph { block } => BlockEdit::Paragraph {
+            block,
+            start,
+            end,
+            text: text.into(),
+        },
+        // A cell is typed anew, so that a number becomes a number and a formula a formula.
+        EditTarget::Cell { sheet, row, col } => BlockEdit::Cell {
+            sheet,
+            row,
+            col,
+            text: [&before[..start], text, &before[end..]].concat(),
+        },
+    }
+}
+
+/// Add the strokes to a PDF as ink annotations, which every reader shows. The bytes of the file
+/// stay as they are in front of them, so earlier signatures can still be checked.
+fn draw_ink(bytes: Vec<u8>, strokes: &[(Uuid, u32, InkStroke)]) -> Result<Vec<u8>, MobileError> {
+    use wathaeq_core::marks::Drawing;
+    use wathaeq_core::{Document, EditSession, MarkKind, NewMark, SaveMode};
+    let fault = |error: wathaeq_core::Error| match error {
+        wathaeq_core::Error::BudgetExceeded(_) => MobileError::BudgetExceeded,
+        _ => MobileError::Unsupported,
+    };
+    let document = Arc::new(Document::open(bytes.clone(), adapters::pdf_limits()).map_err(fault)?);
+    let mut session = EditSession::from_document(Arc::clone(&document), bytes);
+    if session.comment_notice().is_refusal() {
+        return Err(MobileError::Unsupported);
+    }
+    for (_, surface, stroke) in strokes {
+        let page = *surface as usize;
+        let widths = stroke
+            .curves
+            .iter()
+            .flat_map(|curve| [curve.width_start, curve.width_end]);
+        let count = stroke.curves.len() as f64 * 2.0;
+        let mut spacing = 1.5;
+        let mut line = flatten(&stroke.curves, spacing);
+        while line.len() > MAX_INK_POINTS {
+            spacing *= 2.0;
+            line = flatten(&stroke.curves, spacing);
+        }
+        let points = line
+            .into_iter()
+            .map(|[x, y]| {
+                document
+                    .display_to_user(page, x as f32, y as f32)
+                    .map(|(x, y)| [x, y])
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(fault)?;
+        let [_, red, green, blue] = stroke.color.to_be_bytes();
+        let mark = NewMark {
+            kind: MarkKind::Ink,
+            quads: Vec::new(),
+            color: [red, green, blue],
+            text: String::new(),
+            author: String::new(),
+            date: String::new(),
+        };
+        let drawing = Drawing {
+            points,
+            // One annotation has one width: the mean of the pressed ones.
+            width: (widths.map(f64::from).sum::<f64>() / count).clamp(0.1, 100.0),
+            opacity: 1.0,
+            fill: None,
+        };
+        session.add_drawing(page, mark, drawing).map_err(fault)?;
+    }
+    session.save_bytes(SaveMode::Incremental).map_err(fault)
+}
+
+/// A stroke as one line of numbers, in hundredths of a unit.
+fn encode_ink(stroke: &InkStroke) -> String {
+    let mut numbers: Vec<i64> = vec![1, i64::from(stroke.color)];
+    for curve in &stroke.curves {
+        let values = [
+            curve.x0,
+            curve.y0,
+            curve.x1,
+            curve.y1,
+            curve.x2,
+            curve.y2,
+            curve.x3,
+            curve.y3,
+            curve.width_start,
+            curve.width_end,
+        ];
+        numbers.extend(values.map(|value| (f64::from(value) * 100.0).round() as i64));
+    }
+    let numbers: Vec<String> = numbers.iter().map(i64::to_string).collect();
+    numbers.join(" ")
+}
+
+fn decode_ink(data: &str) -> Option<InkStroke> {
+    let numbers = data
+        .split(' ')
+        .map(|number| number.parse::<i64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    let (head, curves) = numbers.split_at_checked(2)?;
+    if head[0] != 1 || curves.len() % 10 != 0 {
+        return None;
+    }
+    let stroke = InkStroke {
+        color: u32::try_from(head[1]).ok()?,
+        curves: curves
+            .chunks_exact(10)
+            .map(|chunk| {
+                let value = |at: usize| (chunk[at] as f64 / 100.0) as f32;
+                InkCurve {
+                    x0: value(0),
+                    y0: value(1),
+                    x1: value(2),
+                    y1: value(3),
+                    x2: value(4),
+                    y2: value(5),
+                    x3: value(6),
+                    y3: value(7),
+                    width_start: value(8),
+                    width_end: value(9),
+                }
+            })
+            .collect(),
+    };
+    stroke.check().ok()?;
+    Some(stroke)
+}

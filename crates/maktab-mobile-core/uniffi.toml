@@ -1,0 +1,12 @@
+[bindings.kotlin]
+package_name = "dev.hamzalabs.maktab.core.generated"
+cdylib_name = "maktab_mobile"
+android = true
+# SystemCleaner needs API 33 and the app starts at API 28.
+android_cleaner = false
+generate_immutable_records = true
+
+[bindings.swift]
+module_name = "MaktabMobile"
+ffi_module_name = "MaktabMobileFFI"
+generate_immutable_records = true

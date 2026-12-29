@@ -1,0 +1,60 @@
+name: Mobile
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# A newer commit of a pull request replaces the checks of the older one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  # Rust for every job except fuzzing. Raise it on purpose, together with the
+  # fixes the new version needs, in all workflows of this repository.
+  STABLE_RUST: "1.100.1"
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  # Nobody debugs these builds, and without debug data they are faster and smaller.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  mobile-core-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: ${{ env.STABLE_RUST }}
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy -p maktab-mobile-core -p maktab-protocol --all-targets -- -D warnings
+      - run: cargo test -p maktab-mobile-core --all-targets --no-fail-fast
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          arguments: --all-features
+
+  android-16kb-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: ${{ env.STABLE_RUST }}
+          targets: aarch64-linux-android, x86_64-linux-android, i686-linux-android
+      - name: Build the core for three ABIs and generate the Kotlin bindings
+        run: bash scripts/mobile/build-android.sh
+      - name: The alignment check refuses a 4 KiB library
+        run: |
+          ndk="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          echo 'int answer(void) { return 42; }' > "$RUNNER_TEMP/small.c"
+          "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang" \
+            -shared -Wl,-z,max-page-size=4096 -o "$RUNNER_TEMP/small.so" "$RUNNER_TEMP/small.c"
+          ! python3 scripts/mobile/check_elf_alignment.py "$RUNNER_TEMP/small.so"
