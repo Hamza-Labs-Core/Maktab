@@ -1448,6 +1448,7 @@ fn build_editable_page_summary(
     let mut open: Vec<u64> = page.nodes.iter().map(|n| n.id).collect();
     page.retain_open(&mut open);
     let open: HashSet<u64> = open.into_iter().collect();
+    let dark_paper = rosoom_look::dark_paper(page);
     let inks = if page.nodes.iter().any(|n| n.plain_ink()) {
         page.plain_inks()
     } else {
@@ -1469,6 +1470,7 @@ fn build_editable_page_summary(
                 node,
                 open.contains(&node.id),
                 inks.get(&Lettering::Shape(node.id)).copied(),
+                dark_paper,
             ),
         });
     }
@@ -1896,10 +1898,13 @@ impl EngineSession for RosoomSession {
             text.italic = face.italic;
             text.underline = face.underline;
         }
-        // The colour as well. Without one, `text` has the one the engine draws it in.
+        // Use the same ink as the summary for the actual label. The short
+        // placement probe can cover a different part of a layered drawing.
         let own = text.runs.first().and_then(|run| run.color);
         if let Some(own) = own.filter(|own| text.runs.iter().all(|r| r.color == Some(*own))) {
             text.color = own;
+        } else if let Some(&shown) = page.plain_inks().get(&letters) {
+            text.color = shown;
         }
         let mut style = style_of(target, &text, at)?;
         style.rtl = rtl;

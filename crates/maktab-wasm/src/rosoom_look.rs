@@ -6,7 +6,9 @@
 //! on a connector, has no side.
 
 use crate::rosoom::{from_node_kind, hash_text, map_rosoom_err};
-use maktab_protocol::web::look::{DiagramLook, FontName, Letters, LookChange, Rgb, NEW_LINE_WIDTH};
+use maktab_protocol::web::look::{
+    dark_for_text, DiagramLook, FontName, Letters, LookChange, Rgb, NEW_LINE_WIDTH,
+};
 use maktab_protocol::web::scene::{DiagramNodeKind, SceneTarget, TextSide};
 use maktab_protocol::web::WebErrorCode;
 use rosoom_core::edit::{
@@ -127,6 +129,15 @@ fn labels_of(edge: &DiagramEdge) -> impl Iterator<Item = Lettering> + '_ {
         .map(|label| Lettering::Line(edge.id, label))
 }
 
+/// As in Rosoom, a translucent page background is painted over white paper.
+pub(crate) fn dark_paper(page: &DiagramPage) -> bool {
+    let Some([r, g, b, alpha]) = page.background_color() else {
+        return false;
+    };
+    let a = u32::from(alpha);
+    dark_for_text([r, g, b].map(|c| ((u32::from(c) * a + 255 * (255 - a) + 127) / 255) as u8))
+}
+
 /// `open`: neither it, its layer nor what it is in is locked or hidden. `shown` is the
 /// colour of text that has none of its own, where it is not black.
 pub(crate) fn of_node(
@@ -134,6 +145,7 @@ pub(crate) fn of_node(
     node: &DiagramNode,
     open: bool,
     shown: Option<Color>,
+    dark_paper: bool,
 ) -> DiagramLook {
     // The engine draws neither for a text box.
     let has_shape = from_node_kind(node.kind) != DiagramNodeKind::TextBox;
@@ -146,6 +158,7 @@ pub(crate) fn of_node(
             rgb(shown.unwrap_or(node.text_color))
         }),
         auto_color,
+        dark_paper,
         colors,
         fill: node.fill.filter(|fill| has_shape && fill[3] > 0).map(rgb),
         outline: drawn(node.stroke, node.stroke_width).filter(|_| has_shape),
@@ -168,6 +181,7 @@ pub(crate) fn of_edge(page: &DiagramPage, edge: &DiagramEdge, open: bool) -> Dia
     DiagramLook {
         color: [0; 3],
         auto_color: false,
+        dark_paper: false,
         colors: false,
         fill: None,
         outline: drawn(line.color, line.width),
@@ -258,6 +272,7 @@ pub(crate) fn format(
     }
     page.retain_open(&mut open);
     let open: HashSet<u64> = open.into_iter().collect();
+    let dark_paper = dark_paper(page);
     let mut seen = HashSet::new();
     let mut fresh = Vec::new();
     // Labels that get the very same after each other.
@@ -273,7 +288,7 @@ pub(crate) fn format(
         let (kind, look, ink, own) = if let SceneTarget::Node { .. } = target {
             let node = page.nodes.iter().find(|node| node.id == id);
             let node = node.ok_or(WebErrorCode::Conflict)?;
-            let look = of_node(page, node, open.contains(&id), None);
+            let look = of_node(page, node, open.contains(&id), None, dark_paper);
             let own = vec![Lettering::Shape(id)];
             (Some(from_node_kind(node.kind)), look, node.text_color, own)
         } else {
