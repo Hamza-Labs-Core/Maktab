@@ -153,6 +153,8 @@ pub fn verify(bytes: &[u8], trust: Option<&TrustSnapshot>, now: UnixTime) -> Sig
                 .is_ok_and(|document| document.security_report().signatures.is_empty());
             let badge = if unsigned {
                 SignatureBadge::Unsigned
+            } else if changed_since_signing(bytes) {
+                SignatureBadge::Modified
             } else {
                 SignatureBadge::Unavailable
             };
@@ -166,6 +168,63 @@ pub fn verify(bytes: &[u8], trust: Option<&TrustSnapshot>, now: UnixTime) -> Sig
         trusted = trust.is_some(),
     );
     summary
+}
+
+/// Signatures that [`changed_since_signing`] looks at. Each one hashes the file again.
+const MAX_SCANNED_SIGNATURES: usize = 8;
+
+/// Whether some signature is certainly not for these bytes. A change inside a compressed part
+/// often makes the file unreadable for the full check, and the digest still tells. It is only
+/// ever a reason for a worse badge, so a planted signature gains nothing.
+fn changed_since_signing(bytes: &[u8]) -> bool {
+    const KEY: &[u8] = b"/ByteRange";
+    let mut from = 0;
+    for _ in 0..MAX_SCANNED_SIGNATURES {
+        let rest = &bytes[from..];
+        let Some(at) = rest.windows(KEY.len()).position(|window| window == KEY) else {
+            return false;
+        };
+        from += at + KEY.len();
+        if signed_digest_differs(bytes, from) == Some(true) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Compare the digest that was signed with the one of the bytes that are here now. `None` when
+/// there is no signature to read at this place.
+fn signed_digest_differs(bytes: &[u8], range_at: usize) -> Option<bool> {
+    let text = &bytes[range_at..];
+    let end = text.iter().take(128).position(|byte| *byte == b']')?;
+    let numbers = std::str::from_utf8(&text[..end]).ok()?.trim_start();
+    let numbers: Vec<usize> = numbers
+        .strip_prefix('[')?
+        .split_ascii_whitespace()
+        .map(|number| number.parse().ok())
+        .collect::<Option<_>>()?;
+    let &[0, gap, after, length] = numbers.as_slice() else {
+        return None;
+    };
+    let before = bytes.get(..gap)?;
+    let rest = bytes.get(after..after.checked_add(length)?)?;
+    let digits = bytes.get(gap..after)?;
+    let digits = digits.strip_prefix(b"<")?.strip_suffix(b">")?;
+    let digit = |byte: u8| char::from(byte).to_digit(16);
+    let der: Vec<u8> = digits
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[high, low]| Some(((digit(*high)? << 4) | digit(*low)?) as u8))
+        .collect::<Option<_>>()?;
+    let view = cms::parse_signed_data(cms::parse_envelope(&der).ok()?).ok()?;
+    if view.econtent.is_some() {
+        // A time stamp signs a record of its own and not the file.
+        return None;
+    }
+    let signed = view.signer.message_digest?;
+    let found = maktab_crypto::sign::sha256_slices(&[before, rest]);
+    Some(signed != found.as_bytes())
 }
 
 /// The badge of one signature. Only a complete success is ever called verified.

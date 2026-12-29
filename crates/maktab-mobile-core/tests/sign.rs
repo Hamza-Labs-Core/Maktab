@@ -13,7 +13,7 @@ use maktab_sign_pki::{Digest32, UnixTime};
 use pki::{Key, Pki, HOUR, NOW, SIGNED_AT};
 use support::{config, Host};
 use wathaeq_core::signature::{embed, prepare, FieldPlan, FieldSlot, HexCapacity, VerifiedBase};
-use wathaeq_core::{inspect_signatures, Limits, Rect};
+use wathaeq_core::{Limits, Rect};
 
 fn agreement() -> Vec<u8> {
     maktab_mobile::demo::bytes(EngineKind::Wathaeq, true).to_vec()
@@ -82,7 +82,7 @@ fn a_changed_byte_is_a_modified_file() {
             );
         }
     }
-    // Inside a page and far from every structure, it is known for certain.
+    // Inside a compressed page, which cannot be read any more. The digest still tells.
     let mut changed = file.clone();
     let text = b"stream";
     let start = changed
@@ -92,12 +92,12 @@ fn a_changed_byte_is_a_modified_file() {
         + 40;
     changed[start] ^= 1;
     let state = verify(&changed, None, UnixTime(NOW)).state;
-    assert_eq!(
-        state,
-        SignatureState::Modified,
-        "{:?}",
-        inspect_signatures(&changed, Limits::attachment())
-    );
+    assert_eq!(state, SignatureState::Modified);
+    // The same damage without a signature says nothing about anybody's signature.
+    let mut changed = agreement();
+    changed[start] ^= 1;
+    let state = verify(&changed, None, UnixTime(NOW)).state;
+    assert_eq!(state, SignatureState::Unsigned);
 }
 
 #[test]
