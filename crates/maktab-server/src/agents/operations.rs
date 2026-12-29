@@ -354,7 +354,23 @@ impl AgentService {
                 state: &opened.state,
             };
             // A damaged file must not end the program.
-            let run = || execute(&*self.engine, self, &ctx, &document, call);
+            let adapter = opened
+                .title
+                .rsplit_once('.')
+                .and_then(|(_, ext)| crate::drive::drive_format(opened.app, ext, None))
+                .and_then(|format| {
+                    maktab_protocol::agents::file_extension(opened.app, format.extension())
+                })
+                .and_then(|ext| self.engine.for_format(ext));
+            let run = || {
+                execute(
+                    adapter.as_deref().unwrap_or(&*self.engine),
+                    self,
+                    &ctx,
+                    &document,
+                    call,
+                )
+            };
             let (reply, commit) = catch_unwind(AssertUnwindSafe(run))
                 .unwrap_or_else(|_| (Err(AgentErrorCode::Internal.into()), Commit::default()));
             if matches!(&reply, Err(error) if error.code == AgentErrorCode::AgentLoopPaused) {
@@ -441,7 +457,21 @@ impl AgentService {
         seen.app = Some(app);
         let folder = grant.create_folder_id.filter(|_| grant.allow_create);
         let folder = folder.ok_or(AgentErrorCode::Forbidden)?;
-        let title = call.title.trim();
+        let extension = call.extension()?;
+        let adapter = if extension == call.seed.extension() {
+            None
+        } else {
+            Some(
+                self.engine
+                    .for_format(extension)
+                    .ok_or(AgentErrorCode::Unsupported)?,
+            )
+        };
+        let name = call
+            .format
+            .as_ref()
+            .map(|_| format!("{}.{}", call.title.trim(), extension));
+        let title = name.as_deref().unwrap_or_else(|| call.title.trim());
         validate_item_name(title).map_err(|_| invalid("the title is empty or too long"))?;
         let ctx = AgentContext {
             agent_id: grant.agent_id,
@@ -451,7 +481,14 @@ impl AgentService {
             history: true,
             track_units: false,
         };
-        let run = || created(&*self.engine, self, &ctx, &call.seed);
+        let run = || {
+            created(
+                adapter.as_deref().unwrap_or(&*self.engine),
+                self,
+                &ctx,
+                &call.seed,
+            )
+        };
         let (bytes, state) = catch_unwind(AssertUnwindSafe(run))
             .unwrap_or_else(|_| Err(AgentErrorCode::Internal.into()))?;
         let revision = revision_of(self, &bytes, &state);

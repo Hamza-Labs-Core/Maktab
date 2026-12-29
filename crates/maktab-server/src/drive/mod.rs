@@ -1060,6 +1060,24 @@ impl ObjectStorage for InMemoryObjectStorage {
     }
 }
 
+/// Files opened by Drive and connected agents must agree on type. The extension is
+/// only a selection hint and cannot authorize an operation or replace content checks.
+pub fn drive_format(
+    app: maktab_protocol::AppType,
+    extension: &str,
+    mime: Option<&str>,
+) -> Option<maktab_protocol::web::LocalFormat> {
+    use maktab_protocol::web::LocalFormat;
+    let format = LocalFormat::from_extension(extension)?;
+    if format.engine().to_app_type() != app
+        || mime.is_some_and(|m| LocalFormat::from_mime(m) != Some(format))
+    {
+        return None;
+    }
+    tracing::debug!(name:"drive.format",format=format.as_str());
+    Some(format)
+}
+
 #[test]
 fn drive_media_types_are_bound_to_their_engine_and_suffix() {
     use maktab_protocol::web::LocalFormat;

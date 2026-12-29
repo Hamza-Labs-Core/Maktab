@@ -1222,3 +1222,12 @@ pub(super) fn units(bytes: &[u8]) -> Reply<Vec<UnitDigest>> {
     }
     Ok(units)
 }
+
+pub(super) fn converted(bytes: &[u8]) -> Reply<Vec<u8>> {
+    let session = open(bytes)?;
+    let saved = done(shara2e7_core::write::write_odp_bytes(&session, None))?;
+    if words(&session) != words(&open(&saved)?) {
+        return Err(not_kept());
+    }
+    Ok(saved)
+}

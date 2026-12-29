@@ -1495,3 +1495,36 @@ pub(super) fn units(bytes: &[u8]) -> Reply<Vec<UnitDigest>> {
     }
     Ok(units)
 }
+
+pub(super) fn package(bytes: &[u8], ext: &str) -> Reply<Vec<u8>> {
+    let wb = parse_bytes(
+        bytes,
+        Some(&format!("workbook.{ext}")),
+        &SecurityLimits::default(),
+    )
+    .map_err(failed)?;
+    if !wb.truncation_warnings.is_empty() || wb.sheets.iter().any(|s| s.truncated) {
+        return Err(too_large());
+    }
+    write_xlsx(&wb).map_err(failed)
+}
+pub(super) fn converted(bytes: &[u8], ext: &str) -> Reply<Vec<u8>> {
+    use jadawel_core::write::{write_delimited, CsvExportOptions};
+    let wb = open_to_edit(bytes)?;
+    if ext == "ods" {
+        return jadawel_core::write_ods(&wb).map_err(failed);
+    }
+    if wb.sheets.len() != 1 {
+        return Err(not_kept());
+    }
+    write_delimited(
+        &wb,
+        0,
+        CsvExportOptions {
+            delimiter: if ext == "tsv" { b'\t' } else { b',' },
+            neutralize_formula_injection: true,
+            ..Default::default()
+        },
+    )
+    .map_err(failed)
+}

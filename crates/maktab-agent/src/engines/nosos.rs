@@ -1268,3 +1268,78 @@ pub(super) fn units(bytes: &[u8]) -> Reply<Vec<UnitDigest>> {
     }
     Ok(units)
 }
+
+pub(super) fn text_package(bytes: &[u8], markdown: bool) -> Reply<Vec<u8>> {
+    let source = std::str::from_utf8(bytes)
+        .map_err(|_| unreadable())?
+        .trim_start_matches('\u{feff}');
+    if source.contains('\0') || source.lines().take(50001).count() > 50000 {
+        return Err(too_large());
+    }
+    let mut doc = Document::default();
+    let lines = source.replace("\r\n", "\n");
+    for line in lines.split(if markdown && lines.contains("\n\n") {
+        "\n\n"
+    } else {
+        "\n"
+    }) {
+        let mut paragraph = Paragraph::default();
+        let mut text = line;
+        if markdown {
+            let hashes = line.bytes().take_while(|b| *b == b'#').count();
+            if (1..=6).contains(&hashes) && line[hashes..].starts_with(' ') {
+                paragraph.format.heading = hashes as u8;
+                text = &line[hashes + 1..];
+            } else if let Some(item) = line.strip_prefix("- ") {
+                paragraph.format.list = "bullet".into();
+                text = item;
+            }
+        }
+        let mut format = Format::default();
+        let mut part = String::new();
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            if markdown && c == '\\' {
+                part.push(chars.next().unwrap_or(c));
+            } else if markdown && c == '*' {
+                if !part.is_empty() {
+                    paragraph.runs.push(Run {
+                        text: std::mem::take(&mut part),
+                        format: format.clone(),
+                        picture: None,
+                    });
+                }
+                if chars.next_if_eq(&'*').is_some() {
+                    format.bold = !format.bold;
+                } else {
+                    format.italic = !format.italic;
+                }
+            } else {
+                part.push(c);
+            }
+        }
+        paragraph.runs.push(Run {
+            text: part,
+            format,
+            picture: None,
+        });
+        doc.blocks.push(Block::Paragraph(Box::new(paragraph)));
+    }
+    write_docx(&doc).map_err(failed)
+}
+
+pub(super) fn converted(bytes: &[u8], ext: &str) -> Reply<Vec<u8>> {
+    use nosos_core::write::{export_text, write_odt, ExportFormat};
+    let doc = open(bytes)?;
+    if ext == "odt" {
+        return write_odt(&doc).map_err(failed);
+    }
+    let format = if ext == "md" {
+        ExportFormat::Markdown
+    } else {
+        ExportFormat::PlainText
+    };
+    export_text(&doc, format)
+        .map(String::into_bytes)
+        .map_err(failed)
+}

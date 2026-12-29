@@ -24,7 +24,8 @@ use tracing_subscriber::{
 use uuid::Uuid;
 
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
-const EVENTS: [&str; 6] = [
+const EVENTS: [&str; 7] = [
+    "agent.export",
     "agent.grant.create",
     "agent.grant.revoke",
     "agent.mcp.call",
@@ -97,6 +98,9 @@ impl Visit for Known {
 
     fn record_str(&mut self, field: &Field, value: &str) {
         let is_code = match field.name() {
+            "format" => maktab_protocol::web::LocalFormat::ALL
+                .iter()
+                .any(|format| format.as_str() == value),
             "tool" => value == "unknown" || AgentTool::from_code(value).is_some(),
             "engine" => ENGINES.contains(&value),
             "outcome" => value == "ok" || AgentErrorCode::from_code(value).is_some(),

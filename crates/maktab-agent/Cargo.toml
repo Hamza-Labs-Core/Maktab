@@ -12,11 +12,13 @@ workspace = true
 # A line stays between the engines, so that two of them can move at the same time.
 [dependencies]
 base64 = "0.22"
+roxmltree = "0.21"
+zip = { version = "9.0.5", default-features = false }
 maktab-protocol.workspace = true
 serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true
 sha2 = "0.10"
-tracing = { workspace = true, features = ["std"] }
+tracing = { workspace = true, features = ["std", "attributes"] }
 uuid.workspace = true
 # Spreadsheets.
 jadawel-core = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "052358635b0ad0f888bb545acf948dc9f7be1f02", default-features = false }

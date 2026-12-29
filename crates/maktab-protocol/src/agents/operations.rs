@@ -171,6 +171,10 @@ pub struct EngineEdit {
 
 /// The five document engines, over byte buffers.
 pub trait DocumentEngine {
+    /// A typed adapter for a non-default container. Existing hosts can decline conversions.
+    fn for_format(&self, _format: &'static str) -> Option<Box<dyn DocumentEngine>> {
+        None
+    }
     fn create(&self, seed: &DocumentSeed) -> Reply<Vec<u8>>;
     fn outline(&self, app: AppType, bytes: &[u8]) -> Reply<Vec<DocumentItem>>;
     /// Places outside the document are left out.
@@ -271,6 +275,8 @@ arguments! {
         /// The name without a file ending.
         title: String,
         seed: DocumentSeed,
+        #[serde(default,skip_serializing_if="Option::is_none")]
+        format: Option<String>,
     }
     pub struct ReadOutline { document_id: DocumentId }
     pub struct ReadPart { document_id: DocumentId, part: PartRange }
@@ -553,6 +559,30 @@ pub fn hex(bytes: &[u8]) -> String {
 /// The revision an agent names in its next write.
 pub fn revision_of(runtime: &dyn AgentRuntime, bytes: &[u8], state: &ReviewState) -> String {
     format!("{}:{}", hex(&runtime.sha256(bytes)), state.seq())
+}
+
+impl CreateDocument {
+    pub fn extension(&self) -> Reply<&'static str> {
+        let Some(ext) = self.format.as_deref() else {
+            return Ok(self.seed.extension());
+        };
+        file_extension(self.seed.app(), ext).ok_or_else(|| AgentErrorCode::InvalidRequest.into())
+    }
+}
+
+/// A local agent never selects a path using untrusted format text.
+pub fn file_extension(app: AppType, extension: &str) -> Option<&'static str> {
+    use crate::web::LocalFormat;
+    let format = LocalFormat::from_extension(extension)?;
+    if format.engine().to_app_type() != app
+        || matches!(
+            format,
+            LocalFormat::Xfdf | LocalFormat::MaktabDiagram | LocalFormat::Fodg
+        )
+    {
+        return None;
+    }
+    Some(format.extension())
 }
 
 /// The record of a new document, with its first entry.

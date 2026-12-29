@@ -244,6 +244,9 @@ fn other_app<T>() -> Reply<T> {
 }
 
 impl DocumentEngine for EngineDispatcher {
+    fn for_format(&self, format: &'static str) -> Option<Box<dyn DocumentEngine>> {
+        Some(Box::new(FormatDispatcher(format)))
+    }
     fn create(&self, seed: &DocumentSeed) -> Reply<Vec<u8>> {
         ensure_fonts();
         let bytes = match seed {
@@ -352,8 +355,94 @@ impl DocumentEngine for EngineDispatcher {
 #[test]
 fn text_dispatch_reopens_without_an_office_suffix() {
     let bytes = b"hello canary";
-    let engine=FormatDispatcher("txt");
-    let outline=engine.outline(AppType::Nosos,bytes).unwrap();
-    assert_eq!(outline[0].text,"hello canary");
-    assert_eq!(engine.search(AppType::Nosos,bytes,"canary",10).unwrap().len(),1);
+    let engine = FormatDispatcher("txt");
+    let outline = engine.outline(AppType::Nosos, bytes).unwrap();
+    assert_eq!(outline[0].text, "hello canary");
+    assert_eq!(
+        engine
+            .search(AppType::Nosos, bytes, "canary", 10)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+/// Keep the native editing and undo implementation. The workspace hashes only the
+/// actual persisted container, never the intermediate engine package.
+pub(crate) struct FormatDispatcher(pub(crate) &'static str);
+
+impl FormatDispatcher {
+    #[tracing::instrument(skip_all)]
+    fn decode<'a>(&self, bytes: &'a [u8]) -> Reply<std::borrow::Cow<'a, [u8]>> {
+        if !bytes.is_empty() || !matches!(self.0, "txt" | "md") {
+            sized(bytes)?;
+        }
+        let native = match self.0 {
+            "md" | "txt" => nosos::text_package(bytes, self.0 == "md")?,
+            "csv" | "tsv" | "ods" => jadawel::package(bytes, self.0)?,
+            "svg" | "odg" => rosoom::package(bytes, self.0)?,
+            _ => return Ok(std::borrow::Cow::Borrowed(bytes)),
+        };
+        sized(&native)?;
+        Ok(std::borrow::Cow::Owned(native))
+    }
+
+    #[tracing::instrument(skip_all)]
+    fn encode(&self, bytes: Vec<u8>) -> Reply<Vec<u8>> {
+        let saved = match self.0 {
+            "md" | "txt" | "odt" => nosos::converted(&bytes, self.0)?,
+            "csv" | "tsv" | "ods" => jadawel::converted(&bytes, self.0)?,
+            "odp" => shara2e7::converted(&bytes)?,
+            "odg" | "svg" => rosoom::converted(&bytes, self.0)?,
+            _ => return Ok(bytes),
+        };
+        let reopened = self.decode(&saved)?;
+        let f = maktab_protocol::web::LocalFormat::from_extension(self.0).ok_or_else(unreadable)?;
+        EngineDispatcher.outline(f.engine().to_app_type(), &reopened)?;
+        tracing::info!(name:"agent.export",format=f.as_str());
+        Ok(saved)
+    }
+}
+
+impl DocumentEngine for FormatDispatcher {
+    fn create(&self, seed: &DocumentSeed) -> Reply<Vec<u8>> {
+        self.encode(EngineDispatcher.create(seed)?)
+    }
+    fn outline(&self, app: AppType, bytes: &[u8]) -> Reply<Vec<DocumentItem>> {
+        EngineDispatcher.outline(app, &self.decode(bytes)?)
+    }
+    fn read(&self, app: AppType, bytes: &[u8], part: &PartRange) -> Reply<Vec<DocumentItem>> {
+        EngineDispatcher.read(app, &self.decode(bytes)?, part)
+    }
+    fn search(
+        &self,
+        app: AppType,
+        bytes: &[u8],
+        query: &str,
+        limit: usize,
+    ) -> Reply<Vec<SearchHit>> {
+        EngineDispatcher.search(app, &self.decode(bytes)?, query, limit)
+    }
+    fn locate(&self, app: AppType, bytes: &[u8], target: &CommentTarget) -> Reply<TargetPath> {
+        EngineDispatcher.locate(app, &self.decode(bytes)?, target)
+    }
+    fn units(&self, app: AppType, bytes: &[u8]) -> Reply<Option<Vec<UnitDigest>>> {
+        EngineDispatcher.units(app, &self.decode(bytes)?)
+    }
+    fn change(&self, app: AppType, bytes: &[u8], change: &ContentMutation) -> Reply<EngineEdit> {
+        let mut edit = EngineDispatcher.change(app, &self.decode(bytes)?, change)?;
+        edit.bytes = self.encode(edit.bytes)?;
+        Ok(edit)
+    }
+    fn style(&self, app: AppType, bytes: &[u8], style: &StylePatch) -> Reply<EngineEdit> {
+        if matches!(self.0, "txt" | "csv" | "tsv") {
+            return Err(unsupported("this format has no styles"));
+        }
+        let mut edit = EngineDispatcher.style(app, &self.decode(bytes)?, style)?;
+        edit.bytes = self.encode(edit.bytes)?;
+        Ok(edit)
+    }
+    fn revert(&self, app: AppType, bytes: &[u8], steps: &[RevertStep]) -> Reply<Vec<u8>> {
+        self.encode(EngineDispatcher.revert(app, &self.decode(bytes)?, steps)?)
+    }
 }

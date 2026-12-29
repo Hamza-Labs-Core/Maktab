@@ -4,14 +4,14 @@
 //! files and everything that isn't a document stay out of reach.
 use crate::{
     engines::{
-        invalid, locked, missing, sha256, too_large, EngineDispatcher, Reply, MAX_FILE_BYTES,
+        invalid, locked, missing, sha256, too_large, FormatDispatcher, Reply, MAX_FILE_BYTES,
     },
     sidecar,
 };
 use maktab_crypto::{random_array, OsRandom};
 use maktab_protocol::{
     agents::{
-        app_code, app_extension, created, execute, hex, revision_of, AgentCall, AgentContext,
+        app_code, created, execute, file_extension, hex, revision_of, AgentCall, AgentContext,
         AgentError, AgentErrorCode, AgentGrantMode, AgentReply, AgentRuntime, AgentTool,
         ChangeResult, Commit, CreateDocument, DocumentSummary, OpenDocument, ReviewState,
         TargetPath, UntrustedContent, MAX_AGENT_ITEMS, MAX_GRANT_SECS,
@@ -288,7 +288,19 @@ impl Workspace {
             bytes: &now.bytes,
             state: &now.state,
         };
-        execute(&EngineDispatcher, &Host, &self.context(), &document, call)
+        let ext = found
+            .path
+            .extension()
+            .and_then(|s| s.to_str())
+            .and_then(|s| file_extension(found.app, s))
+            .unwrap_or_default();
+        execute(
+            &FormatDispatcher(ext),
+            &Host,
+            &self.context(),
+            &document,
+            call,
+        )
     }
 
     fn context(&self) -> AgentContext<'_> {
@@ -333,7 +345,7 @@ impl Workspace {
         if !self.grant.allow_create || self.grant.documents.is_some() {
             return Err(AgentErrorCode::Forbidden.into());
         }
-        let name = format!("{}.{}", file_title(&call.title)?, call.seed.extension());
+        let name = format!("{}.{}", file_title(&call.title)?, call.extension()?);
         let path = self.root.join(&name);
         let review_path = sidecar::path_of(&path);
         let _held = hold(&self.root)?;
@@ -343,7 +355,12 @@ impl Workspace {
         {
             return Err(invalid("a file with this name already exists"));
         }
-        let (bytes, state) = created(&EngineDispatcher, &Host, &self.context(), &call.seed)?;
+        let (bytes, state) = created(
+            &FormatDispatcher(call.extension()?),
+            &Host,
+            &self.context(),
+            &call.seed,
+        )?;
         let document = prepare(&path, &bytes)?;
         let review = prepare(&review_path, &sidecar::encode(&state)?)?;
         document
@@ -465,7 +482,7 @@ fn no_document() -> AgentError {
 fn app_of(path: &Path) -> Option<AppType> {
     let ending = path.extension()?.to_str()?;
     let mut apps = APPS.into_iter();
-    apps.find(|app| ending.eq_ignore_ascii_case(app_extension(*app)))
+    apps.find(|app| file_extension(*app, ending).is_some())
 }
 
 /// Check that a title can be a file name on every system.
