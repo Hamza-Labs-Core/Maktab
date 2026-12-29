@@ -171,3 +171,28 @@ test("PDF notes export as escaped XFDF and readable Markdown",async()=>{
   assert.match(new TextDecoder().decode(await saved(pdf,"xfdf")),/A &amp; &lt;B&gt;/);
   assert.match(new TextDecoder().decode(await saved(pdf,"md")),/A & <B>/);
 });
+
+test("new recovery formats keep their worker and suffix",async()=>{
+  const {unpack}=await import("../../../crates/maktab-web/js/recovery.mjs");
+  for(const [format,app] of Object.entries({md:"nosos",tsv:"jadawel",odg:"rosoom",fodg:"rosoom",xfdf:"wathaeq"})) {
+    const bundle=encode(JSON.stringify({version:2,format,originalBytes:1,acknowledged:0,pending:0})+"\nx");
+    const doc=unpack(bundle);
+    assert.deepEqual([doc.ext,doc.app,doc.original[0]],[format,app,120]);
+  }
+});
+
+test("a local conversion preserves Arabic without uploading or starting a room",async()=>{
+  const {convertLocal}=await import("../../../crates/maktab-web/js/live-files.mjs");
+  const bytes=await convertLocal(encode("# فقرة"),"md","odt");
+  const parsed=await read(bytes,"odt");
+  assert.equal(parsed.nodes[0].text,"فقرة");
+  assert.equal(parsed.nodes[0].attrs.style,"Heading1");
+  await assert.rejects(convertLocal(encode("# title"),"md","ods"));
+});
+
+test("SVG round trip keeps a labelled box as one editable item",async()=>{
+  const input=await read(encode('<svg><rect width="35" height="24" aria-label="canary"/></svg>'),"svg");
+  const output=await read(await saved(input,"svg"),"svg");
+  assert.equal(output.nodes.length,2);
+  assert.equal(output.nodes[1].text,"canary");
+});
