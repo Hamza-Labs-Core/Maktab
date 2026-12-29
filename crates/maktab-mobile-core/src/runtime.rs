@@ -110,8 +110,9 @@ impl MobileRuntime {
                     journal_key: derive("journal")?,
                     name_key: derive("names")?,
                 });
+                let log_key = derive("log")?;
                 // Diagnostics are never a reason not to start.
-                log = EncryptedLog::open(&state.join("log"), &derive("log")?, LogScope::Host).ok();
+                log = EncryptedLog::open(&state.join("log"), &log_key, LogScope::Host).ok();
             }
             log::install(log.clone());
             sweep(&staging);

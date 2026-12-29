@@ -125,7 +125,7 @@ fn cipher_for(key: &[u8; 32], epoch: &[u8]) -> Aes256Gcm {
 /// The start of a file, if it is one of ours.
 fn read_header(file: &mut File) -> Option<Vec<u8>> {
     let mut header = Vec::with_capacity(HEADER);
-    let mut start = file.by_ref().take(HEADER as u64);
+    let mut start = Read::by_ref(file).take(HEADER as u64);
     start.read_to_end(&mut header).ok()?;
     (header.len() == HEADER && header[..8] == MAGIC).then_some(header)
 }
