@@ -2589,7 +2589,8 @@ fn letters_are_typed_in_the_colour_they_are_drawn_in() {
         ("Free", BLACK, WHITE),
         ("حر", BLACK, WHITE),
         // These have a shape behind them, their own or another one.
-        ("Night", BLACK, WHITE),
+        ("Night", WHITE, WHITE),
+        ("Clear", BLACK, WHITE),
         ("Card", BLACK, BLACK),
         ("On the card", BLACK, BLACK),
         // These have a colour of their own.
@@ -2609,6 +2610,7 @@ fn letters_are_typed_in_the_colour_they_are_drawn_in() {
         shape("Free", "text;html=0;", [20, 20, 100, 30]),
         shape("حر", "text;html=0;", [140, 20, 100, 30]),
         shape("Night", "html=0;fillColor=#102030;", [260, 20, 100, 40]),
+        shape("Clear", "html=0;fillColor=none;", [380, 20, 100, 40]),
         shape("Card", "html=0;fillColor=#FFF2CC;verticalAlign=top;", [20, 80, 200, 100]),
         shape("On the card", "text;html=0;", [40, 130, 120, 30]),
         shape("Named", "text;html=0;fontColor=#233952;", [260, 80, 100, 30]),
@@ -2643,10 +2645,61 @@ fn letters_are_typed_in_the_colour_they_are_drawn_in() {
         assert_eq!(targets.len(), words.len());
         for (target, (word, on_light, on_dark)) in targets.into_iter().zip(words) {
             let ink = if dark { on_dark } else { on_light };
+            if let SceneTarget::Node { node, .. } = target {
+                let look = page.nodes.iter().find(|n| n.id == node).unwrap().look;
+                assert_eq!(look.color, ink[..3], "{word} shown on {background:?}");
+            }
             let style = label_style(&mut h, Some(target)).expect("a style");
             assert_eq!(style.color, ink, "{word} typed on {background:?}");
             let there = drawn_in(&drawn.pages[0].items, word);
             assert_eq!(there, Some(ink), "{word} drawn on {background:?}");
+        }
+    }
+}
+
+/// The preview, worker summary and typing overlay agree before and after a fill
+/// is removed. Black chosen by the author stays black until automatic ink is restored.
+#[test]
+fn automatic_ink_tracks_the_fill_and_the_paper_under_it() {
+    const BLACK: [u8; 3] = [0; 3];
+    const WHITE: [u8; 3] = [255; 3];
+    for (background, paper_ink) in [("#ffffff", BLACK), ("#1c1f24", WHITE)] {
+        let xml = model(&cell(0, "Ink")).replacen(
+            "<mxGraphModel ",
+            &format!("<mxGraphModel background=\"{background}\" "),
+            1,
+        );
+        let mut h = open_to_edit(&xml);
+        let node = h.inspect().pages.remove(0).nodes.remove(0);
+        let target = SceneTarget::Node {
+            page: 0,
+            node: node.id,
+        };
+        let mut look = node.look;
+        assert!(look.auto_color);
+        for (id, (change, ink)) in [
+            (LookChange::Fill(Some([1, 2, 3])), WHITE),
+            (LookChange::Fill(Some([116; 3])), WHITE),
+            (LookChange::Fill(Some([117; 3])), BLACK),
+            (LookChange::Fill(Some([0, 0, 255])), WHITE),
+            (LookChange::Fill(Some([255, 0, 0])), BLACK),
+            (LookChange::Fill(None), paper_ink),
+            (LookChange::Color(BLACK), BLACK),
+            (LookChange::Fill(Some([1, 2, 3])), BLACK),
+            (LookChange::AutoColor, WHITE),
+            (LookChange::Fill(None), paper_ink),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let preview = look.with(&change);
+            assert_eq!(preview.color, ink, "{background} {change:?}");
+            state_after(h.apply(id as u8 + 1, SceneOp::Format { target, change }));
+            look = h.inspect().pages[0].nodes[0].look;
+            assert_eq!(look, preview);
+            let style = label_style(&mut h, Some(target)).unwrap();
+            assert_eq!(style.color[..3], ink);
+            assert!(label_style(&mut h, None).is_none());
         }
     }
 }

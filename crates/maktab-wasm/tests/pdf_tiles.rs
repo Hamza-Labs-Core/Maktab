@@ -209,9 +209,8 @@ fn thirty_two_megapixel_page_renders_bounded_512px_tiles_without_full_surface() 
     );
 }
 
-/// Many pages, each with a picture that is too large and one that every copy of the page has to
-/// carry. The copies may take 64 MiB together. The pages after that stay empty, and every page
-/// says that a picture is too large.
+/// Idle stand-ins can make room for later pages. Copies being drawn count towards
+/// the 64 MiB total, and no one copy can take more than half of that.
 #[test]
 fn copies_of_pages_with_too_large_pictures_stay_within_64_mib() {
     use maktab_protocol::web::frame::Viewport;
@@ -243,17 +242,26 @@ fn copies_of_pages_with_too_large_pictures_stay_within_64_mib() {
             .to_owned(),
         inherit_media_box: false,
     };
-    let pages: Vec<PageSpec<'_>> = (0..PAGES).map(|_| page()).collect();
-    let pdf = build_flate_pdf(
-        &pages,
-        "",
-        &[
-            (60, image(60_000, b"1234")),
-            (61, image(SIDE, &[0x55].repeat(SIDE * SIDE))),
-        ],
-        "",
-        "",
-    );
+    let mut pages: Vec<_> = (0..PAGES).map(|_| page()).collect();
+    // The last page would keep five distinct, individually valid image streams.
+    // One giant stream would hit the 16 MiB stream cap before the copy budget.
+    let bytes = SIDE * SIDE;
+    assert!(bytes < limits.max_stream_bytes && bytes < limits.max_image_pixels);
+    assert!(5 * bytes > limits.max_stand_in_bytes / 2);
+    assert!(5 * bytes < limits.max_total_decompressed_bytes);
+    let mut large = page();
+    large.extra_resources =
+        "/XObject << /Im0 60 0 R /Im1 61 0 R /Im2 62 0 R /Im3 63 0 R /Im4 64 0 R /Im5 65 0 R >>";
+    large
+        .content
+        .push_str(" q 1 0 0 1 310 300 cm /Im2 Do /Im3 Do /Im4 Do /Im5 Do Q");
+    pages.push(large);
+    let mut images = vec![(60, image(60_000, b"1234"))];
+    for id in 61..=65 {
+        images.push((id, image(SIDE, &vec![id as u8; bytes])));
+    }
+    let pdf = build_flate_pdf(&pages, "", &images, "", "");
+    drop(images);
 
     let mut sess = WathaeqSession::new();
     sess.open(LocalFormat::Pdf, &pdf).unwrap();
@@ -261,7 +269,8 @@ fn copies_of_pages_with_too_large_pictures_stay_within_64_mib() {
     assert!(summary.partial_reasons.contains(&PartialReason::ImageLimit));
     let fonts = maktab_wasm::fonts::FontStore::new();
     let surface_limits = maktab_wasm::limits::Limits::for_engine(WebEngine::Wathaeq);
-    // Asked twice: what is empty stays so, and nothing is copied again.
+    assert_eq!(summary.pages.len(), PAGES + 1);
+    // On a second pass, even the pages evicted on the first pass draw again.
     for _ in 0..2 {
         let mut drawn = Vec::new();
         for page in &summary.pages {
@@ -307,13 +316,36 @@ fn copies_of_pages_with_too_large_pictures_stay_within_64_mib() {
                 drawn.push(true);
             }
         }
-        let expected: Vec<bool> = (0..PAGES).map(|i| i < room).collect();
-        assert_eq!(drawn, expected);
+        assert_eq!(drawn[..PAGES], [true; PAGES]);
+        assert!(!drawn[PAGES], "an oversized copy must leave the tile white");
     }
-    for i in 0..PAGES {
+    for i in 0..=PAGES {
         let reasons = sess.pdf_page_meta(i as u32).unwrap().partial_reasons;
         assert!(reasons.contains(&PartialReason::ImageLimit), "page {i}");
     }
+    drop(sess);
+
+    // Rendering sequentially alone would also pass with an unbounded cache.
+    // Pin eight copies, then release them and check which one makes room.
+    use std::sync::Arc;
+    let doc = Document::open(pdf, limits).unwrap();
+    let cancel = AtomicBool::new(false);
+    let copy = |i: usize| {
+        let raw = &doc.raw_pdf().pages()[i];
+        let report = wathaeq_core::preflight_page(raw, limits, Some(&cancel)).unwrap();
+        assert_eq!(report.refused_images.len(), 1, "only Im0 is oversized");
+        doc.without_refused_images(i, &report, &cancel).unwrap()
+    };
+    assert!(copy(PAGES).is_none(), "even with the whole cache free");
+    let held: Vec<_> = (0..room).map(|i| copy(i).unwrap()).collect();
+    assert!(copy(room).is_none(), "no idle copies to evict");
+    let recent = Arc::downgrade(&held[0]);
+    let oldest = Arc::downgrade(&held[1]);
+    assert!(Arc::ptr_eq(&held[0], &copy(0).unwrap()));
+    drop(held);
+    assert!(copy(room).is_some());
+    assert!(recent.upgrade().is_some());
+    assert!(oldest.upgrade().is_none());
 }
 
 #[test]

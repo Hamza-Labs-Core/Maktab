@@ -2883,6 +2883,7 @@ mod tests {
         let look = DiagramLook {
             color: [1, 2, 3],
             auto_color: true,
+            dark_paper: true,
             colors: true,
             fill: Some([4, 5, 6]),
             outline: Some([7, 8, 9]),
