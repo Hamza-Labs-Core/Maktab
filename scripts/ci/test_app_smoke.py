@@ -1,4 +1,5 @@
 """Fail closed on missing build products, unexecuted tests and failed child processes."""
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -30,6 +31,18 @@ class AppSmoke(unittest.TestCase):
             smoke.check_mcp(b'{"id":1,"result":{"isError":true}}\n', 1)
         with self.assertRaises(GateFailure):
             smoke.check_mcp(b"", 1)
+
+    def test_mcp_requires_initialization_and_every_call(self):
+        hello = {"id": 0, "result": {"serverInfo": {"name": "maktab-agent"}}}
+        result = {"id": 1, "result": {"isError": False, "content": [{"type": "text", "text": '{"data":[{}]}'}]}}
+        def reply(*rows):
+            return "\n".join(json.dumps(row) for row in rows).encode()
+        smoke.check_mcp(reply(hello, result), 1)
+        for output in (reply(result), reply(hello), reply(hello, result, result),
+                       reply(hello, dict(result, id=2)),
+                       reply(hello, {"id": 1, "result": {"isError": True}})):
+            with self.assertRaises(GateFailure):
+                smoke.check_mcp(output, 1)
 
     @unittest.skipUnless(sys.platform == "linux", "Linux wait4")
     def test_signal_error_timeout_and_caught_panic_are_failures(self):

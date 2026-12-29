@@ -1,9 +1,12 @@
 """Regression cases for crash, measurement and coverage gates. No device required."""
+import contextlib
 import io
+import os
 import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import app_metrics as checks
 
@@ -35,6 +38,22 @@ class AppMetrics(unittest.TestCase):
             self.assertTrue(captured.getvalue())
             self.assertNotIn("canary", captured.getvalue())
         checks.android_crashes("ANR in unrelated.app", io.StringIO())
+
+    def test_android_summary_includes_both_modes_and_rejects_one_extra_kib(self):
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
+            summary = Path(folder) / "summary"
+            with patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(summary)):
+                for mode in ("Debug", "Release"):
+                    for label in checks.ANDROID_SAMPLES:
+                        with patch("sys.stdin", io.StringIO("App Summary\nTOTAL PSS: 184320\n")):
+                            checks.main("android-pss", mode, label)
+                table = summary.read_text()
+                self.assertEqual(table.count("| Debug |"), 5)
+                self.assertEqual(table.count("| Release |"), 5)
+                self.assertEqual(table.count("| 180.00 | 180 |"), 10)
+                with patch("sys.stdin", io.StringIO("App Summary\nTOTAL: 184321\n")):
+                    with self.assertRaises(checks.GateFailure):
+                        checks.main("android-pss", "Debug", "Sales")
 
     def test_only_new_or_replaced_app_crash_reports_fail(self):
         with tempfile.TemporaryDirectory() as folder:
