@@ -2,8 +2,9 @@
 
 **Decided by the owner on 2026-12-24 and 2026-12-25.** This page adds to [03 — Sharing only](03-sharing-only.md), which still applies: only a document someone chooses to share is on the server. Where specs 00–02, the system designs or older stories disagree with this page, this page wins.
 
-- Design: [09 — Document history and agents](../system-design/09-document-history-and-agents-design.md)
-- Plan: [Live documents: execution plan](../plans/live-documents-plan.md)
+- Design: [09 — Document history and agents](../system-design/09-document-history-and-agents-design.md) · [10 — Unified agent platform](../system-design/10-unified-agent-platform-design.md)
+- Agent authoring, review & styling spec: [06 — Agents across desktop apps and web apps](06-agent-authoring-review-and-styling.md)
+- Plan: [Live documents: execution plan](../plans/live-documents-plan.md) · [Unified agents execution plan](../plans/unified-agents-plan.md)
 - Stories: [Epic 9](../stories/INDEX.md#epic-9--live-documents-history-and-agents-16-stories)
 - Issues: #69, #70, #84, #132, #133, #134
 

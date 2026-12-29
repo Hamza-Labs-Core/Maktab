@@ -199,7 +199,7 @@ For a shared document whose owner keeps a local file (S07-01, S07-04, S07-05).
 1. Notice the change. Wait until size and time are unchanged for 2 s, at most 60 s under constant rewriting, and the file can be opened (*proposed*).
 2. Skip it if the content hash equals what the app itself last wrote. This prevents our own save from coming back as an edit.
 3. Parse with the app's engine, within its usual limits. If it fails, keep the document, wait for the next write, and say so after 60 s.
-4. Compare with **the version the app last wrote to this file**, not with the live document. Match blocks by stored ids, then by content.
+4. Compare with **the version the app last wrote to this file**, not with the live document. Match blocks by stored ids, then by content. A slower program may have started from an earlier version that the app wrote or merged. If one of those is closer, it is the base.
 5. Turn the difference into intents based on that older position, and let the engine merge them. Record it as `import`, author the person, "changed outside Maktab".
 6. If over half of the content would be removed, or matching is unsure, don't merge. Keep the outside file as a separate copy and ask.
 7. Write the merged result back only after the file is quiet again.

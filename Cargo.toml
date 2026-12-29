@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/maktab-agent",
     "crates/maktab-collab",
     "crates/maktab-crypto",
     "crates/maktab-desktop",

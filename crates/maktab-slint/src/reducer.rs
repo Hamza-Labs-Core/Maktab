@@ -15,6 +15,14 @@ pub enum Audience {
     Workspace,
     Anyone,
 }
+/// What a person lets their agent do, from the least to the most.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AgentMode {
+    Read,
+    Comment,
+    Suggest,
+    Edit,
+}
 #[derive(Clone, Copy)]
 pub struct Policy {
     pub audience: Audience,
@@ -46,6 +54,11 @@ pub enum CloudIntent {
     Compare(Id, Id),
     RestoreConfirmed(Id),
     Request(Id),
+    ApproveAgent(AgentMode),
+    ChangeAgentMode(Id, AgentMode),
+    RevokeAgent(Id),
+    ResumeAgentLoop(Id),
+    UndoAgentChanges(Id),
     Refresh,
 }
 pub struct UnsentIntent(pub CloudIntent);
@@ -79,6 +92,12 @@ pub struct Model {
     pub accounts: BTreeSet<Id>,
     pub versions: BTreeSet<Id>,
     pub threads: BTreeSet<Id>,
+    /// The agents that this person connected.
+    pub agents: BTreeSet<Id>,
+    /// Agents that wait for their person after a loop.
+    pub paused_agents: BTreeSet<Id>,
+    /// Agents that changed this document, whoever connected them.
+    pub document_agents: BTreeSet<Id>,
     pub dirty: bool,
     pub locked: bool,
 }
@@ -96,6 +115,12 @@ impl Model {
         }
         let edit = matches!(self.role, Role::Owner | Role::Editor);
         let comment = edit || self.role == Role::Commenter;
+        // An agent never gets more than its person has.
+        let grantable = match self.role {
+            Role::Owner | Role::Editor => AgentMode::Edit,
+            Role::Commenter => AgentMode::Comment,
+            Role::Viewer => AgentMode::Read,
+        };
         match intent {
             SwitchTo(id) => !self.dirty && self.accounts.contains(id),
             Follow(id) => self.peers.contains(id),
@@ -112,6 +137,11 @@ impl Model {
                     && self.pending == Some(0)
                     && self.frozen_version == Some(*id)
             }
+            ApproveAgent(mode) => *mode <= grantable,
+            ChangeAgentMode(id, mode) => self.agents.contains(id) && *mode <= grantable,
+            RevokeAgent(id) => self.agents.contains(id),
+            ResumeAgentLoop(id) => self.agents.contains(id) && self.paused_agents.contains(id),
+            UndoAgentChanges(id) => edit && self.document_agents.contains(id),
             Mute | Retry => true,
             _ => false,
         }
@@ -124,7 +154,7 @@ pub struct UiEvent {
     pub patch: UiPatch,
 }
 pub enum UiPatch {
-    Snapshot(Model),
+    Snapshot(Box<Model>),
     Status(u32),
     Peers {
         subscription: u64,
@@ -199,7 +229,7 @@ impl State {
         self.seq = event.seq;
         match event.patch {
             UiPatch::Snapshot(m) => {
-                self.model = m;
+                self.model = *m;
                 self.gap = None;
             }
             UiPatch::Status(count) => self.model.pending = Some(count),

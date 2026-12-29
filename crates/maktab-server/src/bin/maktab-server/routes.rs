@@ -2,9 +2,9 @@
 //!
 //! `GET /livez` says that the process runs and touches nothing else. `GET /readyz` checks
 //! the database. Every other route of this crate is known here and answers `503
-//! route_closed`: sign-in, devices, sharing, storage and the blob gateway have handlers in
-//! the library, but no durable store, key service or outgoing client to run them on yet.
-//! Opening one means replacing its prefix below with its handler.
+//! route_closed`: sign-in, devices, sharing, storage, the blob gateway and connected agents
+//! have handlers in the library, but no durable store, key service or outgoing client to run
+//! them on yet. Opening one means replacing its prefix below with its handler.
 
 use crate::database::Readiness;
 use axum::body::Body;
@@ -20,8 +20,11 @@ use maktab_server::http::origin::RegionalSite;
 use maktab_server::http::{Method, RequestHead, ResponseHead};
 use std::sync::Arc;
 
-/// Path prefixes of the routes that exist in the library.
-const CLOSED: [&str; 8] = [
+/// Path prefixes of the routes that exist in the library. One without a slash at its end is a
+/// whole path.
+const CLOSED: [&str; 10] = [
+    "/mcp",
+    "/v1/agents/",
     "/sign/",
     "/v1/sign/",
     "/auth/",
@@ -79,7 +82,10 @@ fn refusal(site: &RegionalSite, path: &str, hosts: &[&str]) -> DriveErrorCode {
         });
     if site.verify_host(&head).is_err() {
         DriveErrorCode::WrongRegion
-    } else if CLOSED.iter().any(|prefix| path.starts_with(prefix)) {
+    } else if CLOSED
+        .iter()
+        .any(|prefix| path == *prefix || prefix.ends_with('/') && path.starts_with(prefix))
+    {
         DriveErrorCode::RouteClosed
     } else {
         DriveErrorCode::NotFound
@@ -139,6 +145,9 @@ mod tests {
             "/uploads/id/content",
             "/v1/workspaces/id/items",
             "/workspaces/id/objects",
+            "/mcp",
+            "/v1/agents/documents",
+            "/v1/agents/documents/id/undo",
         ] {
             assert_eq!(
                 refusal(&site, path, &own),
@@ -150,5 +159,6 @@ mod tests {
             }
         }
         assert_eq!(refusal(&site, "/", &own), DriveErrorCode::NotFound);
+        assert_eq!(refusal(&site, "/mcpx", &own), DriveErrorCode::NotFound);
     }
 }

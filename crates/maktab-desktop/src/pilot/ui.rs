@@ -51,6 +51,6 @@ pub fn snapshot(
         account_gen: binding.account_gen,
         instance: binding.instance,
         seq,
-        patch: UiPatch::Snapshot(model),
+        patch: UiPatch::Snapshot(Box::new(model)),
     }
 }

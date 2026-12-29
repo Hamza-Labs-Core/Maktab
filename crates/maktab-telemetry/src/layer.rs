@@ -49,6 +49,8 @@ struct SafeFields<const SERVER: bool> {
     allow_scene: bool,
     allow_provider: bool,
     allow_envelope: bool,
+    /// Set only while recording an S09-08 agent event or the S09-09 `outside.file.merge`.
+    allow_agent: bool,
 }
 
 impl<const SERVER: bool> Visit for SafeFields<SERVER> {
@@ -59,6 +61,7 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
             field.name(),
             "request_id" | "tenant_id" | "workspace_id" | "doc_id" | "actor_id" | "op_id"
         ) || (self.allow_drive_gateway && field.name() == "decision_id")
+            || (self.allow_agent && field.name() == "agent_id")
         {
             self.fields.insert(
                 field.name().into(),
@@ -114,6 +117,7 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
                         | "row_count"
                         | "col_count"
                 ))
+            || (self.allow_agent && matches!(field.name(), "agents" | "undone" | "kept"))
         {
             self.fields.insert(field.name().into(), value.into());
         }
@@ -301,6 +305,7 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
                         | "expired"
                 ))
             || (self.allow_scene && scene_code(field.name(), value))
+            || (self.allow_agent && agent_code(field.name(), value))
         {
             self.fields.insert(field.name().into(), value.into());
         }
@@ -558,6 +563,30 @@ fn scene_code(name: &str, value: &str) -> bool {
             "editing" | "starting" | "live" | "paused" | "recovering" | "ended"
         ),
         "fallback_reason" => SceneFallbackReason::from_code(value).is_some(),
+        _ => false,
+    }
+}
+
+/// S09-08 agent events (`agent.grant.create`, `agent.grant.revoke`, `agent.mcp.call`,
+/// `agent.rest.call`, `agent.undo` and `agent.loop.pause`) and the S09-09 `outside.file.merge`
+/// name the tool and what came of it. Agent names, keys, titles and text never match a code.
+fn agent_code(name: &str, value: &str) -> bool {
+    use maktab_protocol::agents::{AgentErrorCode, AgentTool};
+    match name {
+        "tool" => value == "unknown" || AgentTool::from_code(value).is_some(),
+        "outcome" => {
+            AgentErrorCode::from_code(value).is_some()
+                || matches!(
+                    value,
+                    "unchanged"
+                        | "merged"
+                        | "set_aside"
+                        | "mostly_removed"
+                        | "unsure"
+                        | "unreadable"
+                        | "paused"
+                )
+        }
         _ => false,
     }
 }
@@ -845,6 +874,8 @@ pub(crate) fn event_line<const SERVER: bool>(
             event_name,
             "scene.open" | "scene.commit" | "scene.partial" | "present.state" | "scene.export"
         ),
+        allow_agent: SERVER
+            && (event_name.starts_with("agent.") || event_name == "outside.file.merge"),
     };
     event.record(&mut own);
     fields.extend(own.fields);

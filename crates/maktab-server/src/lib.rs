@@ -23,7 +23,11 @@
 //! `session.end`, `archive.renew`, the S04-02 `native.*` events and the S06-02 `acl.resolve`,
 //! `invite.accept`, `link.redeem` and `gateway.check` events) with allowlisted outcome,
 //! reason and decision codes only.
+//!
+//! S09-08 adds the agents that people connect to their documents ([`agents`]), over MCP and
+//! REST, with `migrations/0902_agent_grants.sql`.
 
+pub mod agents;
 pub mod audit;
 pub mod auth;
 pub mod authz;
@@ -127,7 +131,7 @@ pub struct Migration {
 /// `0611_search_templates` -> `0612_comments_mentions` -> `0803_collab_log` ->
 /// `0804_sharing_limits` -> `0803_sign` -> `0804_fields` -> `0613_pdf_exports` ->
 /// `0613_history` -> `0614_history_audit` -> `0805_provider` -> `0806_automation` ->
-/// `0807_integrations` -> `0901_history_guard`.
+/// `0807_integrations` -> `0901_history_guard` -> `0902_agent_grants`.
 /// The storage migrations come last: they change the Drive and gateway tables, so they
 /// run after `0301_drive_blob_grants`. `0501_collab_genesis` keeps the slot after
 /// `0402_devices` it took when collab landed (it touches no Drive table); every migration
@@ -248,5 +252,9 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0901_history_guard",
         sql: include_str!("../migrations/0901_history_guard.sql"),
+    },
+    Migration {
+        id: "0902_agent_grants",
+        sql: include_str!("../migrations/0902_agent_grants.sql"),
     },
 ];
