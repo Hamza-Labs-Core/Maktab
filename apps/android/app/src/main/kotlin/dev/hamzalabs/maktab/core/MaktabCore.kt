@@ -64,6 +64,17 @@ class MaktabCore(private val context: Context, region: String) {
         name
     }
 
+    suspend fun stageBatch(items: List<Uri>): List<String> = withContext(Dispatchers.IO) {
+        try {
+            staging.batch(items, { runtime.newStagedName() }) { uri ->
+                if (uri.scheme != ContentResolver.SCHEME_CONTENT) throw MobileException.Unsupported()
+                context.contentResolver.openInputStream(uri) ?: throw MobileException.PermissionLost()
+            }
+        } catch (error: Exception) {
+            throw if (error is MobileException) error else MobileException.PermissionLost()
+        }
+    }
+
     suspend fun stage(file: File): String = withContext(Dispatchers.IO) {
         val name = runtime.newStagedName()
         try {

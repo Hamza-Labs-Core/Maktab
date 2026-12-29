@@ -92,8 +92,25 @@ class MainActivity : FragmentActivity() {
                 val uri = intent.data ?: return
                 if (uri.scheme == "https") model.signIn.callback(uri.toString()) else model.openUri(uri)
             }
-            Intent.ACTION_SEND ->
-                IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let(model::openUri)
+            Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE -> {
+                val items = linkedSetOf<Uri>()
+                val limit = dev.hamzalabs.maktab.core.Staging.MAX_ITEMS
+                if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+                    for (uri in IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()) {
+                        items.add(uri)
+                        if (items.size > limit) break
+                    }
+                } else {
+                    IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let(items::add)
+                }
+                intent.clipData?.let { clip ->
+                    for (index in 0 until clip.itemCount) {
+                        if (items.size > limit) break
+                        clip.getItemAt(index).uri?.let(items::add)
+                    }
+                }
+                model.openUris(items.toList())
+            }
         }
     }
 

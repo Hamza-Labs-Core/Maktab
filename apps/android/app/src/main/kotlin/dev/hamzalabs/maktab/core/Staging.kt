@@ -43,7 +43,32 @@ class Staging(val folder: File) {
         if (copied != bytes) throw IOException()
     }
 
+    /** Publish the batch only if every unique stream fits the remaining allowance. */
+    fun <T> batch(items: List<T>, name: (T) -> String, limit: Long = MAX_BYTES, input: (T) -> InputStream): List<String> {
+        val unique = linkedSetOf<T>()
+        for (item in items) {
+            unique.add(item)
+            if (unique.size > MAX_ITEMS) throw MobileException.BudgetExceeded()
+        }
+        if (unique.isEmpty()) throw MobileException.Unsupported()
+        val made = mutableListOf<String>()
+        var remaining = limit
+        try {
+            for (item in unique) {
+                val id = name(item)
+                made.add(id)
+                input(item).use { take(id, it, minOf(remaining, 64L * 1024 * 1024)) }
+                remaining -= File(folder, id).length()
+            }
+            return made
+        } catch (error: Exception) {
+            made.forEach { File(folder, it).delete() }
+            throw error
+        }
+    }
+
     companion object {
+        const val MAX_ITEMS = 10
         const val CHUNK = 64 * 1024
         /** The core refuses what does not fit the memory. This only protects the storage. */
         const val MAX_BYTES = 256L * 1024 * 1024

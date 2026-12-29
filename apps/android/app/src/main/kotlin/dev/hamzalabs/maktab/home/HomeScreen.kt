@@ -51,8 +51,8 @@ import dev.hamzalabs.maktab.ui.words
 
 @Composable
 fun HomeScreen(model: AppModel, onSettings: () -> Unit) {
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let(model::openUri)
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) model.openUris(uris.distinct())
     }
     val notes = remember { SnackbarHostState() }
     val context = LocalContext.current
@@ -114,6 +114,11 @@ fun HomeScreen(model: AppModel, onSettings: () -> Unit) {
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
+            }
+            items(model.inbox, key = { it.first }) { item ->
+                Card(onClick = { model.openInbox(item) }) {
+                    Text(item.second.ifEmpty { stringResource(R.string.open_file) }, Modifier.padding(16.dp))
+                }
             }
             items(model.samples, key = { it.engine.name }) { sample ->
                 SampleCard(sample) { model.openSample(sample) }

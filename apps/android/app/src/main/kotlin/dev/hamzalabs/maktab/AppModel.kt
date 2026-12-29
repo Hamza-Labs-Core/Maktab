@@ -73,6 +73,27 @@ class AppModel(application: Application, private val saved: SavedStateHandle) : 
         DocumentSource.Staged(name)
     }
 
+    var inbox by mutableStateOf<List<Pair<String, String>>>(emptyList())
+        private set
+
+    fun openUris(uris: List<Uri>) {
+        if (uris.size == 1) return openUri(uris.first())
+        viewModelScope.launch {
+            try {
+                val names = core.stageBatch(uris)
+                inbox = inbox + names.zip(uris.distinct().map { core.displayName(it).orEmpty() })
+                if (viewer == null && !opening) openInbox(inbox.first())
+            } catch (error: MobileException) {
+                failure = ViewerModel.code(error)
+            }
+        }
+    }
+
+    fun openInbox(item: Pair<String, String>) {
+        inbox = inbox - item
+        openStaged(item.first, item.second)
+    }
+
     fun openStaged(name: String, title: String) = open("staged:$name", title) { DocumentSource.Staged(name) }
 
     private fun restore(place: String) {
@@ -133,6 +154,7 @@ class AppModel(application: Application, private val saved: SavedStateHandle) : 
 
     override fun onCleared() {
         viewer?.close()
+        inbox.forEach { core.discard(it.first) }
     }
 
     private companion object {
