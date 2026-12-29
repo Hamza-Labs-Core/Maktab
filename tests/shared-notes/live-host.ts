@@ -1,0 +1,113 @@
+// The real room, the staged release and its Content Security Policy, on this computer only. The
+// database, the blob store and sign-in are the ones in memory of the room's own tests.
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { WebSocketServer } from "ws";
+import { STRICT_CSP } from "../../workers/edge-gateway/src/shell.ts";
+import { stageRelease } from "../../workers/edge-gateway/scripts/stage-release.ts";
+import { Room, payload, roomOf } from "../../workers/cloud-server/src/room.ts";
+import { MemoryStore, allows, loro } from "../../workers/cloud-server/tests/harness.ts";
+import { Model } from "../../crates/maktab-web/js/live-document.mjs";
+
+/** The release as it is published, but with a stand-in for the launcher's own WASM. */
+export function release() {
+  mkdirSync("target",{recursive:true});
+  const dir=mkdtempSync(join("target","live-page-")), out=join(dir,"out");
+  writeFileSync(join(dir,"maktab-web_bg.wasm"),Buffer.from([0,97,115,109,1,0,0,0]));
+  writeFileSync(join(dir,"maktab-web.js"),`export default async function init(){
+    const [,lang,app]=location.pathname.split("/");
+    document.documentElement.lang=lang; document.documentElement.dir=lang==="ar"?"rtl":"ltr";
+    document.body.innerHTML='<nav class="toolbar-row"></nav><main id="main-workspace"></main>';
+    document.querySelector("main").dataset.editor=app;
+    // The shortcuts of the application must not hear what is typed in the panel.
+    globalThis.leaked=[];
+    for(const type of ["keydown","input","paste"]) window.addEventListener(type,()=>globalThis.leaked.push(type));
+  }`);
+  stageRelease(dir,out,undefined,true);
+  return {out,remove:()=>rmSync(dir,{recursive:true,force:true})};
+}
+const TYPES:Record<string,string>={js:"text/javascript; charset=utf-8",css:"text/css; charset=utf-8",wasm:"application/wasm",json:"application/json",
+  svg:"image/svg+xml",woff2:"font/woff2",html:"text/html; charset=utf-8",txt:"text/plain; charset=utf-8"};
+
+export async function host(out:string) {
+  if(process.env.MAKTAB_LOCAL_SHARED!=="1") throw Error("Set MAKTAB_LOCAL_SHARED=1");
+  const rooms=new Map<string,any>(), away=new Set<string>(), problems:string[]=[], pages=new Map<string,Buffer>();
+  const server=createServer((req,res)=>{ answer(req,res).catch(error=>{ problems.push(String(error)); res.destroy(); }); });
+  server.listen(0,"127.0.0.1");
+  await once(server,"listening");
+  const authority="127.0.0.1:"+(server.address() as any).port, origin="http://"+authority;
+  const who=(req:any)=>/(?:^|; )who=([a-z]+)/.exec(req.headers.cookie??"")?.[1];
+  // A page without TLS cannot have the names and the flag that keep these cookies on one host.
+  const incoming=(req:any,body?:Buffer)=>new Request(origin+req.url,{method:req.method,body:body?.length?body:undefined,
+    headers:Object.entries(req.headers).filter(([name])=>!/^(connection|keep-alive|transfer-encoding|content-length|host)$/.test(name))
+      .map(([name,value])=>[name,name==="cookie"?String(value).replaceAll("live_","__Host-live_"):String(value)] as [string,string])});
+  const account=async(req:Request)=>{ const sub=/(?:^|; )who=([a-z]+)/.exec(req.headers.get("cookie")??"")?.[1]; return sub?{sub,digest:"d-"+sub,expires:Date.now()+3600000}:null; };
+  function open(id:string,store:MemoryStore) {
+    const storage=new Map<string,any>(), sockets=new Set<any>();
+    const room=new Room({id,loro,store:store as any,origin,allows,account,sockets:()=>[...sockets] as any,
+      storage:{get:async(k:string)=>storage.get(k),put:async(k:string,v:any)=>{storage.set(k,v);},delete:async(k:string)=>storage.delete(k),
+        getAlarm:async()=>1,setAlarm:async()=>{}} as any,
+      upgrade:(peer:any,protocol:string)=>({status:101,peer,protocol}) as any});
+    rooms.set(id,{room,store,sockets});
+  }
+  async function answer(req:any,res:any) {
+    const url=new URL(req.url,origin), name=who(req);
+    if(req.headers.host!==authority || name && away.has(name) && url.pathname.startsWith("/v1/")) return void res.destroy();
+    if(req.method==="GET" && (url.pathname.startsWith("/assets/") || url.pathname==="/manifest.json" || /^\/(en|ar)\/\w+$/.test(url.pathname) || url.pathname==="/")) {
+      const path=url.pathname.startsWith("/assets/") || url.pathname==="/manifest.json"?url.pathname:"/index.html";
+      if(!pages.has(path)) pages.set(path,readFileSync(join(out,path)));
+      return void res.writeHead(200,{"Content-Type":TYPES[path.split(".").at(-1)!]??"application/octet-stream","Content-Security-Policy":STRICT_CSP,"X-Content-Type-Options":"nosniff"}).end(pages.get(path));
+    }
+    const chunks:Buffer[]=[];
+    for await(const chunk of req) chunks.push(chunk);
+    const request=incoming(req,Buffer.concat(chunks));
+    let reply:Response;
+    if(url.pathname==="/v1/live") {
+      const owner=await account(request);
+      if(!owner) reply=Response.json({},{status:401});
+      else if(req.method==="GET") reply=Response.json({subject:owner.sub});
+      else {
+        const id=crypto.randomUUID(), store=new MemoryStore(), model=await Model.create(loro,id,await payload(request,50000000)), bytes=model.snapshot();
+        store.blobs.set(0,bytes);
+        store.row={rev:0,bytes:model.bytes,policy:{owner:owner.sub,grants:{},links:{}},checkpoint:await Room.mark(model,0,bytes)};
+        open(id,store);
+        reply=Response.json({id},{status:201});
+      }
+    } else {
+      const found=rooms.get(roomOf(url.pathname)??"");
+      reply=found?await found.room.fetch(request):Response.json({},{status:404});
+    }
+    const headers=Object.fromEntries(reply.headers);
+    if(headers["set-cookie"]) headers["set-cookie"]=headers["set-cookie"].replace("__Host-","").replace(" Secure;","");
+    res.writeHead(reply.status,headers).end(Buffer.from(await reply.arrayBuffer()));
+  }
+  const sockets=new WebSocketServer({noServer:true,handleProtocols:protocols=>[...protocols][0]});
+  server.on("upgrade",async(req,socket,head)=>{
+    const found=rooms.get(roomOf(new URL(req.url!,origin).pathname)??""), name=who(req);
+    const reply=found && !(name && away.has(name))?await found.room.fetch(incoming(req)):{status:404};
+    if(reply.status!==101) return void socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+    sockets.handleUpgrade(req,socket,head,ws=>{
+      let kept=structuredClone(reply.peer);
+      const end:any={who:name,ws,send:(data:Uint8Array)=>ws.send(data),close:(code:number,reason?:string)=>{ found.sockets.delete(end); ws.close(code,reason); },
+        serializeAttachment:(value:any)=>{ kept=structuredClone(value); },deserializeAttachment:()=>structuredClone(kept)};
+      found.sockets.add(end);
+      const failed=(error:any)=>problems.push(String(error?.stack??error));
+      ws.on("message",(data:Buffer,binary:boolean)=>found.room.message(end,binary?new Uint8Array(data).buffer:data.toString()).catch(failed));
+      ws.on("close",()=>{ if(found.sockets.delete(end)) found.room.left(end).catch(failed); });
+      found.room.ready(end).catch(failed);
+    });
+  });
+  return {origin,rooms,problems,
+    grant(id:string,sub:string,role:string){ rooms.get(id).store.row.policy.grants[sub]={role,expires:Date.now()+3600000}; },
+    offline(name:string){ away.add(name); for(const {sockets} of rooms.values()) for(const end of sockets) if(end.who===name) end.ws.terminate(); },
+    online(name:string){ away.delete(name); },
+    /** The document as the database has it: the first version and every change after it. */
+    stored(id:string) {
+      const {store}=rooms.get(id), model=new Model(loro,{id,peer:7,bytes:store.blobs.get(0)});
+      for(const entry of store.entries) model.take(entry.update);
+      return model;
+    },
+    close(){ for(const ws of sockets.clients) ws.terminate(); sockets.close(); server.closeAllConnections(); server.close(); }};
+}

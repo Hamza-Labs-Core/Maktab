@@ -20,7 +20,7 @@ export class Session {
     Object.assign(this,{id,journal,load,request,open,emit,later,path:"/v1/live/"+id+"/",status:"pending",reason:null,
       role:null,waiting:false,app:null,actor:null,rev:-1,head:0,model:null,outline:null,notes:[],outbox:[],unsaved:0,
       others:new Map(),socket:null,synced:false,lost:false,over:false,attempt:0,turn:0,at:null,
-      chain:Promise.resolve(),writing:Promise.resolve(),gate:null});
+      chain:Promise.resolve(),writing:Promise.resolve(),gate:null,holds:new Set()});
   }
   get view(){ return this.model?.outline??this.outline; }
   get threads(){ return this.model?this.model.threads():this.notes; }
@@ -75,7 +75,6 @@ export class Session {
     };
     socket.onmessage=({data})=>{
       this.chain=this.chain.then(async()=>{
-        await this.gate;
         if(socket===this.socket) await (collab?this.receive(new Uint8Array(data)):this.read(JSON.parse(decoder.decode(data))));
       }).catch(()=>{ if(socket===this.socket) socket.close(); });
     };
@@ -152,12 +151,15 @@ export class Session {
     const frame=await this.inbound.next(bytes);
     if(!frame) return;
     const {kind,body}=frame;
+    // Right before something is changed: it can close again while anything else is waited for.
+    while(this.gate) await this.gate;
     if(kind==="welcome"){ this.head=body.head_lsn; this.session=body.session; this.beat(body.heartbeat_ms); this.arrive(); }
     else if(kind==="snapshot") {
       const res=await this.request(this.path+"checkpoint");
       if(!res.ok) throw Error("unavailable");
       const copy=new Uint8Array(await res.arrayBuffer());
       if(copy.length!==body.size || !same(await sha256(copy),body.digest)) throw Error("changed");
+      while(this.gate) await this.gate;
       if(this.model) this.show(this.model.take(copy));
       else { this.model=new Model(this.loro,{id:this.id,peer:this.peer,bytes:copy}); this.emit({kind:"view"}); }
       this.rev=Math.max(this.rev,body.at_lsn);
@@ -185,6 +187,7 @@ export class Session {
         const res=await this.request(this.path+"projection");
         if(!res.ok) throw Error("unavailable");
         const now=await res.json();
+        while(this.gate) await this.gate;
         this.outline=new Outline(now.app,now.revision);
         this.outline.apply({upserts:now.nodes,removed:[]});
         Object.assign(this,{rev:now.rev,notes:now.threads});
@@ -193,6 +196,7 @@ export class Session {
       this.beat(30000);
       this.arrive();
     } else if(kind==="patch") {
+      while(this.gate) await this.gate;
       if(rev<=this.rev) return;
       if(!this.outline || rev!==this.rev+1) throw Error("gap");
       this.outline.apply(message);
@@ -258,6 +262,7 @@ export class Session {
   }
   flush() {
     if(!this.synced || this.over) return;
+    if(this.gate) return void this.gate.then(()=>this.flush());
     try {
       for(const item of this.outbox) {
         if(item.op && !item.fresh){ item.fresh=true; this.show(this.model.take(item.op.update)); }
@@ -305,7 +310,16 @@ export class Session {
       else this.frame("presence",{session:this.session,tick:Date.now(),focus:this.app,selection:encoder.encode(JSON.stringify({surface:this.app,target,start,end}))});
     },120);
   }
-  /** While somebody composes a word, what others write waits: the text under it must not move. */
-  hold(){ if(!this.gate) this.gate=new Promise(open=>{this.release=()=>{this.gate=null;this.release=()=>{};open();};}); }
-  release(){}
+  /** While somebody composes a word or a key goes down, what others write waits: the text under
+      it must not move. Gives what ends the wait. */
+  hold() {
+    const mine={};
+    this.holds.add(mine);
+    this.gate??=new Promise(open=>{ this.ungate=open; });
+    return ()=>{
+      if(!this.holds.delete(mine) || this.holds.size) return;
+      this.gate=null;
+      this.ungate();
+    };
+  }
 }

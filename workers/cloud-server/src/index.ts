@@ -23,9 +23,11 @@ export default {
     if((req.method!=="GET" || req.headers.has("upgrade")) && req.headers.get("origin")!==env.ORIGIN) return denied();
     try {
       if(/^\/v1\/live\/(login|callback|logout)$/.test(url.pathname)) return await auth(req,env);
-      if(url.pathname==="/v1/live" && req.method==="POST") {
+      if(url.pathname==="/v1/live" && ["GET","POST"].includes(req.method)) {
         const owner=await account(req,env);
         if(!owner) return respond({error:"login"},401);
+        // Whoever wants to be invited has to know what to tell the owner.
+        if(req.method==="GET") return respond({subject:owner.sub});
         const {app,nodes,revision}=await payload(req,LIMITS.bytes*2);
         const id=crypto.randomUUID();
         let model;

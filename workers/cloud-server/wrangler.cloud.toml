@@ -10,6 +10,10 @@ LIVE_ENABLED = "false"
 ORIGIN = "https://staging.maktab.hamzalabs.dev"
 OIDC_CLIENT_ID = "maktab-staging"
 
+# To take in or load a document of the largest size takes longer than the usual 30 seconds allow.
+[limits]
+cpu_ms = 120000
+
 [[durable_objects.bindings]]
 name = "ROOMS"
 class_name = "DocumentRoom"

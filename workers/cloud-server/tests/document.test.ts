@@ -265,3 +265,30 @@ test("a clean copy has no deleted text, writer or operation in it",async()=>{
   screen.apply(patch);
   assert.deepEqual(screen.list(),room.list());
 });
+test("pasted lines and a split are one edit, and each new paragraph looks like the first",async()=>{
+  const {room,peers:[a,b],sync,find}=await open("nosos",2);
+  const first=find("p0"), pasted=a.insert(first,4,8,["🙂 one","two","three "]);
+  assert.equal(pasted.ops.length,1);
+  a.sent(pasted.ops);
+  b.sent(b.edit(find("p1"),"First paragraph, meanwhile"));
+  sync();
+  for(const peer of [room,a,b]) assert.deepEqual(peer.outline.children.get("").slice(0,4).map((id:string)=>peer.get(id).text),
+    ["بسم 🙂 one","two","three ","First paragraph, meanwhile"]);
+  assert.equal(b.get(pasted.id).attrs.dir,"rtl");
+  assert.equal(b.get(pasted.id).attrs.ref,undefined);
+  const split=b.split(find("p2"),6);
+  assert.equal(split.ops.length,1);
+  b.sent(split.ops);
+  sync();
+  assert.equal(a.get(split.id).text," paragraph");
+});
+test("what the room would refuse is refused before it is written",async()=>{
+  const {peers:[a]}=await open("jadawel",1), sheet=a.list()[0].id, before=a.stamp().vector;
+  for(const attrs of [{"c:0:0":"x".repeat(40000)},{at:"1,2"},{dir:"up"},{"c:0:0":5}]) assert.throws(()=>a.set(sheet,attrs),/invalid/);
+  a.cells=100000;
+  assert.throws(()=>a.set(sheet,{"c:9:9":"1"}),/budget_exceeded/);
+  assert.deepEqual(a.stamp().vector,before);
+  // Something in place of what is there needs no room, and neither does taking it away.
+  assert.equal(a.set(sheet,{"c:0:0":"11"}).length,1);
+  assert.equal(a.set(sheet,{"c:0:0":null}).length,1);
+});

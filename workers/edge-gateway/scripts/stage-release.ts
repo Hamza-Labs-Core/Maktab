@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CANONICAL_HOST, type AssetEntry, type PackEntry, type ReleaseManifest } from "../src/index.ts";
@@ -135,11 +135,33 @@ export function stageRelease(build: string, dir = output, engines?: EngineInputs
   const recovery = emitLazy("recovery", "js", jsType, readFileSync(join(web, "js/recovery.mjs"), "utf8"));
   let liveBoot = "";
   if (live) {
-    const script = (name: string) => readFileSync(join(web, "js", name + ".mjs"), "utf8");
-    const model = emitLazy("live-model", "js", jsType, script("live-model"));
-    const replica = emitLazy("live-replica", "js", jsType, script("replica").replace("./live-model.mjs", model));
-    const worker = emitLazy("live-worker", "js", jsType, script("live-worker").replace("./replica.mjs", replica).replace("./live-model.mjs", model));
-    const panel = emitLazy("live-panel", "js", jsType, script("live"));
+    const placed: Record<string, string> = {};
+    // Each module names the pinned path of every module it uses, so it comes after them.
+    const module = (name: string, source: string, stem = name.replace(".mjs", "")) => {
+      const pinned = source.replace(/((?:\bfrom|\bimport)\s*)(["'])(\.\/[^"']+)\2/g, (_, before, quote, from) => {
+        const path = placed[from.split("/").at(-1)!];
+        if (!path) throw Error("Unpinned shared document import: " + from);
+        return before + quote + path + quote;
+      });
+      return placed[name] = emitLazy(stem, "js", jsType, pinned);
+    };
+    // The document library is big. Only somebody who edits a shared document gets it.
+    const loro = join(fileURLToPath(new URL("../../cloud-server/node_modules/loro-crdt/", import.meta.url)), "web");
+    const version = JSON.parse(readFileSync(join(loro, "../package.json"), "utf8")).version;
+    const locked = JSON.parse(readFileSync(new URL("../../cloud-server/package-lock.json", import.meta.url), "utf8")).packages["node_modules/loro-crdt"].version;
+    if (version !== locked) throw Error("The document library is not the one the server uses");
+    const code = readFileSync(join(loro, "loro_wasm_bg.wasm"));
+    if (!WebAssembly.validate(code)) throw Error("Invalid document library");
+    const library = emitLazy("live-loro", "wasm", "application/wasm", code);
+    emitLazy("live-loro-license", "txt", "text/plain; charset=utf-8", readFileSync(join(loro, "../LICENSE"), "utf8"));
+    const [snippets] = readdirSync(join(loro, "snippets"));
+    for (const name of readdirSync(join(loro, "snippets", snippets))) module(name, readFileSync(join(loro, "snippets", snippets, name), "utf8"), "live-loro-" + name.replace(".js", ""));
+    // Its glue would look for the WASM beside itself. The panel hands it the pinned path.
+    module("loro_wasm.js", readFileSync(join(loro, "loro_wasm.js"), "utf8").replaceAll("loro_wasm_bg.wasm", library), "live-loro-glue");
+    const loroPath = module("loro.js", readFileSync(join(loro, "index.js"), "utf8").replace(/^\/\/# sourceMappingURL=.*$/m, ""), "live-loro");
+    for (const name of ["live-wire", "live-document", "live-files", "live-journal", "live-session", "live-view"])
+      module(name + ".mjs", readFileSync(join(web, "js", name + ".mjs"), "utf8"));
+    const panel = module("live", readFileSync(join(web, "js/live.mjs"), "utf8"), "live-panel");
     const style = emitLazy("live-panel", "css", "text/css; charset=utf-8", minifyCss(readFileSync(join(web, "js/live.css"), "utf8")));
     liveBoot = `const share=document.createElement("button");
 share.type="button";share.className="btn";share.id="liveShare";
@@ -151,7 +173,7 @@ async function openLive(){
     const panel=await import("${panel}");
     const link=document.createElement("link");
     link.rel="stylesheet";link.href="${style}";document.head.append(link);
-    panel.mount("${worker}",share);
+    panel.mount({loro:"${loroPath}",wasm:"${library}",recovery:"${recovery}"},share);
   } finally { share.disabled=false; }
 }
 share.onclick=openLive;

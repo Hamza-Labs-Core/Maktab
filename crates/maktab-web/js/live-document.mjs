@@ -402,8 +402,30 @@ export class Model {
   }
   get full(){ return this.places.size>LIMITS.nodes || this.cells>LIMITS.cells || this.bytes>LIMITS.bytes; }
 
+  /** The room refuses what is too much or has a wrong value, and this copy could not take it
+      back. So it is refused here, before it is written. */
+  allow(intents) {
+    const kinds=KINDS[this.app], made=new Map();
+    let nodes=0, cells=0, bytes=0;
+    const value=(kind,key,text)=>need(typeof text==="string" && (key==="ref" || kinds[kind]?.attrs.includes(key)?ATTRS[key].test(text)
+      :kinds[kind]?.cells && CELL.test(key) && size(text)<=CELL_BYTES));
+    for(const {kind,id,key,node_kind,attrs,text,...i} of intents) {
+      if(kind==="create_node") {
+        need(Object.hasOwn(kinds,node_kind) && !kinds[node_kind].fixed);
+        made.set(id,node_kind);
+        nodes++;
+        for(const [name,words] of Object.entries(attrs)){ value(node_kind,name,words); bytes+=size(words); }
+      } else if(kind==="set_attr" && i.value!==null) {
+        value(this.get(id)?.kind??made.get(id),key,i.value);
+        bytes+=size(i.value);
+        if(CELL.test(key) && this.get(id)?.attrs[key]===undefined) cells++;
+      } else if(kind==="text_insert") bytes+=size(text);
+    }
+    need((!nodes || this.places.size+nodes<=LIMITS.nodes) && (!cells || this.cells+cells<=LIMITS.cells) && (!bytes || this.bytes+bytes<=LIMITS.bytes),"budget_exceeded");
+  }
   /** Write intents, in as many operations as they need to fit their frames. */
   run(intents) {
+    this.allow(intents);
     const groups=[];
     let room=0;
     for(const intent of intents) {
@@ -488,13 +510,17 @@ export class Model {
     return this.run([{kind:"move_node",id,new_parent:node.parent,index:index>now?index-1:index}]);
   }
   remove(id){ return this.get(id)?this.run([{kind:"delete_node",id}]):[]; }
-  split(id,pos) {
-    const {kind,attrs,text}=this.get(id), rest=[...text].slice(pos).join("");
-    const {ref,...look}=attrs;
-    const cut=this.run(this.typed(id,[{pos,remove:[...rest].length,insert:[]}]));
-    const made=this.create(kind,{after:id,attrs:look,text:rest});
-    return {id:made.id,ops:[...cut,...made.ops]};
+  /** Put lines where a selection is. Each after the first begins a paragraph of its own, that
+      looks like this one. */
+  insert(id,start,end,lines) {
+    const {kind,parent,attrs:{ref,...attrs},text}=this.get(id), value=[...text], at=this.place(parent,id), rest=value.slice(end).join("");
+    const made=lines.slice(1).map(()=>crypto.randomUUID()), last=lines.length-1;
+    return {id:made.at(-1)??id,ops:this.run([
+      ...this.typed(id,difference(text,value.slice(0,start).join("")+lines[0]+(last?"":rest))),
+      ...made.flatMap((id,i)=>[{kind:"create_node",id,parent:parent??null,index:at+i,node_kind:kind,attrs},
+        ...this.typed(id,difference("",lines[i+1]+(i+1===last?rest:"")))])])};
   }
+  split(id,pos){ return this.insert(id,pos,pos,["",""]); }
   /** Put the text of a paragraph at the end of the one before it. */
   join(id) {
     const node=this.get(id), list=this.outline.children.get(node.parent??""), before=this.get(list[list.indexOf(id)-1]);

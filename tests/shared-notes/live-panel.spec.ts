@@ -1,0 +1,343 @@
+// People at one shared document in real browsers: the panel as it is published, against the real
+// room. One engine can be chosen with MAKTAB_BROWSER.
+import test from "node:test";
+import { strict as assert } from "node:assert";
+import { chromium, firefox, webkit } from "playwright";
+import type { Browser, Page } from "playwright";
+import { host, release } from "./live-host.ts";
+
+const engines=[chromium,firefox,webkit].filter(engine=>!process.env.MAKTAB_BROWSER || engine.name()===process.env.MAKTAB_BROWSER);
+const fixture=(name:string)=>"tests/web/fixtures/desktop/"+name;
+const files=release();
+test.after(()=>files.remove());
+
+const SAVED=["Saved","تم الحفظ"];
+const saved=(page:Page)=>page.waitForFunction(words=>words.includes(document.querySelector("dialog output")?.textContent!),SAVED);
+const fields=(page:Page)=>page.locator(".live-text > .live-words > textarea");
+const texts=(page:Page)=>fields(page).evaluateAll(areas=>areas.map(area=>(area as HTMLTextAreaElement).value));
+/** What the journal on the device holds, as it lies there. */
+const kept=(page:Page)=>page.evaluate(()=>new Promise<string[]>((resolve,reject)=>{
+  const opening=indexedDB.open("maktab-live");
+  opening.onerror=()=>reject(opening.error);
+  opening.onsuccess=()=>{
+    const all=opening.result.transaction("edits").objectStore("edits").getAll();
+    all.onsuccess=()=>{ opening.result.close(); resolve(all.result.map((item:any)=>JSON.stringify(item)+new TextDecoder("latin1").decode(item.bytes)+new TextDecoder().decode(item.bytes))); };
+  };
+}));
+/** Until a page shows what the database has, and nothing more is on its way. */
+async function same(server:any,id:string,pages:Page[]) {
+  let want:string[]=[], seen:string[][]=[];
+  for(let i=0;i<100;i++) {
+    await Promise.all(pages.map(saved));
+    want=server.stored(id).list().filter((n:any)=>n.kind==="paragraph").map((n:any)=>n.text);
+    seen=await Promise.all(pages.map(texts));
+    if(seen.every(list=>JSON.stringify(list)===JSON.stringify(want))) return want;
+    await new Promise(resolve=>setTimeout(resolve,50));
+  }
+  assert.deepEqual(seen,pages.map(()=>want));
+  return want;
+}
+async function setup(t:any,browser:Browser) {
+  const server=await host(files.out), errors:string[]=[];
+  t.after(()=>server.close());
+  const person=async(name:string,lang="en",app="nosos",hash="")=>{
+    const context=await browser.newContext({viewport:{width:1280,height:800},acceptDownloads:true});
+    t.after(()=>context.close());
+    if(name) await context.addCookies([{name:"who",value:name,url:server.origin}]);
+    const page=await context.newPage();
+    page.setDefaultTimeout(15000);
+    page.on("pageerror",error=>errors.push(name+": "+error.message));
+    page.on("console",message=>{ if(/Content.Security.Policy|refused/i.test(message.text())) errors.push(name+": "+message.text()); });
+    await page.goto(server.origin+"/"+lang+"/"+app+hash);
+    return page;
+  };
+  /** Share a file as its owner. */
+  const share=async(app:string,file:string)=>{
+    const page=await person("alice","en",app);
+    await page.locator("#liveShare").click();
+    await page.locator('dialog input[type="file"]').setInputFiles(file);
+    await saved(page);
+    const id=/#live\/(.*)/.exec(page.url())![1];
+    return {page,id};
+  };
+  const well=async(...pages:Page[])=>{
+    assert.deepEqual(server.problems,[]);
+    assert.deepEqual(errors,[]);
+    for(const page of pages) assert.deepEqual(await page.evaluate(()=>(globalThis as any).leaked),[]);
+  };
+  return {server,person,share,well};
+}
+const button=(page:Page,name:string)=>page.locator("dialog").getByRole("button",{name,exact:true});
+
+for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
+  const browser=await engine.launch();
+  t.after(()=>browser.close());
+
+  await t.test("a whole Word document: writing together, formatting, suggestions, offline edits and revocation",{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser);
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    for(const [name,role] of [["bob","editor"],["carol","viewer"],["dave","commenter"]]) server.grant(id,name,role);
+    const [bob,carol,dave]=await Promise.all([person("bob","ar","nosos","#live/"+id),person("carol","en","nosos","#live/"+id),person("dave","en","nosos","#live/"+id)]);
+    const all=[alice,bob,carol,dave];
+    const first=await same(server,id,all);
+    assert.ok(first.length>5);
+    assert.equal(await fields(carol).first().getAttribute("readonly"),"");
+
+    // Two people at once, in one paragraph and in different ones.
+    await fields(alice).nth(1).focus();
+    await alice.keyboard.press("Control+End");
+    await fields(bob).nth(1).focus();
+    await bob.keyboard.press("Control+Home");
+    await Promise.all([alice.keyboard.type(" from Alice"),bob.keyboard.type("من بوب ")]);
+    await fields(bob).nth(2).focus();
+    await bob.keyboard.press("Control+End");
+    await bob.keyboard.press("Enter");
+    await bob.keyboard.type("فقرة جديدة 🙂");
+    let now=await same(server,id,all);
+    assert.equal(now[1],"من بوب "+first[1]+" from Alice");
+    assert.equal(now[3],"فقرة جديدة 🙂");
+    assert.equal(now.length,first.length+1);
+
+    // Others see where somebody is, and formatting.
+    await fields(alice).nth(3).evaluate((area:HTMLTextAreaElement)=>{ area.focus(); area.setSelectionRange(0,4); });
+    await bob.locator(".live-words.live-here").filter({has:bob.locator("textarea")}).first().waitFor();
+    await button(alice,"Bold").click();
+    await carol.locator(".live-mixed .live-bold").filter({hasText:"فقرة"}).waitFor();
+    assert.equal(await button(alice,"Bold").getAttribute("aria-pressed"),"true");
+
+    // A suggestion of somebody who may only comment, taken by an editor.
+    await fields(dave).nth(3).evaluate((area:HTMLTextAreaElement)=>{ area.focus(); area.setSelectionRange(5,10); });
+    await dave.getByPlaceholder("Comment on the selection").fill("Shorter?");
+    await dave.getByLabel("Suggest other words").check();
+    await dave.getByLabel("Suggested text").fill("قصيرة");
+    await button(dave,"Comment").click();
+    await alice.locator("article").getByText("Shorter?").waitFor().catch(async error=>{
+      throw Error("dave: "+await dave.locator("dialog").innerText(),{cause:error});
+    });
+    assert.equal(await button(dave,"Accept").count(),0);
+    await button(alice,"Accept").click();
+    now=await same(server,id,all);
+    assert.equal(now[3],"فقرة قصيرة 🙂");
+    await carol.locator("article.live-settled").getByText("accepted").waitFor();
+
+    // Without a connection: the edit is kept, also when the page is loaded again.
+    server.offline("bob");
+    await bob.locator('output[data-state="offline"]').waitFor();
+    await fields(bob).first().focus();
+    await bob.keyboard.press("Control+End");
+    await bob.keyboard.type(" دون اتصال");
+    await fields(alice).first().focus();
+    await alice.keyboard.press("Control+Home");
+    await alice.keyboard.type("Meanwhile ");
+    for(let i=0;(await kept(bob)).length<10;i++){ assert.ok(i<200); await bob.waitForTimeout(50); }
+    assert.doesNotMatch((await kept(bob)).join(),/اتصال|nosos|text_insert/);
+    await bob.reload();
+    await bob.getByRole("alert").getByText("تعذّر إكمال الطلب").waitFor();
+    server.online("bob");
+    await button(bob,"إعادة المحاولة").click();
+    now=await same(server,id,all);
+    assert.equal(now[0],"Meanwhile "+first[0]+" دون اتصال");
+
+    // Access that is taken away ends at once, and what is on the screen stays readable.
+    await alice.getByLabel("Account ID").fill("bob");
+    await button(alice,"Revoke access").click();
+    await bob.locator('output[data-state="revoked"]').waitFor();
+    assert.equal(await fields(bob).first().getAttribute("readonly"),"");
+    assert.equal((await texts(bob))[0],now[0]);
+    for(let i=0;(await kept(bob)).length;i++){ assert.ok(i<100); await bob.waitForTimeout(50); }
+    await fields(alice).first().focus();
+    await alice.keyboard.type("x");
+    await same(server,id,[alice,carol,dave]);
+    await well(...all);
+  });
+
+  await t.test("no key is lost while somebody else writes in the same paragraph",{timeout:90000},async t=>{
+    const {server,person,share,well}=await setup(t,browser);
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    server.grant(id,"bob","editor");
+    const bob=await person("bob","en","nosos","#live/"+id);
+    const [first]=await same(server,id,[alice,bob]);
+    await fields(alice).first().focus();
+    await fields(bob).first().focus();
+    // Safari once lost about one key in twenty here.
+    let head="", tail="";
+    for(let i=0;i<10;i++) {
+      await Promise.all([alice.keyboard.press("Control+End"),bob.keyboard.press("Control+Home")]);
+      await Promise.all([alice.keyboard.type("abcdef"),bob.keyboard.type("من بوب ")]);
+      head+="من بوب "; tail+="abcdef";
+      assert.equal((await same(server,id,[alice,bob]))[0],head+first+tail,"round "+i);
+    }
+    await well(alice,bob);
+  });
+
+  await t.test("composed words wait for their end, and nobody moves them meanwhile",{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser);
+    const {page:alice,id}=await share("nosos",fixture("دار الخزف.docx"));
+    server.grant(id,"bob","editor");
+    const bob=await person("bob","en","nosos","#live/"+id);
+    const [first]=await same(server,id,[alice,bob]);
+    await fields(alice).first().evaluate((area:HTMLTextAreaElement)=>{
+      area.focus();
+      area.setSelectionRange(area.value.length,area.value.length);
+      area.dispatchEvent(new CompositionEvent("compositionstart",{bubbles:true}));
+      area.setRangeText("に",area.value.length,area.value.length,"end");
+      area.dispatchEvent(new InputEvent("input",{bubbles:true,isComposing:true}));
+    });
+    await fields(bob).first().focus();
+    await bob.keyboard.press("Control+Home");
+    await bob.keyboard.type("Bob ");
+    await saved(bob);
+    assert.equal(server.stored(id).list()[0].text,"Bob "+first);
+    assert.equal((await texts(alice))[0],first+"に");
+    await fields(alice).first().evaluate((area:HTMLTextAreaElement)=>{
+      area.setRangeText("日本",area.value.length-1,area.value.length,"end");
+      area.dispatchEvent(new CompositionEvent("compositionend",{bubbles:true,data:"日本"}));
+    });
+    assert.equal((await same(server,id,[alice,bob]))[0],"Bob "+first+"日本");
+    // The caret is still behind the word.
+    assert.equal(await fields(alice).first().evaluate((area:HTMLTextAreaElement)=>area.selectionStart),("Bob "+first+"日本").length);
+    await well(alice,bob);
+  });
+
+  await t.test("a workbook: cells and formulas on several sheets",{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser);
+    const {page:alice,id}=await share("jadawel",fixture("sales-ar-light.xlsx"));
+    server.grant(id,"bob","editor");
+    const bob=await person("bob","ar","jadawel","#live/"+id);
+    await saved(bob);
+    const put=async(page:Page,cell:string,value:string)=>{
+      const where=page.locator("input.live-where").first();
+      await where.fill(cell);
+      await where.press("Enter");
+      const field=page.locator('.live-tools input[maxlength="10666"]');
+      await field.fill(value);
+      await field.press("Enter");
+    };
+    await button(bob,"إضافة ورقة").click();
+    await Promise.all([put(alice,"H40","=SUM(A1:A3)"),put(bob,"B2","مرحبا")]);
+    await put(alice,"H41","7");
+    await Promise.all([saved(alice),saved(bob)]);
+    const sheets=server.stored(id).list();
+    assert.equal(sheets[0].attrs["c:39:7"],"=SUM(A1:A3)");
+    assert.equal(sheets[0].attrs["c:40:7"],"7");
+    assert.equal(sheets.at(-1).attrs["c:1:1"],"مرحبا");
+    await bob.getByRole("tab").first().click();
+    await bob.locator('td[data-cell="39,7"]').filter({hasText:"=SUM(A1:A3)"}).waitFor();
+    await bob.locator('td[data-cell="41,7"].live-here').waitFor();
+    // Typing on the grid starts a cell, and Delete empties it.
+    await bob.locator('td[data-cell="40,7"]').click();
+    await bob.keyboard.press("Delete");
+    await alice.waitForFunction(()=>document.querySelector('td[data-cell="40,7"]')?.textContent==="");
+    await alice.locator('td[data-cell="40,7"]').click();
+    await alice.keyboard.type("42");
+    await alice.keyboard.press("Enter");
+    await bob.locator('td[data-cell="40,7"]').filter({hasText:/^42$/}).waitFor();
+    await well(alice,bob);
+  });
+
+  await t.test("slides, diagrams and PDF notes: things are moved, written, connected and deleted",{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser);
+    const drag=async(page:Page,box:any,dx:number,dy:number)=>{
+      const at=await box.boundingBox();
+      await page.mouse.move(at.x+at.width/2,at.y+at.height/2);
+      await page.mouse.down();
+      await page.mouse.move(at.x+at.width/2+dx/2,at.y+at.height/2+dy/2);
+      await page.mouse.move(at.x+at.width/2+dx,at.y+at.height/2+dy);
+      await page.mouse.up();
+    };
+    const pair=async(app:string,file:string)=>{
+      const {page:alice,id}=await share(app,fixture(file));
+      server.grant(id,"bob","editor");
+      const bob=await person("bob","ar",app,"#live/"+id);
+      await saved(bob);
+      return {alice,bob,id,find:(node:string)=>server.stored(id).get(node)};
+    };
+    {
+      const {alice,bob,id,find}=await pair("shara2e7","Tideline-light.pptx");
+      const slides=server.stored(id).list().filter((n:any)=>n.kind==="slide");
+      assert.equal(await bob.getByRole("tab").count(),slides.length);
+      await button(alice,"Add text").click();
+      await alice.keyboard.type("New shape");
+      const box=bob.locator(".live-shape").filter({hasText:"New shape"});
+      await box.waitFor();
+      const name=(await box.getAttribute("data-id"))!, before=find(name).attrs.at.split(",").map(Number);
+      await Promise.all([drag(bob,box,60,30),alice.keyboard.type("!")]);
+      await bob.waitForFunction(id=>document.querySelector(`[data-id="${id}"]`)?.textContent==="New shape!",name);
+      await saved(bob);
+      const after=find(name).attrs.at.split(",").map(Number);
+      assert.ok(after[0]>before[0]+20 && after[1]>before[1]+10,after.join());
+      await alice.locator('.live-side input[name="size"]').first().fill("333");
+      await alice.keyboard.press("Tab");
+      await bob.waitForFunction(id=>parseFloat((document.querySelector(`[data-id="${id}"]`) as HTMLElement).style.width)>25,name);
+      await button(alice,"Add slide").click();
+      await bob.waitForFunction(count=>document.querySelectorAll('[role="tab"]').length===count,slides.length+1);
+      await well(alice,bob);
+    }
+    {
+      const {alice,bob,id}=await pair("rosoom","Contract_approval.drawio");
+      const count=(kind:string)=>server.stored(id).list().filter((n:any)=>n.kind===kind).length;
+      const [nodes,lines]=[count("node"),count("connector")];
+      assert.ok(lines>1 && await bob.locator("svg g").count()===lines);
+      await button(alice,"Add node").click();
+      await alice.keyboard.type("Archive");
+      const added=bob.locator(".live-node").filter({hasText:"Archive"});
+      await added.waitFor();
+      await added.focus();
+      await button(bob,"ربط بـ…").click();
+      await bob.locator(".live-node").filter({hasNotText:"Archive"}).first().focus();
+      await alice.waitForFunction(count=>document.querySelectorAll("svg g").length===count,lines+1);
+      await added.focus();
+      await bob.keyboard.press("Delete");
+      await alice.waitForFunction(()=>![...document.querySelectorAll(".live-node")].some(n=>n.textContent==="Archive"));
+      await saved(bob);
+      assert.equal(count("node"),nodes);
+      await well(alice,bob);
+    }
+    {
+      const {alice,bob,id}=await pair("wathaeq","agreement-ar.pdf");
+      const revision=server.stored(id).revision;
+      assert.match(revision,/^[0-9a-f]{64}$/);
+      await button(alice,"Add note").click();
+      await alice.keyboard.type("راجع البند");
+      await bob.locator('.live-note[title="راجع البند"]').waitFor();
+      await button(bob,"إضافة تمييز").click();
+      await alice.locator(".live-highlight").waitFor();
+      await saved(bob);
+      assert.equal(server.stored(id).revision,revision);
+      await well(alice,bob);
+    }
+  });
+
+  await t.test("a link with a passcode, and the end of sharing",{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser);
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    const stranger=await person("eve","en","nosos","#live/"+id);
+    await stranger.getByRole("alert").getByText("Your account ID").waitFor();
+    assert.equal(await stranger.locator("[role=alert] code").textContent(),"eve");
+    await alice.getByPlaceholder("Passcode (optional)").fill("sesame");
+    await button(alice,"Create view link").click();
+    await alice.waitForFunction(()=>(document.querySelector('dialog input[type="url"]') as HTMLInputElement).value);
+    const link=new URL(await alice.locator('dialog input[type="url"]').inputValue());
+    const guest=await person("","en","nosos","#s/"+link.pathname.slice(3));
+    await guest.getByPlaceholder("Passcode, if").fill("wrong");
+    assert.doesNotMatch(guest.url(),/#s/);
+    await button(guest,"Open the shared document").click();
+    await guest.getByRole("alert").getByText("no access").waitFor();
+    await guest.getByPlaceholder("Passcode, if").fill("sesame");
+    await button(guest,"Open the shared document").click();
+    await same(server,id,[alice,guest]);
+    // Somebody who only looks never gets the document library, let alone the history.
+    assert.equal(await guest.evaluate(()=>performance.getEntriesByType("resource").some(({name})=>/live-loro/.test(name))),false);
+    assert.equal(await alice.evaluate(()=>performance.getEntriesByType("resource").some(({name})=>/live-loro/.test(name))),true);
+    // Without a file picker the owner says that the file is there.
+    await alice.evaluate(()=>{ delete (window as any).showSaveFilePicker; (Window.prototype as any).showSaveFilePicker=undefined; });
+    const saving=alice.waitForEvent("download");
+    await button(alice,"Save and stop sharing").click();
+    const copy=await (await saving).createReadStream(), parts=[];
+    for await(const part of copy) parts.push(part);
+    assert.equal(JSON.parse(Buffer.concat(parts).toString()).nodes.length,server.stored(id).list().length);
+    await button(alice,"I have the file. Stop sharing").click();
+    for(const page of [alice,guest]) await page.locator('output[data-state="revoked"]').waitFor();
+    await well(alice,guest);
+  });
+});

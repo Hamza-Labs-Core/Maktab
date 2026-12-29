@@ -311,14 +311,20 @@ test("a word that is being composed is not disturbed, and deletes nothing that a
   const a=net.join("alice"), b=net.join("bob");
   await net.settle();
   const target=at(a,"p1").id;
-  a.hold();
+  // A change of Bob is already being read when the word begins, and a key goes down and up in it.
+  let word:any;
+  const {inbound}=a, next=inbound.next.bind(inbound);
+  inbound.next=async(bytes:Uint8Array)=>{ const frame=await next(bytes); if(frame?.kind==="offer") word??=a.hold(); return frame; };
   b.edit((m:any)=>m.edit(target,"First paragraph of Bob"));
   // Alice's chain waits on purpose, so this looks at Bob alone.
   for(let i=0;i<400 && b.status!=="saved";i++) await new Promise(resolve=>setTimeout(resolve,5));
   assert.equal(b.status,"saved");
+  a.hold()();
+  await new Promise(resolve=>setTimeout(resolve,20));
   assert.equal(at(a,"p1").text,"First paragraph");
   a.edit((m:any)=>m.edit(target,"أول First paragraph"));
-  a.release();
+  word();
+  word();
   await converged(net,a,b);
   assert.equal(at(a,"p1").text,"أول First paragraph of Bob");
 });
@@ -358,14 +364,23 @@ test("a document that got too large is refused, and the text stays on the screen
   const net=await open("nosos");
   const {bytes}=LIMITS;
   t.after(()=>{net.close();LIMITS.bytes=bytes;});
-  const a=net.join("alice");
+  net.grant("bob","editor");
+  const a=net.join("alice"), b=net.join("bob");
   await net.settle();
-  LIMITS.bytes=200;
+  LIMITS.bytes=a.model.bytes+500;
+  assert.throws(()=>a.edit((m:any)=>m.edit(at(a,"p1").id,"x".repeat(600))),/budget_exceeded/);
+  // Each of them stays below the limit, both together do not.
+  net.offline(a);
+  await net.settle(()=>a.status==="offline");
   a.edit((m:any)=>m.edit(at(a,"p1").id,"x".repeat(400)));
+  b.edit((m:any)=>m.create("paragraph",{text:"y".repeat(400)}).ops);
+  await net.settle(()=>b.status==="saved");
+  net.online(a);
   await net.settle(()=>a.status==="conflict");
   assert.equal(a.reason,"budget_exceeded");
   assert.equal(at(a,"p1").text.length,400);
-  assert.equal(net.store.row.rev,0);
+  assert.equal(net.store.row.rev,1);
+  assert.equal(b.status,"saved");
 });
 
 test("sharing stops only for the version that was saved",async t=>{

@@ -402,6 +402,9 @@ async function pdf(bytes) {
 /** An empty document, as each application starts one. */
 export const blank=app=>({app,nodes:[{nosos:{ref:"0",kind:"paragraph"},jadawel:{ref:"1",kind:"sheet",attrs:{name:"Sheet1"}},
   shara2e7:{ref:"1",kind:"slide",attrs:{name:"1",size:"960,540"}},rosoom:{ref:"page-0",kind:"page",attrs:{name:"1",size:"1100,850"}}}[app]??need(false,"unsupported")]});
+/** A shared document as a file that can be shared again. Its nodes are named by their ids. */
+export const write=(view,threads)=>JSON.stringify({maktab:1,app:view.app,revision:view.revision,nodes:view.list().map(({id,parent,kind,attrs:{ref,...attrs},text,runs})=>
+  ({ref:id,...parent && {parent},kind,attrs,...text && {text},...runs && {runs:runs.map(({text,marks={}})=>({text,marks}))}})),threads});
 /** Read a file, known by its ending: {app, nodes, revision?}. */
 export async function read(bytes,ending) {
   const text=()=>decoder.decode(bytes);
@@ -412,5 +415,10 @@ export async function read(bytes,ending) {
   if(ending==="csv") return csv(text());
   if(["drawio","mktb"].includes(ending) && /^\s*(<\?xml[^>]*>\s*)?<mx/.test(text().slice(0,300).replace(/^\ufeff/,""))) return drawio(text());
   if(ending==="txt" || ending==="md") return {app:"nosos",nodes:text().split(/\r?\n/).map((line,i)=>({ref:String(i),kind:"paragraph",text:line}))};
+  if(ending==="json") {
+    const {maktab,app,nodes,revision}=JSON.parse(text());
+    need(maktab===1 && Array.isArray(nodes),"unsupported");
+    return {app,nodes,revision};
+  }
   throw Error("unsupported");
 }

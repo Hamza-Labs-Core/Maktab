@@ -306,6 +306,7 @@ jobs:
         id: playwright
         run: |
           npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.0 ws@8.23.4 pngjs@7.0.0
+          npm ci --prefix workers/cloud-server --ignore-scripts
           echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
       - name: Cache Playwright browsers
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
@@ -317,8 +318,8 @@ jobs:
         run: bash scripts/ci/install-browsers.sh chromium firefox webkit
       - name: Check shared typing, local undo, offline reload, remote cursors and export
         run: MAKTAB_LOCAL_SHARED=1 node --test tests/shared-notes/live.spec.mjs
-      - name: Exercise the staged panel and its lazy worker in three browsers
-        run: MAKTAB_LOCAL_SHARED=1 node --test --experimental-strip-types tests/shared-notes/live-worker.spec.ts
+      - name: Write whole documents of all five apps together in three browsers
+        run: MAKTAB_LOCAL_SHARED=1 node --test --experimental-strip-types tests/shared-notes/live-panel.spec.ts
 
   web-captures:
     needs: web-shell-build
