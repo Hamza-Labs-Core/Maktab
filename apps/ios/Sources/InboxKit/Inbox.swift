@@ -72,14 +72,14 @@ public struct Inbox: Sendable {
         var hash = SHA256()
         var total: UInt64 = 0
         var place: UInt32 = 0
-        var kind: ShareItemKind?
+        var found: ShareItemKind?
         while true {
             if stop() { throw InboxError.cancelled }
             let more = try autoreleasepool { () throws -> Bool in
                 guard let chunk = try Self.read(input), !chunk.isEmpty else { return false }
                 total += UInt64(chunk.count)
                 guard total <= room else { throw InboxError.tooLarge }
-                if kind == nil { kind = ShareItemKind(firstBytes: chunk) }
+                if found == nil { found = ShareItemKind(firstBytes: chunk) }
                 hash.update(data: chunk)
                 try output.write(contentsOf: seal.close(chunk, at: place))
                 place += 1
@@ -87,7 +87,7 @@ public struct Inbox: Sendable {
             }
             if !more { break }
         }
-        guard let kind else { throw InboxError.unavailable }
+        guard let kind = found else { throw InboxError.unavailable }
         try output.synchronize()
         return ShareManifest(
             id: id,

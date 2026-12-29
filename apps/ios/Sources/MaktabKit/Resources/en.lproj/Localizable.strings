@@ -17,7 +17,7 @@
 "pageColour" = "Page colour";
 "pageCount" = "%1$ld of %2$ld";
 "sheet" = "Sheet %1$ld";
-"partial" = "Something in this file cannot be shown here.";
+"incomplete" = "Something in this file cannot be shown here.";
 "exported" = "The copy is saved.";
 "inkLeftOut" = "The copy is saved without your pen strokes. This kind of file cannot hold them yet.";
 "editHint" = "Choose a paragraph or a cell";

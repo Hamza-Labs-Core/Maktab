@@ -124,7 +124,7 @@ final class DocumentCanvas: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
         arrange()
     }
 
-    private var density: Double { max(1, traitCollection.displayScale) }
+    private var density: Double { max(1, Double(traitCollection.displayScale)) }
 
     private func arrange() {
         let surfaces = model.info.surfaces
@@ -132,11 +132,11 @@ final class DocumentCanvas: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
         layout = PageLayout(pages.map { PageSize(width: surfaces[$0].width, height: surfaces[$0].height) }, gap: Self.gap)
         guard bounds.width > 0, bounds.height > 0, let first = pages.first, layout.width > 0 else { return }
         let largest = Double(pages.map { surfaces[$0].maxZoomMilli }.min() ?? 1000) / 1000 / density
-        let wide = bounds.width / layout.width
+        let wide = Double(bounds.width) / layout.width
         let fit = min(surfaces[first].sheet ? max(wide, Self.sheetZoom) : wide, largest)
         // Whoever had the whole width before a rotation has it after it, too.
-        let zoom = !placed || abs(scroll.zoomScale - fitted) < 0.001 ? fit : scroll.zoomScale
-        let before = scroll.zoomScale
+        let before = zoomed
+        let zoom = !placed || abs(before - fitted) < 0.001 ? fit : before
         let corner = scroll.contentOffset
         fitted = fit
         scroll.minimumZoomScale = fit * 0.5
@@ -169,21 +169,24 @@ final class DocumentCanvas: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
         scroll.contentInset = UIEdgeInsets(top: y, left: x, bottom: y, right: x)
     }
 
+    /// Points of the view for one of the page.
+    private var zoomed: Double { Double(scroll.zoomScale) }
+
     private var camera: Camera {
-        Camera(scale: scroll.zoomScale * density, x: scroll.contentOffset.x * density, y: scroll.contentOffset.y * density)
+        Camera(scale: zoomed * density, x: Double(scroll.contentOffset.x) * density, y: Double(scroll.contentOffset.y) * density)
     }
 
     private func visible(_ camera: Camera) -> [PageRegion] {
         camera.visible(
             layout,
-            viewWidth: Int((bounds.width * density).rounded()),
-            viewHeight: Int((bounds.height * density).rounded())
+            viewWidth: Int((Double(bounds.width) * density).rounded()),
+            viewHeight: Int((Double(bounds.height) * density).rounded())
         )
     }
 
     private func ask() {
         guard placed else { return }
-        let camera = camera
+        let camera = self.camera
         let regions = visible(camera).map { region in
             PageRegion(page: pages[region.page], x: region.x, y: region.y, width: region.width, height: region.height)
         }
@@ -214,7 +217,7 @@ final class DocumentCanvas: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) { ask() }
 
     @objc private func tappedTwice(_ tap: UITapGestureRecognizer) {
-        let near = scroll.zoomScale > fitted * 1.3 ? fitted : min(scroll.zoomScale * 2, scroll.maximumZoomScale)
+        let near = zoomed > fitted * 1.3 ? fitted : min(zoomed * 2, Double(scroll.maximumZoomScale))
         let at = tap.location(in: blank)
         let part = CGSize(width: bounds.width / near, height: bounds.height / near)
         scroll.zoom(to: CGRect(x: at.x - part.width / 2, y: at.y - part.height / 2, width: part.width, height: part.height), animated: true)
@@ -241,7 +244,7 @@ final class DocumentCanvas: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
 
     private func draw() {
         guard placed else { return }
-        let camera = camera
+        let camera = self.camera
         let zoom = camera.zoomMilli
         var usedPages = Set<Int>()
         var usedTiles = Set<TileKey>()
@@ -256,7 +259,7 @@ final class DocumentCanvas: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
             for entry in model.tiles.page(UInt32(page), zoom: zoom) {
                 let place = entry.place
                 usedTiles.insert(place.tile)
-                let layer = layer(for: entry, in: sheet)
+                let layer = self.tileLayer(for: entry, in: sheet)
                 let own = place.tile.zoomMilli == zoom
                 // At its own zoom a tile covers whole pixels and is not scaled at all.
                 let ratio = (own ? 1 : camera.scale * 1000 / Double(place.tile.zoomMilli)) / density
@@ -299,7 +302,7 @@ final class DocumentCanvas: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
         return layer
     }
 
-    private func layer(for entry: TileStore<CGImage>.Entry, in page: CALayer) -> CALayer {
+    private func tileLayer(for entry: TileStore<CGImage>.Entry, in page: CALayer) -> CALayer {
         let key = entry.place.tile
         if let known = tileLayers[key], known.picture === entry.picture, known.layer.superlayer === page { return known.layer }
         tileLayers[key]?.layer.removeFromSuperlayer()
@@ -312,7 +315,7 @@ final class DocumentCanvas: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
 
     private func paintInk(_ context: CGContext) {
         guard placed, writing != nil || !model.strokes.isEmpty else { return }
-        let camera = camera
+        let camera = self.camera
         context.setLineCap(.round)
         for region in visible(camera) {
             let area = frame(of: region.page, camera)
@@ -323,14 +326,14 @@ final class DocumentCanvas: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
                 paint(placed.stroke.curves, placed.stroke.color, context)
             }
             if let writing, writing.slot == region.page {
-                paint(writing.settled + [writing.open].compactMap(\.self), Pen.colour, context)
+                paint(writing.settled + (writing.open.map { [$0] } ?? []), Pen.colour, context)
             }
             context.restoreGState()
         }
     }
 
     private func paint(_ curves: [InkCurve], _ colour: UInt32, _ context: CGContext) {
-        let scale = scroll.zoomScale
+        let scale = zoomed
         let parts = darkPages ? TileProvider.darkColour(Pen.parts(colour)) : Pen.parts(colour)
         context.setStrokeColor(red: parts[0], green: parts[1], blue: parts[2], alpha: 1)
         for piece in curves.lazy.flatMap(\.pieces) {
@@ -349,17 +352,17 @@ final class DocumentCanvas: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
         defer { ink.setNeedsDisplay() }
         do {
             if phase == .began, let first = points.first, placed, !pages.isEmpty {
-                let y = (scroll.contentOffset.y + first.y) / scroll.zoomScale
+                let y = (Double(scroll.contentOffset.y) + first.y) / zoomed
                 writing = Writing(slot: layout.page(at: y), fitter: try Pen.fitter())
             }
             guard phase != .cancelled, var now = writing else {
                 writing = nil
                 return
             }
-            let corner = frame(of: now.slot, camera).origin
-            let scale = scroll.zoomScale
+            let page = frame(of: now.slot, camera)
+            let (left, top, scale) = (Double(page.minX), Double(page.minY), zoomed)
             let update = try now.fitter.append(samples: points.map { point in
-                point.sample { x, y in ((x - corner.x) / scale, (y - corner.y) / scale) }
+                point.sample { x, y in ((x - left) / scale, (y - top) / scale) }
             })
             now.settled += update.settled
             now.open = update.open

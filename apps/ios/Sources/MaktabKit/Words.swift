@@ -4,7 +4,7 @@ import MaktabMobile
 /// Every text of the app. The words themselves are in `Resources`, in both languages.
 public enum Word: String, CaseIterable, Sendable {
     case appName, language, settings, back, close, openFile, openFileDetail, scan, scanDetail, samples
-    case opening, export, edit, pen, undo, signatures, pageColour, pageCount, sheet, partial, exported
+    case opening, export, edit, pen, undo, signatures, pageColour, pageCount, sheet, incomplete, exported
     case inkLeftOut, editHint, editText, editEmpty, scanRefused, signNone, signSignedDetail, signVerifiedDetail
     case signModifiedDetail, signUnavailableDetail, signRevision, signTimestamp, signCovers, signCoversPart
     case approveTitle, approveDetail, approveAction, approveDone, approvePrompt, approveUnavailable, account

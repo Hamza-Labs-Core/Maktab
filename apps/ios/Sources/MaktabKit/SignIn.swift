@@ -45,10 +45,10 @@ public final class SignIn {
         guard state != .working else { return }
         state = .working
         do {
-            let (start, redirect) = try await core.beginSignIn(region: region, organisation: organisation)
+            let (start, returnTo) = try await core.beginSignIn(region: region, organisation: organisation)
             let answer = try await post(start, proof: nil)
-            let page = try await core.signInPage(answer: answer.body, now: unixNow())
-            guard let page = URL(string: page), let redirect = URL(string: redirect) else { throw MobileError.Internal }
+            let address = try await core.signInPage(answer: answer.body, now: unixNow())
+            guard let page = URL(string: address), let redirect = URL(string: returnTo) else { throw MobileError.Internal }
             let back = try await browser.open(page, until: redirect)
             let exchange = try await core.signInExchange(callback: back.absoluteString, now: unixNow())
             let first = try await post(exchange, proof: ProofKey.prove(exchange.url, nonce: nil), nonceIsAnswer: true)
@@ -84,8 +84,8 @@ public final class SignIn {
         post.httpBody = request.body
         post.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let proof { post.setValue(proof, forHTTPHeaderField: "DPoP") }
-        let (body, response) = try await send(post)
-        guard let response = response as? HTTPURLResponse else { throw MobileError.Unsupported }
+        let (body, reply) = try await send(post)
+        guard let response = reply as? HTTPURLResponse else { throw MobileError.Unsupported }
         let nonce = response.value(forHTTPHeaderField: "DPoP-Nonce")
         let accepted = response.statusCode == 200
         // The core refuses an answer that is too long.
@@ -134,11 +134,11 @@ enum ProofKey {
             kSecUseDataProtectionKeychain: true,
             kSecReturnRef: true,
         ] as [CFString: Any] as CFDictionary, &found)
-        guard status == errSecSuccess, let found else {
+        guard status == errSecSuccess, let key = found else {
             if status == errSecItemNotFound { return nil }
             throw MobileError.KeyLocked
         }
-        return (found as! SecKey)
+        return (key as! SecKey)
     }
 
     private static func create() throws -> SecKey {

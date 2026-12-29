@@ -34,7 +34,7 @@ struct ViewerView: View {
     var body: some View {
         VStack(spacing: 0) {
             top
-            if model.info.partial { notice(words(.partial)) }
+            if model.info.partial { notice(words(.incomplete)) }
             if let failure = model.failure {
                 notice(words(failure))
                 palette.desk
