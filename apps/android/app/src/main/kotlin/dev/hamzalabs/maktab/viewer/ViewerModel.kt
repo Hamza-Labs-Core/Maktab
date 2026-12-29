@@ -159,10 +159,14 @@ class ViewerModel(
         when (event) {
             is MobileEvent.TileReady -> {
                 val bitmap = copy(event)
-                val place = plan[event.tile]
-                if (bitmap == null || place == null) {
-                    bitmap?.recycle()
+                if (bitmap == null) {
                     failed += event.tile
+                    return
+                }
+                val place = plan[event.tile]
+                if (place == null) {
+                    // A tile of the view before.
+                    bitmap.recycle()
                     return
                 }
                 withContext(Dispatchers.Main) {

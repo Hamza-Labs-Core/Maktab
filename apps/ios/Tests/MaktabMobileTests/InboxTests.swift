@@ -107,6 +107,35 @@ final class InboxTests: XCTestCase {
         XCTAssertEqual(try names(), [])
     }
 
+    /// The system gives an extension little memory, whatever the size of the file is.
+    func testALargeFileNeedsLittleMemory() throws {
+        let large = try source(pdf(10))
+        let handle = try FileHandle(forWritingTo: large)
+        try handle.truncate(atOffset: 100 * 1024 * 1024)
+        try handle.close()
+        let before = Self.footprint()
+        var most = before
+        let item = try inbox.take(from: large) {
+            most = max(most, Self.footprint())
+            return false
+        }
+        XCTAssertEqual(item.chunks, 1600)
+        XCTAssertGreaterThan(before, 0)
+        XCTAssertLessThan(most - before, 8 * 1024 * 1024)
+    }
+
+    /// The bytes that the system counts for this process.
+    private static func footprint() -> Int64 {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let status = withUnsafeMutablePointer(to: &info) { info in
+            info.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(task_self_trap(), task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return status == KERN_SUCCESS ? Int64(info.phys_footprint) : 0
+    }
+
     func testAManifestIsTheRecordOfTheCore() throws {
         let item = ShareManifest(id: ShareManifest.newID(), kind: .office, plainBytes: 65_537, sha256: String(repeating: "a", count: 64), createdUnix: 5)
         let made = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(item)) as? [String: Any])

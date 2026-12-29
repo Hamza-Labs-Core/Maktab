@@ -58,10 +58,8 @@ public final class ViewerModel: Identifiable {
         self.title = title
         self.staged = staged
         info = document.info
-        following = Task { [weak self] in
-            await self?.loadExtras()
-            await self?.followView()
-        }
+        following = Task { [weak self] in await self?.followView() }
+        Task { [weak self] in await self?.loadExtras() }
     }
 
     private func loadExtras() async {
