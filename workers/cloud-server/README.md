@@ -37,7 +37,7 @@ The `cloud-dry-run` job in the edge workflow installs the schema twice on dispos
 | Rosoom | All pages, with nodes, connectors and their labels |
 | Wathaeq | Notes, highlights and review comments on each page, bound to the SHA-256 of the PDF. The PDF itself is neither uploaded nor changed |
 
-`.docx`, `.xlsx`, `.pptx`, `.pdf`, `.csv`, `.drawio`, `.txt` and `.md` are read in the browser. Speaker notes, comments inside the file, hidden properties, pictures and macros are left out. A shared document holds up to 50,000 parts and 100,000 filled cells.
+Somebody shares the document that is open, with the edits made so far, a file they choose, or an empty document. If an edit cannot be read, nothing is shared and the panel says so. `.docx`, `.xlsx`, `.pptx`, `.pdf`, `.csv`, `.drawio`, `.txt` and `.md` are read in the browser. Speaker notes, comments inside the file, hidden properties, pictures and macros are left out. A shared document holds up to 50,000 parts and 100,000 filled cells.
 
 Editors and owners speak `maktab.collab.v1`, the frames of the Rust crate, and get the whole document with its history. Commenters and viewers speak `maktab.live.v1` and get only what is on the page now: no history, no deleted text, no version vectors. When an editor becomes a viewer, the copy with the history is dropped. A revocation closes the socket at once.
 
@@ -48,5 +48,6 @@ Edits are first kept in IndexedDB, encrypted with a key that only this tab has, 
 - The shared document is edited in the panel. Changes of others are not written back into the file that is open in the app, and formulas are shown but not calculated there.
 - OpenDocument and SVG files cannot be shared yet. "Save and stop sharing" saves a JSON copy that can be shared again, not an Office file.
 - The history of a document grows until sharing stops. Nothing is compacted.
+- Large documents open slowly. With 20,000 paragraphs, creating one took about 14 seconds in a local workerd and opening it about 17 seconds, on a busy computer. An edit after that took 0.1 seconds. Measure processor time and the memory of the Durable Object (128 MB) on staging before raising any limit: workerd does not enforce them locally.
 - An owner invites by account ID. The person who is invited sees that ID in the panel after signing in.
 - Restoring from the Trash, the end of an account, an independent security review and a restore drill are still open. Do not enable production traffic.
