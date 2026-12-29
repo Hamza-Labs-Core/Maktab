@@ -44,12 +44,13 @@ jobs:
         with:
           arguments: --all-features
 
-  # Each library takes about ten minutes, so they are built next to each other.
+  # Each library takes about ten minutes, so they are built next to each other. `host` is the
+  # one for this machine: with it the unit tests run while the others are still being built.
   android-core:
     strategy:
       fail-fast: false
       matrix:
-        target: [aarch64-linux-android, x86_64-linux-android, i686-linux-android]
+        target: [host, aarch64-linux-android, x86_64-linux-android, i686-linux-android]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -57,29 +58,51 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: ${{ env.STABLE_RUST }}
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.target != 'host' && matrix.target || '' }}
       - run: bash scripts/mobile/build-android.sh core ${{ matrix.target }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: maktab-android-core-${{ matrix.target }}
           path: target/mobile-core
           if-no-files-found: error
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        if: matrix.target == 'host'
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        if: matrix.target == 'host'
+        with:
+          gradle-version: "8.11.1"
+      - name: Test the app with the real core of this machine
+        if: matrix.target == 'host'
+        env:
+          MAKTAB_HOST_LIBRARY: ${{ github.workspace }}/target/debug
+        run: |
+          bash scripts/mobile/build-android.sh package
+          cd apps/android
+          gradle --no-daemon --continue testDebugUnitTest lintDebug
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ failure() && matrix.target == 'host' }}
+        with:
+          name: maktab-android-reports
+          path: apps/android/app/build/reports
+          if-no-files-found: ignore
 
   android-16kb-apk:
     needs: android-core
+    # A failed test does not hide what is wrong with the package.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          toolchain: ${{ env.STABLE_RUST }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: maktab-android-core-*
           path: target/mobile-core
           merge-multiple: true
-      - name: Generate the Kotlin bindings and put the core into the app
+      - name: Put the core and its Kotlin bindings into the app
         run: bash scripts/mobile/build-android.sh package
       - name: Every library of the core is aligned to 16 KiB
         run: python3 scripts/mobile/check_elf_alignment.py apps/android/app/src/main/jniLibs/*/libmaktab_mobile.so
@@ -97,12 +120,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           gradle-version: "8.11.1"
-      - name: Test and build the app
+      - name: Build the app
         working-directory: apps/android
-        env:
-          # The unit tests load the real core of this machine.
-          MAKTAB_HOST_LIBRARY: ${{ github.workspace }}/target/debug
-        run: gradle --no-daemon --continue testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest
+        run: gradle --no-daemon assembleDebug assembleDebugAndroidTest
       - name: Every library of the package is aligned to 16 KiB
         run: |
           apk=apps/android/app/build/outputs/apk/debug/app-debug.apk
@@ -118,12 +138,6 @@ jobs:
           name: maktab-android-test-apk
           path: apps/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           if-no-files-found: error
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: failure()
-        with:
-          name: maktab-android-reports
-          path: apps/android/app/build/reports
-          if-no-files-found: ignore
 
   # The x86 slice on the emulator that developers use, with the real core and real documents.
   android-emulator:
@@ -150,6 +164,7 @@ jobs:
           name: maktab-android-pictures
           path: pictures
 
+  # As with Android: `host` is this Mac, and the package is tested with it.
   ios-core:
     strategy:
       fail-fast: false
@@ -169,9 +184,18 @@ jobs:
           name: maktab-ios-core-${{ matrix.target }}
           path: target/mobile-core
           if-no-files-found: error
+      - name: Test the package with Swift 6 and complete concurrency checks
+        if: matrix.target == 'host'
+        run: |
+          bash scripts/mobile/build-ios.sh package
+          cd apps/ios
+          swift --version
+          swift test -Xswiftc -strict-concurrency=complete
 
   ios-swift6-macos:
     needs: ios-core
+    # A failed test does not hide what is wrong with the app.
+    if: ${{ !cancelled() }}
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -196,13 +220,7 @@ jobs:
           merge-multiple: true
       - name: Put the core and its Swift bindings into the app
         run: bash scripts/mobile/build-ios.sh package
-      - name: Test the package with Swift 6 and complete concurrency checks
-        working-directory: apps/ios
-        run: |
-          swift --version
-          swift test -Xswiftc -strict-concurrency=complete
       - name: Make the Xcode project
-        if: ${{ !cancelled() }}
         env:
           XCODEGEN: 2.49.1
           XCODEGEN_SHA256: 85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b

@@ -4,7 +4,8 @@
 #   build-ios.sh                    everything
 #   build-ios.sh core <target>...   only these, into target/mobile-core/<target>. The target
 #                                   `host` is this Mac and also makes the bindings.
-#   build-ios.sh package            an XCFramework of all built libraries, into the app
+#   build-ios.sh package            the bindings and an XCFramework of every library that is
+#                                   built, into the app
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -41,7 +42,9 @@ package() {
   cp "$built/host/MaktabMobile.swift" "$app/Generated/"
   local libraries=()
   for target in host aarch64-apple-ios aarch64-apple-ios-sim; do
-    libraries+=(-library "$built/$target/libmaktab_mobile.a" -headers "$headers")
+    if [ -f "$built/$target/libmaktab_mobile.a" ]; then
+      libraries+=(-library "$built/$target/libmaktab_mobile.a" -headers "$headers")
+    fi
   done
   xcodebuild -create-xcframework "${libraries[@]}" -output "$app/Artifacts/MaktabMobileFFI.xcframework"
   du -sh "$app"/Artifacts/MaktabMobileFFI.xcframework/*/
@@ -54,5 +57,5 @@ case "${1:-all}" in
     ;;
   core) shift; core "$@" ;;
   package) package ;;
-  *) sed -n '2,8p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,9p' "$0" >&2; exit 2 ;;
 esac

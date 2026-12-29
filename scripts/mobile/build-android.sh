@@ -2,8 +2,9 @@
 # Build the Rust core for Android and put it, with its Kotlin bindings, into apps/android.
 # It runs on Linux in GitHub Actions. The NDK is the one of the runner image.
 #   build-android.sh                    everything
-#   build-android.sh core <target>...   only these libraries, into target/mobile-core/<abi>
-#   build-android.sh package            the bindings, and all built libraries into the app
+#   build-android.sh core <target>...   only these libraries, into target/mobile-core/<abi>. The
+#                                       target `host` is this machine and also makes the bindings.
+#   build-android.sh package            the bindings and every library that is built, into the app
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -12,14 +13,23 @@ built=target/mobile-core
 min_sdk=28
 
 core() {
-  local ndk="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
-  if [ -z "$ndk" ]; then
-    ndk="$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/ndk/* | sort -V | tail -n 1)"
-  fi
-  local tools="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
-  echo "NDK: $(basename "$ndk")"
   for target in "$@"; do
-    local abi name clang
+    local abi name clang ndk tools
+    if [ "$target" = host ]; then
+      # The generator reads the symbols of the library, so it gets one that still has them. The
+      # interface is the same on every target. The unit tests of the app load this library too.
+      cargo build -p maktab-mobile-core --features bindgen-cli --lib --bin uniffi-bindgen
+      target/debug/uniffi-bindgen generate --library target/debug/libmaktab_mobile.so \
+        --language kotlin --no-format --out-dir "$built/host/kotlin"
+      find "$built/host" -name '*.kt' | grep .
+      continue
+    fi
+    ndk="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+    if [ -z "$ndk" ]; then
+      ndk="$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/ndk/* | sort -V | tail -n 1)"
+    fi
+    tools="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+    echo "NDK: $(basename "$ndk")"
     case "$target" in
       aarch64-linux-android) abi=arm64-v8a ;;
       x86_64-linux-android) abi=x86_64 ;;
@@ -44,24 +54,22 @@ core() {
 
 package() {
   rm -rf "$app/main/jniLibs" "$app/generated"
-  mkdir -p "$app/main/jniLibs"
+  mkdir -p "$app/main/jniLibs" "$app/generated"
+  cp -R "$built/host/kotlin" "$app/generated/"
   for abi in arm64-v8a x86_64 x86; do
-    cp -R "$built/$abi" "$app/main/jniLibs/"
+    if [ -d "$built/$abi" ]; then
+      echo "Library for $abi"
+      cp -R "$built/$abi" "$app/main/jniLibs/"
+    fi
   done
-  # The generator reads the symbols of the library, so it gets one of this machine that still
-  # has them. The interface is the same on every target.
-  cargo build -p maktab-mobile-core --features bindgen-cli --lib --bin uniffi-bindgen
-  target/debug/uniffi-bindgen generate --library target/debug/libmaktab_mobile.so \
-    --language kotlin --no-format --out-dir "$app/generated/kotlin"
-  find "$app/generated" -name '*.kt' | grep .
 }
 
 case "${1:-all}" in
   all)
-    core aarch64-linux-android x86_64-linux-android i686-linux-android
+    core host aarch64-linux-android x86_64-linux-android i686-linux-android
     package
     ;;
   core) shift; core "$@" ;;
   package) package ;;
-  *) sed -n '2,7p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,8p' "$0" >&2; exit 2 ;;
 esac
