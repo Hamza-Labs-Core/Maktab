@@ -152,6 +152,38 @@ fn a_style_keeps_the_text_and_tells_the_old_look() {
         assert_eq!(old["target"], to_value(&style).unwrap()["target"]);
         assert!(same_places(app, &bytes, &undo(app, &edit)), "{app:?}");
     }
+    let diagram = sample(AppType::Rosoom);
+    let edge_style: StylePatch = from_value(json!({
+        "engine": "rosoom",
+        "target": {
+            "kind": "edge", "page_index": 0, "edge_id": id_of(AppType::Rosoom, &diagram, "next")
+        },
+        "stroke_color_hex": "#336699", "dashed": true
+    }))
+    .unwrap();
+    let styled_edge = EngineDispatcher
+        .style(AppType::Rosoom, &diagram, &edge_style)
+        .unwrap();
+    assert!(same_places(
+        AppType::Rosoom,
+        &diagram,
+        &undo(AppType::Rosoom, &styled_edge)
+    ));
+    let dashed_node: StylePatch = from_value(json!({
+        "engine": "rosoom",
+        "target": {
+            "kind": "node", "page_index": 0, "node_id": id_of(AppType::Rosoom, &diagram, "Start")
+        },
+        "dashed": true
+    }))
+    .unwrap();
+    assert_eq!(
+        EngineDispatcher
+            .style(AppType::Rosoom, &diagram, &dashed_node)
+            .err()
+            .map(|error| error.code),
+        Some(AgentErrorCode::InvalidRequest)
+    );
 }
 
 /// Every other edit an agent can make, on the sample.

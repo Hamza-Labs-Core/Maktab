@@ -168,7 +168,8 @@ fn words(session: &DiagramSession) -> Vec<(String, Vec<String>)> {
 /// Write, read back and compare.
 fn save(session: &DiagramSession) -> Reply<Vec<u8>> {
     let bytes = done(write_drawio(session))?.into_bytes();
-    if words(session) == words(&open(&bytes)?) {
+    let back = open(&bytes)?;
+    if !back.import_simplified() && words(session) == words(&back) {
         Ok(bytes)
     } else {
         Err(not_kept())
@@ -984,8 +985,10 @@ pub(super) fn style(bytes: &[u8], patch: &RosoomStylePatch) -> Reply<EngineEdit>
             let (place, node) = node_at(page, id)?;
             check_open(page, node.layer, node.locked)?;
             let arrows = patch.start_arrow.is_some() || patch.end_arrow.is_some();
-            if arrows || patch.route_kind.is_some() {
-                return Err(invalid("only a connector has a route and arrows"));
+            if arrows || patch.route_kind.is_some() || patch.dashed.is_some() {
+                return Err(invalid(
+                    "only a connector has a route, arrows and a dashed line",
+                ));
             }
             (node_path(at, place), Drawn::Shape(node))
         }

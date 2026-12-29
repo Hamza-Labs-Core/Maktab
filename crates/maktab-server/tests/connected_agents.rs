@@ -994,6 +994,34 @@ fn people_manage_their_agents_over_http() {
     );
 }
 
+/// Keeps every tracing callsite on `Interest::sometimes()` even when parallel tests run without a
+/// thread-local subscriber, so `NoSubscriber` can never poison a callsite with `Interest::never()`.
+struct Sometimes;
+
+impl Subscriber for Sometimes {
+    fn register_callsite(&self, _: &'static Metadata<'static>) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+
+    fn enabled(&self, _: &Metadata<'_>) -> bool {
+        false
+    }
+
+    fn new_span(&self, _: &Attributes<'_>) -> Id {
+        Id::from_u64(1)
+    }
+
+    fn record(&self, _: &Id, _: &Record<'_>) {}
+
+    fn record_follows_from(&self, _: &Id, _: &Id) {}
+
+    fn event(&self, _: &Event<'_>) {}
+
+    fn enter(&self, _: &Id) {}
+
+    fn exit(&self, _: &Id) {}
+}
+
 /// Everything a program could write to a log, with nothing filtered out.
 #[derive(Clone, Default)]
 struct Log(Arc<Mutex<String>>);
@@ -1007,6 +1035,10 @@ impl Visit for Fields<'_> {
 }
 
 impl Subscriber for Log {
+    fn register_callsite(&self, _: &'static Metadata<'static>) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+
     fn enabled(&self, _: &Metadata<'_>) -> bool {
         true
     }
@@ -1035,6 +1067,11 @@ impl Subscriber for Log {
 
 #[test]
 fn logs_and_errors_never_have_keys_or_words() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        let _ = tracing::subscriber::set_global_default(Sometimes);
+    });
+    tracing::callsite::rebuild_interest_cache();
     let log = Log::default();
     let words = [
         "SECRET_LINE",

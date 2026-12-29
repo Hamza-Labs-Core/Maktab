@@ -1273,6 +1273,35 @@ fn every_notice_is_in_both_languages() {
     }
 }
 
+struct Sometimes;
+
+impl tracing::Subscriber for Sometimes {
+    fn register_callsite(
+        &self,
+        _: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        false
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, _: &tracing::Event<'_>) {}
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
 /// Keeps the name and the fields of every event as text.
 struct Log(Arc<Mutex<Vec<String>>>);
 
@@ -1285,6 +1314,13 @@ impl tracing::field::Visit for Line {
 }
 
 impl tracing::Subscriber for Log {
+    fn register_callsite(
+        &self,
+        _: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+
     fn enabled(&self, about: &tracing::Metadata<'_>) -> bool {
         about.target().starts_with("maktab")
     }
@@ -1310,6 +1346,11 @@ impl tracing::Subscriber for Log {
 
 #[test]
 fn the_log_says_what_happened_without_any_content() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        let _ = tracing::subscriber::set_global_default(Sometimes);
+    });
+    tracing::callsite::rebuild_interest_cache();
     let log = Arc::new(Mutex::new(Vec::new()));
     tracing::subscriber::with_default(Log(Arc::clone(&log)), || {
         let mut app = App::new(&page(&["one", "two", "three"]));

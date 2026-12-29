@@ -207,7 +207,7 @@ pub fn small_style(app: AppType, bytes: &[u8]) -> (Value, &'static str) {
                 "target": {
                     "kind": "node", "page_index": 0, "node_id": id_of(app, bytes, "Start")
                 },
-                "fill_color_hex": "#336699", "dashed": true
+                "fill_color_hex": "#336699", "rounded": true
             }),
             "fill_color_hex",
         ),
