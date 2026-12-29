@@ -282,6 +282,19 @@ it("preserves WASM features until binding generation and strips worker metadata 
   assert.match(source(".github/workflows/edge.yml"), /wasm-bindgen .*--remove-name-section.*--remove-producers-section/);
 });
 
+it("initializes each CI database with explicit authentication", () => {
+  for (const job of ["ci", "edge"]) {
+    const workflow = source(".github/workflows/" + job + ".yml");
+    const services = workflow.split("image: postgres:").slice(1);
+    assert.ok(services.length);
+    for (const service of services) {
+      const config = service.split("ports:")[0];
+      assert.match(config, /POSTGRES_INITDB_ARGS: .*--auth=scram-sha-256/);
+      assert.doesNotMatch(config, /POSTGRES_HOST_AUTH_METHOD: trust/);
+    }
+  }
+});
+
 it("pins setup and artifact actions to releases with a Node 24 runtime", () => {
   const minimum = new Map([
     ["actions/setup-node", 6], ["actions/setup-java", 5], ["gradle/actions/setup-gradle", 5],
