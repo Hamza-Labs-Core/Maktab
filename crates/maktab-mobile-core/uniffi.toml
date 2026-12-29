@@ -1,0 +1,13 @@
+[bindings.kotlin]
+package_name = "dev.hamzalabs.maktab.core.generated"
+cdylib_name = "maktab_mobile"
+android = true
+# The cleaners of Android and Java need API 33 and the app starts at API 28.
+# JNA brings one that works everywhere.
+disable_java_cleaner = true
+generate_immutable_records = true
+
+[bindings.swift]
+module_name = "MaktabMobile"
+ffi_module_name = "MaktabMobileFFI"
+generate_immutable_records = true

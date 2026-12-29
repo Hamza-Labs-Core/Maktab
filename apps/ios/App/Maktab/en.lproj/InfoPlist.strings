@@ -1,0 +1,4 @@
+"CFBundleDisplayName" = "Maktab";
+"NSCameraUsageDescription" = "To scan paper into a PDF. The pictures stay on this device.";
+"NSFaceIDUsageDescription" = "To make sure that it is you who approves a document.";
+"Diagram" = "Diagram";

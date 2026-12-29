@@ -1,0 +1,165 @@
+//! Where document bytes come from, and what kind of document they are.
+//!
+//! The host copies a picked or shared file into the staging folder of the app in small blocks
+//! and passes only the random name of the copy. No path, URL or descriptor crosses the bridge.
+
+use crate::demo::EngineKind;
+use crate::error::MobileError;
+use maktab_crypto::{base64url_encode, random_array, OsRandom};
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+/// Largest document this version opens. The governor may refuse a smaller one.
+pub const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// A document to open.
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
+pub enum DocumentSource {
+    /// One of the samples inside the app.
+    Sample { engine: EngineKind, arabic: bool },
+    /// The random name of a file in the staging folder.
+    Staged { id: String },
+}
+
+/// A new name for a staged file: 32 characters that say nothing about its content.
+pub fn new_staging_id() -> Result<String, MobileError> {
+    let random: [u8; 24] = random_array(&OsRandom).map_err(|_| MobileError::Internal)?;
+    Ok(base64url_encode(&random))
+}
+
+/// Accept only names made by [`new_staging_id`] or a UUID: no separator, dot or drive.
+pub fn is_staging_id(id: &str) -> bool {
+    (16..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+/// The staged file `id`. A link or a folder in its place is refused.
+pub(crate) fn staged_path(staging: &Path, id: &str) -> Result<PathBuf, MobileError> {
+    if !is_staging_id(id) {
+        return Err(MobileError::Unsupported);
+    }
+    let path = staging.join(id);
+    let known = std::fs::symlink_metadata(&path).map_err(|e| MobileError::from_io(&e))?;
+    if !known.is_file() {
+        return Err(MobileError::Unsupported);
+    }
+    Ok(path)
+}
+
+/// Read a staged file whole, never past `limit`.
+pub(crate) fn read_staged(path: &Path, limit: u64) -> Result<Vec<u8>, MobileError> {
+    let file = File::open(path).map_err(|e| MobileError::from_io(&e))?;
+    let length = file.metadata().map_err(|e| MobileError::from_io(&e))?.len();
+    if length > limit {
+        return Err(MobileError::BudgetExceeded);
+    }
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(length as usize)
+        .map_err(|_| MobileError::BudgetExceeded)?;
+    // The file could have grown since: one byte more than allowed tells.
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| MobileError::from_io(&e))?;
+    if bytes.len() as u64 > limit {
+        return Err(MobileError::BudgetExceeded);
+    }
+    Ok(bytes)
+}
+
+/// The engine for these bytes, found by content and never by a name.
+pub fn sniff(bytes: &[u8]) -> Option<EngineKind> {
+    // The PDF header may come after up to 1024 bytes of something else.
+    let head = &bytes[..bytes.len().min(1024)];
+    if head.windows(5).any(|window| window == b"%PDF-") {
+        return Some(EngineKind::Wathaeq);
+    }
+    if bytes.starts_with(b"PK\x03\x04") {
+        return sniff_package(bytes);
+    }
+    if bytes.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1") {
+        // Legacy Office files are opened on the desktop.
+        return None;
+    }
+    let text = head.strip_prefix(b"\xef\xbb\xbf").unwrap_or(head);
+    let text = text.trim_ascii_start();
+    if text.starts_with(b"<") {
+        let holds = |mark: &[u8]| head.windows(mark.len()).any(|window| window == mark);
+        if holds(b"<mxfile") || holds(b"<mxGraphModel") {
+            return Some(EngineKind::Rosoom);
+        }
+    }
+    None
+}
+
+/// Tell the Office packages apart by the names in the ZIP directory, without inflating.
+fn sniff_package(bytes: &[u8]) -> Option<EngineKind> {
+    let holds = |name: &[u8]| bytes.windows(name.len()).any(|window| window == name);
+    if holds(b"word/document.xml") {
+        Some(EngineKind::Nosos)
+    } else if holds(b"xl/workbook.xml") {
+        Some(EngineKind::Jadawel)
+    } else if holds(b"ppt/presentation.xml") {
+        Some(EngineKind::Shara2e7)
+    } else {
+        None
+    }
+}
+
+/// Estimated bytes of input, model and fonts while a document is open.
+pub fn model_cost(kind: EngineKind, input: u64) -> u64 {
+    let fonts = crate::fonts::REGISTRY_BYTES;
+    let (factor, fixed) = match kind {
+        // Read in place; page content is decoded into scratch.
+        EngineKind::Wathaeq => (1, 2 << 20),
+        // Compressed XML grows several times when it becomes a model.
+        EngineKind::Nosos | EngineKind::Jadawel | EngineKind::Shara2e7 => (4, fonts + (4 << 20)),
+        EngineKind::Rosoom => (6, fonts + (2 << 20)),
+    };
+    input.saturating_mul(factor).saturating_add(fixed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::demo;
+
+    #[test]
+    fn every_sample_is_recognised_by_its_content() {
+        for engine in EngineKind::ALL {
+            for arabic in [false, true] {
+                assert_eq!(sniff(demo::bytes(engine, arabic)), Some(engine));
+            }
+        }
+        for other in [
+            &b""[..],
+            b"PK\x03\x04",
+            b"<svg/>",
+            b"\xff\xd8\xff",
+            b"hello",
+        ] {
+            assert_eq!(sniff(other), None);
+        }
+    }
+
+    #[test]
+    fn staging_names_are_random_and_never_paths() {
+        let first = new_staging_id().unwrap();
+        assert!(is_staging_id(&first));
+        assert_ne!(first, new_staging_id().unwrap());
+        for bad in [
+            "",
+            "short",
+            "../../../../etc/passwd",
+            "aaaaaaaaaaaaaaaa/b",
+            "aaaaaaaaaaaaaaaa.pdf",
+            "C:aaaaaaaaaaaaaaaaa",
+            "اتفاقية-اتفاقية-اتفاقية",
+        ] {
+            assert!(!is_staging_id(bad), "{bad}");
+        }
+    }
+}

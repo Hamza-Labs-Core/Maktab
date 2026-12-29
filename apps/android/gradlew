@@ -1,0 +1,29 @@
+#!/bin/sh
+# Run the pinned Gradle without a binary wrapper in the repository: fetch the distribution of
+# gradle/wrapper/gradle-wrapper.properties once, check its checksum and start it.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+read_property() {
+  sed -n "s/^$1=//p" "$here/gradle/wrapper/gradle-wrapper.properties" | tr -d '\r' | sed 's/\\//g'
+}
+url=$(read_property distributionUrl)
+sum=$(read_property distributionSha256Sum)
+name=$(basename "$url" -bin.zip)
+home="${GRADLE_USER_HOME:-$HOME/.gradle}/maktab/$sum"
+if [ ! -x "$home/$name/bin/gradle" ]; then
+  mkdir -p "$home"
+  part=$(mktemp "$home/download.XXXXXX")
+  trap 'rm -f "$part"' EXIT
+  curl --fail --location --silent --show-error --proto '=https' --output "$part" "$url"
+  if command -v sha256sum > /dev/null; then
+    found=$(sha256sum "$part" | cut -d ' ' -f 1)
+  else
+    found=$(shasum -a 256 "$part" | cut -d ' ' -f 1)
+  fi
+  if [ "$found" != "$sum" ]; then
+    echo "The checksum of Gradle does not match." >&2
+    exit 1
+  fi
+  unzip -q -o "$part" -d "$home"
+fi
+exec "$home/$name/bin/gradle" --project-dir "$here" "$@"

@@ -15,3 +15,20 @@ shots/
 # Written by scripts/site/publish.py. Only the live sites have it.
 /website/state.json
 /sites/**/state.json
+# Built or generated from `crates/maktab-mobile-core` by CI and scripts/mobile.
+/apps/android/.gradle/
+/apps/android/.kotlin/
+/apps/android/build/
+/apps/android/app/build/
+/apps/android/app/.cxx/
+/apps/android/app/src/main/jniLibs/
+/apps/android/app/src/generated/
+/apps/android/local.properties
+/apps/ios/.build/
+/apps/ios/.swiftpm/
+/apps/ios/Artifacts/
+/apps/ios/Generated/
+/apps/ios/Package.resolved
+/apps/ios/App/*.xcodeproj/
+/apps/ios/App/*/Info.plist
+/apps/ios/App/*/*.entitlements

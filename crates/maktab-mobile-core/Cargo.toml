@@ -1,0 +1,70 @@
+[package]
+name = "maktab-mobile-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "maktab_mobile"
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen-cli"]
+test = false
+doc = false
+
+[features]
+# The generator and the runtime are one crate at one version, so they can never disagree.
+bindgen-cli = ["uniffi/cli"]
+
+# Not `workspace = true`: the workspace forbids unsafe code, and a forbidden lint cannot be
+# allowed again. Here it is denied, and allowed only in `pixels` (C ABI) and `jni` (Android).
+[lints.rust]
+rust_2018_idioms = { level = "deny", priority = -1 }
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+
+[dependencies]
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc", "zeroize"] }
+maktab-collab.workspace = true
+maktab-crypto.workspace = true
+maktab-protocol.workspace = true
+maktab-sdk = { path = "../maktab-sdk" }
+maktab-sign-pki = { path = "../maktab-sign-pki" }
+serde_json = { workspace = true, features = ["std"] }
+sha2 = "0.10"
+thiserror = "2"
+tracing = { workspace = true, features = ["std"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+unicode-segmentation = "1"
+uniffi = "=0.31.2"
+uuid.workspace = true
+zeroize = "1"
+# The engines at the commits the web workers use. `scripts/ci/engines.py` checks that they
+# stay equal. Without their bundled fonts: this crate registers its own.
+# A line stays between the engines, so that two of them can move at the same time.
+wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "9913222831a5f89870f4bc04b5f3652cb4d493ac", default-features = false }
+wathaeq-render = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "9913222831a5f89870f4bc04b5f3652cb4d493ac", default-features = false }
+# Word documents.
+nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "4244211e2613111da9e74bd385a74ad77df3834a", default-features = false }
+nosos-render = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "4244211e2613111da9e74bd385a74ad77df3834a", default-features = false }
+nosos-text = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "4244211e2613111da9e74bd385a74ad77df3834a", default-features = false }
+# Spreadsheets.
+jadawel-core = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "052358635b0ad0f888bb545acf948dc9f7be1f02", default-features = false }
+jadawel-render = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "052358635b0ad0f888bb545acf948dc9f7be1f02", default-features = false }
+# Presentations.
+shara2e7-core = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "3e93461795c9ee7b586fcac7718523bbf2c410a5", default-features = false }
+shara2e7-render = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "3e93461795c9ee7b586fcac7718523bbf2c410a5", default-features = false }
+# Diagrams.
+rosoom-core = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "c51fb9c26628c932ed55d2e77fa99cc515657bc9", default-features = false }
+rosoom-render = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "c51fb9c26628c932ed55d2e77fa99cc515657bc9", default-features = false }
+
+[dev-dependencies]
+# For the synthetic certificates of `maktab-sign-pki`, which its tests share with ours.
+const-oid = { version = "0.9", default-features = false }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+tempfile = "3"

@@ -37,13 +37,14 @@ jobs:
           toolchain: ${{ env.STABLE_RUST }}
           components: rustfmt, clippy
       - run: cargo fmt --check
-      - run: cargo clippy --workspace --exclude maktab-slint --exclude maktab-desktop-hub --all-targets -- -D warnings -F unsafe_code
+      - run: cargo clippy --workspace --exclude maktab-slint --exclude maktab-desktop-hub --exclude maktab-mobile-core --all-targets -- -D warnings -F unsafe_code
       - run: cargo clippy -p maktab-desktop-hub --all-targets -- -D warnings
       - run: cargo clippy -p maktab-slint --all-targets -- -D warnings
       - run: cargo clippy -p maktab-sdk --features cloud --lib --test desktop -- -D warnings
       - run: cargo clippy -p maktab-slint --features fixtures --all-targets -- -D warnings
       - run: cargo clippy -p maktab-desktop --features cloud --all-targets -- -D warnings
       - run: cargo clippy -p maktab-desktop --features pilot --all-targets -- -D warnings
+      - run: cargo clippy -p maktab-mobile-core --all-targets -- -D warnings
       # `test-support` builds constructors that skip the Drive ACL (a blob store whose
       # access rows stand alone). Only tests may turn it on: no normal dependency edge of
       # any shipped crate, on any target, may enable it. This reads Cargo.toml only: a
@@ -156,7 +157,7 @@ jobs:
         with:
           toolchain: ${{ env.STABLE_RUST }}
       - run: rustup target add wasm32-unknown-unknown
-      - run: cargo check --workspace --exclude maktab-desktop-hub --target wasm32-unknown-unknown
+      - run: cargo check --workspace --exclude maktab-desktop-hub --exclude maktab-mobile-core --target wasm32-unknown-unknown
         env:
           RUSTFLAGS: '--cfg getrandom_backend="wasm_js" -D warnings'
       # The launcher as web.yml builds and ships it.

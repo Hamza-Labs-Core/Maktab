@@ -1,0 +1,480 @@
+//! Edits made on the phone, kept in the encrypted journal of the SDK until the home region has
+//! them.
+//!
+//! Each paragraph, cell and pen stroke that was touched is one node of a Loro document. The
+//! journal makes an edit durable before the reader is told that it is saved. After a crash the
+//! same operations are there again, with the same numbers, and wait in the outbox. The frames
+//! for the server come from here as bytes: the host owns the socket, and may open it only to
+//! the host name of the home region.
+
+use crate::error::MobileError;
+use crate::text_window::{minimal_change, scalar_boundaries, EditTarget};
+use maktab_collab::engine::EngineCapabilities;
+use maktab_collab::identity::{mint_entity_id, PeerRegistry};
+use maktab_crypto::{random_array, OsRandom};
+use maktab_protocol::collab::{
+    ActionSource, Codec, CollabError, Digest, EntityId, Intent, LocalOrigin, COLLAB_SCHEMA_VERSION,
+};
+use maktab_protocol::native::Locale;
+use maktab_protocol::{ActorId, DocumentId, DocumentRole, HomeRegion, KeyId};
+use maktab_sdk::collab::{ClientAction, SaveStatus, SyncClient};
+use maktab_sdk::journal::sqlite::SqliteJournal;
+use maktab_sdk::journal::{JournalCipherKey, JournalError, JournalScope};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// Most bytes the journal of one document may take.
+const JOURNAL_QUOTA: u64 = 64 * 1024 * 1024;
+/// Attribute that says which part of the file a node stands for.
+const REFERENCE: &str = "ref";
+const PARAGRAPH: &str = "paragraph";
+const CELL: &str = "cell";
+const INK: &str = "ink-stroke";
+
+/// Whether the last edit is safe, in the words of the SDK.
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct SaveReport {
+    /// Edits the home region does not have yet.
+    pub outbox: u32,
+    /// The home region has everything.
+    pub synced: bool,
+    pub label_en: String,
+    pub label_ar: String,
+}
+
+/// What to do after a frame of the server.
+#[derive(Clone, Debug, Default, Eq, PartialEq, uniffi::Record)]
+pub struct SyncStep {
+    /// Frames to send, in this order.
+    pub send: Vec<Vec<u8>>,
+    /// Close the socket.
+    pub close: bool,
+    /// It may be opened again after a pause.
+    pub retry: bool,
+    /// The server has a newer base than this version can fetch. Edits stay on the device.
+    pub needs_snapshot: bool,
+}
+
+impl SyncStep {
+    fn take(&mut self, actions: Vec<ClientAction>) {
+        for action in actions {
+            match action {
+                ClientAction::SendBinary(frame) => self.send.push(frame),
+                ClientAction::FetchSnapshot(_) | ClientAction::EpochResetRequired(_) => {
+                    self.needs_snapshot = true;
+                }
+                ClientAction::CloseSocket { retryable } => {
+                    self.close = true;
+                    self.retry = retryable;
+                }
+            }
+        }
+    }
+}
+
+fn journal_fault(error: &JournalError) -> MobileError {
+    match error {
+        JournalError::QuotaExhausted | JournalError::BudgetExceeded => MobileError::BudgetExceeded,
+        // Another window writes to this document, or its history moved on.
+        JournalError::LeaseConflict
+        | JournalError::UndoStackEmpty
+        | JournalError::UndoHistoryCleared
+        | JournalError::UndoBlocked(_) => MobileError::Stale,
+        JournalError::Revoked => MobileError::PermissionLost,
+        // The journal opens only with the key that wrote it.
+        JournalError::CorruptStorage | JournalError::CryptoFailed => MobileError::KeyLocked,
+        JournalError::IoFailed => MobileError::Internal,
+    }
+}
+
+fn sync_fault(error: &CollabError) -> MobileError {
+    match error {
+        CollabError::PermissionDenied => MobileError::PermissionLost,
+        CollabError::BudgetExceeded => MobileError::BudgetExceeded,
+        _ => MobileError::Internal,
+    }
+}
+
+/// Which journal belongs to a document.
+#[derive(Clone, Copy)]
+pub(crate) struct Scope {
+    pub(crate) document: DocumentId,
+    pub(crate) account: ActorId,
+    pub(crate) region: HomeRegion,
+    /// SHA-256 of the file that the edits are made to.
+    pub(crate) source: [u8; 32],
+}
+
+/// A node as the document has to show it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Saved {
+    Text {
+        target: EditTarget,
+        text: String,
+    },
+    Ink {
+        surface: u32,
+        id: Uuid,
+        data: String,
+    },
+}
+
+struct Node {
+    reference: String,
+    kind: String,
+    text: String,
+}
+
+pub(crate) struct OfflineStore {
+    /// `None` only while it is being closed.
+    client: Option<SyncClient<SqliteJournal>>,
+    peers: PeerRegistry,
+    scope: JournalScope,
+    source: Digest,
+    writer: Uuid,
+    nodes: BTreeMap<EntityId, Node>,
+}
+
+fn reference_of(target: EditTarget) -> (String, &'static str) {
+    match target {
+        EditTarget::Paragraph { block } => (format!("p/{block}"), PARAGRAPH),
+        EditTarget::Cell { sheet, row, col } => (format!("c/{sheet}/{row}/{col}"), CELL),
+    }
+}
+
+fn target_of(reference: &str) -> Option<EditTarget> {
+    let mut parts = reference.split('/');
+    let kind = parts.next()?;
+    let mut number = || parts.next()?.parse().ok();
+    let target = match kind {
+        "p" => EditTarget::Paragraph { block: number()? },
+        "c" => EditTarget::Cell {
+            sheet: number()?,
+            row: number()?,
+            col: number()?,
+        },
+        _ => return None,
+    };
+    parts.next().is_none().then_some(target)
+}
+
+fn random_uuid() -> Result<Uuid, MobileError> {
+    let random: [u8; 16] = random_array(&OsRandom).map_err(|_| MobileError::Internal)?;
+    Ok(uuid::Builder::from_random_bytes(random).into_uuid())
+}
+
+impl OfflineStore {
+    /// Open the journal at `path` and bring back what was written to it before.
+    pub(crate) fn open(path: &Path, key: &[u8; 32], scope: Scope) -> Result<Self, MobileError> {
+        let source = Digest(scope.source);
+        let scope = JournalScope {
+            account_id: scope.account,
+            region: scope.region,
+            doc_id: scope.document,
+        };
+        // The same for every start, so the journal knows its key by name.
+        let cipher = JournalCipherKey::new(KeyId(scope.doc_id.0), *key);
+        let journal = SqliteJournal::open(path, cipher, Arc::new(OsRandom), Some(JOURNAL_QUOTA))
+            .map_err(|e| journal_fault(&e))?;
+        let writer = random_uuid()?;
+        let mut peers = PeerRegistry::new();
+        let lease = peers
+            .allocate_exclusive(scope.doc_id, "mobile")
+            .map_err(|e| sync_fault(&e))?;
+        let client = SyncClient::open(
+            scope,
+            Codec::LoroV1,
+            COLLAB_SCHEMA_VERSION,
+            1,
+            source,
+            1,
+            1,
+            writer,
+            EngineCapabilities {
+                loro_enabled: true,
+                yrs_enabled: false,
+            },
+            lease,
+            journal,
+        )
+        .map_err(|e| journal_fault(&e))?;
+        let mut store = Self {
+            client: Some(client),
+            peers,
+            scope,
+            source,
+            writer,
+            nodes: BTreeMap::new(),
+        };
+        store.refresh()?;
+        Ok(store)
+    }
+
+    fn client(&mut self) -> Result<&mut SyncClient<SqliteJournal>, MobileError> {
+        self.client.as_mut().ok_or(MobileError::Stale)
+    }
+
+    /// Read the live state again, after a start and after changes of others.
+    fn refresh(&mut self) -> Result<(), MobileError> {
+        let live = self.client()?.project_live().map_err(|e| sync_fault(&e))?;
+        self.nodes = live
+            .nodes
+            .iter()
+            .filter_map(|(id, node)| {
+                let entry = Node {
+                    reference: node.attrs.get(REFERENCE)?.clone(),
+                    kind: node.node_kind.clone(),
+                    text: live.plain_text(*id).unwrap_or_default(),
+                };
+                Some((*id, entry))
+            })
+            .collect();
+        Ok(())
+    }
+
+    /// Everything the document has to show on top of its file.
+    pub(crate) fn saved(&self) -> Vec<Saved> {
+        self.nodes
+            .iter()
+            .filter_map(|(id, node)| match node.kind.as_str() {
+                PARAGRAPH | CELL => Some(Saved::Text {
+                    target: target_of(&node.reference)?,
+                    text: node.text.clone(),
+                }),
+                INK => Some(Saved::Ink {
+                    surface: node.reference.strip_prefix("i/")?.parse().ok()?,
+                    id: id.0,
+                    data: node.text.clone(),
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn commit(&mut self, intents: Vec<Intent>, source: ActionSource) -> Result<(), MobileError> {
+        let (scope, writer) = (self.scope, self.writer);
+        let action_group = random_uuid()?;
+        let client = self.client()?;
+        // A phone sleeps for hours between two edits. The lease is ours as long as nobody else
+        // took it, and the write below fails if somebody did.
+        let _renewed = client.journal_mut().renew_writer_lease(scope, writer);
+        let origin = LocalOrigin {
+            doc_id: scope.doc_id,
+            account_id: scope.account_id,
+            peer: client.peer(),
+            action_group,
+            source,
+            role: DocumentRole::Editor,
+        };
+        client
+            .apply_local_edit(origin, Intent::Compound(intents))
+            .map_err(|e| journal_fault(&e))?;
+        Ok(())
+    }
+
+    /// Keep the change of one paragraph or cell from `before` to `after`.
+    pub(crate) fn record_text(
+        &mut self,
+        target: EditTarget,
+        before: &str,
+        after: &str,
+        ime: bool,
+    ) -> Result<(), MobileError> {
+        let (reference, kind) = reference_of(target);
+        let id = mint_entity_id(self.scope.doc_id, self.source, &reference);
+        let mut intents = Vec::new();
+        let known = self.nodes.get(&id).map(|node| node.text.clone());
+        let live = match known {
+            Some(text) => text,
+            None => {
+                intents.push(Intent::CreateNode {
+                    id,
+                    parent: None,
+                    index: None,
+                    node_kind: kind.into(),
+                    attrs: BTreeMap::from([(REFERENCE.into(), reference.clone())]),
+                });
+                if !before.is_empty() {
+                    intents.push(Intent::TextInsert {
+                        target: id,
+                        pos: 0,
+                        text: before.into(),
+                    });
+                }
+                before.to_owned()
+            }
+        };
+        if let Some(change) = minimal_change(&live, after) {
+            // The collaborative text counts characters, not UTF-16 units.
+            let scalars = |utf16: u32| {
+                scalar_boundaries(&live)
+                    .iter()
+                    .take_while(|(at, _)| *at < utf16)
+                    .count() as u32
+            };
+            let start = scalars(change.start_utf16);
+            let end = scalars(change.end_utf16);
+            if end > start {
+                intents.push(Intent::TextDelete {
+                    target: id,
+                    pos: start,
+                    len: end - start,
+                });
+            }
+            if !change.text.is_empty() {
+                intents.push(Intent::TextInsert {
+                    target: id,
+                    pos: start,
+                    text: change.text,
+                });
+            }
+        }
+        if intents.is_empty() {
+            return Ok(());
+        }
+        let source = if ime {
+            ActionSource::ImeComposition
+        } else {
+            ActionSource::UserEdit
+        };
+        self.commit(intents, source)?;
+        let node = Node {
+            reference,
+            kind: kind.into(),
+            text: after.into(),
+        };
+        self.nodes.insert(id, node);
+        Ok(())
+    }
+
+    /// Keep a pen stroke. The number of the stroke makes a second call do nothing.
+    pub(crate) fn record_ink(
+        &mut self,
+        surface: u32,
+        stroke: Uuid,
+        data: &str,
+    ) -> Result<(), MobileError> {
+        let id = EntityId(stroke);
+        if self.nodes.contains_key(&id) {
+            return Ok(());
+        }
+        let reference = format!("i/{surface}");
+        let intents = vec![
+            Intent::CreateNode {
+                id,
+                parent: None,
+                index: None,
+                node_kind: INK.into(),
+                attrs: BTreeMap::from([(REFERENCE.into(), reference.clone())]),
+            },
+            Intent::TextInsert {
+                target: id,
+                pos: 0,
+                text: data.into(),
+            },
+        ];
+        self.commit(intents, ActionSource::UserEdit)?;
+        let node = Node {
+            reference,
+            kind: INK.into(),
+            text: data.into(),
+        };
+        self.nodes.insert(id, node);
+        Ok(())
+    }
+
+    pub(crate) fn remove_ink(&mut self, stroke: Uuid) -> Result<(), MobileError> {
+        let id = EntityId(stroke);
+        if !self.nodes.contains_key(&id) {
+            return Err(MobileError::Stale);
+        }
+        self.commit(vec![Intent::DeleteNode { id }], ActionSource::UserEdit)?;
+        self.nodes.remove(&id);
+        Ok(())
+    }
+
+    pub(crate) fn report(&self) -> SaveReport {
+        let (status, outbox) = match &self.client {
+            Some(client) => (client.save_status(), client.outbox().len()),
+            None => (SaveStatus::SessionExpired, 0),
+        };
+        let label = status.label();
+        SaveReport {
+            outbox: u32::try_from(outbox).unwrap_or(u32::MAX),
+            synced: status == SaveStatus::Synced,
+            label_en: label.text(Locale::En).into(),
+            label_ar: label.text(Locale::Ar).into(),
+        }
+    }
+
+    /// The first frame of a new connection.
+    pub(crate) fn connect(&mut self, now_ms: u64) -> Result<Vec<u8>, MobileError> {
+        self.client()?
+            .begin_connect(now_ms, true)
+            .map_err(|e| sync_fault(&e))
+    }
+
+    /// Take a frame of the server, and offer what waits as soon as the connection is live.
+    pub(crate) fn receive(&mut self, frame: &[u8], now_ms: u64) -> Result<SyncStep, MobileError> {
+        let client = self.client()?;
+        let mut step = SyncStep::default();
+        step.take(
+            client
+                .on_server_binary(frame, now_ms, true)
+                .map_err(|e| journal_fault(&e))?,
+        );
+        let offers = client.flush_pending_offers().map_err(|e| sync_fault(&e))?;
+        step.send.extend(offers);
+        self.refresh()?;
+        Ok(step)
+    }
+
+    /// Call every second while connected.
+    pub(crate) fn tick(&mut self, now_ms: u64) -> Result<SyncStep, MobileError> {
+        let client = self.client()?;
+        let mut step = SyncStep::default();
+        step.take(client.on_timer(now_ms));
+        let offers = client.flush_pending_offers().map_err(|e| sync_fault(&e))?;
+        step.send.extend(offers);
+        Ok(step)
+    }
+
+    pub(crate) fn disconnect(&mut self) {
+        if let Some(client) = &mut self.client {
+            client.on_disconnect();
+        }
+    }
+}
+
+impl Drop for OfflineStore {
+    fn drop(&mut self) {
+        if let Some(client) = self.client.take() {
+            // Gives the writer lease back, so the next start need not wait for it.
+            let _journal = client.close(&mut self.peers);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn references_name_exactly_one_place() {
+        for target in [
+            EditTarget::Paragraph { block: 12 },
+            EditTarget::Cell {
+                sheet: 1,
+                row: 40,
+                col: 3,
+            },
+        ] {
+            assert_eq!(target_of(&reference_of(target).0), Some(target));
+        }
+        for wrong in ["", "p", "p/x", "p/1/2", "c/1/2", "i/1", "c/1/2/3/4"] {
+            assert_eq!(target_of(wrong), None, "{wrong}");
+        }
+    }
+}
