@@ -330,7 +330,21 @@ async function pptx(zip) {
 // ---- Diagrams ----
 const style=text=>Object.fromEntries((text??"").split(";").filter(Boolean).map(item=>{ const at=item.indexOf("="); return at<0?["",item]:[item.slice(0,at),item.slice(at+1)]; }));
 /** The words of a label that was written as HTML. */
-const label=(value,html)=>html?plain(value.replace(/<(br|\/div|\/p|\/li)\b[^>]*>/gi,"\n").replace(/<[^>]*>/g,"").replace(/&nbsp;/g," ")).trim():value;
+function htmlWords(value) {
+  let out="";
+  for(let i=0;i<value.length;) {
+    const at=value.indexOf("<",i);
+    if(at<0){ out+=value.slice(i); break; }
+    out+=value.slice(i,at);
+    const end=value.indexOf(">",at+1);
+    const tag=value.slice(at+1,end<0?value.length:end).trim();
+    if(/^(?:br|\/div|\/p|\/li)(?:\s|\/|$)/i.test(tag)) out+="\n";
+    if(end<0) break;
+    i=end+1;
+  }
+  return plain(out.replaceAll("&nbsp;"," ")).trim();
+}
+const label=(value,html)=>html?htmlWords(value):value;
 async function drawio(text) {
   const root=xml(text), nodes=[], number=n=>String(Math.round(Number(n??0)*100)/100||0), hex=c=>/^#[0-9a-f]{6}$/i.test(c??"")?c.toLowerCase():undefined;
   const pages=root.name==="mxfile"?root.all("diagram"):[root];

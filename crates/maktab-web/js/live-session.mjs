@@ -9,8 +9,8 @@ const encoder=new TextEncoder(), decoder=new TextDecoder("utf-8",{fatal:true});
 export const edits=role=>role==="owner" || role==="editor";
 /** Numbers of writers are never used again, so a tab that was copied is no danger. */
 function writer() {
-  const [high,low]=crypto.getRandomValues(new Uint32Array(2));
-  const peer=(high&0x1fffff)*2**32+low;
+  const raw=crypto.getRandomValues(new BigUint64Array(1))[0];
+  const peer=Number(BigInt.asUintN(53,raw));
   return peer>GENESIS_PEER?peer:writer();
 }
 

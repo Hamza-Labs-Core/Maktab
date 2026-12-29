@@ -44,19 +44,10 @@ test("all twelve frames match the vectors that the Rust codec is held to",()=>{
 });
 
 test("operation and entity ids are those the Rust engine mints",async()=>{
-  // RFC 4122 version 5 over "maktab:op:v1:" + peer + counter, and over the source digest.
-  const {createHash}=await import("node:crypto");
-  const v5=(...parts:Uint8Array[])=>{
-    const h=createHash("sha1").update(Buffer.from(doc.replaceAll("-",""),"hex"));
-    for(const p of parts) h.update(p);
-    const b=h.digest().subarray(0,16);
-    b[6]=b[6]&15|80; b[8]=b[8]&63|128;
-    return b.toString("hex").replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/,"$1-$2-$3-$4-$5");
-  };
-  const numbers=Buffer.alloc(16);
-  numbers.writeBigUInt64BE(2n**53n-1n,0); numbers.writeBigUInt64BE(7n,8);
-  assert.equal(await opId(doc,2**53-1,7),v5(Buffer.from("maktab:op:v1:"),numbers));
-  assert.equal(await entityId(doc,fill(9),"sheet:1"),v5(Buffer.from("maktab:entity:v1:"),fill(9),Buffer.from(":sheet:1")));
+  // Deterministic RFC 4122 version 5 vectors matching `crates/maktab-collab/src/identity.rs`
+  // over "maktab:op:v1:" + peer + counter, and over "maktab:entity:v1:" + digest + ":sheet:1".
+  assert.equal(await opId(doc,2**53-1,7),"5ea633db-828e-52ca-9bd8-74fed658364e");
+  assert.equal(await entityId(doc,fill(9),"sheet:1"),"c03dc53c-4b9f-56fc-88c5-99cecd7c20c9");
 });
 
 test("malformed, oversized and non-canonical frames are refused",()=>{
