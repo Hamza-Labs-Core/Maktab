@@ -307,3 +307,40 @@ fn a_socket_opens_only_to_the_home_region() {
     assert!(hello.len() > 36);
     session.sync_disconnect().unwrap();
 }
+
+#[test]
+fn two_accounts_can_edit_the_same_shared_source_offline() {
+    let host = Host::new(true);
+    let open = |actor: &str| {
+        host.runtime.select_account(Some(actor.into())).unwrap();
+        host.runtime
+            .open_document(
+                DocumentSource::Sample {
+                    engine: EngineKind::Nosos,
+                    arabic: false,
+                },
+                Some("03112334-0000-4000-8000-d28d968f8044".into()),
+            )
+            .unwrap()
+    };
+    let first = "cc046623-02cd-4df7-af42-264a5a74aa50";
+    let second = "97738c8c-a247-4130-882b-44d7e12b1878";
+    for (actor, text) in [(first, "one"), (second, "two")] {
+        let session = open(actor);
+        let block = paragraph(&session);
+        assert!(!block.text.starts_with("one "));
+        session
+            .apply_edit(replace(&block, 0, 0, 0, &format!("{text} ")))
+            .unwrap();
+        session.close();
+    }
+    let session = open(first);
+    assert!(paragraph(&session).text.starts_with("one "));
+    host.runtime.select_account(None).unwrap();
+    assert_eq!(
+        session
+            .sync_connect(host.runtime.document_host(), 1)
+            .unwrap_err(),
+        MobileError::PermissionLost
+    );
+}

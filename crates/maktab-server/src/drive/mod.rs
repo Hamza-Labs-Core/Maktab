@@ -1059,3 +1059,30 @@ impl ObjectStorage for InMemoryObjectStorage {
             .collect())
     }
 }
+
+#[test]
+fn drive_media_types_are_bound_to_their_engine_and_suffix() {
+    use maktab_protocol::web::LocalFormat;
+    for format in LocalFormat::ALL {
+        assert_eq!(
+            drive_format(
+                format.engine().to_app_type(),
+                format.extension(),
+                Some(format.mime_type())
+            ),
+            Some(format)
+        );
+    }
+    assert_eq!(
+        drive_format(maktab_protocol::AppType::Nosos, "ods", None),
+        None
+    );
+    assert_eq!(
+        drive_format(
+            maktab_protocol::AppType::Nosos,
+            "odt",
+            Some("application/pdf")
+        ),
+        None
+    );
+}
