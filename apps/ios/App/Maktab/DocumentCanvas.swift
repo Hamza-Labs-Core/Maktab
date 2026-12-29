@@ -185,15 +185,14 @@ final class DocumentCanvas: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
     }
 
     private func ask() {
-        guard placed else { return }
+        guard placed, !pages.isEmpty else { return }
         let camera = self.camera
         let regions = visible(camera).map { region in
             PageRegion(page: pages[region.page], x: region.x, y: region.y, width: region.width, height: region.height)
         }
-        if let page = regions.first?.page {
-            onPage(page)
-            accessibilityValue = "\(page + 1) / \(model.info.surfaces.count)"
-        }
+        let page = pages[camera.page(layout, viewHeight: Double(bounds.height) * density)]
+        onPage(page)
+        accessibilityValue = "\(page + 1) / \(model.info.surfaces.count)"
         model.show(Wish(zoomMilli: camera.zoomMilli, regions: regions))
     }
 

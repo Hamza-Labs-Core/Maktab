@@ -52,4 +52,13 @@ class GeometryTest {
         assertEquals(1000 - (2 * 810 - 700), below.height)
         assertTrue(PageLayout(emptyList(), 1.0).let { Camera(1f, 0f, 0f).visible(it, 10, 10) }.isEmpty())
     }
+
+    @Test
+    fun theFirstAndTheLastPageAreNamedAtTheEnds() {
+        assertEquals(0, Camera(1f, 0f, 0f).page(pages, 1000))
+        assertEquals(2, Camera(1f, 0f, 1725f).page(pages, 1000))
+        assertEquals(5, Camera(1f, 0f, 3450f).page(pages, 1000))
+        // Everything is in view.
+        assertEquals(0, Camera(0.1f, 0f, -200f).page(pages, 1000))
+    }
 }

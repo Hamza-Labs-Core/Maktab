@@ -154,7 +154,7 @@ class DocumentCanvas(context: Context, private val model: ViewerModel) : View(co
     private fun ask() {
         val at = camera ?: return
         val visible = at.visible(layout, width, height)
-        visible.firstOrNull()?.let { onPage(pages[it.page]) }
+        pages.getOrNull(at.page(layout, height))?.let(onPage)
         model.show(Wish(at.zoomMilli, visible.map { it.copy(page = pages[it.page]) }))
     }
 

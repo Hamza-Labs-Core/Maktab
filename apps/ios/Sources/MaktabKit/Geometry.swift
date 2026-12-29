@@ -86,6 +86,12 @@ public struct Camera: Equatable, Sendable {
     public func originX(_ layout: PageLayout, _ page: Int) -> Int { Int((layout.left(page) * scale - x).rounded()) }
     public func originY(_ layout: PageLayout, _ page: Int) -> Int { Int((layout.top(page) * scale - y).rounded()) }
 
+    /// The page to name: the first one at the top of the paper, and the last one at its end.
+    public func page(_ layout: PageLayout, viewHeight: Double) -> Int {
+        let rest = layout.height * scale - viewHeight
+        return rest <= 0 ? 0 : layout.page(at: layout.height * min(1, max(0, y / rest)))
+    }
+
     /// What is visible of each page, the page in the middle of the view first.
     public func visible(_ layout: PageLayout, viewWidth: Int, viewHeight: Int) -> [PageRegion] {
         guard !layout.pages.isEmpty, viewWidth > 0, viewHeight > 0 else { return [] }

@@ -35,6 +35,14 @@ final class ViewTests: XCTestCase {
         XCTAssertEqual(Camera(scale: 1, x: 0, y: -90).visible(pages, viewWidth: 600, viewHeight: 80), [])
     }
 
+    func testTheFirstAndTheLastPageAreNamedAtTheEnds() {
+        XCTAssertEqual(Camera(scale: 1, x: 0, y: 0).page(pages, viewHeight: 1000), 0)
+        XCTAssertEqual(Camera(scale: 1, x: 0, y: 1725).page(pages, viewHeight: 1000), 2)
+        XCTAssertEqual(Camera(scale: 1, x: 0, y: 3450).page(pages, viewHeight: 1000), 5)
+        // Everything is in view.
+        XCTAssertEqual(Camera(scale: 0.1, x: 0, y: -200).page(pages, viewHeight: 1000), 0)
+    }
+
     private func tile(_ col: UInt32, zoom: UInt32 = 1000, surface: UInt32 = 0) -> PlannedTile {
         PlannedTile(tile: TileKey(surface: surface, zoomMilli: zoom, col: col, row: 0), x: 0, y: 0, width: 1, height: 1)
     }

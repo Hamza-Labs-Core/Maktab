@@ -60,6 +60,12 @@ data class Camera(val scale: Float, val x: Float, val y: Float) {
     fun originX(layout: PageLayout, page: Int) = (layout.left(page) * scale - x).roundToInt()
     fun originY(layout: PageLayout, page: Int) = (layout.top(page) * scale - y).roundToInt()
 
+    /** The page to name: the first one at the top of the paper, and the last one at its end. */
+    fun page(layout: PageLayout, viewHeight: Int): Int {
+        val rest = layout.height * scale - viewHeight
+        return if (rest <= 0) 0 else layout.pageAt(layout.height * (y / rest).coerceIn(0.0, 1.0))
+    }
+
     /** What is visible of each page, the page in the middle of the view first. */
     fun visible(layout: PageLayout, viewWidth: Int, viewHeight: Int): List<PageRegion> {
         if (layout.count == 0 || viewWidth <= 0 || viewHeight <= 0) return emptyList()
