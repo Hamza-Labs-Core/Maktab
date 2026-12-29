@@ -104,8 +104,10 @@ class AppTest {
                 open(engine)
                 val shot = picture("${engine.name.lowercase()}-${language.tag}")
                 assertTrue("$engine is empty", colours(shot) > 20)
+                assertTrue(model.viewer?.failure == null)
                 rule.runOnUiThread { model.goHome() }
                 rule.waitForIdle()
+                rule.waitUntil(60_000) { outstandingLeases() == 0uL }
             }
         }
         rule.waitUntil(60_000) { outstandingLeases() == 0uL }
