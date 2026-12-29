@@ -8,7 +8,7 @@ The crate compiles natively and for `wasm32-unknown-unknown`. Regional PostgreSQ
 
 `maktab-server` is also a program (`src/bin/maktab-server`), built as a container image by [`Dockerfile`](Dockerfile).
 
-- `maktab-server serve` answers requests. `GET /livez` says the process runs. `GET /readyz` checks the database. **No other route is open.** The routes the library knows answer `503 route_closed`, any other path `404 not_found`, and a request for another host name `403 wrong_region`. Sign-in, devices, sharing, storage and the blob gateway have handlers in the library, but no durable store, key service or outgoing HTTPS client yet, so there is nothing safe to connect them to.
+- `maktab-server serve` answers requests. `GET /livez` says the process runs. `GET /readyz` checks the database. **No other route is open.** The routes the library knows answer `503 route_closed`, any other path `404 not_found`, and a request for another host name `403 wrong_region`. Sign-in, devices, sharing, storage, the blob gateway and connected agents have handlers in the library, but no durable store, key service or outgoing HTTPS client yet, so there is nothing safe to connect them to.
 - `maktab-server migrate` applies the migrations that are missing, then creates the four logins below or sets their passwords to the ones in their addresses. Run it by hand. `serve` never does it.
   - Each migration and its record are committed in one transaction, so a run that is cut off leaves both or neither. `0604_share_audit_regions` has a first part of its own, which can run twice. Run `migrate` again to continue. An error names the migration.
   - SIGTERM and SIGINT stop it. It cancels the statement in the database, which undoes the open migration, and ends with exit code 1.

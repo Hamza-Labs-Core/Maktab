@@ -162,10 +162,11 @@ Every `StylePatch` captures the prior values into `before: StylePatch` before mu
   - Uses `nosos-core`, `jadawel-core`, `shara2e7-core`, `rosoom-core`, and `wathaeq-core` (at the exact commit hashes pinned in `crates/maktab-wasm/Cargo.toml`, verified by `python3 scripts/ci/engines.py report`).
   - Writes updated native files via `tempfile::NamedTempFile::new_in(parent)` -> `write_all` -> `sync_all` -> `persist` so readers and open desktop apps never observe a half-written file.
 - **Review & History Sidecar (`src/sidecar.rs`):**
-  - Stores `<filename>.maktab-review.json` atomically alongside local files (and mirrors comments into native Office/PDF comment structures where supported by the core writer), keeping anchored `CommentThread`s, `SuggestionRecord`s, and append-only local `HistoryEntry` records with `before` snapshots so `undo_agent_changes` works offline on local desktop files too!
+  - Stores `<filename>.maktab-review.json` atomically alongside local files (comments are not mirrored into native Office/PDF comment structures yet), keeping anchored `CommentThread`s, `SuggestionRecord`s, and append-only local `HistoryEntry` records with `before` snapshots so `undo_agent_changes` works offline on local desktop files too!
 - **MCP Stdio & CLI Binary (`src/bin/maktab-agent.rs`, `#[cfg(not(target_arch = "wasm32"))]`):**
   - `maktab-agent mcp --root <DIR> --mode <suggest|edit|comment|read> [--allow-create] [--agent-id <UUID>] [--agent-name <NAME>] [--log-file <PATH>]`
-  - `maktab-agent <list|create|outline|read|search|update|suggest|style|comments|comment|reply|resolve|history|undo>`
+  - `maktab-agent <list|create|outline|read|search|update|suggest|suggestions|style|comments|comment|reply|resolve|history|undo>`
+  - `maktab-agent resume`, for people in a terminal only: lets paused agents work on a document again.
   - Rotating privacy-redacted file logger (`src/logging.rs`, 5 MiB × 3 files, zero content/filenames/keys logged).
 
 ### 4.2 Peaceful outside-file watcher & 3-way merger (`crates/maktab-sdk/src/outside/`)
@@ -201,30 +202,39 @@ Tables:
    - `rate_per_minute integer NOT NULL DEFAULT 60 CHECK (rate_per_minute BETWEEN 1 AND 600)`
    - `paused_reason text CHECK (paused_reason IN ('loop_detected', 'owner_paused'))`
    - `created_at timestamptz NOT NULL DEFAULT now()`
-   - `expires_at timestamptz NOT NULL CHECK (expires_at > created_at AND expires_at <= created_at + interval '90 days')`
+   - `expires_at timestamptz NOT NULL CHECK (expires_at > created_at AND expires_at - created_at <= interval '90 days')`
    - `revoked_at timestamptz`
+   - `resumed_at timestamptz` (when the owner last let the agent go on; earlier turns no longer count as a loop)
 2. **`agent_grant_documents`**:
    - `(tenant_id, workspace_id, agent_id, doc_tenant_id, doc_workspace_id, doc_id)` PK
    - `doc_region text NOT NULL`
    - `FOREIGN KEY (tenant_id, workspace_id, agent_id) REFERENCES agent_grants ON DELETE CASCADE`
 3. **`agent_change_journal`** (append-only ordered agent attribution, undo & loop-detection view):
    - `(tenant_id, workspace_id, item_id, lsn)` PK
-   - `actor_id uuid NOT NULL`, `agent_id uuid NOT NULL`, `action_group uuid NOT NULL`
+   - `actor_id uuid NOT NULL`, `agent_id uuid` (null for a person's own change, which undo must know about to keep it), `action_group uuid NOT NULL`
    - `kind text NOT NULL CHECK (kind IN ('create', 'content', 'style', 'suggestion', 'comment', 'undo'))`
    - `target_key text NOT NULL`
    - `caused_by_lsn bigint`, `caused_by_agent_id uuid`
-   - `payload_cipher bytea NOT NULL`, `before_cipher bytea`
+   - `payload_cipher bytea NOT NULL`, `before_cipher bytea`, sealed with the workspace's key and bound to their row. The payload of a change that paused a loop also says which agents were paused
    - `committed_at timestamptz NOT NULL DEFAULT now()`
    - Append-only trigger blocking `UPDATE` and runtime `DELETE` (only `maktab_drive_purge` on whole-document purge may delete).
 
 ### 5.2 Server & Web Worker modules
 
 - **`crates/maktab-server/src/agents/`**:
-  - `grants.rs`: Create, list, update mode/expiry, pause/resume, and revoke grants; hash & verify `mka_` script keys in constant time; compute `effective_mode(grant, live_user_share_role)` on every call; emit regional hash-chained audit events (`agent.grant.approved`, `agent.grant.revoked`, `agent.loop.paused`).
+  - `grants.rs`: Create, list, update mode/expiry, pause/resume, and revoke grants; hash & verify `mka_` script keys in constant time; compute `effective_mode(grant, live_user_share_role)` on every call; emit regional hash-chained audit events (`agent.grant.approved`, `agent.grant.changed`, `agent.grant.revoked`, `agent.loop.paused`).
   - `operations.rs`: Unified server-side execution of all 15 typed operations, token-bucket rate limiter (`60/min`, `20_000/day`, returning `Retry-After`), 20-turn agent-to-agent `caused_by` loop detector on `target_key`, optimistic `expected_revision` conflict check returning fresh `UntrustedContent`, and **selective per-agent undo** (`undo_agent_changes`) that walks an agent's changes newest-to-oldest, skips and reports any `target_key` modified by a human at a higher `lsn`, and commits compensating entries under a single `action_group`!
   - `mcp.rs`: Streamable HTTP MCP JSON-RPC 2.0 handler (`POST /mcp`).
-  - `rest.rs`: Typed REST adapter (`/v1/agents/...` and user-facing `/v1/workspaces/{w}/agent-grants`).
+  - `rest.rs`: Typed REST adapter (`/v1/agents/...`) and the addresses for people, behind the session middleware: `GET`/`POST /v1/workspaces/{w}/agent-grants`, `PUT`/`DELETE /v1/workspaces/{w}/agent-grants/{agent}` and `POST /v1/workspaces/{w}/items/{document}/agents/{agent}/undo`.
   - `pg.rs`: Scoped PostgreSQL 18 persistence under `PgDriveTx` (`maktab_drive_app`).
+
+### 5.3 What is still open
+
+- **No document host yet.** `operations.rs` works on the `AgentDocuments` trait. Nothing implements it with live rooms and blob storage, so `/mcp` and `/v1/agents/` stay in the server's closed routes. A host must record people's changes in the same journal, and store the bytes and `append_review` in one transaction.
+- **OAuth sign-in** needs a change in `auth.hamzalabs.dev`. Only `mka_` keys work.
+- **Rate limits** are counted in the memory of one server. Several servers need a shared `RateStore`.
+- **Restoring a backup** could bring back a removed grant. Grants need an entry in the revocation ledger, as sessions and shares have.
+- **`POST …/agent-grants` has no idempotency key**, so a repeated request connects a second agent with its own key.
 
 ---
 

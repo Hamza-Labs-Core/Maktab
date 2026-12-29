@@ -84,6 +84,6 @@ An agent must be able to perform six everyday workflows through **one identical 
 
 ## 6. Privacy, telemetry, and compliance
 
-- **No content or secrets in logs.** Diagnostic traces and rotating local log files (`logs/maktab-agent.log`) record static event names (`agent.grant.create`, `agent.grant.revoke`, `agent.mcp.call`, `agent.rest.call`, `agent.undo`, `agent.loop.pause`, `outside.file.merge`), opaque UUIDs, engine kind, operation name, latency bucket, and outcome code only—never document text, filenames, comment bodies, OAuth tokens, or API keys.
+- **No content or secrets in logs.** Diagnostic traces and rotating local log files (`.maktab-logs/maktab-agent.log`) record static event names (`agent.grant.create`, `agent.grant.revoke`, `agent.mcp.call`, `agent.rest.call`, `agent.undo`, `agent.loop.pause`, `outside.file.merge`), opaque UUIDs, engine kind, operation name, latency bucket, and outcome code only—never document text, filenames, comment bodies, OAuth tokens, or API keys.
 - **Regional residency (`Spec 01`).** Agent grants, keys, and change records live strictly in the workspace's regional PostgreSQL database (`me-ksa`, `ae`, `eu`, `us`) under forced Row-Level Security (`FORCE ROW LEVEL SECURITY`). Nothing replicates across regions.
 - **Access record (`Spec 04 §7`).** Approving an agent, changing its grant, revoking it, or pausing a loop writes a hash-linked entry in the regional audit chain.

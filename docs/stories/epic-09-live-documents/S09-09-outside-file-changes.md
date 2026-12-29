@@ -3,7 +3,7 @@
 | Field | Plan |
 |---|---|
 | Epic | 9 · Live documents, history and agents |
-| Status | Ready to build, not started |
+| Status | In progress. The library is built, but no app uses it yet |
 | Needs first | S09-05 for the app, S09-01 |
 | Spec and design | [Spec 04](../../spec/04-live-documents-history-and-agents.md) · [Design 09](../../system-design/09-document-history-and-agents-design.md), section 9 |
 
@@ -18,7 +18,7 @@
 - `crates/maktab-sdk/src/outside/{watch,settle,merge}.rs`
 - Each app's core: compare two parsed files
 
-New paths are proposals. Check the current code before starting.
+`merge.rs` compares the documents that each app's engine has already parsed, so it is the same for all five apps.
 
 ## Steps
 
@@ -37,6 +37,17 @@ New paths are proposals. Check the current code before starting.
 - A rewrite that deletes most of the content is kept apart and asked about.
 - Two programs answering each other are paused.
 - Large ZIP-based files parse only the changed parts.
+
+## Built so far
+
+- Steps 2 to 6 in `crates/maktab-sdk/src/outside`, with tests on made-up documents: ten minutes of rewrites while two people type, broken and locked files, the app's own save, mostly removed content, and two programs that answer each other.
+- An earlier version that the app wrote or merged also counts as the base when a slower program started from it.
+
+## Still open
+
+- The 100 collected rewrites and their merge rate.
+- Parsing only the changed parts of large ZIP-based files.
+- Using it in the desktop apps. The versions it remembers are lost when the app closes.
 
 ## Done when
 
