@@ -445,12 +445,9 @@ function make600PagePdf(): Buffer {
   return makeFlatePdf(pages, [], "", "/MediaBox [0 0 612 792]");
 }
 
-/**
- * Pages with a picture that is too large, and one of 7.5 MiB that every copy of a page
- * without the first has to carry. The file has each picture once.
- */
+/** All pages lose Im0. Each ordinary copy keeps one shared image, the last keeps five. */
 function makeTooLargePicturesPdf(pages: number): Buffer {
-  const side = 2800;
+  const MIB = 1024 * 1024;
   const image = (size: number, data: Buffer) => Buffer.concat([
     Buffer.from(
       `<< /Type /XObject /Subtype /Image /Width ${size} /Height ${size} /ColorSpace /DeviceGray /BitsPerComponent 8 /Length ${data.length} >>\nstream\n`,
@@ -459,14 +456,30 @@ function makeTooLargePicturesPdf(pages: number): Buffer {
     data,
     Buffer.from("\nendstream", "latin1"),
   ]);
-  const page: FlatePageSpec = {
-    extraResources: "/XObject << /Im0 900 0 R /Im1 901 0 R >>",
-    content: "0.9 0.1 0.1 rg 0 0 612 792 re f q 100 0 0 100 0 692 cm /Im0 Do Q q 1 0 0 1 300 300 cm /Im1 Do Q",
-  };
-  return makeFlatePdf(Array(pages).fill(page), [
+  const side = 2800;
+  const lastSide = 2700;
+  const kept = Array.from({ length: 5 }, (_, i) => 902 + i);
+  const images: Array<[number, Buffer]> = [
     [900, image(60_000, Buffer.from("1234"))],
     [901, image(side, Buffer.alloc(side * side, 0x55))],
-  ]);
+  ];
+  for (const id of kept) {
+    images.push([id, image(lastSide, Buffer.alloc(lastSide * lastSide, id - 900))]);
+  }
+
+  // Every kept stream must be used by the content and small enough to pass
+  // preflight on its own. Their raw bytes alone push the last copy over 32 MiB.
+  assert.ok(images.every(([, object]) => object.length < 16 * MIB));
+  assert.ok((pages - 1) * side * side > 280 * MIB);
+  assert.ok(kept.length * lastSide * lastSide > 32 * MIB);
+  const page = (ids: number[]): FlatePageSpec => ({
+    extraResources: "/XObject << /Im0 900 0 R " + ids.map(id => `/Im${id} ${id} 0 R`).join(" ") + " >>",
+    content: "0.9 0.1 0.1 rg 0 0 612 792 re f q 100 0 0 100 0 692 cm /Im0 Do Q " +
+      ids.map((id, i) => `q 1 0 0 1 ${300 + i} 300 cm /Im${id} Do Q`).join(" "),
+  });
+  const pdf = makeFlatePdf([...Array(pages - 1).fill(page([901])), page(kept)], images);
+  assert.ok(pdf.length < 64 * MIB);
+  return pdf;
 }
 
 const arabicRotatedPdf = makeArabicRotated12PagePdf();
@@ -1024,18 +1037,25 @@ for (const engine of [chromium, firefox, webkit]) {
       return !!d && d[3] > 200 && d[0] > 200 && (red ? d[1] < 60 : d[1] > 240 && d[2] > 240);
     }, red);
     await paperIs(true);
-    // The previews next to these pages are all forty.
-    for (const number of ["1", "10", "19", "28", "37"]) {
+    const jump = async (number: string) => {
       await page.locator("#pdfPageInput").fill(number);
       await page.locator("#pdfPageInput").press("Enter");
       await page.locator(`#wathaeqViewer[data-pdf-page="${number}"]`).waitFor();
-      await page.waitForFunction(() => {
+    };
+    // Five windows of nine thumbnails cover all forty pages.
+    for (const number of ["1", "10", "19", "28", "37"]) {
+      await jump(number);
+      await page.waitForFunction(index => {
         const all = [...document.querySelectorAll<HTMLCanvasElement>("#pdfOrganizerList .pdf-thumbnail")];
-        return all.length === 9 && all.every(c =>
-          c.width > 20 && c.height > 20 && c.getContext("2d")!.getImageData(c.width >> 1, c.height >> 1, 1, 1).data[3] > 200);
-      });
+        return all.length === 9 && all.some(c => c.closest(`.active[data-page-index="${index}"]`)) &&
+          all.every(c => c.width > 20 && c.height > 20 &&
+            c.getContext("2d")!.getImageData(c.width >> 1, c.height >> 1, 1, 1).data[3] > 200);
+      }, Number(number) - 1);
     }
-    // No room for a copy of this one: it is empty, and the banner says why.
+    // Idle copies make room for page 37 even after more than 280 MiB of copies.
+    await paperIs(true);
+    // A single copy over half the cache budget leaves its page empty.
+    await jump("40");
     await paperIs(false);
     const banner = page.locator("#pdfPartialBanner");
     assert.match(await banner.innerText(), /pictures that are too large are grey, or their page stays empty/);

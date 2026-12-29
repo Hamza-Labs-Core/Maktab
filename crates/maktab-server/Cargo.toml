@@ -26,18 +26,20 @@ miniz_oxide = "0.8"
 roxmltree = { version = "0.21", default-features = false, features = ["std"] }
 serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true
-tracing = { workspace = true, features = ["std"] }
+tracing = { workspace = true, features = ["std", "attributes"] }
 uuid.workspace = true
 zeroize = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 postgres = { version = "0.19", features = ["with-uuid-1"] }
 maktab-telemetry.workspace = true
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 # The server program (`src/bin/maktab-server`) only.
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-native-certs = "0.8"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "net", "io-util", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-postgres = "0.7"
 tokio-postgres-rustls = "0.14"
 

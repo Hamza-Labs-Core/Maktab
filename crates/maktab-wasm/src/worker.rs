@@ -141,8 +141,10 @@ pub fn run() {
                 let mut session = crate::session(engine, now_ms);
                 let meta = if src.is_empty() {
                     let rtl = field("rtl").as_bool().unwrap_or(false);
-                    if format == "docx" {
-                        session.create_as(maktab_protocol::web::LocalFormat::Docx, rtl)
+                    if let Some(kind) = maktab_protocol::web::LocalFormat::from_extension(&format)
+                        .filter(|f| f.engine() == engine)
+                    {
+                        session.create_as(kind, rtl)
                     } else {
                         session.create(rtl)
                     }

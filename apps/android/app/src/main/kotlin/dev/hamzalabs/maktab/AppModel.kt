@@ -24,7 +24,10 @@ import kotlinx.coroutines.withContext
 /** Where the person is. It lives through a rotation, and [saved] through the end of the process. */
 class AppModel(application: Application, private val saved: SavedStateHandle) : AndroidViewModel(application) {
     private val app = application as MaktabApp
-    val core = app.core
+    val core = app.core.also { core ->
+        val place = saved.get<String>(PLACE)
+        core.retainOnStartup(place?.takeIf { it.startsWith("staged:") }?.removePrefix("staged:"))
+    }
     val settings = app.settings
     val signIn = SignIn(app, viewModelScope)
 
@@ -60,6 +63,19 @@ class AppModel(application: Application, private val saved: SavedStateHandle) : 
         }
     }
 
+    fun openShared(item: dev.hamzalabs.maktab.auth.SharedDocument) = open(null, item.title, item) {
+        try {
+            val bytes = signIn.resource("/v1/mobile/documents/"+item.id+"/content", limit = 64 * 1024 * 1024)
+            DocumentSource.Staged(core.stageBytes(bytes))
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: java.io.IOException) {
+            throw MobileException.Offline()
+        } catch (error: Exception) {
+            throw if (error is MobileException) error else MobileException.PermissionLost()
+        }
+    }
+
     fun openSample(sample: SampleDocument) = open("sample:${sample.engine.name}:${sample.arabic}", sample.title) {
         DocumentSource.Sample(sample.engine, sample.arabic)
     }
@@ -71,6 +87,35 @@ class AppModel(application: Application, private val saved: SavedStateHandle) : 
         saved[TITLE] = title
         saved[PLACE] = "staged:$name"
         DocumentSource.Staged(name)
+    }
+
+    var inbox by mutableStateOf<List<Pair<String, String>>>(emptyList())
+        private set
+
+    fun openText(text: CharSequence, markdown: Boolean) =
+        open(null, if (markdown) "shared.md" else "shared.txt") {
+            val name = core.stageText(text)
+            saved[PLACE] = "staged:$name"
+            DocumentSource.Staged(name)
+        }
+
+    fun openUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        if (uris.size == 1) return openUri(uris.first())
+        viewModelScope.launch {
+            try {
+                val names = core.stageBatch(uris)
+                inbox = inbox + names.zip(uris.distinct().map { core.displayName(it).orEmpty() })
+                if (viewer == null && !opening) openInbox(inbox.first())
+            } catch (error: MobileException) {
+                failure = ViewerModel.code(error)
+            }
+        }
+    }
+
+    fun openInbox(item: Pair<String, String>) {
+        inbox = inbox - item
+        openStaged(item.first, item.second)
     }
 
     fun openStaged(name: String, title: String) = open("staged:$name", title) { DocumentSource.Staged(name) }
@@ -87,7 +132,7 @@ class AppModel(application: Application, private val saved: SavedStateHandle) : 
         }
     }
 
-    private fun open(place: String?, title: String?, source: suspend () -> DocumentSource) {
+    private fun open(place: String?, title: String?, shared: dev.hamzalabs.maktab.auth.SharedDocument? = null, source: suspend () -> DocumentSource) {
         closeAll()
         if (place != null) saved[PLACE] = place
         if (title != null) saved[TITLE] = title
@@ -97,8 +142,12 @@ class AppModel(application: Application, private val saved: SavedStateHandle) : 
             try {
                 val from = source()
                 staged = (from as? DocumentSource.Staged)?.id
-                val session = core.open(from)
-                viewer = ViewerModel(core, session, saved.get<String>(TITLE).orEmpty(), staged, viewModelScope)
+                val ext = saved.get<String>(TITLE)?.substringAfterLast('.', "")?.lowercase()
+                val typed = if (from is DocumentSource.Staged && ext in setOf("md", "txt", "tsv", "csv")) {
+                    DocumentSource.Typed(from.id, ext.orEmpty())
+                } else from
+                val session = core.open(typed, shared?.id)
+                viewer = ViewerModel(core, session, saved.get<String>(TITLE).orEmpty(), staged, viewModelScope, shared, signIn)
             } catch (error: MobileException) {
                 staged?.let(core::discard)
                 saved.remove<String>(PLACE)
@@ -133,6 +182,7 @@ class AppModel(application: Application, private val saved: SavedStateHandle) : 
 
     override fun onCleared() {
         viewer?.close()
+        inbox.forEach { core.discard(it.first) }
     }
 
     private companion object {

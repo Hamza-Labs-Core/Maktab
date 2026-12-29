@@ -12,22 +12,23 @@ workspace = true
 # A line stays between the engines, so that two of them can move at the same time.
 [dependencies]
 base64 = "0.22"
+roxmltree = "0.21"
 maktab-protocol.workspace = true
 serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true
 sha2 = "0.10"
-tracing = { workspace = true, features = ["std"] }
+tracing = { workspace = true, features = ["std", "attributes"] }
 uuid.workspace = true
 # Spreadsheets.
-jadawel-core = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "052358635b0ad0f888bb545acf948dc9f7be1f02", default-features = false }
+jadawel-core = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "b3f46858937fe8ddb0e504177c05ab6c14789995", default-features = false }
 # Word documents.
-nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "4244211e2613111da9e74bd385a74ad77df3834a", default-features = false }
+nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "7143c4c0c5105ef39db35d53ee5dc32db9013cc9", default-features = false }
 # Diagrams.
-rosoom-core = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "c51fb9c26628c932ed55d2e77fa99cc515657bc9", default-features = false }
+rosoom-core = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "d5d24f32371eab3c08069c100fc904ccf3aed018", default-features = false }
 # Presentations.
-shara2e7-core = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "3e93461795c9ee7b586fcac7718523bbf2c410a5", default-features = false }
+shara2e7-core = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "580f32b9ff97b70d44900d6d82d3c3c62fbbda36", default-features = false }
 # PDF files.
-wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "9913222831a5f89870f4bc04b5f3652cb4d493ac", default-features = false }
+wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "0026e23b2f96b8faabb2be541ce8c16f165714c4", default-features = false }
 
 # Files, logs and the program exist only outside the browser.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

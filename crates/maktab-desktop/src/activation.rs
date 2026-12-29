@@ -36,6 +36,14 @@ impl FileGrant {
         }
         Ok(Self(path.into()))
     }
+    /// Resolve a grant locally. The path never crosses the launcher IPC boundary.
+    pub fn format(&self) -> Option<maktab_protocol::web::LocalFormat> {
+        let format =
+            maktab_protocol::web::LocalFormat::from_extension(self.0.extension()?.to_str()?)?;
+        tracing::debug!(name:"desktop.open_format", format=format.as_str());
+        Some(format)
+    }
+
     pub fn path(&self) -> &Path {
         &self.0
     }
@@ -172,4 +180,13 @@ impl Upgrade {
         tracing::info!(name:"update.result",package=env!("CARGO_PKG_VERSION"),outcome=if allowed{"compatible"}else{"blocked"});
         allowed
     }
+}
+
+#[test]
+fn open_format_grants_keep_the_original_media_type() {
+    let grant = FileGrant::new(OsStr::new("example.ODS")).unwrap();
+    assert_eq!(
+        grant.format().unwrap().mime_type(),
+        "application/vnd.oasis.opendocument.spreadsheet"
+    );
 }

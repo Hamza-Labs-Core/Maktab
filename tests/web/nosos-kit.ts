@@ -281,7 +281,9 @@ export async function save(page: Page) {
 }
 
 export type Step =
-  | { kind: "start" | "end" | "blur" }
+  | { kind: "start" }
+  | { kind: "end" }
+  | { kind: "blur" }
   | { kind: "input"; value: string; inputType?: string; composing?: boolean };
 
 /** Dispatch DOM events on the overlay, setting its value before each input. */

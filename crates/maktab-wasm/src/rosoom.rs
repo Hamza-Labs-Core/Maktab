@@ -1252,7 +1252,10 @@ impl RosoomSession {
         register_fonts(fonts, &mut self.registered_epoch);
 
         // If standalone SVG was opened before Base fonts finished installing, reparse with SvgFonts.
-        if self.format == LocalFormat::Svg && self.svg_fonts_epoch != fonts.epoch() {
+        if self.format == LocalFormat::Svg
+            && matches!(self.doc.as_ref(), Some(RosoomDoc::ReadOnly(_)))
+            && self.svg_fonts_epoch != fonts.epoch()
+        {
             if let Some(svg_fonts) = build_svg_fonts(fonts) {
                 if let Ok(parsed) = svg_fonts.parse(&self.original_bytes) {
                     self.doc = Some(RosoomDoc::ReadOnly(parsed));
@@ -1445,6 +1448,7 @@ fn build_editable_page_summary(
     let mut open: Vec<u64> = page.nodes.iter().map(|n| n.id).collect();
     page.retain_open(&mut open);
     let open: HashSet<u64> = open.into_iter().collect();
+    let dark_paper = rosoom_look::dark_paper(page);
     let inks = if page.nodes.iter().any(|n| n.plain_ink()) {
         page.plain_inks()
     } else {
@@ -1466,6 +1470,7 @@ fn build_editable_page_summary(
                 node,
                 open.contains(&node.id),
                 inks.get(&Lettering::Shape(node.id)).copied(),
+                dark_paper,
             ),
         });
     }
@@ -1492,12 +1497,24 @@ fn build_editable_page_summary(
             look: rosoom_look::of_edge(page, edge, open.contains(&edge.id)),
         });
     }
+    // Rosoom now models a group with no explicit size as a node fitted to
+    // its children. A shape filling that same box can cover the group label.
+    let labels: HashMap<_, _> = page
+        .nodes
+        .iter()
+        .filter(|node| node.group && !node.label.is_empty())
+        .map(|node| (node.id, node.bounds))
+        .collect();
+    let hides_a_label = !labels.is_empty()
+        && page.nodes.iter().any(|node| {
+            !node.group && node.group_id.and_then(|id| labels.get(&id)) == Some(&node.bounds)
+        });
     Ok(DiagramPageSummary {
         index: p_idx as u32,
         name: clip_utf8(&page.name, MAX_SCENE_NAME_BYTES),
         width_bits: page.width.max(1.0).to_bits(),
         height_bits: page.height.max(1.0).to_bits(),
-        hides_a_label: page.hides_a_label(),
+        hides_a_label,
         nodes,
         edges,
     })
@@ -1553,7 +1570,19 @@ impl EngineSession for RosoomSession {
                     rosoom_core::parse(bytes).map(RosoomDoc::ReadOnly)
                 }
             }
-            LocalFormat::Svg => rosoom_core::parse(bytes).map(RosoomDoc::ReadOnly),
+            LocalFormat::Odg | LocalFormat::Fodg => {
+                DiagramSession::from_odg(bytes).map(|(session, omitted)| {
+                    self.left_out = !omitted.is_empty();
+                    RosoomDoc::Editable(Box::new(session))
+                })
+            }
+            LocalFormat::Svg => {
+                if let Some(session) = drawing::editable_svg(bytes, false) {
+                    Ok(RosoomDoc::Editable(Box::new(session)))
+                } else {
+                    rosoom_core::parse(bytes).map(RosoomDoc::ReadOnly)
+                }
+            }
             _ => return Err(WebErrorCode::Unsupported),
         };
 
@@ -1599,6 +1628,23 @@ impl EngineSession for RosoomSession {
                 Err(code)
             }
         }
+    }
+
+    fn create_as(&mut self, format: LocalFormat, rtl: bool) -> Result<Meta, WebErrorCode> {
+        if !matches!(
+            format,
+            LocalFormat::Drawio
+                | LocalFormat::Svg
+                | LocalFormat::MaktabDiagram
+                | LocalFormat::Odg
+                | LocalFormat::Fodg
+        ) {
+            return Err(WebErrorCode::Unsupported);
+        }
+        let mut meta = self.create(rtl)?;
+        self.format = format;
+        meta.format = format;
+        Ok(meta)
     }
 
     fn create(&mut self, _rtl: bool) -> Result<Meta, WebErrorCode> {
@@ -1709,6 +1755,16 @@ impl EngineSession for RosoomSession {
             return Err(WebErrorCode::UnsafeExport);
         };
 
+        if matches!(format, LocalFormat::Odg | LocalFormat::Fodg) {
+            if self.left_out || session.import_simplified() {
+                return Err(WebErrorCode::UnsafeExport);
+            }
+            return drawing::odg(session, format == LocalFormat::Fodg)
+                .ok_or(WebErrorCode::UnsafeExport);
+        }
+        if format == LocalFormat::Svg && self.format == format {
+            return drawing::svg(session).ok_or(WebErrorCode::UnsafeExport);
+        }
         let (action, fallback, result) = match format {
             LocalFormat::Drawio | LocalFormat::MaktabDiagram => {
                 let fb = if session.import_simplified() {
@@ -1842,10 +1898,13 @@ impl EngineSession for RosoomSession {
             text.italic = face.italic;
             text.underline = face.underline;
         }
-        // The colour as well. Without one, `text` has the one the engine draws it in.
+        // Use the same ink as the summary for the actual label. The short
+        // placement probe can cover a different part of a layered drawing.
         let own = text.runs.first().and_then(|run| run.color);
         if let Some(own) = own.filter(|own| text.runs.iter().all(|r| r.color == Some(*own))) {
             text.color = own;
+        } else if let Some(&shown) = page.plain_inks().get(&letters) {
+            text.color = shown;
         }
         let mut style = style_of(target, &text, at)?;
         style.rtl = rtl;
@@ -1962,3 +2021,5 @@ impl EngineSession for RosoomSession {
         Ok(redrawn)
     }
 }
+#[path = "../../open-formats/drawing.rs"]
+mod drawing;

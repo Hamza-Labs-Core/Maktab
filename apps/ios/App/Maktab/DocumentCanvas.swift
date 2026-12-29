@@ -1,3 +1,6 @@
+#if targetEnvironment(simulator)
+import Darwin
+#endif
 import MaktabKit
 import MaktabMobile
 import SwiftUI
@@ -74,6 +77,29 @@ final class DocumentCanvas: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
     }
 
     private var writing: Writing?
+
+    #if targetEnvironment(simulator)
+    // Ask the app's own Mach task at the instant XCTest queries the rendered page.
+    // Keep the normal page-number value for VoiceOver outside the simulator tests.
+    private let reportMemory = ProcessInfo.processInfo.environment["MAKTAB_UI_MEMORY"] == "1"
+
+    override var accessibilityValue: String? {
+        get {
+            guard reportMemory else { return super.accessibilityValue }
+            var info = task_vm_info_data_t()
+            var count = mach_msg_type_number_t(
+                MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size
+            )
+            let status = withUnsafeMutablePointer(to: &info) { pointer in
+                pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { words in
+                    task_info(task_self_trap(), task_flavor_t(TASK_VM_INFO), words, &count)
+                }
+            }
+            return status == KERN_SUCCESS ? String(info.phys_footprint) : nil
+        }
+        set { super.accessibilityValue = newValue }
+    }
+    #endif
 
     init(model: ViewerModel) {
         self.model = model

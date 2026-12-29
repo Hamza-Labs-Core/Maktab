@@ -96,7 +96,11 @@ mod program {
 
     async fn run(settings: settings::Serve) -> Result<(), String> {
         let stop = stop::signal().map_err(|error| format!("could not start: {error}"))?;
-        let app = routes::router(settings.site, database::Readiness::new(settings.logins)?);
+        let app = routes::router(
+            settings.site,
+            database::Readiness::new(settings.logins)?,
+            settings.mobile_port,
+        );
         let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, settings.port))
             .await
             .map_err(|error| format!("could not listen on port {}: {error}", settings.port))?;

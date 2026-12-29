@@ -121,9 +121,14 @@ final class AppModel {
         }
     }
 
+    func openShared(_ item: SharedDocument) {
+        open(title: item.title, shared: item, source: { [signIn] in try await signIn.download(item) })
+    }
+
     private func open(
         place: String? = nil,
         title: String,
+        shared: SharedDocument? = nil,
         source: @escaping @MainActor () async throws -> DocumentSource,
         done: @escaping @MainActor () async -> Void = {}
     ) {
@@ -134,9 +139,14 @@ final class AppModel {
             do {
                 let from = try await source()
                 if case let .staged(id) = from { copy = id }
-                let document = try await core.open(from)
+                let ext = (title as NSString).pathExtension.lowercased()
+                let typed: DocumentSource
+                if let copy, ["md", "txt", "tsv", "csv"].contains(ext) {
+                    typed = .typed(id: copy, extension: ext)
+                } else { typed = from }
+                let document = try await core.open(typed, documentID: shared?.key)
                 try Task.checkCancellation()
-                viewer = ViewerModel(core: core, document: document, title: title, staged: copy)
+                viewer = ViewerModel(core: core, document: document, title: title, staged: copy, shared: shared, account: signIn)
                 self.title = title
                 self.place = place ?? copy.map { "staged:\($0)" } ?? ""
                 await done()

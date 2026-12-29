@@ -78,6 +78,16 @@ targets:
             CFBundleTypeRole: Editor
             LSHandlerRank: Alternate
             LSItemContentTypes:
+              - public.plain-text
+              - net.daringfireball.markdown
+              - public.comma-separated-values-text
+              - public.tab-separated-values-text
+              - public.svg-image
+              - org.oasis-open.opendocument.text
+              - org.oasis-open.opendocument.spreadsheet
+              - org.oasis-open.opendocument.presentation
+              - org.oasis-open.opendocument.graphics
+              - org.oasis-open.opendocument.graphics-flat-xml
               - org.openxmlformats.wordprocessingml.document
               - org.openxmlformats.spreadsheetml.sheet
               - org.openxmlformats.presentationml.presentation
@@ -86,6 +96,31 @@ targets:
             LSHandlerRank: Alternate
             LSItemContentTypes: [com.jgraph.drawio]
         UTImportedTypeDeclarations:
+          - UTTypeIdentifier: org.oasis-open.opendocument.text
+            UTTypeConformsTo: [public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [odt]
+              public.mime-type: [application/vnd.oasis.opendocument.text]
+          - UTTypeIdentifier: org.oasis-open.opendocument.spreadsheet
+            UTTypeConformsTo: [public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [ods]
+              public.mime-type: [application/vnd.oasis.opendocument.spreadsheet]
+          - UTTypeIdentifier: org.oasis-open.opendocument.presentation
+            UTTypeConformsTo: [public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [odp]
+              public.mime-type: [application/vnd.oasis.opendocument.presentation]
+          - UTTypeIdentifier: org.oasis-open.opendocument.graphics
+            UTTypeConformsTo: [public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [odg]
+              public.mime-type: [application/vnd.oasis.opendocument.graphics]
+          - UTTypeIdentifier: org.oasis-open.opendocument.graphics-flat-xml
+            UTTypeConformsTo: [public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [fodg]
+              public.mime-type: [application/vnd.oasis.opendocument.graphics-flat-xml]
           - UTTypeIdentifier: com.jgraph.drawio
             UTTypeDescription: Diagram
             UTTypeConformsTo: [public.xml]

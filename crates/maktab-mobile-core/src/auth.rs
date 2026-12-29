@@ -212,6 +212,19 @@ pub fn proof_input(
     nonce: Option<String>,
     now_unix: u64,
 ) -> Result<Vec<u8>, MobileError> {
+    resource_proof(url, public_key, nonce, now_unix, None, false)
+}
+
+/// A proof for exactly one resource request, including the access digest when authenticated.
+#[uniffi::export]
+pub fn resource_proof(
+    url: String,
+    public_key: Vec<u8>,
+    nonce: Option<String>,
+    now_unix: u64,
+    access: Option<String>,
+    get: bool,
+) -> Result<Vec<u8>, MobileError> {
     guard("sign_in.proof", || {
         let draft = Draft {
             key: PublicJwk::from_sec1(&public_key).map_err(|_| MobileError::KeyLocked)?,
@@ -219,12 +232,12 @@ pub fn proof_input(
         };
         let jti = random_jti(&OsRandom).map_err(|_| MobileError::Internal)?;
         let request = ProofRequest {
-            method: "POST",
+            method: if get { "GET" } else { "POST" },
             uri: &url,
             iat: now_unix,
             jti: &jti,
             nonce: nonce.as_deref(),
-            access_token: None,
+            access_token: access.as_deref(),
         };
         build_proof(&draft, &request).map_err(|_| MobileError::KeyLocked)?;
         let input = std::mem::take(&mut *lock(&draft.input));
@@ -245,4 +258,92 @@ pub fn finish_proof(input: Vec<u8>, signature_der: Vec<u8>) -> Result<String, Mo
             base64url_encode(&signature.to_bytes())
         ))
     })
+}
+
+#[test]
+fn native_response_is_bounded_and_dpop_only() {
+    let response = |kind: &str| {
+        serde_json::to_vec(&serde_json::json!({"token_type":kind,"access_token":"canary","refresh_token":"other","expires_in":60,"device_id":"c048c763-31c3-4a92-8d46-4e1872a11da9"})).unwrap()
+    };
+    assert!(native_tokens(response("Bearer"), 10).is_err());
+    assert!(native_tokens(vec![0; MAX_RESPONSE_BYTES + 1], 10).is_err());
+    assert_eq!(
+        native_tokens(response("DPoP"), 10).unwrap().expires_unix,
+        70
+    );
+}
+
+/// An exchange or rotation response. No Debug implementation and no raw error strings.
+#[derive(uniffi::Record)]
+pub struct NativeSession {
+    pub access: String,
+    pub refresh: String,
+    pub expires_unix: u64,
+}
+
+#[uniffi::export]
+#[tracing::instrument(skip_all)]
+pub fn native_tokens(body: Vec<u8>, now_unix: u64) -> Result<NativeSession, MobileError> {
+    guard("sign_in.tokens", || {
+        if body.len() > MAX_RESPONSE_BYTES {
+            return Err(MobileError::BudgetExceeded);
+        }
+        let reply: maktab_protocol::native::NativeTokenResponse =
+            serde_json::from_slice(&body).map_err(|_| MobileError::Unsupported)?;
+        if reply.token_type != maktab_protocol::native::DPOP_TOKEN_TYPE
+            || reply.expires_in == 0
+            || reply.refresh_token.is_empty()
+            || reply.access_token.is_empty()
+            || !reply.access_token.bytes().all(|b| b.is_ascii_graphic())
+        {
+            return Err(MobileError::Unsupported);
+        }
+        Ok(NativeSession {
+            access: reply.access_token,
+            refresh: reply.refresh_token,
+            expires_unix: now_unix
+                .checked_add(reply.expires_in)
+                .ok_or(MobileError::Unsupported)?,
+        })
+    })
+}
+
+/// Only a namespace for local state. Authorization always happens on the regional service.
+#[uniffi::export]
+#[tracing::instrument(skip_all)]
+pub fn session_account(access: String, region: String) -> Result<String, MobileError> {
+    let mut parts = access.split('.');
+    let payload = parts.nth(1).ok_or(MobileError::Unsupported)?;
+    if parts.next().is_none_or(str::is_empty) || parts.next().is_some() {
+        return Err(MobileError::Unsupported);
+    }
+    let data = maktab_crypto::base64url_decode(payload).map_err(|_| MobileError::Unsupported)?;
+    let claims: serde_json::Value =
+        serde_json::from_slice(&data).map_err(|_| MobileError::Unsupported)?;
+    let home = region_from_code(&region).ok_or(MobileError::Unsupported)?;
+    if claims["region"] != serde_json::to_value(home).map_err(|_| MobileError::Unsupported)? {
+        return Err(MobileError::Unsupported);
+    }
+    let id = claims["sub"]
+        .as_str()
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .filter(|v| !v.is_nil())
+        .ok_or(MobileError::Unsupported)?;
+    Ok(id.to_string())
+}
+
+#[uniffi::export]
+pub fn regional_origin(region: String) -> Result<String, MobileError> {
+    let home = region_from_code(&region).ok_or(MobileError::Unsupported)?;
+    let origin = ENVIRONMENT
+        .regional_origin(home)
+        .ok_or(MobileError::Unsupported)?;
+    maktab_protocol::mobile::pin_document_host(
+        home,
+        origin
+            .strip_prefix("https://")
+            .ok_or(MobileError::Unsupported)?,
+    )
+    .map_err(|_| MobileError::Unsupported)?;
+    Ok(origin.into())
 }

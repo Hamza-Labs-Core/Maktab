@@ -18,6 +18,47 @@ class StagingTest {
     val folder = TemporaryFolder()
     private lateinit var staging: Staging
 
+    @Test
+    fun batchDeduplicatesAndRollsBackOnAggregateOverflow() {
+        val ids = listOf("first","second","first")
+        assertThrows(MobileException.BudgetExceeded::class.java) {
+            staging.batch(ids, { it }, 5) { ByteArray(3).inputStream() }
+        }
+        assertEquals(emptyList<String>(), files())
+        assertEquals(listOf("first","second"), staging.batch(ids, { it }, 6) { ByteArray(3).inputStream() })
+        assertThrows(MobileException.BudgetExceeded::class.java) {
+            staging.batch((0..Staging.MAX_ITEMS).toList(), { it.toString() }) { byteArrayOf(1).inputStream() }
+        }
+    }
+
+    @Test
+    fun sharedTextUsesUtf8ByteLimitsAndPreservesWhitespace() {
+        val text = "  مرحبا\n"
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        assertThrows(MobileException.BudgetExceeded::class.java) {
+            staging.takeText("over", text, bytes.size.toLong() - 1)
+        }
+        assertThrows(MobileException.Unsupported::class.java) {
+            staging.takeText("blank", " \t\n")
+        }
+        staging.takeText("note", text, bytes.size.toLong())
+        assertEquals(listOf("note"), files())
+        assertArrayEquals(bytes, staging.folder.resolve("note").readBytes())
+    }
+
+    @Test
+    fun coldStartSweepsAbandonedInboxCopiesAndKeepsTheRestoredDocument() {
+        val active = "A".repeat(32)
+        val queued = "_b-1".repeat(8)
+        for (name in listOf(active, queued, "unrelated")) {
+            staging.take(name, byteArrayOf(1).inputStream())
+        }
+        staging.sweepOrphans(active)
+        assertEquals(setOf(active, "unrelated"), files().toSet())
+        staging.sweepOrphans(null)
+        assertEquals(listOf("unrelated"), files())
+    }
+
     @Before
     fun open() {
         staging = Staging(folder.newFolder("staging"))

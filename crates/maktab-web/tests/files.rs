@@ -493,25 +493,21 @@ fn preservation_guard_blocks_lossy_or_signature_breaking_edited_export() {
 #[test]
 fn binary_formats_are_copy_only_and_text_rejects_invalid_utf8() {
     use LocalFormat::*;
-    for format in [PlainText, Csv, Svg, MaktabDiagram] {
+    for format in [PlainText, Markdown, Csv, Tsv, Svg, MaktabDiagram] {
         assert!(format.supports_plain_text_editing());
     }
     let invalid = [b'a'; 64].into_iter().chain([255]).collect::<Vec<_>>();
-    for format in [
-        Pdf,
-        Docx,
-        Odt,
-        Xlsx,
-        Ods,
-        Pptx,
-        Odp,
-        MaktabDiagram,
-        PlainText,
-    ] {
+    let mut invalid_svg = invalid.clone();
+    invalid_svg[..5].copy_from_slice(b"<svg ");
+    for format in LocalFormat::ALL {
         let bytes: &[u8] = match format {
             Pdf => b"%PDF-1.7\n",
-            PlainText => &invalid,
-            _ => b"PK\x03\x04original",
+            PlainText | Markdown | Csv | Tsv => &invalid,
+            Svg => &invalid_svg,
+            Fodg => b"<office:document/>",
+            Drawio => b"<mxfile/>",
+            Xfdf => b"<xfdf/>",
+            Docx | Odt | Xlsx | Ods | Pptx | Odp | MaktabDiagram | Odg => b"PK\x03\x04original",
         };
         let mut sup = SessionSupervisor::mount(InMemorySessionPort::default(), None, &["en"]);
         let src = LocalSource::from_bytes(
@@ -893,4 +889,19 @@ fn an_edited_deck_or_diagram_asks_before_it_is_closed_or_replaced() {
         assert!(!sup.pending_close(), "{name}");
         assert!(sup.active_source().is_none(), "{name}");
     }
+}
+
+#[test]
+fn incomplete_ods_needs_a_confirmed_excel_copy() {
+    let open = |bytes: &[u8]| {
+        LocalSource::from_bytes("table.ods", bytes, 1, PickerMode::Input, false, 4096).unwrap()
+    };
+    assert!(open(b"PK\x03\x04content.xml").needs_excel_copy());
+    // A literal in document content does not constitute a manifest.
+    assert!(open(b"PK\x03\x04content.xml META-INF/manifest.xml").needs_excel_copy());
+    let mut header = [0u8; 30];
+    header[..4].copy_from_slice(b"PK\x03\x04");
+    header[26] = 21;
+    assert!(!open(&[&header[..], b"META-INF/manifest.xml"].concat()).needs_excel_copy());
+    assert!(!LocalSource::blank(WebEngine::Jadawel, "table.ods").needs_excel_copy());
 }

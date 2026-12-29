@@ -129,13 +129,15 @@ impl MobileRuntime {
                     staging,
                     vault,
                     low_memory: config.low_memory,
-                    account: ActorId(account),
+                    account: Mutex::new(ActorId(account)),
                     region,
                     trust: Mutex::new(None),
                 }),
                 sessions: Mutex::default(),
                 log,
-                trust_list_key: config.trust_list_key,
+                trust_list_key: config
+                    .trust_list_key
+                    .or_else(|| crate::sign::regional_pin(region)),
             }))
         })
     }
@@ -266,6 +268,30 @@ impl MobileRuntime {
             scan.append_page(page)?;
         }
         scan.finish()
+    }
+
+    /// New sessions use the new account. Existing journal scopes are immutable.
+    #[tracing::instrument(skip_all)]
+    pub fn select_account(&self, account_id: Option<String>) -> Result<(), MobileError> {
+        let id = account_id
+            .map(|value| Uuid::parse_str(&value).map_err(|_| MobileError::Unsupported))
+            .transpose()?
+            .unwrap_or_else(Uuid::nil);
+        *lock(&self.env.account) = ActorId(id);
+        Ok(())
+    }
+
+    #[tracing::instrument(skip_all)]
+    pub fn load_trust_list(&self, body: Vec<u8>, now_unix: u64) -> Result<(), MobileError> {
+        if body.len() > 2 * 1024 * 1024 {
+            return Err(MobileError::BudgetExceeded);
+        }
+        let list: SignedTrustList =
+            serde_json::from_slice(&body).map_err(|_| MobileError::Unsupported)?;
+        if list.issued_unix > now_unix || list.expires_unix <= now_unix {
+            return Err(MobileError::Stale);
+        }
+        self.set_trust_list(list)
     }
 
     /// Use a new trust list, if the key of the region signed it.

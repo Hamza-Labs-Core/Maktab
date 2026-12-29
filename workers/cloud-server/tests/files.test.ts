@@ -115,3 +115,84 @@ test("compressed diagrams, damaged and unknown files, and empty documents",async
   assert.equal(xml('<!DOCTYPE a [<!ENTITY x "SECRET">]><a>&x;&#65;</a>').words,"&x;A");
   for(const app of ["nosos","jadawel","shara2e7","rosoom"]) await Model.create(loro,crypto.randomUUID(),blank(app));
 });
+
+const encode=(s:string)=>new TextEncoder().encode(s);
+async function saved(doc:any,format:string) {
+  const { exportFile }=await import("../../../crates/maktab-web/js/live-files.mjs");
+  const view=await Model.create(loro,crypto.randomUUID(),doc);
+  const bytes=exportFile(view,[],format);
+  if(["odt","ods","odp"].includes(format)) {
+    assert.equal(new DataView(bytes.buffer,bytes.byteOffset).getUint16(8,true),0);
+    assert.equal(new TextDecoder().decode(bytes.slice(30,38)),"mimetype");
+    assert.match(await unzip(bytes).text("META-INF/manifest.xml"),/content.xml/);
+  }
+  return bytes;
+}
+test("Markdown headings, lists, Arabic and emphasis survive editing and ODT export",async()=>{
+  const doc=await read(encode("# عنوان\n- **bold** and *italic*"),"md");
+  assert.equal(doc.nodes[0].attrs.style,"Heading1");
+  assert.equal(doc.nodes[0].attrs.dir,"rtl");
+  assert.equal(doc.nodes[1].attrs.list,"0");
+  assert.equal(doc.nodes[1].runs[0].marks.bold,"true");
+  assert.equal(doc.nodes[1].runs.at(-1).marks.italic,"true");
+  for(const ext of ["md","odt"]) {
+    const copy=await read(await saved(doc,ext),ext);
+    assert.deepEqual(copy.nodes.map((n:any)=>n.text),["عنوان","bold and italic"]);
+    assert.equal(copy.nodes[1].runs[0].marks.bold,"true");
+  }
+});
+const odf=(body:string)=>pack({"content.xml":`<office:document-content><office:body>${body}</office:body></office:document-content>`});
+test("OpenFormula, repeated cells and TSV use the live grid with bounded expansion",async()=>{
+  const sheet=(repeat:string)=>odf(`<office:spreadsheet><table:table table:name="Data"><table:table-row>
+    <table:table-cell office:value="2" table:number-columns-repeated="${repeat}"/>
+    <table:table-cell table:formula="of:=SUM([.A1:.B1])"/></table:table-row></table:table></office:spreadsheet>`);
+  const doc=await read(sheet("2"),"ods");
+  assert.equal(doc.nodes[0].attrs["c:0:2"],"=SUM(A1:B1)");
+  await assert.rejects(read(sheet("1000000000"),"ods"),{message:"too_large"});
+  for(const ext of ["ods","csv","tsv"]) assert.deepEqual(cells((await read(await saved(doc,ext),ext)).nodes[0]),cells(doc.nodes[0]));
+  assert.equal((await read(encode('"a,b,c"\tz'),"tsv")).nodes[0].attrs["c:0:1"],"z");
+});
+test("ODF slides and drawings retain text, geometry and connector references",async()=>{
+  const page='<draw:page draw:name="First"><draw:frame draw:id="a" svg:x="1in" svg:y="2pt" svg:width="40pt" svg:height="30pt"><draw:text-box><text:p>A &amp; B</text:p></draw:text-box></draw:frame><draw:rect draw:id="b"/><draw:connector draw:start-shape="a" draw:end-shape="b"><text:p>link</text:p></draw:connector></draw:page>';
+  const deck=await read(odf('<office:presentation>'+page+'</office:presentation>'),"odp");
+  assert.equal(deck.nodes[1].attrs.at,"72,2");
+  assert.equal((await read(await saved(deck,"odp"),"odp")).nodes[1].text,"A & B");
+  const diagram=await read(odf('<office:drawing>'+page+'</office:drawing>'),"odg");
+  assert.equal(diagram.nodes[3].attrs.to,diagram.nodes[2].ref);
+  for(const ext of ["drawio","svg"]) {
+    const copy=await read(await saved(diagram,ext),ext);
+    assert.ok(copy.nodes.some((n:any)=>n.text==="A & B"));
+    assert.ok(copy.nodes.some((n:any)=>n.kind==="connector"));
+  }
+});
+test("PDF notes export as escaped XFDF and readable Markdown",async()=>{
+  const pdf=await open(desktop+"agreement-en.pdf");
+  pdf.nodes.push({kind:"note",ref:"note",parent:"1",attrs:{at:"10,10"},text:"A & <B>"});
+  assert.match(new TextDecoder().decode(await saved(pdf,"xfdf")),/A &amp; &lt;B&gt;/);
+  assert.match(new TextDecoder().decode(await saved(pdf,"md")),/A & <B>/);
+});
+
+test("new recovery formats keep their worker and suffix",async()=>{
+  const {unpack}=await import("../../../crates/maktab-web/js/recovery.mjs");
+  for(const [format,app] of Object.entries({md:"nosos",tsv:"jadawel",odg:"rosoom",fodg:"rosoom",xfdf:"wathaeq"})) {
+    const bundle=encode(JSON.stringify({version:2,format,originalBytes:1,acknowledged:0,pending:0})+"\nx");
+    const doc=unpack(bundle);
+    assert.deepEqual([doc.ext,doc.app,doc.original[0]],[format,app,120]);
+  }
+});
+
+test("a local conversion preserves Arabic without uploading or starting a room",async()=>{
+  const {convertLocal}=await import("../../../crates/maktab-web/js/live-files.mjs");
+  const bytes=await convertLocal(encode("# فقرة"),"md","odt");
+  const parsed=await read(bytes,"odt");
+  assert.equal(parsed.nodes[0].text,"فقرة");
+  assert.equal(parsed.nodes[0].attrs.style,"Heading1");
+  await assert.rejects(convertLocal(encode("# title"),"md","ods"));
+});
+
+test("SVG round trip keeps a labelled box as one editable item",async()=>{
+  const input=await read(encode('<svg><rect width="35" height="24" aria-label="canary"/></svg>'),"svg");
+  const output=await read(await saved(input,"svg"),"svg");
+  assert.equal(output.nodes.length,2);
+  assert.equal(output.nodes[1].text,"canary");
+});

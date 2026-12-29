@@ -78,4 +78,12 @@
     <string name="error_offline">لا يوجد اتصال.</string>
     <string name="error_internal">حدث خطأ. افتح الملف من جديد.</string>
     <string name="error_no_camera">لا يوجد تطبيق كاميرا على هذا الهاتف.</string>
+    <string name="account_shared">الحساب والمستندات المشتركة</string>
+    <string name="by_me">شاركتها أنا</string>
+    <string name="with_me">تمت مشاركتها معي</string>
+    <string name="logout">تسجيل الخروج</string>
+    <string name="refresh_drive">تحديث</string>
+    <string name="self_check">فحص التوقيع على الجهاز</string>
+    <string name="approve_live">الموافقة على المغلف</string>
+    <string name="approved_live">تم استلام الموافقة</string>
 </resources>

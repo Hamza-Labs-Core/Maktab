@@ -513,6 +513,14 @@ fn input_schema(tool: AgentTool) -> AgentJson {
                 true,
             ),
             ("seed", seed_schema(), true),
+            (
+                "format",
+                described(
+                    typed("string"),
+                    "Optional file extension without a dot, matching the seed app."
+                ),
+                false
+            ),
         ],
         AgentTool::ReadOutline | AgentTool::ListSuggestions | AgentTool::ListComments => {
             alloc::vec![document]

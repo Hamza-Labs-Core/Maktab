@@ -271,6 +271,45 @@ it("keeps browser state local to Leptos and recovery separate from the normal sa
   assert.doesNotMatch(browser, /console::|unsafe\s*\{/);
 });
 
+it("preserves WASM features until binding generation and strips worker metadata afterwards", () => {
+  for (const job of ["web", "edge"]) {
+    const workflow = source(".github/workflows/" + job + ".yml").replace(/\r\n/g, "\n");
+    assert.match(workflow.split("\njobs:")[0], /^  CARGO_PROFILE_WASM_RELEASE_STRIP: none$/m);
+  }
+  const workers = source("scripts/web/build-workers.mjs");
+  assert.match(workers, /run\("wasm-bindgen".*--remove-name-section.*--remove-producers-section/);
+  assert.match(workers, /"--strip-target-features"/);
+  assert.match(source(".github/workflows/edge.yml"), /wasm-bindgen .*--remove-name-section.*--remove-producers-section/);
+});
+
+it("initializes each CI database with explicit authentication", () => {
+  for (const job of ["ci", "edge"]) {
+    const workflow = source(".github/workflows/" + job + ".yml");
+    const services = workflow.split("image: postgres:").slice(1);
+    assert.ok(services.length);
+    for (const service of services) {
+      const config = service.split("ports:")[0];
+      assert.match(config, /POSTGRES_INITDB_ARGS: .*--auth=scram-sha-256/);
+      assert.doesNotMatch(config, /POSTGRES_HOST_AUTH_METHOD: trust/);
+    }
+  }
+});
+
+it("pins setup and artifact actions to releases with a Node 24 runtime", () => {
+  const minimum = new Map([
+    ["actions/setup-node", 6], ["actions/setup-java", 5], ["gradle/actions/setup-gradle", 5],
+    ["actions/upload-artifact", 6], ["actions/download-artifact", 7],
+  ]);
+  for (const job of ["ci", "mobile", "web", "edge"]) {
+    for (const line of source(".github/workflows/" + job + ".yml").split(/\r?\n/)) {
+      const action = line.match(/uses: ([\w/-]+)@/)?.[1];
+      if (!action || !minimum.has(action)) continue;
+      const release = line.match(/@[a-f0-9]{40} # v(\d+)/);
+      assert.ok(release && Number(release[1]) >= minimum.get(action)!, line);
+    }
+  }
+});
+
 it("runs the lockfile-matched web build, complete transfer gate and browser suite in CI", () => {
   const workflow = source(".github/workflows/web.yml").replace(/\r\n/g, "\n");
   assert.match(source("deny.toml"), /"BSL-1\.0"/);

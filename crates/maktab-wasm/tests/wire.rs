@@ -1006,7 +1006,7 @@ fn invalid_versions_tags_enums_and_lengths_are_rejected() {
     let mut format = envelope(Request::Export(LocalFormat::Csv))
         .encode()
         .unwrap();
-    format[ENVELOPE_LEN + 1] = 12;
+    format[ENVELOPE_LEN + 1] = LocalFormat::ALL.len() as u8;
     assert!(Envelope::<Request>::decode(&format).is_err());
     let mut pack = envelope(Reply::NeedPack(PackId::Base)).encode().unwrap();
     pack[ENVELOPE_LEN + 1] = 7;
@@ -1753,5 +1753,22 @@ fn a_caret_comes_with_a_long_paragraph() {
         let reply = envelope(Reply::View(Box::new(view)));
         let read = Envelope::<Reply>::decode(&reply.encode().unwrap());
         assert_eq!(read.is_ok_and(|read| read == reply), fits);
+    }
+}
+
+#[test]
+fn open_format_wire_tags_round_trip_without_moving_drawio() {
+    for (tag, kind) in [
+        (12, LocalFormat::Markdown),
+        (13, LocalFormat::Tsv),
+        (14, LocalFormat::Odg),
+        (15, LocalFormat::Fodg),
+        (16, LocalFormat::Xfdf),
+        (40, LocalFormat::Drawio),
+    ] {
+        let request = envelope(Request::Export(kind));
+        let bytes = request.encode().unwrap();
+        assert_eq!(bytes[ENVELOPE_LEN + 1], tag);
+        assert_eq!(Envelope::<Request>::decode(&bytes).unwrap(), request);
     }
 }

@@ -1217,3 +1217,34 @@ pub(super) fn units(bytes: &[u8]) -> Reply<Vec<UnitDigest>> {
     }
     Ok(units)
 }
+
+#[path = "../../../open-formats/drawing.rs"]
+mod drawing;
+
+pub(super) fn package(bytes: &[u8], ext: &str) -> Reply<Vec<u8>> {
+    let session = if matches!(ext, "odg" | "fodg") {
+        let (session, missing) = done(DiagramSession::from_odg(bytes))?;
+        if !missing.is_empty() {
+            return Err(not_kept());
+        }
+        session
+    } else {
+        drawing::editable_svg(bytes, true)
+            .ok_or_else(|| unsupported("this SVG cannot be edited without loss"))?
+    };
+    save(&session)
+}
+
+pub(super) fn converted(bytes: &[u8], ext: &str) -> Reply<Vec<u8>> {
+    let session = open_to_edit(bytes)?;
+    let output = if ext == "svg" {
+        drawing::svg(&session)
+    } else {
+        drawing::odg(&session, ext == "fodg")
+    }
+    .ok_or_else(not_kept)?;
+    if words(&session) != words(&open(&package(&output, ext)?)?) {
+        return Err(not_kept());
+    }
+    Ok(output)
+}

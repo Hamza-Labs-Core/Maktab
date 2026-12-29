@@ -50,10 +50,11 @@ struct SignView: View {
                         ForEach(Array(summary.signatures.enumerated()), id: \.offset) { index, one in card(index, one) }
                     }
                     Divider().overlay(palette.line)
-                    Text(words(.approveTitle)).font(.headline)
-                    Text(words(.approveDetail)).foregroundStyle(palette.soft)
+                    let local = model.shared?.envelope_id == nil
+                    Text(local ? (words.language.rtl ? "فحص التوقيع على الجهاز" : "Device self-check") : words(.approveTitle)).font(.headline)
+                    if local { Text(words(.approveDetail)).foregroundStyle(palette.soft) }
                     Button { Task { await approve() } } label: {
-                        Text(words(.approveAction))
+                        Text(local ? words(.approveAction) : words(.approvePrompt))
                     }
                     .buttonStyle(Filled())
                     .disabled(working)
@@ -91,7 +92,7 @@ struct SignView: View {
         let reason = words(.approvePrompt)
         do {
             try await model.tryApproval(region: region) { try await ApprovalKey.sign($0, reason: reason) }
-            note = words(.approveDone)
+            note = model.shared?.envelope_id == nil ? words(.approveDone) : (words.language.rtl ? "تم استلام الموافقة" : "Approval received")
         } catch {
             let code = FailureCode(error)
             note = code == .cancelled ? nil : words(code)

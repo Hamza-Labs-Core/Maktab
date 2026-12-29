@@ -13,11 +13,18 @@ import dev.hamzalabs.maktab.core.generated.MobileException
 import dev.hamzalabs.maktab.core.generated.SignInAttempt
 import dev.hamzalabs.maktab.core.generated.SignInRequest
 import dev.hamzalabs.maktab.core.generated.finishProof
-import dev.hamzalabs.maktab.core.generated.proofInput
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import dev.hamzalabs.maktab.MaktabApp
+import dev.hamzalabs.maktab.core.generated.nativeTokens
+import dev.hamzalabs.maktab.core.generated.sessionAccount
+import dev.hamzalabs.maktab.core.generated.regionalOrigin
+import dev.hamzalabs.maktab.core.generated.resourceProof
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -38,11 +45,28 @@ enum class SignInState { NONE, WORKING, CLOSED, CANCELLED, OFFLINE, DONE }
 class SignIn(private val context: Context, private val scope: CoroutineScope) {
     var state by mutableStateOf(SignInState.NONE)
         private set
+    private val app get() = context.applicationContext as MaktabApp
+    private var home = ""
+    private val rotation = Mutex()
+    var signedIn by mutableStateOf(false)
+        private set
+    var documents by mutableStateOf<List<SharedDocument>>(emptyList())
+        private set
+
+    init {
+        scope.launch {
+            signedIn = withContext(Dispatchers.IO) { app.settings.session() != null }
+            if (signedIn) reload()
+        }
+    }
+
     private var attempt: SignInAttempt? = null
     /** The browser is open and has not come back with an answer. */
     private var away = false
 
     fun begin(from: Context, region: String, organisation: String) {
+        if (signedIn || state == SignInState.WORKING) return
+        home = region
         end(SignInState.WORKING)
         scope.launch {
             try {
@@ -69,11 +93,17 @@ class SignIn(private val context: Context, private val scope: CoroutineScope) {
                     val key = proofKey()
                     val first = send(request, prove(key, request, null), nonceIsAnswer = true)
                     // The server names a nonce once, and wants it in the proof.
-                    if (first.nonce != null && first.status != HttpURLConnection.HTTP_OK) {
+                    val reply = if (first.nonce != null && first.status != HttpURLConnection.HTTP_OK) {
                         send(request, prove(key, request, first.nonce))
-                    }
+                    } else first
+                    val issued = now()
+                    val id = sessionAccount(nativeTokens(reply.body, issued).access, home)
+                    app.settings.saveSession(home, reply.body, issued)
+                    app.core.account(home, id)
                 }
+                signedIn = true
                 end(SignInState.DONE)
+                reload()
             } catch (error: Exception) {
                 end(outcome(error))
             }
@@ -101,7 +131,7 @@ class SignIn(private val context: Context, private val scope: CoroutineScope) {
 
     private class Answer(val status: Int, val body: ByteArray, val nonce: String?)
 
-    private fun send(request: SignInRequest, proof: String?, nonceIsAnswer: Boolean = false): Answer {
+    private fun send(request: SignInRequest, proof: String?, nonceIsAnswer: Boolean = false, access: String? = null, once: String? = null, limit: Int = MAX_ANSWER): Answer {
         val connection = URL(request.url).openConnection() as HttpURLConnection
         try {
             connection.requestMethod = "POST"
@@ -111,14 +141,16 @@ class SignIn(private val context: Context, private val scope: CoroutineScope) {
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "application/json")
             proof?.let { connection.setRequestProperty("DPoP", it) }
+            access?.let { connection.setRequestProperty("Authorization", "DPoP $it") }
+            once?.let { connection.setRequestProperty("Idempotency-Key", it) }
             connection.outputStream.use { it.write(request.body) }
             val status = connection.responseCode
             val nonce = connection.getHeaderField("DPoP-Nonce")
-            if (status != HttpURLConnection.HTTP_OK) {
+            if (status !in 200..299) {
                 if (nonceIsAnswer && nonce != null) return Answer(status, ByteArray(0), nonce)
                 throw MobileException.Unsupported()
             }
-            return Answer(status, connection.inputStream.use { it.readNBytesCompat(MAX_ANSWER) }, nonce)
+            return Answer(status, connection.inputStream.use { it.readNBytesCompat(limit) }, nonce)
         } finally {
             connection.disconnect()
         }
@@ -135,16 +167,80 @@ class SignIn(private val context: Context, private val scope: CoroutineScope) {
         }
     }
 
-    private fun prove(key: KeyStore.PrivateKeyEntry, request: SignInRequest, nonce: String?): String {
+    private fun prove(key: KeyStore.PrivateKeyEntry, request: SignInRequest, nonce: String?, access: String? = null, get: Boolean = false): String {
         val point = (key.certificate.publicKey as ECPublicKey).w
         val public = byteArrayOf(4) + fixed(point.affineX.toByteArray()) + fixed(point.affineY.toByteArray())
-        val input = proofInput(request.url, public, nonce, now())
+        val input = resourceProof(request.url, public, nonce, now(), access, get)
         val signature = Signature.getInstance("SHA256withECDSA").run {
             initSign(key.privateKey as PrivateKey)
             update(input)
             sign()
         }
         return finishProof(input, signature)
+    }
+
+    private fun post(path: String, body: ByteArray, access: String?, once: String?, limit: Int): ByteArray {
+        val request = SignInRequest(regionalOrigin(app.settings.region) + path, body, true)
+        val key = proofKey()
+        val first = send(request, prove(key, request, null, access), true, access, once, limit)
+        return if (first.status in 200..299) first.body
+        else send(request, prove(key, request, first.nonce, access), false, access, once, limit).body
+    }
+
+    private suspend fun current(): String = rotation.withLock {
+        val settings = app.settings
+        val old = settings.session() ?: throw MobileException.KeyLocked()
+        if (old.expiresUnix > now() + 30uL) return@withLock old.access
+        val body = JSONObject().put("refresh_token", old.refresh).toString().toByteArray()
+        val answer = post("/auth/native/refresh", body, null, null, MAX_ANSWER)
+        val issued = now()
+        val next = nativeTokens(answer, issued)
+        if (sessionAccount(next.access, settings.region) != settings.accountId()) throw MobileException.Unsupported()
+        settings.saveSession(settings.region, answer, issued)
+        next.access
+    }
+
+    suspend fun resource(path: String, body: ByteArray = "{}".toByteArray(), once: String? = null, limit: Int = MAX_ANSWER): ByteArray =
+        withContext(Dispatchers.IO) { post(path, body, current(), once, limit) }
+
+    fun logout() {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { resource("/auth/native/logout") }
+                rotation.withLock {
+                    app.settings.forget()
+                    app.core.runtime.selectAccount(null)
+                }
+            }
+            documents = emptyList()
+            signedIn = false
+            end(SignInState.NONE)
+        }
+    }
+
+    fun reload() {
+        scope.launch {
+            runCatching {
+                val list = JSONObject(resource("/v1/mobile/shared").decodeToString()).getJSONArray("documents")
+                List(list.length()) { index ->
+                    val row = list.getJSONObject(index)
+                    SharedDocument(java.util.UUID.fromString(row.getString("id")).toString(), row.getString("title"),
+                        row.getBoolean("owned"), row.optString("envelope_id").takeIf { it.isNotBlank() && it != "null" }?.let { java.util.UUID.fromString(it).toString() })
+                }
+            }.onSuccess { if (signedIn) documents = it }.onFailure { state = SignInState.OFFLINE }
+            runCatching {
+                val trust = resource("/v1/sign/trust-list", limit = 2 * 1024 * 1024)
+                withContext(Dispatchers.IO) { app.core.runtime.loadTrustList(trust, now()) }
+            }
+        }
+    }
+
+    suspend fun socket(id: String): okhttp3.Request = withContext(Dispatchers.IO) {
+        val url = regionalOrigin(app.settings.region) + "/v1/mobile/documents/$id/sync"
+        val access = current()
+        val proof = prove(proofKey(), SignInRequest(url, byteArrayOf(), true), null, access, true)
+        okhttp3.Request.Builder().url(url).header("Authorization", "DPoP $access")
+            .header("DPoP", proof).header("Sec-WebSocket-Protocol", "maktab.collab.v1").build()
     }
 
     /** The key that every request of this installation is proved with. It cannot be copied. */
@@ -179,3 +275,5 @@ class SignIn(private val context: Context, private val scope: CoroutineScope) {
         }
     }
 }
+
+class SharedDocument(val id: String, val title: String, val owned: Boolean, val envelope: String?)

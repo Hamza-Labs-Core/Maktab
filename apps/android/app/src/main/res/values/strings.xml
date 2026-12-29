@@ -78,4 +78,12 @@
     <string name="error_offline">There is no connection.</string>
     <string name="error_internal">Something went wrong. Open the file again.</string>
     <string name="error_no_camera">There is no camera app on this phone.</string>
+    <string name="account_shared">Account &amp; Shared Documents</string>
+    <string name="by_me">Shared by me</string>
+    <string name="with_me">Shared with me</string>
+    <string name="logout">Sign out</string>
+    <string name="refresh_drive">Refresh</string>
+    <string name="self_check">Device self-check</string>
+    <string name="approve_live">Approve envelope</string>
+    <string name="approved_live">Approval received</string>
 </resources>

@@ -44,6 +44,27 @@ struct HomeView: View {
                         }
                     }
                 }
+                VStack(alignment: .leading, spacing: 12) {
+                    let ar = words.language.rtl
+                    Text(ar ? "الحساب والمستندات المشتركة" : "Account & Shared Documents").font(.headline)
+                    if model.signIn.signedIn {
+                        HStack {
+                            Button(ar ? "تحديث" : "Refresh") { Task { await model.signIn.reload() } }
+                            Button(ar ? "تسجيل الخروج" : "Sign out") { Task { await model.signIn.logout() } }
+                        }
+                        ForEach([true, false], id: \.self) { owned in
+                            Text(owned ? (ar ? "شاركتها أنا" : "Shared by me") : (ar ? "تمت مشاركتها معي" : "Shared with me"))
+                            ForEach(model.signIn.documents.filter { $0.owned == owned }) { item in
+                                Button(item.title) { model.openShared(item) }
+                            }
+                        }
+                    } else {
+                        Button(words(.signIn)) { settings = true }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 16)
+                .task(id: model.signIn.signedIn) { await model.signIn.reload() }
                 Heading(.samples)
                 grid {
                     ForEach(model.samples, id: \.engine) { sample in SampleCard(sample: sample) { model.open(sample) } }

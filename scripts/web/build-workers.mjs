@@ -75,7 +75,8 @@ for (const engine of ENGINES) {
   run("cargo", ["build", "-p", "maktab-wasm", "--bin", "maktab-wasm", "--features", engine,
     "--profile", "wasm-release", "--target", "wasm32-unknown-unknown",
     ...(FAST[engine] ?? []).flatMap(name => ["--config", `profile.wasm-release.package.${name}.opt-level=3`])]);
-  run("wasm-bindgen", ["--target", "web", "--out-dir", out, "--out-name", "maktab-wasm-" + engine, wasm]);
+  run("wasm-bindgen", ["--target", "web", "--remove-name-section", "--remove-producers-section",
+    "--out-dir", out, "--out-name", "maktab-wasm-" + engine, wasm]);
   const path = join(out, `maktab-wasm-${engine}_bg.wasm`);
   optimizeWorker(engine, path);
   const code = readFileSync(path);

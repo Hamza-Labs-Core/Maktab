@@ -4454,3 +4454,12 @@ fn large_papers_are_drawn_at_the_scale_a_phone_asks_for() {
         assert!(pixels.iter().any(|pixel| pixel[0] < 96), "{w} by {h}");
     }
 }
+
+#[test]
+fn fresh_odt_round_trips_as_an_editable_package() {
+    let mut adapter = NososAdapter::new(clock);
+    assert!(adapter.create_as(LocalFormat::Odt, false).unwrap().editable);
+    let bytes = adapter.export(LocalFormat::Odt).unwrap();
+    assert!(bytes.starts_with(b"PK\x03\x04"));
+    assert!(adapter.open(LocalFormat::Odt, &bytes).unwrap().editable);
+}

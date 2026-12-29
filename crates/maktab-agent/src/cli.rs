@@ -74,6 +74,7 @@ const COMMANDS: &[Command] = &[
         fields: &[
             field("title", "title", Kind::Text),
             field("seed", "seed", Kind::Json),
+            field("format", "format", Kind::Text),
         ],
     },
     Command {

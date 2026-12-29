@@ -23,9 +23,19 @@ import java.io.IOException
 
 /** The Rust core of this process, and the files that go in and out of it. */
 class MaktabCore(private val context: Context, region: String) {
-    private val staging = Staging(File(context.noBackupFilesDir, "staging"))
+    // AppModel supplies the restored ID before the first IO operation. Lazy initialization
+    // serializes cleanup with new writes and runs only once, even after a region change.
+    @Volatile private var restoredId: String? = null
+    private val staging by lazy {
+        Staging(File(context.noBackupFilesDir, "staging")).also { it.sweepOrphans(restoredId) }
+    }
 
-    private val starting = lazy {
+    fun retainOnStartup(id: String?) {
+        restoredId = id
+    }
+
+    private var starting = start(region)
+    private fun start(region: String) = lazy {
         val memory = context.getSystemService<ActivityManager>()
         MobileRuntime(
             RuntimeConfig(
@@ -34,17 +44,40 @@ class MaktabCore(private val context: Context, region: String) {
                 deviceKey = DeviceKey(context).load(),
                 lowMemory = memory == null || memory.isLowRamDevice || memory.memoryClass <= 192,
                 region = region,
-                accountId = null,
+                accountId = dev.hamzalabs.maktab.Settings(context).accountId(),
                 trustListKey = null,
             ),
         )
     }
 
     /** It opens files, so the first use must not be on the main thread. */
-    val runtime: MobileRuntime by starting
+    val runtime: MobileRuntime get() = starting.value
 
-    suspend fun open(source: DocumentSource): MobileSession =
-        withContext(Dispatchers.IO) { runtime.openDocument(source, null) }
+    fun account(home: String, id: String?) {
+        if (!starting.isInitialized() || runtime.documentHost() != java.net.URL(dev.hamzalabs.maktab.core.generated.regionalOrigin(home)).host) {
+            if (starting.isInitialized()) runtime.shutdown()
+            starting = start(home)
+        } else runtime.selectAccount(id)
+    }
+
+    suspend fun stageText(text: CharSequence): String = withContext(Dispatchers.IO) {
+        val id = runtime.newStagedName()
+        try {
+            staging.takeText(id, text)
+        } catch (_: IOException) {
+            throw MobileException.PermissionLost()
+        }
+        id
+    }
+
+    suspend fun stageBytes(bytes: ByteArray): String = withContext(Dispatchers.IO) {
+        val id = runtime.newStagedName()
+        staging.take(id, bytes.inputStream())
+        id
+    }
+
+    suspend fun open(source: DocumentSource, id: String? = null): MobileSession =
+        withContext(Dispatchers.IO) { runtime.openDocument(source, id) }
 
     /** Copy what another app or the file picker offers, and return the name of the copy. */
     suspend fun stage(uri: Uri): String = withContext(Dispatchers.IO) {
@@ -62,6 +95,17 @@ class MaktabCore(private val context: Context, region: String) {
             throw MobileException.PermissionLost()
         }
         name
+    }
+
+    suspend fun stageBatch(items: List<Uri>): List<String> = withContext(Dispatchers.IO) {
+        try {
+            staging.batch(items, { runtime.newStagedName() }) { uri ->
+                if (uri.scheme != ContentResolver.SCHEME_CONTENT) throw MobileException.Unsupported()
+                context.contentResolver.openInputStream(uri) ?: throw MobileException.PermissionLost()
+            }
+        } catch (error: Exception) {
+            throw if (error is MobileException) error else MobileException.PermissionLost()
+        }
     }
 
     suspend fun stage(file: File): String = withContext(Dispatchers.IO) {

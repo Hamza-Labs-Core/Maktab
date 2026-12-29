@@ -1,8 +1,12 @@
 //! Diagrams. The engine draws pictures that are shown side by side itself.
 
+#[path = "../../../open-formats/drawing.rs"]
+mod drawing;
+use super::BlockEdit;
 use super::{from_message, DocumentEngine, Raster};
 use crate::error::MobileError;
 use crate::pixels::{premultiply_channel, BYTES_PER_PIXEL};
+use crate::text_window::{EditBlock, EditTarget};
 use crate::tiles::{scale_of, PixelRect, Rounding, Surface};
 use rosoom_core::edit::DiagramSession;
 use rosoom_core::write::write_drawio;
@@ -23,20 +27,46 @@ struct Sheet {
 }
 
 pub(super) struct RosoomEngine {
-    session: DiagramSession,
+    session: Option<DiagramSession>,
+    format: maktab_protocol::web::LocalFormat,
+    partial: bool,
     sheets: Vec<Sheet>,
 }
 
 impl RosoomEngine {
-    pub(super) fn open(bytes: &[u8]) -> Result<Self, MobileError> {
-        let session =
-            DiagramSession::from_drawio(bytes).map_err(|e| from_message(&e.to_string()))?;
-        let mut sheets = Vec::with_capacity(session.pages().len());
-        for index in 0..session.pages().len() {
-            let mut page = session
-                .shown_page(index)
-                .lower()
-                .map_err(|e| from_message(&e.to_string()))?;
+    pub(super) fn open(
+        bytes: &[u8],
+        format: maktab_protocol::web::LocalFormat,
+    ) -> Result<Self, MobileError> {
+        use maktab_protocol::web::LocalFormat;
+        let mut partial = false;
+        let session = match format {
+            LocalFormat::Odg | LocalFormat::Fodg => {
+                let (session, omitted) =
+                    DiagramSession::from_odg(bytes).map_err(|e| from_message(&e.to_string()))?;
+                partial = !omitted.is_empty();
+                Some(session)
+            }
+            LocalFormat::Svg => drawing::editable_svg(bytes, true),
+            _ => {
+                Some(DiagramSession::from_drawio(bytes).map_err(|e| from_message(&e.to_string()))?)
+            }
+        };
+        let pages = if let Some(s) = &session {
+            (0..s.pages().len())
+                .map(|index| {
+                    s.shown_page(index)
+                        .lower()
+                        .map_err(|e| from_message(&e.to_string()))
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            rosoom_core::parse(bytes)
+                .map_err(|e| from_message(&e.to_string()))?
+                .pages
+        };
+        let mut sheets = Vec::with_capacity(pages.len());
+        for mut page in pages {
             // Painted under every tile here, also outside the page.
             let paper = page.background.take().unwrap_or(WHITE);
             let ink = drawio_bounds(&page, &LocalText);
@@ -61,11 +91,102 @@ impl RosoomEngine {
         if sheets.is_empty() {
             return Err(MobileError::Unsupported);
         }
-        Ok(Self { session, sheets })
+        Ok(Self {
+            session,
+            format,
+            partial,
+            sheets,
+        })
     }
 }
 
 impl DocumentEngine for RosoomEngine {
+    fn truncated(&self) -> bool {
+        self.partial
+    }
+
+    fn editable(&self) -> bool {
+        !self.partial
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|s| !s.locked() && !s.import_simplified())
+    }
+
+    fn blocks(&self, first: u32, limit: u32) -> Vec<EditBlock> {
+        let Some(session) = &self.session else {
+            return Vec::new();
+        };
+        session
+            .pages()
+            .iter()
+            .flat_map(|p| &p.nodes)
+            .enumerate()
+            .skip(first as usize)
+            .take(limit as usize)
+            .map(|(i, node)| {
+                EditBlock::paragraph(i as u32, node.label.clone(), node.rtl.unwrap_or(false))
+            })
+            .collect()
+    }
+
+    fn block(&self, target: EditTarget) -> Option<EditBlock> {
+        let EditTarget::Paragraph { block } = target else {
+            return None;
+        };
+        self.blocks(block, 1).pop()
+    }
+
+    fn apply(&mut self, edit: &BlockEdit) -> Result<(), MobileError> {
+        let BlockEdit::Paragraph {
+            block,
+            start,
+            end,
+            text,
+        } = edit
+        else {
+            return Err(MobileError::Unsupported);
+        };
+        let session = self.session.as_mut().ok_or(MobileError::Unsupported)?;
+        let (page, node) = session
+            .pages()
+            .iter()
+            .enumerate()
+            .flat_map(|(i, p)| p.nodes.iter().map(move |n| (i, n)))
+            .nth(*block as usize)
+            .ok_or(MobileError::Stale)?;
+        if node.locked {
+            return Err(MobileError::Unsupported);
+        }
+        let mut label = node.label.clone();
+        label.replace_range(*start..*end, text);
+        session
+            .set_node_label(page, node.id, label, None)
+            .map_err(|_| MobileError::Unsupported)?;
+        let Ok(mut updated) = session.shown_page(page).lower() else {
+            session.undo();
+            return Err(MobileError::Unsupported);
+        };
+        updated.background = None;
+        self.sheets[page].page = updated;
+        Ok(())
+    }
+
+    fn revert(&mut self) -> Result<(), MobileError> {
+        let session = self.session.as_mut().ok_or(MobileError::Internal)?;
+        if !session.undo() {
+            return Err(MobileError::Internal);
+        }
+        for (index, sheet) in self.sheets.iter_mut().enumerate() {
+            sheet.page = session
+                .shown_page(index)
+                .lower()
+                .map_err(|_| MobileError::Internal)?;
+            sheet.page.background = None;
+        }
+        Ok(())
+    }
+
     fn surfaces(&self) -> Vec<Surface> {
         self.sheets
             .iter()
@@ -128,9 +249,21 @@ impl DocumentEngine for RosoomEngine {
     }
 
     fn export(&self) -> Result<Vec<u8>, MobileError> {
-        write_drawio(&self.session)
-            .map(String::into_bytes)
-            .map_err(|e| from_message(&e.to_string()))
+        self.export_as(self.format)
+    }
+
+    fn export_as(&self, format: maktab_protocol::web::LocalFormat) -> Result<Vec<u8>, MobileError> {
+        use maktab_protocol::web::LocalFormat;
+        let session = self.session.as_ref().ok_or(MobileError::Unsupported)?;
+        match format {
+            LocalFormat::Odg | LocalFormat::Fodg => {
+                drawing::odg(session, format == LocalFormat::Fodg)
+            }
+            LocalFormat::Svg => drawing::svg(session),
+            LocalFormat::Drawio => write_drawio(session).ok().map(String::into_bytes),
+            _ => None,
+        }
+        .ok_or(MobileError::Unsupported)
     }
 }
 

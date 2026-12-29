@@ -64,6 +64,11 @@ jobs:
 
   test-linux:
     runs-on: ubuntu-latest
+    # Keep workspace and optimized binaries on disk together. Assertions and
+    # overflow checks stay enabled for dev and test builds.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     services:
       postgres:
         image: postgres:16-alpine
@@ -71,6 +76,7 @@ jobs:
           POSTGRES_USER: maktab_ci
           POSTGRES_PASSWORD: maktab_ci_test_password
           POSTGRES_DB: maktab_test
+          POSTGRES_INITDB_ARGS: "--auth=scram-sha-256"
         ports:
           - 5432:5432
         options: >-
@@ -79,10 +85,10 @@ jobs:
           --health-timeout=5s
           --health-retries=10
     steps:
-      - name: Install font discovery dependencies for headless Slint fixtures
+      - name: Install font discovery and a window manager for the desktop smoke test
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev xvfb xauth openbox wmctrl libxkbcommon-x11-0 libx11-xcb1
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
@@ -104,6 +110,21 @@ jobs:
           for host in jadawel wathaeq nosos shara2e7 rosoom; do
             MAKTAB_HOST="$host" cargo test -p maktab-slint --features fixtures
           done
+      - name: Exercise crash detection and memory gate failures
+        if: ${{ !cancelled() }}
+        run: python3 -B -m unittest discover -s scripts/ci -p 'test_app*.py'
+      - name: Debug app crashes and peak RSS (Hub, desktop IPC, agent CLI and MCP, mobile core)
+        if: ${{ !cancelled() }}
+        env:
+          SLINT_BACKEND: winit-software
+          WINIT_UNIX_BACKEND: x11
+        run: xvfb-run -a python3 scripts/ci/app_smoke.py debug
+      - name: Release app crashes and peak RSS (Hub, desktop IPC, agent CLI and MCP, mobile core)
+        if: ${{ !cancelled() }}
+        env:
+          SLINT_BACKEND: winit-software
+          WINIT_UNIX_BACKEND: x11
+        run: xvfb-run -a python3 scripts/ci/app_smoke.py release
 
   test-windows:
     runs-on: windows-latest
@@ -182,7 +203,8 @@ jobs:
       postgres:
         image: postgres:16
         env:
-          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_PASSWORD: ci-local
+          POSTGRES_INITDB_ARGS: "--auth=scram-sha-256"
         ports:
           - 5432:5432
         options: >-
@@ -202,6 +224,8 @@ jobs:
       # Standard version in only after upload quarantine), and its own assertions cover
       # the combined schema.
       - name: Apply every migration in MIGRATIONS order, with its SQL assertions
+        env:
+          PGPASSWORD: ci-local
         working-directory: crates/maktab-server
         run: |
           set -euo pipefail
@@ -235,7 +259,7 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres_bootstrap_password
           POSTGRES_DB: postgres
-          POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale-provider=builtin --builtin-locale=C.UTF-8"
+          POSTGRES_INITDB_ARGS: "--auth=scram-sha-256 --encoding=UTF8 --locale-provider=builtin --builtin-locale=C.UTF-8"
         ports:
           - 5432:5432
         options: >-
@@ -332,7 +356,7 @@ jobs:
         run: |
           set -euo pipefail
           docker save maktab-server | gzip > maktab-server-image.tar.gz
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: maktab-server-image
           path: maktab-server-image.tar.gz

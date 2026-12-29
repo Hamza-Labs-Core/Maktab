@@ -77,11 +77,14 @@ impl Scope {
             && !self.workspace.is_nil()
             && label(&self.account)
             && self.shared.len() + self.local.len() <= 100
-            && self
-                .shared
-                .iter()
-                .chain(&self.local)
-                .all(|r| !r.doc.is_nil() && label(&r.title))
+            && self.shared.iter().chain(&self.local).all(|r| {
+                !r.doc.is_nil()
+                    && label(&r.title)
+                    && r.title
+                        .rsplit_once('.')
+                        .and_then(|(_, ext)| maktab_slint::document_app(ext, None))
+                        .is_none_or(|app| app == r.app)
+            })
     }
     pub fn request(&self, host: AppType, intent: Intent, now: u64) -> Result<Request, Rejected> {
         if !self.valid(now) {

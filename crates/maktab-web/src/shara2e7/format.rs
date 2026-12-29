@@ -523,6 +523,7 @@ mod tests {
         assert_eq!(
             mixed.with(&LookChange::AutoColor),
             DiagramLook {
+                color: [255; 3],
                 auto_color: true,
                 ..look
             }

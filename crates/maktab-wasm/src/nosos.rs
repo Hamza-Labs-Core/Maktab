@@ -1181,13 +1181,20 @@ impl Open {
 
     /// The file as it would be saved now.
     fn saved(&self) -> nosos_core::Result<Vec<u8>> {
+        let write = |doc: &Document| {
+            if self.format == LocalFormat::Odt {
+                nosos_core::write::write_odt(doc)
+            } else {
+                nosos_core::write::write_docx(doc)
+            }
+        };
         if self.draft.is_none() {
-            return nosos_core::write::write_docx(self.doc());
+            return write(self.doc());
         }
         // An unfinished word is not saved.
         let mut session = self.session.clone();
         session.rollback_transaction();
-        nosos_core::write::write_docx(session.document())
+        write(session.document())
     }
 
     /// Text of body paragraph `block`. A table or a page break is not one.
@@ -1726,7 +1733,10 @@ impl NososAdapter {
         // Edit only a file that was read whole and that the writer takes as it is. What
         // the page only shows, such as tracked changes, notes and floating pictures, is
         // kept by the writer. It can still refuse an edited file, and `export` says so.
-        let editable = format == LocalFormat::Docx
+        let editable = (format == LocalFormat::Docx
+            || (format == LocalFormat::Odt
+                && bytes.windows(21).any(|s| s == b"META-INF/manifest.xml")
+                && nosos_core::write::write_odt(session.document()).is_ok()))
             && held.is_none()
             && session.ensure_editable().is_ok()
             && nosos_core::write::write_docx(session.document()).is_ok();
@@ -1793,9 +1803,15 @@ impl EngineSession for NososAdapter {
     }
 
     fn create_as(&mut self, format: LocalFormat, rtl: bool) -> Result<Meta, WebErrorCode> {
+        // A new format requires a fresh session. Never discard an open rich document.
+        if self.rich.is_some() {
+            return Err(WebErrorCode::Unsupported);
+        }
         self.close();
-        // Only DOCX is written back, so only DOCX starts blank.
-        if format != LocalFormat::Docx {
+        if matches!(format, LocalFormat::PlainText | LocalFormat::Markdown) {
+            return self.plain.open(format, &[]);
+        }
+        if !matches!(format, LocalFormat::Docx | LocalFormat::Odt) {
             return Err(WebErrorCode::Unsupported);
         }
         let session = EditSession::new_blank(rtl);
@@ -2101,7 +2117,7 @@ impl EngineSession for NososAdapter {
             Err(WebErrorCode::UnsafeExport)
         } else if !open.session.is_dirty() && !open.original.is_empty() {
             Ok(open.original.clone())
-        } else if format != LocalFormat::Docx {
+        } else if !open.editable {
             Err(WebErrorCode::UnsafeExport)
         } else {
             match open.saved() {

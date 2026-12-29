@@ -868,7 +868,7 @@ pub(crate) fn engine_from(tag: u8) -> Result<WebEngine, WebErrorCode> {
     })
 }
 
-const FORMATS: [LocalFormat; 11] = [
+const FORMATS: [LocalFormat; 16] = [
     LocalFormat::Pdf,
     LocalFormat::Docx,
     LocalFormat::Odt,
@@ -880,6 +880,11 @@ const FORMATS: [LocalFormat; 11] = [
     LocalFormat::Svg,
     LocalFormat::MaktabDiagram,
     LocalFormat::PlainText,
+    LocalFormat::Markdown,
+    LocalFormat::Tsv,
+    LocalFormat::Odg,
+    LocalFormat::Fodg,
+    LocalFormat::Xfdf,
 ];
 
 pub(crate) fn format_tag_pub(format: LocalFormat) -> u8 {

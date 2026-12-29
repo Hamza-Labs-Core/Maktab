@@ -8,6 +8,7 @@ use super::{extent_for, from_message, trim_bleed, BlockEdit, DocumentEngine, Ras
 use crate::error::MobileError;
 use crate::text_window::{EditBlock, EditTarget};
 use crate::tiles::{scale_of, PixelRect, Rounding, Surface};
+use maktab_protocol::web::LocalFormat;
 use nosos_core::edit::{DocPos, DocRange, EditSession};
 use nosos_core::{error_kind, Block, DocumentLayout, ErrorKind, Item, Page, PathCommand, Rect};
 use nosos_text::TabLeader;
@@ -27,6 +28,7 @@ fn fault(message: &'static str) -> MobileError {
 }
 
 pub(super) struct NososEngine {
+    format: LocalFormat,
     session: EditSession,
     layout: DocumentLayout,
     /// A page of our own to paint tiles from. Only the engine can make one.
@@ -34,8 +36,33 @@ pub(super) struct NososEngine {
 }
 
 impl NososEngine {
-    pub(super) fn open(bytes: &[u8]) -> Result<Self, MobileError> {
-        let session = EditSession::open(bytes).map_err(fault)?;
+    pub(super) fn open(bytes: &[u8], format: LocalFormat) -> Result<Self, MobileError> {
+        let session = if matches!(format, LocalFormat::PlainText | LocalFormat::Markdown) {
+            let text = std::str::from_utf8(bytes).map_err(|_| MobileError::Unsupported)?;
+            if text.lines().take(50001).count() > 50000 {
+                return Err(MobileError::BudgetExceeded);
+            }
+            let blocks = text
+                .trim_start_matches('\u{feff}')
+                .split('\n')
+                .map(|line| {
+                    let line = line.trim_end_matches('\r');
+                    let mut p = nosos_core::Paragraph::default();
+                    p.runs.push(nosos_core::Run {
+                        text: line.to_owned(),
+                        format: Default::default(),
+                        picture: None,
+                    });
+                    Block::Paragraph(Box::new(p))
+                })
+                .collect();
+            EditSession::from_document(nosos_core::Document {
+                blocks,
+                ..Default::default()
+            })
+        } else {
+            EditSession::open(bytes).map_err(fault)?
+        };
         let layout = first_page(&session)?;
         let blank = EditSession::new_blank(false);
         let mut canvas = nosos_core::layout(blank.document())
@@ -45,6 +72,7 @@ impl NososEngine {
             .ok_or(MobileError::Internal)?;
         canvas.items.clear();
         Ok(Self {
+            format,
             session,
             layout,
             canvas,
@@ -203,7 +231,26 @@ impl DocumentEngine for NososEngine {
     }
 
     fn export(&self) -> Result<Vec<u8>, MobileError> {
-        nosos_core::write::write_docx(self.session.document()).map_err(fault)
+        self.export_as(self.format)
+    }
+
+    fn export_as(&self, format: LocalFormat) -> Result<Vec<u8>, MobileError> {
+        use nosos_core::write::{export_text, write_docx, write_odt, ExportFormat};
+        let doc = self.session.document();
+        if doc.editing_restricted() || doc.is_signed() || doc.incomplete() {
+            return Err(MobileError::Unsupported);
+        }
+        match format {
+            LocalFormat::Odt => write_odt(doc),
+            LocalFormat::Markdown if self.format != LocalFormat::Markdown => {
+                export_text(doc, ExportFormat::Markdown).map(String::into_bytes)
+            }
+            LocalFormat::PlainText | LocalFormat::Markdown => {
+                export_text(doc, ExportFormat::PlainText).map(String::into_bytes)
+            }
+            _ => write_docx(doc),
+        }
+        .map_err(fault)
     }
 }
 

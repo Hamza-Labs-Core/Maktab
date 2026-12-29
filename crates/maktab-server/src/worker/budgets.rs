@@ -130,7 +130,11 @@ fn is_xml_diagram(bytes: &[u8]) -> bool {
         .unwrap_or(bytes)
         .trim_ascii_start();
     // A document type declaration is never accepted.
-    (rest.starts_with(b"<mxfile") || rest.starts_with(b"<?xml"))
+    (rest.starts_with(b"<mxfile")
+        || rest.starts_with(b"<mxGraphModel")
+        || rest.starts_with(b"<svg ")
+        || rest.starts_with(b"<office:document")
+        || rest.starts_with(b"<?xml"))
         && !bytes.windows(9).any(|window| window == b"<!DOCTYPE")
 }
 
@@ -140,9 +144,32 @@ fn is_xml_diagram(bytes: &[u8]) -> bool {
 pub fn accepts_signature(engine: Engine, bytes: &[u8]) -> bool {
     let zip = bytes.starts_with(ZIP_LOCAL_FILE);
     let pdf = bytes.starts_with(PDF_HEADER);
+    if let Some(format) = maktab_protocol::web::odf_format(bytes) {
+        use maktab_protocol::web::WebEngine;
+        return matches!(
+            (engine, format.engine()),
+            (Engine::Nosos, WebEngine::Nosos)
+                | (Engine::Jadawel, WebEngine::Jadawel)
+                | (Engine::Shara2e7, WebEngine::Shara2e7)
+                | (Engine::Rosoom, WebEngine::Rosoom)
+        );
+    }
+    let plain = || {
+        !pdf && !zip
+            && !bytes.is_empty()
+            && !bytes.starts_with(b"#!")
+            && !bytes.starts_with(b"MZ")
+            && !bytes.trim_ascii_start().starts_with(b"<")
+            && !bytes.contains(&0)
+            && std::str::from_utf8(bytes).is_ok()
+    };
     match engine {
         Engine::Wathaeq => pdf,
-        Engine::Nosos | Engine::Jadawel | Engine::Shara2e7 => zip,
+        Engine::Nosos => zip || plain(),
+        Engine::Jadawel => {
+            zip || (plain() && bytes.iter().any(|b| matches!(*b, b',' | b';' | b'\t')))
+        }
+        Engine::Shara2e7 => zip,
         Engine::Rosoom => zip || (!pdf && is_xml_diagram(bytes)),
     }
 }
@@ -180,6 +207,17 @@ pub fn judge(
         SandboxExit::Truncated => (Verdict::Incomplete, UploadReason::Incomplete),
         SandboxExit::Unavailable => (Verdict::Unavailable, UploadReason::Sandbox),
     }
+}
+
+#[test]
+fn open_container_signatures() {
+    assert!(accepts_signature(Engine::Jadawel, b"x\ty\n1\t2"));
+    assert!(accepts_signature(Engine::Nosos, b"# Heading\n"));
+    assert!(accepts_signature(
+        Engine::Rosoom,
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"
+    ));
+    assert!(!accepts_signature(Engine::Nosos, b"#!/bin/sh\n"));
 }
 
 #[cfg(test)]

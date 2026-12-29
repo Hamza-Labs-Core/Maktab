@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Run the app and its tests on an emulator with Android 11 for 32-bit x86, the smallest phone we
-# support in practice, and keep the pictures the tests take. Then open every sample in the release
-# build, whose code is shrunk, and note what memory it needs.
+# support in practice. Measure both apps outside the instrumentation process.
 #   android-emulator-test.sh app-debug.apk app-debug-androidTest.apk app-release.apk <pictures>
 set -euo pipefail
 app="$1" tests="$2" release="$3" pictures="$4"
@@ -33,17 +32,30 @@ for scale in window_animation_scale transition_animation_scale animator_duration
   "$adb" shell settings put global "$scale" 0
 done
 
-"$adb" install -r "$app"
-"$adb" install -r -t "$tests"
-"$adb" shell am instrument -w "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee "$pictures/result.txt"
-"$adb" logcat -d -s AndroidRuntime:E DEBUG:F libc:F TestRunner:E > "$pictures/crashes.txt" || true
-"$adb" exec-out run-as "$package" tar -cf - -C files pictures | tar -xf - -C "$pictures" --strip-components=1 || true
+metrics=scripts/ci/app_metrics.py
+crash_file=
+check_crashes() {
+  # ActivityManager reports ANRs in the system buffer. Never upload raw logcat.
+  "$adb" logcat -d -s AndroidRuntime:E DEBUG:F libc:F TestRunner:E ActivityManager:E |
+    python3 "$metrics" android-crashes > "$crash_file"
+}
+
+finish() {
+  local status=$?
+  if [ -n "$crash_file" ]; then
+    check_crashes || status=1
+  fi
+  "$adb" emu kill > /dev/null 2>&1 || true
+  exit "$status"
+}
+trap finish EXIT
 
 screen() { "$adb" exec-out uiautomator dump /dev/tty 2> /dev/null || true; }
 # Wait until the screen shows $1.
 shows() {
   for _ in $(seq 30); do
     case "$(screen)" in *"$1"*) return 0 ;; esac
+    check_crashes
     sleep 1
   done
   echo "Never seen: $1"
@@ -58,17 +70,17 @@ press() {
   "$adb" shell input tap $(((left + right) / 2)) $(((top + bottom) / 2))
 }
 
-# The names of the samples come out of the core.
-"$adb" uninstall "$package" > /dev/null
-"$adb" install "$release"
-"$adb" shell am start -W -n "$package/.MainActivity"
-opened=0
-if shows "Loom Yard"; then
-  "$adb" exec-out screencap -p > "$pictures/release-home.png"
+samples() {
+  local mode=$1 prefix=$2 opened=0 name memory
+  "$adb" shell am start -W -n "$package/.MainActivity"
+  shows "Loom Yard"
+  "$adb" exec-out screencap -p > "$pictures/$prefix-home.png"
   for name in "Loom Yard" Sales Tideline Agreement "Contract approval"; do
-    press "$name" && shows '"Back"' || break
+    press "$name"
+    shows '"Back"'
     sleep 5
-    "$adb" exec-out screencap -p > "$pictures/release-${name// /-}.png"
+    check_crashes
+    "$adb" exec-out screencap -p > "$pictures/$prefix-${name// /-}.png"
     # An empty page has a handful of colours.
     "$adb" exec-out screencap | python3 -c '
 import struct, sys
@@ -77,21 +89,34 @@ width, height = struct.unpack("<II", raw[:8])
 pixels = len(raw) - width * height * 4
 seen = {raw[at:at + 4] for y in range(height // 4, height * 3 // 4, 5)
         for at in range(pixels + y * width * 4, pixels + (y + 1) * width * 4, 20)}
-sys.exit(len(seen) <= 20)' || { echo "Nothing is drawn: $name"; break; }
-    # The whole process must stay below the 180 MiB of the design.
+sys.exit(pixels < 8 or len(seen) <= 20)' || { echo "Nothing is drawn: $name"; return 1; }
     memory="$("$adb" shell dumpsys meminfo "$package" | tr -d '\r' | sed -n '/App Summary/,/TOTAL/p')"
-    printf '%s\n%s\n' "$name" "$memory" >> "$pictures/release-memory.txt"
-    total="$(sed -n 's/^ *TOTAL[A-Z ]*: *\([0-9]*\).*/\1/p' <<< "$memory")"
-    echo "$name: $((total / 1024)) MiB"
-    [ "$total" -gt 0 ] && [ "$total" -le $((180 * 1024)) ] || { echo "More than 180 MiB"; break; }
+    printf '%s\n%s\n' "$name" "$memory" >> "$pictures/$prefix-memory.txt"
+    python3 "$metrics" android-pss "$mode" "$name" <<< "$memory"
     "$adb" shell input keyevent BACK
-    shows "Open a file" || break
+    shows "Open a file"
     opened=$((opened + 1))
   done
-fi
-"$adb" logcat -d -s AndroidRuntime:E DEBUG:F libc:F > "$pictures/release-crashes.txt" || true
-echo "The release build opened $opened of 5 samples"
+  check_crashes
+  echo "The $mode build opened $opened of 5 samples"
+  test "$opened" = 5
+}
 
-# The runner reports failures only in its text.
+"$adb" logcat -c
+crash_file="$pictures/crashes.txt"
+"$adb" install -r "$app"
+"$adb" install -r -t "$tests"
+"$adb" shell am instrument -w "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee "$pictures/result.txt"
+check_crashes
+"$adb" exec-out run-as "$package" tar -cf - -C files pictures | tar -xf - -C "$pictures" --strip-components=1 || true
+# The runner reports assertion failures only in its text.
 grep -q '^OK (' "$pictures/result.txt"
-test "$opened" = 5
+# Restore the default language and start the debug app without the instrumentation runner.
+"$adb" shell pm clear "$package" | grep -q Success
+samples Debug debug
+
+"$adb" uninstall "$package" > /dev/null
+"$adb" logcat -c
+crash_file="$pictures/release-crashes.txt"
+"$adb" install "$release"
+samples Release release

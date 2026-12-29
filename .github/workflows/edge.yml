@@ -26,6 +26,8 @@ env:
   STABLE_RUST: "1.100.1"
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
+  # wasm-bindgen reads target_features before we strip the generated modules.
+  CARGO_PROFILE_WASM_RELEASE_STRIP: none
 
 jobs:
   cloud-dry-run:
@@ -35,6 +37,7 @@ jobs:
         image: postgres:18
         env:
           POSTGRES_PASSWORD: ci-local
+          POSTGRES_INITDB_ARGS: "--auth=scram-sha-256"
         ports:
           - 5432:5432
         options: >-
@@ -42,7 +45,7 @@ jobs:
           --health-interval=5s --health-timeout=5s --health-retries=12
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
       - name: Install the pinned packages of the Worker
@@ -64,7 +67,7 @@ jobs:
           RUSTFLAGS='-D warnings --cfg getrandom_backend="wasm_js"' cargo build -p maktab-server --example cloud_policy --target wasm32-unknown-unknown --profile wasm-release
           VERSION="$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock","rb"))["package"] if p["name"] == "wasm-bindgen"))')"
           cargo install wasm-bindgen-cli --locked --version "=$VERSION"
-          wasm-bindgen --target web --out-dir workers/cloud-server/generated target/wasm32-unknown-unknown/wasm-release/examples/cloud_policy.wasm
+          wasm-bindgen --target web --remove-name-section --remove-producers-section --out-dir workers/cloud-server/generated target/wasm32-unknown-unknown/wasm-release/examples/cloud_policy.wasm
       - name: Validate the Worker and its Durable Object without publishing
         working-directory: workers/cloud-server
         run: |
@@ -75,7 +78,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
       - name: Run static shell, route inventory, revocation, and 64 MiB streaming Worker tests

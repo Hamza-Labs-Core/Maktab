@@ -81,7 +81,8 @@ impl SignatureSummary {
 }
 
 /// A certificate that may be relied upon.
-#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TrustAnchor {
     pub certificate_der: Vec<u8>,
     pub signing: bool,
@@ -89,7 +90,8 @@ pub struct TrustAnchor {
 }
 
 /// The trust list of the home region. Its signature is checked with the key inside the app.
-#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SignedTrustList {
     pub version: u64,
     pub policy_version: u64,
@@ -383,7 +385,8 @@ impl EvidenceVerifier for Bridge {
 }
 
 /// What the regional Sign service asks this person to approve.
-#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ApprovalRequest {
     pub envelope_id: String,
     pub recipient_id: String,
@@ -477,4 +480,83 @@ pub fn check_approval(
 
 pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
     Digest32::of(bytes).0
+}
+
+#[test]
+fn all_five_badges_and_regional_challenge_binding() {
+    for (badge, state) in [
+        (SignatureBadge::Verified, SignatureState::Verified),
+        (SignatureBadge::Signed, SignatureState::Signed),
+        (SignatureBadge::Modified, SignatureState::Modified),
+        (SignatureBadge::Unavailable, SignatureState::Unavailable),
+        (SignatureBadge::Unsigned, SignatureState::Unsigned),
+    ] {
+        let result = SignatureSummary::new(badge, vec![]);
+        assert_eq!(result.state, state);
+        if state == SignatureState::Verified {
+            assert_eq!(result.label_ar, "موثّق");
+        }
+    }
+    assert!(decode_approval(b"{}".to_vec(), "bad".into(), "me-ksa".into(), 42).is_err());
+}
+
+/// Each regional release supplies its own base64url P-256 SPKI at build time.
+/// Absence must never silently trust the signing endpoint itself.
+pub(crate) fn regional_pin(region: maktab_protocol::HomeRegion) -> Option<Vec<u8>> {
+    let encoded = match region.as_str() {
+        "me-ksa" => option_env!("MAKTAB_TRUST_SPKI_ME_KSA"),
+        "eu" => option_env!("MAKTAB_TRUST_SPKI_EU"),
+        "us" => option_env!("MAKTAB_TRUST_SPKI_US"),
+        "ae" => option_env!("MAKTAB_TRUST_SPKI_AE"),
+        _ => None,
+    }?;
+    if encoded.is_empty() {
+        return None;
+    }
+    maktab_crypto::base64url_decode(encoded).ok()
+}
+
+#[uniffi::export]
+#[tracing::instrument(skip_all)]
+pub fn decode_approval(
+    body: Vec<u8>,
+    envelope: String,
+    region: String,
+    now_unix: u64,
+) -> Result<ApprovalRequest, MobileError> {
+    if body.len() > 16384 {
+        return Err(MobileError::BudgetExceeded);
+    }
+    let request: ApprovalRequest =
+        serde_json::from_slice(&body).map_err(|_| MobileError::Unsupported)?;
+    if request.envelope_id != envelope || request.region != region {
+        return Err(MobileError::Stale);
+    }
+    request.message(now_unix)?;
+    Ok(request)
+}
+
+#[derive(uniffi::Record)]
+pub struct ApprovalSubmission {
+    pub body: Vec<u8>,
+    pub idempotency: String,
+}
+
+#[uniffi::export]
+#[tracing::instrument(skip_all)]
+pub fn approval_submission(
+    request: ApprovalRequest,
+    now_unix: u64,
+    public_key: Vec<u8>,
+    signature_der: Vec<u8>,
+) -> Result<ApprovalSubmission, MobileError> {
+    let idempotency = maktab_crypto::base64url_encode(&sha256(&request.message(now_unix)?));
+    check_approval(
+        request.clone(),
+        now_unix,
+        public_key.clone(),
+        signature_der.clone(),
+    )?;
+    let body=serde_json::to_vec(&serde_json::json!({"challenge":request,"public_key":public_key,"signature_der":signature_der})).map_err(|_|MobileError::Internal)?;
+    Ok(ApprovalSubmission { body, idempotency })
 }

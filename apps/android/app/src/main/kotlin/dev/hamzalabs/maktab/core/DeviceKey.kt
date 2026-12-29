@@ -52,11 +52,26 @@ class DeviceKey(context: Context) {
         return cipher.doFinal(sealed, IV_BYTES, sealed.size - IV_BYTES)
     }
 
-    private fun wrappingKey(): SecretKey {
+    fun sealSession(region: String, plain: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, wrappingKey("maktab.account"))
+        cipher.updateAAD(region.toByteArray())
+        return cipher.iv + cipher.doFinal(plain)
+    }
+
+    fun openSession(region: String, data: ByteArray): ByteArray {
+        if (data.size <= IV_BYTES) throw GeneralSecurityException()
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, wrappingKey("maktab.account"), GCMParameterSpec(TAG_BITS, data, 0, IV_BYTES))
+        cipher.updateAAD(region.toByteArray())
+        return cipher.doFinal(data, IV_BYTES, data.size - IV_BYTES)
+    }
+
+    private fun wrappingKey(alias: String = ALIAS): SecretKey {
         val store = KeyStore.getInstance(STORE).apply { load(null) }
-        (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        (store.getKey(alias, null) as? SecretKey)?.let { return it }
         val purposes = KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-        val spec = KeyGenParameterSpec.Builder(ALIAS, purposes)
+        val spec = KeyGenParameterSpec.Builder(alias, purposes)
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setKeySize(256)

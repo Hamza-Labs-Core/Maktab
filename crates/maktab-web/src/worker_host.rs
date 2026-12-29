@@ -840,9 +840,9 @@ impl EngineHost {
             // session, also while a restarted worker has not described it again.
             if let Some(meta) = inner.supervisor.as_ref().and_then(WorkerSupervisor::meta) {
                 inner.rich = inner.latest.is_none()
-                    && inner.format == Some(LocalFormat::Docx)
+                    && matches!(inner.format, Some(LocalFormat::Docx | LocalFormat::Odt))
                     && meta.editable
-                    && meta.format == LocalFormat::Docx;
+                    && Some(meta.format) == inner.format;
                 let first = std::mem::replace(&mut inner.supposed, false);
                 inner.blocks = meta.blocks;
                 std::mem::replace(&mut inner.across, meta.across) != meta.across || first
@@ -988,8 +988,9 @@ impl EngineHost {
             inner.fit = Fit::default();
             inner.scene_view = None;
             inner.rich = false;
-            inner.supposed =
-                engine == WebEngine::Nosos && format == LocalFormat::Docx && inner.latest.is_none();
+            inner.supposed = engine == WebEngine::Nosos
+                && matches!(format, LocalFormat::Docx | LocalFormat::Odt)
+                && inner.latest.is_none();
             inner.blocks = 0;
             inner.pdf_tile_cache.clear();
             inner.pdf_cache_rev = None;

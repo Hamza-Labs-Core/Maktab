@@ -4,14 +4,14 @@
 //! files and everything that isn't a document stay out of reach.
 use crate::{
     engines::{
-        invalid, locked, missing, sha256, too_large, EngineDispatcher, Reply, MAX_FILE_BYTES,
+        invalid, locked, missing, sha256, too_large, FormatDispatcher, Reply, MAX_FILE_BYTES,
     },
     sidecar,
 };
 use maktab_crypto::{random_array, OsRandom};
 use maktab_protocol::{
     agents::{
-        app_code, app_extension, created, execute, hex, revision_of, AgentCall, AgentContext,
+        app_code, created, execute, file_extension, hex, revision_of, AgentCall, AgentContext,
         AgentError, AgentErrorCode, AgentGrantMode, AgentReply, AgentRuntime, AgentTool,
         ChangeResult, Commit, CreateDocument, DocumentSummary, OpenDocument, ReviewState,
         TargetPath, UntrustedContent, MAX_AGENT_ITEMS, MAX_GRANT_SECS,
@@ -26,6 +26,7 @@ use std::{
     io::{Read, Write},
     panic::{catch_unwind, AssertUnwindSafe},
     path::{Component, Path, PathBuf},
+    sync::Mutex,
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -165,12 +166,19 @@ struct Seen {
 pub struct Workspace {
     root: PathBuf,
     grant: LocalGrant,
+    // A text document created by this workspace is explicit. A neighboring text
+    // file (or an untrusted sidecar beside it) never widens a folder grant.
+    created_text: Mutex<BTreeSet<(ActorId, DocumentId)>>,
 }
 
 impl Workspace {
     pub fn open(root: &Path, grant: LocalGrant) -> Reply<Self> {
         match fs::canonicalize(root) {
-            Ok(root) if root.is_dir() => Ok(Self { root, grant }),
+            Ok(root) if root.is_dir() => Ok(Self {
+                root,
+                grant,
+                created_text: Mutex::default(),
+            }),
             _ => Err(missing("the folder can't be opened")),
         }
     }
@@ -288,7 +296,19 @@ impl Workspace {
             bytes: &now.bytes,
             state: &now.state,
         };
-        execute(&EngineDispatcher, &Host, &self.context(), &document, call)
+        let ext = found
+            .path
+            .extension()
+            .and_then(|s| s.to_str())
+            .and_then(|s| file_extension(found.app, s))
+            .unwrap_or_default();
+        execute(
+            &FormatDispatcher(ext),
+            &Host,
+            &self.context(),
+            &document,
+            call,
+        )
     }
 
     fn context(&self) -> AgentContext<'_> {
@@ -333,7 +353,8 @@ impl Workspace {
         if !self.grant.allow_create || self.grant.documents.is_some() {
             return Err(AgentErrorCode::Forbidden.into());
         }
-        let name = format!("{}.{}", file_title(&call.title)?, call.seed.extension());
+        let extension = call.extension()?;
+        let name = format!("{}.{}", file_title(&call.title)?, extension);
         let path = self.root.join(&name);
         let review_path = sidecar::path_of(&path);
         let _held = hold(&self.root)?;
@@ -343,7 +364,12 @@ impl Workspace {
         {
             return Err(invalid("a file with this name already exists"));
         }
-        let (bytes, state) = created(&EngineDispatcher, &Host, &self.context(), &call.seed)?;
+        let (bytes, state) = created(
+            &FormatDispatcher(extension),
+            &Host,
+            &self.context(),
+            &call.seed,
+        )?;
         let document = prepare(&path, &bytes)?;
         let review = prepare(&review_path, &sidecar::encode(&state)?)?;
         document
@@ -355,6 +381,12 @@ impl Workspace {
             return Err(locked("the review file can't be written"));
         }
         let id = DocumentId(fixed_id("document", &name));
+        if extension == "txt" {
+            self.created_text
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert((self.grant.agent_id, id));
+        }
         seen.document = Some(id);
         let first = state.journal.first().ok_or(AgentErrorCode::Internal)?;
         Ok(AgentReply::Changed(ChangeResult {
@@ -407,6 +439,25 @@ impl Workspace {
         all.find(|found| found.id == id).ok_or_else(no_document)
     }
 
+    fn allowed_app(&self, path: &Path, id: DocumentId) -> Option<AppType> {
+        if !self.grant.covers(id) {
+            return None;
+        }
+        if self.grant.documents.is_some() {
+            return app_of(path);
+        }
+        if is_plain_text(path)
+            && self
+                .created_text
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&(self.grant.agent_id, id))
+        {
+            return Some(AppType::Nosos);
+        }
+        discovered_app_of(path)
+    }
+
     /// Every document the grant covers, by name.
     fn documents(&self) -> Reply<Vec<Found>> {
         let mut found = Vec::new();
@@ -442,7 +493,7 @@ impl Workspace {
                     folders.push((path, format!("{name}/"), depth + 1));
                 } else if kind.is_file() {
                     let id = DocumentId(fixed_id("document", &name));
-                    if let Some(app) = app_of(&path).filter(|_| self.grant.covers(id)) {
+                    if let Some(app) = self.allowed_app(&path, id) {
                         found.push(Found {
                             id,
                             app,
@@ -462,10 +513,24 @@ fn no_document() -> AgentError {
     missing("there is no such document in this folder")
 }
 
+fn is_plain_text(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
+}
+
+fn discovered_app_of(path: &Path) -> Option<AppType> {
+    if is_plain_text(path) {
+        return None;
+    }
+    app_of(path)
+}
+
+/// Resolve a format for an explicit document grant or an allowed discovery.
 fn app_of(path: &Path) -> Option<AppType> {
     let ending = path.extension()?.to_str()?;
     let mut apps = APPS.into_iter();
-    apps.find(|app| ending.eq_ignore_ascii_case(app_extension(*app)))
+    apps.find(|app| file_extension(*app, ending).is_some())
 }
 
 /// Check that a title can be a file name on every system.
@@ -592,4 +657,36 @@ fn store(path: &Path, now: Loaded, mut commit: Commit) -> Reply<bool> {
         return Err(locked("the review file can't be written"));
     }
     Ok(true)
+}
+
+#[test]
+fn open_document_endings_and_app_boundaries() {
+    for (ext, app) in [
+        ("odt", AppType::Nosos),
+        ("MD", AppType::Nosos),
+        ("txt", AppType::Nosos),
+        ("csv", AppType::Jadawel),
+        ("tsv", AppType::Jadawel),
+        ("ods", AppType::Jadawel),
+        ("odp", AppType::Shara2e7),
+        ("odg", AppType::Rosoom),
+        ("svg", AppType::Rosoom),
+    ] {
+        assert_eq!(app_of(Path::new(&format!("a.{ext}"))), Some(app));
+    }
+    assert_eq!(app_of(Path::new("a.odt.exe")), None);
+}
+
+#[test]
+fn folder_discovery_skips_unstructured_text_but_includes_drawing_and_annotation_files() {
+    for name in ["notes.txt", "requirements.txt", "CMakeLists.TXT"] {
+        assert_eq!(discovered_app_of(Path::new(name)), None);
+    }
+    for (name, app) in [
+        ("notes.md", AppType::Nosos),
+        ("drawing.FODG", AppType::Rosoom),
+        ("marks.xfdf", AppType::Wathaeq),
+    ] {
+        assert_eq!(discovered_app_of(Path::new(name)), Some(app));
+    }
 }

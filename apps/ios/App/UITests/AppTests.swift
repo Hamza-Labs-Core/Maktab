@@ -11,6 +11,7 @@ final class AppTests: XCTestCase {
         let app = XCUIApplication()
         // The same names that the settings are stored under.
         app.launchArguments = ["-language", language, "-appearance", look]
+        app.launchEnvironment["MAKTAB_UI_MEMORY"] = "1"
         app.launch()
         if app.buttons["back"].waitForExistence(timeout: 2) { app.buttons["back"].tap() }
         XCTAssertTrue(app.buttons["sample-docx"].waitForExistence(timeout: 30))
@@ -73,6 +74,17 @@ final class AppTests: XCTestCase {
             open(engine, in: app)
             drawn(engine)
             keep("\(engine)-\(language)")
+            #if targetEnvironment(simulator)
+            // Read the app's footprint while the page is visible. The test runner is a separate process.
+            let value = app.images["paper"].value as? String
+            let bytes = value.flatMap { UInt64($0) } ?? 0
+            let measurement = XCTAttachment(string: String(bytes))
+            measurement.name = "memory-\(engine)-\(language)-\(bytes)"
+            measurement.lifetime = .keepAlways
+            add(measurement)
+            XCTAssertGreaterThan(bytes, 0)
+            XCTAssertLessThanOrEqual(bytes, 180 * 1024 * 1024)
+            #endif
             app.buttons["back"].tap()
             XCTAssertTrue(app.buttons["settings"].waitForExistence(timeout: 10))
         }

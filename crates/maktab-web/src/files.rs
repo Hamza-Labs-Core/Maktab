@@ -113,7 +113,18 @@ impl LocalSource {
 
     /// Create an empty local draft for the selected engine.
     pub fn blank(engine: WebEngine, display_name: &str) -> Self {
+        let ext = display_name.rsplit('.').next().unwrap_or_default();
         let format = match engine {
+            WebEngine::Nosos if ext.eq_ignore_ascii_case("odt") => LocalFormat::Odt,
+            WebEngine::Nosos if ext.eq_ignore_ascii_case("md") => LocalFormat::Markdown,
+            WebEngine::Jadawel if ext.eq_ignore_ascii_case("tsv") => LocalFormat::Tsv,
+            WebEngine::Jadawel if ext.eq_ignore_ascii_case("ods") => LocalFormat::Ods,
+            WebEngine::Shara2e7 if ext.eq_ignore_ascii_case("odp") => LocalFormat::Odp,
+            WebEngine::Rosoom if ext.eq_ignore_ascii_case("drawio") => LocalFormat::Drawio,
+            WebEngine::Rosoom if ext.eq_ignore_ascii_case("svg") => LocalFormat::Svg,
+            WebEngine::Rosoom if ext.eq_ignore_ascii_case("odg") => LocalFormat::Odg,
+            WebEngine::Rosoom if ext.eq_ignore_ascii_case("fodg") => LocalFormat::Fodg,
+            WebEngine::Wathaeq if ext.eq_ignore_ascii_case("xfdf") => LocalFormat::Xfdf,
             // A new document is a DOCX the engine writes. A quick note is plain text.
             WebEngine::Nosos if display_name.to_ascii_lowercase().ends_with(".docx") => {
                 LocalFormat::Docx
@@ -132,6 +143,22 @@ impl LocalSource {
             has_writable_handle: false,
             preservation: PreservationFlags::default(),
         }
+    }
+
+    /// Legacy, incomplete ODS packages can be read, but need the existing
+    /// confirmed Excel conversion. Check the ZIP member header once at open.
+    pub fn needs_excel_copy(&self) -> bool {
+        const MANIFEST: &[u8] = b"META-INF/manifest.xml";
+        self.format == LocalFormat::Ods
+            && !self.original_bytes.is_empty()
+            && !self
+                .original_bytes
+                .windows(30 + MANIFEST.len())
+                .any(|member| {
+                    member.starts_with(b"PK\x03\x04")
+                        && member[26..28] == (MANIFEST.len() as u16).to_le_bytes()
+                        && &member[30..] == MANIFEST
+                })
     }
 
     /// Empty binary drafts have neither original bytes to copy nor an engine writer yet.

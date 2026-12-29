@@ -13,7 +13,7 @@ android {
     defaultConfig {
         applicationId = "dev.hamzalabs.maktab"
         minSdk = 28
-        targetSdk = 35
+        targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -89,6 +89,7 @@ dependencies {
     implementation(libs.fragment)
     implementation(libs.biometric)
     implementation(libs.browser)
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation(libs.exifinterface)
     implementation(libs.coroutines.android)
     implementation(libs.jna) { artifact { type = "aar" } }

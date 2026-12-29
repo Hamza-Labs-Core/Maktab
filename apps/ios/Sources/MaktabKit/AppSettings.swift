@@ -1,5 +1,7 @@
 import Foundation
 import Observation
+import Security
+import MaktabMobile
 
 public enum Language: String, CaseIterable, Sendable {
     case english = "en"
@@ -40,5 +42,45 @@ public final class AppSettings {
         appearance = stored.string(forKey: "appearance").flatMap(Appearance.init) ?? .system
         coverContent = stored.object(forKey: "cover") as? Bool ?? true
         region = stored.string(forKey: "region") ?? Self.regions[0]
+    }
+}
+
+/// Private to the app, device-bound and excluded from the share extension's access group.
+struct SavedAccount: Codable, Sendable {
+    let home: String
+    let issued: UInt64
+    let response: Data
+
+    func session() throws -> NativeSession { try nativeTokens(body: response, nowUnix: issued) }
+    func id() throws -> String { try sessionAccount(access: session().access, region: home) }
+
+    private static var item: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "dev.hamzalabs.maktab.account",
+         kSecAttrAccount as String: "native"]
+    }
+
+    static func load() -> SavedAccount? {
+        var query = item
+        query[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: data)
+    }
+
+    func save() throws {
+        let changes: [String: Any] = [kSecValueData as String: try JSONEncoder().encode(self),
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        let result = SecItemUpdate(Self.item as CFDictionary, changes as CFDictionary)
+        if result == errSecSuccess { return }
+        guard result == errSecItemNotFound,
+              SecItemAdd(Self.item.merging(changes) { _, new in new } as CFDictionary, nil) == errSecSuccess
+        else { throw MobileError.KeyLocked }
+    }
+
+    static func clear() throws {
+        let result = SecItemDelete(item as CFDictionary)
+        guard result == errSecSuccess || result == errSecItemNotFound else { throw MobileError.KeyLocked }
     }
 }

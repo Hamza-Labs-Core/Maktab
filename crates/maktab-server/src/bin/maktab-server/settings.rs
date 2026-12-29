@@ -64,6 +64,7 @@ impl fmt::Display for Problem {
 
 pub struct Serve {
     pub site: RegionalSite,
+    pub mobile_port: Option<u16>,
     pub port: u16,
     pub logins: Vec<(Login, Config)>,
 }
@@ -223,11 +224,28 @@ pub fn serve(get: Get<'_>) -> Result<Serve, Vec<Problem>> {
         );
     }
     let logins = read.logins();
+    let mobile_port = read
+        .optional("MAKTAB_MOBILE_SERVICE_PORT")
+        .and_then(|value| {
+            let selected = value.parse::<u16>().ok().filter(|p| *p != 0 && *p != port);
+            if selected.is_none() {
+                read.problem(
+                    "MAKTAB_MOBILE_SERVICE_PORT",
+                    "must be a separate loopback port",
+                );
+            }
+            selected
+        });
     let site = environment
         .zip(region)
         .and_then(|(environment, region)| RegionalSite::new(environment, region));
     match site {
-        Some(site) if read.problems.is_empty() => Ok(Serve { site, port, logins }),
+        Some(site) if read.problems.is_empty() => Ok(Serve {
+            site,
+            port,
+            logins,
+            mobile_port,
+        }),
         _ => Err(read.problems),
     }
 }

@@ -3,6 +3,15 @@ import MaktabMobile
 import Observation
 import Security
 
+public struct SharedDocument: Decodable, Identifiable, Sendable {
+    public let id: UUID
+    public let title: String
+    public let owned: Bool
+    public let envelope_id: UUID?
+    public var key: String { id.uuidString.lowercased() }
+}
+private struct SharedList: Decodable { let documents: [SharedDocument] }
+
 public enum SignInState: Sendable {
     case none, working, closed, cancelled, offline, done
 }
@@ -20,6 +29,9 @@ public protocol SignInBrowser: AnyObject {
 @Observable
 public final class SignIn {
     public private(set) var state: SignInState = .none
+    public private(set) var signedIn = SavedAccount.load() != nil
+    public private(set) var documents: [SharedDocument] = []
+    @ObservationIgnored private var rotation: Task<SavedAccount, Error>?
     @ObservationIgnored private let core: CoreActor
     @ObservationIgnored private let send: Sender
 
@@ -38,11 +50,22 @@ public final class SignIn {
         options.urlCache = nil
         options.timeoutIntervalForRequest = 15
         let session = URLSession(configuration: options)
-        return { try await session.data(for: $0, delegate: NoRedirects()) }
+        return { request in
+            let (bytes, response) = try await session.bytes(for: request, delegate: NoRedirects())
+            let path = request.url?.path ?? ""
+            let limit = path.hasSuffix("/content") ? 64 * 1024 * 1024 : 2 * 1024 * 1024
+            guard response.expectedContentLength <= Int64(limit) else { throw MobileError.BudgetExceeded }
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < limit else { throw MobileError.BudgetExceeded }
+                data.append(byte)
+            }
+            return (data, response)
+        }
     }
 
     public func begin(region: String, organisation: String, browser: any SignInBrowser) async {
-        guard state != .working else { return }
+        guard !signedIn, state != .working else { return }
         state = .working
         do {
             let (start, returnTo) = try await core.beginSignIn(region: region, organisation: organisation)
@@ -53,14 +76,143 @@ public final class SignIn {
             let exchange = try await core.signInExchange(callback: back.absoluteString, now: unixNow())
             let first = try await post(exchange, proof: ProofKey.prove(exchange.url, nonce: nil), nonceIsAnswer: true)
             // The server names a nonce once, and wants it in the proof.
+            var reply = first
             if let nonce = first.nonce, !first.accepted {
-                _ = try await post(exchange, proof: ProofKey.prove(exchange.url, nonce: nonce))
+                reply = try await post(exchange, proof: ProofKey.prove(exchange.url, nonce: nonce))
             }
+            let saved = SavedAccount(home: region, issued: unixNow(), response: reply.body)
+            _ = try saved.id()
+            try saved.save()
+            try await core.select(saved)
+            signedIn = true
             state = .done
         } catch {
             state = Self.outcome(error)
         }
         await core.endSignIn()
+    }
+
+    private func proved(_ request: SignInRequest, access: String?, once: String? = nil) async throws -> Data {
+        let proof = try ProofKey.prove(request.url, nonce: nil, access: access)
+        let first = try await post(request, proof: proof, nonceIsAnswer: true, access: access, once: once)
+        if first.accepted { return first.body }
+        let next = try ProofKey.prove(request.url, nonce: first.nonce, access: access)
+        return try await post(request, proof: next, access: access, once: once).body
+    }
+
+    private func current() async throws -> SavedAccount {
+        if let rotation { return try await rotation.value }
+        guard let saved = SavedAccount.load() else { throw MobileError.KeyLocked }
+        let old = try saved.session()
+        if old.expiresUnix > unixNow() + 30 { return saved }
+        let task = Task { @MainActor in
+            let body = try JSONEncoder().encode(["refresh_token": old.refresh])
+            let url = try regionalOrigin(region: saved.home) + "/auth/native/refresh"
+            let reply = try await proved(SignInRequest(url: url, body: body, proof: true), access: nil)
+            let next = SavedAccount(home: saved.home, issued: unixNow(), response: reply)
+            guard try next.id() == saved.id(), signedIn else { throw MobileError.Stale }
+            try next.save()
+            return next
+        }
+        rotation = task
+        defer { rotation = nil }
+        return try await task.value
+    }
+
+    func resource(_ path: String, body: Data = Data("{}".utf8), once: String? = nil) async throws -> Data {
+        let account = try await current()
+        let url = try regionalOrigin(region: account.home) + path
+        let request = SignInRequest(url: url, body: body, proof: true)
+        return try await proved(request, access: account.session().access, once: once)
+    }
+
+    public func download(_ item: SharedDocument) async throws -> DocumentSource {
+        let bytes = try await resource("/v1/mobile/documents/" + item.key + "/content")
+        return try await core.stageShared(bytes)
+    }
+
+    public func reload() async {
+        guard signedIn else { return }
+        do {
+            let bytes = try await resource("/v1/mobile/shared")
+            guard signedIn, bytes.count <= 1024 * 1024 else { throw MobileError.Stale }
+            documents = try JSONDecoder().decode(SharedList.self, from: bytes).documents
+        } catch { state = Self.outcome(error) }
+        if let data = try? await resource("/v1/sign/trust-list") { try? await core.trust(data) }
+    }
+
+    public func logout() async {
+        _ = try? await resource("/auth/native/logout")
+        do {
+            try SavedAccount.clear()
+            signedIn = false
+            documents = []
+            try await core.select(nil)
+            state = .none
+        } catch { state = .closed }
+    }
+
+    func sync(_ document: UInt64, item: SharedDocument) async {
+        var delay = 1
+        while !Task.isCancelled && signedIn {
+            do {
+                try await drive(document, item: item)
+                await core.disconnect(document)
+                return
+            } catch {
+                await core.disconnect(document)
+                if Task.isCancelled { return }
+                try? await Task.sleep(for: .seconds(delay))
+                delay = min(30, delay * 2)
+            }
+        }
+    }
+
+    private func drive(_ document: UInt64, item: SharedDocument) async throws {
+        let saved = try await current()
+        let url = try regionalOrigin(region: saved.home) + "/v1/mobile/documents/" + item.key + "/sync"
+        let access = try saved.session().access
+        guard let target = URL(string: "wss:" + url.dropFirst(6)), let host = target.host else { throw MobileError.Unsupported }
+        let hello = try await core.connect(document, host: host)
+        var request = URLRequest(url: target)
+        request.setValue("maktab.collab.v1", forHTTPHeaderField: "Sec-WebSocket-Protocol")
+        request.setValue("DPoP " + access, forHTTPHeaderField: "Authorization")
+        request.setValue(try ProofKey.prove(url, nonce: nil, access: access, get: true), forHTTPHeaderField: "DPoP")
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        let transport = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
+        let socket = transport.webSocketTask(with: request)
+        socket.maximumMessageSize = 8 * 1024 * 1024
+        defer { transport.invalidateAndCancel() }
+        socket.resume()
+        try await socket.send(.data(hello))
+        let events = AsyncStream<Data?>.makeStream(bufferingPolicy: .bufferingOldest(8))
+        let reader = Task {
+            defer { events.continuation.finish() }
+            while !Task.isCancelled {
+                guard case let .data(data) = try? await socket.receive() else { return }
+                guard case .enqueued = events.continuation.yield(data) else { return }
+            }
+        }
+        let timer = Task {
+            while !Task.isCancelled {
+                try await Task.sleep(for: .milliseconds(500))
+                events.continuation.yield(nil)
+            }
+        }
+        defer {
+            reader.cancel()
+            timer.cancel()
+            socket.cancel(with: .normalClosure, reason: nil)
+        }
+        for await frame in events.stream {
+            guard signedIn, !Task.isCancelled else { return }
+            let step = try await core.step(document, frame: frame)
+            for bytes in step.send { try await socket.send(.data(bytes)) }
+            if step.needsSnapshot || (step.close && !step.retry) { return }
+            if step.retry { throw MobileError.Stale }
+        }
+        throw MobileError.Stale
     }
 
     static func outcome(_ error: any Error) -> SignInState {
@@ -77,17 +229,19 @@ public final class SignIn {
         let nonce: String?
     }
 
-    private func post(_ request: SignInRequest, proof: String?, nonceIsAnswer: Bool = false) async throws -> Answer {
+    private func post(_ request: SignInRequest, proof: String?, nonceIsAnswer: Bool = false, access: String? = nil, once: String? = nil) async throws -> Answer {
         guard let url = URL(string: request.url), url.scheme == "https" else { throw MobileError.Internal }
         var post = URLRequest(url: url)
         post.httpMethod = "POST"
         post.httpBody = request.body
         post.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let proof { post.setValue(proof, forHTTPHeaderField: "DPoP") }
+        if let access { post.setValue("DPoP " + access, forHTTPHeaderField: "Authorization") }
+        if let once { post.setValue(once, forHTTPHeaderField: "Idempotency-Key") }
         let (body, reply) = try await send(post)
         guard let response = reply as? HTTPURLResponse else { throw MobileError.Unsupported }
         let nonce = response.value(forHTTPHeaderField: "DPoP-Nonce")
-        let accepted = response.statusCode == 200
+        let accepted = (200...299).contains(response.statusCode)
         // The core refuses an answer that is too long.
         guard accepted || (nonceIsAnswer && nonce != nil) else { throw MobileError.Unsupported }
         return Answer(accepted: accepted, body: accepted ? body : Data(), nonce: nonce)
@@ -107,12 +261,12 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate {
 enum ProofKey {
     private static let tag = Data("dev.hamzalabs.maktab.proof".utf8)
 
-    static func prove(_ url: String, nonce: String?) throws -> String {
+    static func prove(_ url: String, nonce: String?, access: String? = nil, get: Bool = false) throws -> String {
         let key = try load() ?? create()
         guard let open = SecKeyCopyPublicKey(key), let point = SecKeyCopyExternalRepresentation(open, nil) as Data? else {
             throw MobileError.KeyLocked
         }
-        return try prove(url, nonce: nonce, point: point) { input in
+        return try prove(url, nonce: nonce, point: point, access: access, get: get) { input in
             guard let signature = SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA256, input as CFData, nil) else {
                 throw MobileError.KeyLocked
             }
@@ -120,8 +274,8 @@ enum ProofKey {
         }
     }
 
-    static func prove(_ url: String, nonce: String?, point: Data, sign: (Data) throws -> Data) throws -> String {
-        let input = try proofInput(url: url, publicKey: point, nonce: nonce, nowUnix: unixNow())
+    static func prove(_ url: String, nonce: String?, point: Data, access: String? = nil, get: Bool = false, sign: (Data) throws -> Data) throws -> String {
+        let input = try resourceProof(url: url, publicKey: point, nonce: nonce, nowUnix: unixNow(), access: access, get: get)
         return try finishProof(input: input, signatureDer: sign(input))
     }
 

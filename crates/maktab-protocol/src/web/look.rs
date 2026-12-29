@@ -242,6 +242,40 @@ impl Letters {
     }
 }
 
+/// Rosoom uses white where black falls below 4.5:1 contrast. The worker
+/// resolves layered artwork. A pending solid fill needs just its sRGB colour.
+pub fn dark_for_text([r, g, b]: Rgb) -> bool {
+    // The protocol is also built without std. Tabulate sRGB linearization
+    // at compile time, so the shell needs neither powf nor a math dependency.
+    const LINEAR: [f64; 256] = {
+        let mut values = [0.0; 256];
+        let mut i = 0;
+        while i < values.len() {
+            let channel = i as f64 / 255.0;
+            values[i] = if channel <= 0.04045 {
+                channel / 12.92
+            } else {
+                let x = (channel + 0.055) / 1.055;
+                // x^2.4 = x² times the fifth root of x². Newton's method
+                // converges from above over this branch of the sRGB curve.
+                let square = x * x;
+                let mut root = 1.0;
+                let mut step = 0;
+                while step < 12 {
+                    root = (4.0 * root + square / (root * root * root * root)) / 5.0;
+                    step += 1;
+                }
+                square * root
+            };
+            i += 1;
+        }
+        values
+    };
+    let linear = |v: u8| LINEAR[usize::from(v)];
+    let luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+    g < 140 && (luminance + 0.05) / 0.05 < 4.5
+}
+
 /// How a shape or a connector of a diagram looks, with all of its text.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DiagramLook {
@@ -250,6 +284,8 @@ pub struct DiagramLook {
     pub color: Rgb,
     /// The text has no colour of its own: `color` is black, or white where the page is dark.
     pub auto_color: bool,
+    /// Whether automatic letters on the page itself need white ink.
+    pub dark_paper: bool,
     /// Some of the text has another colour than `color`.
     pub colors: bool,
     pub fill: Option<Rgb>,
@@ -272,9 +308,20 @@ impl DiagramLook {
                 self.color = *color;
                 (self.auto_color, self.colors) = (false, false);
             }
-            // Which one it is shown in, the engine tells later.
-            LookChange::AutoColor => (self.auto_color, self.colors) = (true, false),
-            LookChange::Fill(color) => self.fill = *color,
+            LookChange::AutoColor => {
+                if !self.auto_color {
+                    (self.auto_color, self.colors) = (true, false);
+                    self.color = self.automatic_ink();
+                }
+            }
+            LookChange::Fill(color) => {
+                if self.fill != *color {
+                    self.fill = *color;
+                    if self.auto_color {
+                        self.color = self.automatic_ink();
+                    }
+                }
+            }
             LookChange::Outline(color) => {
                 self.outline = *color;
                 if color.is_some() && self.width == 0 {
@@ -286,6 +333,14 @@ impl DiagramLook {
             _ => self.letters = self.letters.map(|letters| letters.with(change)),
         }
         self
+    }
+
+    fn automatic_ink(&self) -> Rgb {
+        if self.fill.map_or(self.dark_paper, dark_for_text) {
+            [255; 3]
+        } else {
+            [0; 3]
+        }
     }
 
     /// The engine can do `change` to this: to a node of `kind`, or without one to a
@@ -310,7 +365,8 @@ impl DiagramLook {
 
     pub(crate) fn write(&self, w: &mut Writer) {
         write_rgb(w, self.color);
-        w.bool(self.auto_color);
+        // Keep the original automatic bit and the same one-byte field.
+        w.u8(u8::from(self.auto_color) | (u8::from(self.dark_paper) << 1));
         w.bool(self.colors);
         write_option(w, self.fill, write_rgb);
         write_option(w, self.outline, write_rgb);
@@ -321,9 +377,15 @@ impl DiagramLook {
     }
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        let color = read_rgb(r)?;
+        let ink = r.u8()?;
+        if ink > 3 {
+            return Err(WebErrorCode::BadFrame);
+        }
         Ok(Self {
-            color: read_rgb(r)?,
-            auto_color: r.bool()?,
+            color,
+            auto_color: ink & 1 != 0,
+            dark_paper: ink & 2 != 0,
             colors: r.bool()?,
             fill: read_option(r, read_rgb)?,
             outline: read_option(r, read_rgb)?,

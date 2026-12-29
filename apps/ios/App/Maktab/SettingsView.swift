@@ -65,7 +65,10 @@ struct SettingsView: View {
             .background(palette.raised, in: .rect(cornerRadius: 10))
         Button {
             let name = organisation.trimmingCharacters(in: .whitespaces).lowercased()
-            Task { await model.signIn.begin(region: region, organisation: name, browser: model.browser) }
+            Task {
+                await model.signIn.begin(region: region, organisation: name, browser: model.browser)
+                if model.signIn.signedIn { model.settings.region = region }
+            }
         } label: {
             Text(words(.signIn)).frame(maxWidth: .infinity)
         }

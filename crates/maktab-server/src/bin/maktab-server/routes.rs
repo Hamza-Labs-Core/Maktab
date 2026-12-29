@@ -1,15 +1,11 @@
-//! The HTTP routes.
-//!
-//! `GET /livez` says that the process runs and touches nothing else. `GET /readyz` checks
-//! the database. Every other route of this crate is known here and answers `503
-//! route_closed`: sign-in, devices, sharing, storage, the blob gateway and connected agents
-//! have handlers in the library, but no durable store, key service or outgoing client to run
-//! them on yet. Opening one means replacing its prefix below with its handler.
+//! The health endpoints are always available. Regional routes are closed by default.
+//! A deployment may opt into a loopback service for native authentication, mobile
+//! Drive and Sign. Host checks run before the service can see any request.
 
 use crate::database::Readiness;
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
@@ -22,7 +18,8 @@ use std::sync::Arc;
 
 /// Path prefixes of the routes that exist in the library. One without a slash at its end is a
 /// whole path.
-const CLOSED: [&str; 10] = [
+const CLOSED: [&str; 11] = [
+    "/v1/mobile/",
     "/mcp",
     "/v1/agents/",
     "/sign/",
@@ -38,14 +35,19 @@ const CLOSED: [&str; 10] = [
 struct App {
     site: RegionalSite,
     readiness: Readiness,
+    mobile_port: Option<u16>,
 }
 
-pub fn router(site: RegionalSite, readiness: Readiness) -> Router {
+pub fn router(site: RegionalSite, readiness: Readiness, mobile_port: Option<u16>) -> Router {
     Router::new()
         .route("/livez", get(|| async { "ok\n" }))
         .route("/readyz", get(ready))
         .fallback(closed)
-        .with_state(Arc::new(App { site, readiness }))
+        .with_state(Arc::new(App {
+            site,
+            readiness,
+            mobile_port,
+        }))
 }
 
 async fn ready(State(app): State<Arc<App>>) -> Response {
@@ -62,18 +64,137 @@ async fn ready(State(app): State<Arc<App>>) -> Response {
     respond(&head, body.into_bytes())
 }
 
-async fn closed(State(app): State<Arc<App>>, uri: Uri, headers: HeaderMap) -> Response {
-    let hosts: Vec<&str> = headers
+async fn closed(State(app): State<Arc<App>>, request: axum::extract::Request) -> Response {
+    let uri = request.uri();
+    let hosts: Vec<&str> = request
+        .headers()
         .get_all(header::HOST)
         .iter()
         .map(|host| host.to_str().unwrap_or_default())
         .collect();
-    let (head, body) =
-        bilingual_error_response(DriveError::new(refusal(&app.site, uri.path(), &hosts)));
+    let code = refusal(&app.site, uri.path(), &hosts);
+    if let Some(port) = app.mobile_port {
+        if code == DriveErrorCode::RouteClosed && uri.query().is_none() && mobile_path(uri.path()) {
+            let socket = uri.path().ends_with("/sync");
+            if (socket && request.method() == axum::http::Method::GET)
+                || (!socket && request.method() == axum::http::Method::POST)
+            {
+                if let Ok(Some(response)) = tokio::time::timeout(
+                    std::time::Duration::from_secs(20),
+                    forward(port, request, socket),
+                )
+                .await
+                {
+                    return response;
+                }
+            }
+        }
+    }
+    let (head, body) = bilingual_error_response(DriveError::new(code));
     respond(&head, serde_json::to_vec(&body).unwrap_or_default())
 }
 
-/// Nothing is served here, so only the host and the path matter, never the method.
+fn mobile_path(path: &str) -> bool {
+    if matches!(
+        path,
+        "/auth/native/start"
+            | "/auth/native/exchange"
+            | "/auth/native/refresh"
+            | "/auth/native/logout"
+            | "/v1/sign/trust-list"
+            | "/v1/mobile/shared"
+    ) {
+        return true;
+    }
+    let Some((prefix, action)) = path.rsplit_once('/') else {
+        return false;
+    };
+    let Some((base, id)) = prefix.rsplit_once('/') else {
+        return false;
+    };
+    matches!(
+        (base, action),
+        ("/v1/sign/envelopes", "challenge" | "approve")
+            | ("/v1/mobile/documents", "content" | "sync")
+    ) && uuid::Uuid::parse_str(id).is_ok_and(|u| !u.is_nil() && u.to_string() == id)
+}
+
+/// Relay only the explicitly configured regional service on this machine. Preserve the
+/// public Host for DPoP and never follow redirects or pass through cookies.
+#[tracing::instrument(skip_all)]
+async fn forward(port: u16, mut request: axum::extract::Request, socket: bool) -> Option<Response> {
+    use hyper_util::rt::TokioIo;
+    let stream = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+        .await
+        .ok()?;
+    let (mut tx, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .ok()?;
+    tokio::spawn(async move {
+        let _ = connection.with_upgrades().await;
+    });
+    let inbound = socket.then(|| hyper::upgrade::on(&mut request));
+    let (mut parts, body) = request.into_parts();
+    parts.uri = parts.uri.path().parse().ok()?;
+    let mut safe = axum::http::HeaderMap::new();
+    for key in [
+        "host",
+        "content-type",
+        "authorization",
+        "dpop",
+        "idempotency-key",
+    ] {
+        if let Some(v) = parts.headers.get(key) {
+            safe.insert(key, v.clone());
+        }
+    }
+    if socket {
+        for key in [
+            "upgrade",
+            "connection",
+            "sec-websocket-key",
+            "sec-websocket-version",
+            "sec-websocket-protocol",
+        ] {
+            if let Some(v) = parts.headers.get(key) {
+                safe.insert(key, v.clone());
+            }
+        }
+    }
+    parts.headers = safe;
+    let data = axum::body::to_bytes(body, 128 * 1024).await.ok()?;
+    let mut reply = tx
+        .send_request(axum::http::Request::from_parts(parts, Body::from(data)))
+        .await
+        .ok()?;
+    if reply.status().is_redirection() {
+        return None;
+    }
+    if let Some(inbound) = inbound {
+        if reply.status() == StatusCode::SWITCHING_PROTOCOLS {
+            let outbound = hyper::upgrade::on(&mut reply);
+            tokio::spawn(async move {
+                if let (Ok(client), Ok(service)) = tokio::join!(inbound, outbound) {
+                    let _ = tokio::io::copy_bidirectional(
+                        &mut TokioIo::new(client),
+                        &mut TokioIo::new(service),
+                    )
+                    .await;
+                }
+            });
+        }
+    } else if reply.status() == StatusCode::SWITCHING_PROTOCOLS {
+        return None;
+    }
+    reply.headers_mut().remove(header::SET_COOKIE);
+    reply.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    Some(reply.map(Body::new))
+}
+
+/// Validate the region before deciding whether an opt-in route can be served.
 fn refusal(site: &RegionalSite, path: &str, hosts: &[&str]) -> DriveErrorCode {
     let head = hosts
         .iter()
@@ -105,6 +226,17 @@ fn respond(head: &ResponseHead, body: Vec<u8>) -> Response {
         }
     }
     response
+}
+
+#[test]
+fn mobile_gateway_does_not_forward_arbitrary_routes() {
+    assert!(mobile_path("/auth/native/refresh"));
+    assert!(mobile_path("/v1/sign/trust-list"));
+    assert!(mobile_path(
+        "/v1/sign/envelopes/c048c763-31c3-4a92-8d46-4e1872a11da9/approve"
+    ));
+    assert!(!mobile_path("/auth/native/../internal"));
+    assert!(!mobile_path("/v1/sign/envelopes/fake/approve"));
 }
 
 #[cfg(test)]

@@ -844,10 +844,20 @@ fn a_group_takes_a_label_only_where_draw_io_shows_one() {
         other => panic!("expected the edited bytes, got {other:?}"),
     }
 
-    // A label that is not shown is told about, and an edited file still has it.
+    // The fitted group remains editable even when its child covers its label.
+    // A group with room around that same child needs no warning.
+    let padded = bare.replace(
+        "transparentBounds=1;",
+        "transparentBounds=1;groupPadding=50 0 0;",
+    );
+    let page = open_to_edit(&model(&padded)).inspect().pages.remove(0);
+    assert!(!page.hides_a_label);
+    assert!(page.nodes.iter().any(|n| n.label == "Bare" && !n.mute));
+
     let mut h = open_to_edit(&model(&bare));
     let page = h.inspect().pages.remove(0);
     assert!(page.hides_a_label);
+    assert!(page.nodes.iter().any(|n| n.label == "Bare" && !n.mute));
     let inside = page.nodes.iter().find(|n| n.label == "In bare");
     let target = SceneTarget::Node {
         page: 0,
@@ -2579,7 +2589,8 @@ fn letters_are_typed_in_the_colour_they_are_drawn_in() {
         ("Free", BLACK, WHITE),
         ("حر", BLACK, WHITE),
         // These have a shape behind them, their own or another one.
-        ("Night", BLACK, WHITE),
+        ("Night", WHITE, WHITE),
+        ("Clear", BLACK, WHITE),
         ("Card", BLACK, BLACK),
         ("On the card", BLACK, BLACK),
         // These have a colour of their own.
@@ -2599,6 +2610,7 @@ fn letters_are_typed_in_the_colour_they_are_drawn_in() {
         shape("Free", "text;html=0;", [20, 20, 100, 30]),
         shape("حر", "text;html=0;", [140, 20, 100, 30]),
         shape("Night", "html=0;fillColor=#102030;", [260, 20, 100, 40]),
+        shape("Clear", "html=0;fillColor=none;", [380, 20, 100, 40]),
         shape("Card", "html=0;fillColor=#FFF2CC;verticalAlign=top;", [20, 80, 200, 100]),
         shape("On the card", "text;html=0;", [40, 130, 120, 30]),
         shape("Named", "text;html=0;fontColor=#233952;", [260, 80, 100, 30]),
@@ -2633,10 +2645,61 @@ fn letters_are_typed_in_the_colour_they_are_drawn_in() {
         assert_eq!(targets.len(), words.len());
         for (target, (word, on_light, on_dark)) in targets.into_iter().zip(words) {
             let ink = if dark { on_dark } else { on_light };
+            if let SceneTarget::Node { node, .. } = target {
+                let look = page.nodes.iter().find(|n| n.id == node).unwrap().look;
+                assert_eq!(look.color, ink[..3], "{word} shown on {background:?}");
+            }
             let style = label_style(&mut h, Some(target)).expect("a style");
             assert_eq!(style.color, ink, "{word} typed on {background:?}");
             let there = drawn_in(&drawn.pages[0].items, word);
             assert_eq!(there, Some(ink), "{word} drawn on {background:?}");
+        }
+    }
+}
+
+/// The preview, worker summary and typing overlay agree before and after a fill
+/// is removed. Black chosen by the author stays black until automatic ink is restored.
+#[test]
+fn automatic_ink_tracks_the_fill_and_the_paper_under_it() {
+    const BLACK: [u8; 3] = [0; 3];
+    const WHITE: [u8; 3] = [255; 3];
+    for (background, paper_ink) in [("#ffffff", BLACK), ("#1c1f24", WHITE)] {
+        let xml = model(&cell(0, "Ink")).replacen(
+            "<mxGraphModel ",
+            &format!("<mxGraphModel background=\"{background}\" "),
+            1,
+        );
+        let mut h = open_to_edit(&xml);
+        let node = h.inspect().pages.remove(0).nodes.remove(0);
+        let target = SceneTarget::Node {
+            page: 0,
+            node: node.id,
+        };
+        let mut look = node.look;
+        assert!(look.auto_color);
+        for (id, (change, ink)) in [
+            (LookChange::Fill(Some([1, 2, 3])), WHITE),
+            (LookChange::Fill(Some([116; 3])), WHITE),
+            (LookChange::Fill(Some([117; 3])), BLACK),
+            (LookChange::Fill(Some([0, 0, 255])), WHITE),
+            (LookChange::Fill(Some([255, 0, 0])), BLACK),
+            (LookChange::Fill(None), paper_ink),
+            (LookChange::Color(BLACK), BLACK),
+            (LookChange::Fill(Some([1, 2, 3])), BLACK),
+            (LookChange::AutoColor, WHITE),
+            (LookChange::Fill(None), paper_ink),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let preview = look.with(&change);
+            assert_eq!(preview.color, ink, "{background} {change:?}");
+            state_after(h.apply(id as u8 + 1, SceneOp::Format { target, change }));
+            look = h.inspect().pages[0].nodes[0].look;
+            assert_eq!(look, preview);
+            let style = label_style(&mut h, Some(target)).unwrap();
+            assert_eq!(style.color[..3], ink);
+            assert!(label_style(&mut h, None).is_none());
         }
     }
 }
@@ -3531,4 +3594,63 @@ fn changes_are_drawn_as_anew(w: u32, h: u32, scale: u32) {
         h.send(ask(number), None).0,
         Reply::Scene(SceneReply::Redrawn(None))
     );
+}
+
+#[test]
+fn open_drawing_exports_are_editable_but_standalone_svg_is_a_preview() {
+    use maktab_wasm::dispatch::EngineSession;
+    let mut session = RosoomSession::default();
+    for format in [LocalFormat::Odg, LocalFormat::Fodg, LocalFormat::Svg] {
+        session.create_as(format, false).unwrap();
+        let bytes = session.export(format).unwrap();
+        if format == LocalFormat::Odg {
+            assert_eq!(maktab_protocol::web::odf_format(&bytes), Some(format));
+            let parts = support::unzip(&bytes);
+            assert_eq!(parts["mimetype"], format.mime_type().as_bytes());
+            assert!(parts.contains_key("content.xml"));
+            assert!(parts.contains_key("META-INF/manifest.xml"));
+            assert!(parts.contains_key("Rosoom/diagram.drawio"));
+            assert!(parts.contains_key("Rosoom/check"));
+        }
+        let opened = session.open(format, &bytes).unwrap();
+        assert!(opened.editable);
+        assert_eq!(session.export(format).unwrap(), bytes);
+    }
+    let picture = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="80"><rect width="50" height="40"/></svg>"#;
+    assert!(!session.open(LocalFormat::Svg, picture).unwrap().editable);
+    assert_eq!(
+        session.export(LocalFormat::Svg).unwrap().as_slice(),
+        picture
+    );
+}
+
+#[test]
+fn both_open_drawing_encodings_keep_rotated_labels_editable() {
+    use maktab_wasm::dispatch::EngineSession;
+    let xml = model(
+        r#"<mxCell id="a" value="دوران &amp; turn" style="rotation=30;" vertex="1" parent="1"><mxGeometry x="80" y="90" width="120" height="50" as="geometry"/></mxCell>"#,
+    );
+    let mut original = RosoomSession::default();
+    assert!(
+        original
+            .open(LocalFormat::Drawio, xml.as_bytes())
+            .unwrap()
+            .editable
+    );
+    for format in [LocalFormat::Odg, LocalFormat::Fodg] {
+        let bytes = original.export(format).unwrap();
+        let mut reopened = RosoomSession::default();
+        assert!(reopened.open(format, &bytes).unwrap().editable);
+        let SceneReply::Diagram(summary) = reopened.scene_inspect().unwrap() else {
+            panic!("expected an editable diagram");
+        };
+        let shape = &summary.pages[0].nodes[0];
+        assert_eq!(shape.label, "دوران & turn");
+        assert_eq!(shape.angle, SceneAngle::new(30.0).unwrap());
+        assert_eq!(
+            shape.bounds,
+            SceneRect::new(80.0, 90.0, 120.0, 50.0).unwrap()
+        );
+        assert!(!shape.locked);
+    }
 }

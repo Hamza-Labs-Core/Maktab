@@ -22,8 +22,11 @@ pub mod text;
 /// Default tab memory allowance for local anonymous sessions (64 MiB).
 pub const DEFAULT_SESSION_MEMORY_ALLOWANCE: u64 = 64 * 1024 * 1024;
 
-/// Maximum bounded prefix inspected during main-thread magic sniffing.
+/// The file picker and the retained copy must inspect the same text preamble.
+/// Complete UTF-8 and markup validation belong to the editor and its worker.
 pub const MAGIC_SNIFF_MAX_BYTES: usize = 64;
+/// The first STORED ODF member includes a 38-byte header before the media type.
+const ODF_SNIFF_MAX_BYTES: usize = 128;
 
 /// Five independent local WASM engines owned by Maktab.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
@@ -114,14 +117,59 @@ pub enum LocalFormat {
     MaktabDiagram,
     Drawio,
     PlainText,
+    Markdown,
+    Tsv,
+    Odg,
+    Fodg,
+    Xfdf,
 }
 
 impl LocalFormat {
+    /// Canonical media types shared by local pickers and regional Drive.
+    pub const ALL: [Self; 17] = [
+        Self::Pdf,
+        Self::Docx,
+        Self::Odt,
+        Self::Xlsx,
+        Self::Ods,
+        Self::Csv,
+        Self::Pptx,
+        Self::Odp,
+        Self::Svg,
+        Self::MaktabDiagram,
+        Self::Drawio,
+        Self::PlainText,
+        Self::Markdown,
+        Self::Tsv,
+        Self::Odg,
+        Self::Fodg,
+        Self::Xfdf,
+    ];
+
+    pub fn from_extension(extension: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|f| f.extension().eq_ignore_ascii_case(extension))
+    }
+
+    pub fn from_mime(mime: &str) -> Option<Self> {
+        let bare = |value: &'static str| value.split(';').next().unwrap_or_default();
+        let mime = mime.split(';').next()?.trim();
+        Self::ALL
+            .into_iter()
+            .find(|f| bare(f.mime_type()).eq_ignore_ascii_case(mime))
+    }
+
     /// Formats with a text writer in the initial shell.
     pub const fn supports_plain_text_editing(self) -> bool {
         matches!(
             self,
-            Self::PlainText | Self::Csv | Self::Svg | Self::MaktabDiagram
+            Self::PlainText
+                | Self::Markdown
+                | Self::Tsv
+                | Self::Csv
+                | Self::Svg
+                | Self::MaktabDiagram
         )
     }
 
@@ -139,6 +187,11 @@ impl LocalFormat {
             Self::MaktabDiagram => "maktab_diagram",
             Self::Drawio => "drawio",
             Self::PlainText => "plain_text",
+            Self::Xfdf => "xfdf",
+            Self::Fodg => "fodg",
+            Self::Odg => "odg",
+            Self::Tsv => "tsv",
+            Self::Markdown => "md",
         }
     }
 
@@ -158,6 +211,11 @@ impl LocalFormat {
             Self::MaktabDiagram => "application/vnd.maktab.diagram+json",
             Self::Drawio => "application/vnd.jgraph.mxfile",
             Self::PlainText => "text/plain;charset=utf-8",
+            Self::Xfdf => "application/vnd.adobe.xfdf",
+            Self::Fodg => "application/vnd.oasis.opendocument.graphics-flat-xml",
+            Self::Odg => "application/vnd.oasis.opendocument.graphics",
+            Self::Tsv => "text/tab-separated-values",
+            Self::Markdown => "text/markdown",
         }
     }
 
@@ -175,16 +233,23 @@ impl LocalFormat {
             Self::MaktabDiagram => "mktb",
             Self::Drawio => "drawio",
             Self::PlainText => "txt",
+            Self::Xfdf => "xfdf",
+            Self::Fodg => "fodg",
+            Self::Odg => "odg",
+            Self::Tsv => "tsv",
+            Self::Markdown => "md",
         }
     }
 
     pub const fn engine(self) -> WebEngine {
         match self {
-            Self::Pdf => WebEngine::Wathaeq,
-            Self::Docx | Self::Odt | Self::PlainText => WebEngine::Nosos,
-            Self::Xlsx | Self::Ods | Self::Csv => WebEngine::Jadawel,
+            Self::Pdf | Self::Xfdf => WebEngine::Wathaeq,
+            Self::Docx | Self::Odt | Self::PlainText | Self::Markdown => WebEngine::Nosos,
+            Self::Xlsx | Self::Ods | Self::Csv | Self::Tsv => WebEngine::Jadawel,
             Self::Pptx | Self::Odp => WebEngine::Shara2e7,
-            Self::Svg | Self::MaktabDiagram | Self::Drawio => WebEngine::Rosoom,
+            Self::Svg | Self::MaktabDiagram | Self::Drawio | Self::Odg | Self::Fodg => {
+                WebEngine::Rosoom
+            }
         }
     }
 }
@@ -399,13 +464,27 @@ pub fn detect_local_format(
             }
             LocalFormat::Drawio
         }
+        Some("odg") if is_zip_magic(prefix) => LocalFormat::Odg,
+        Some("fodg")
+            if is_safe_plain_text_prefix(prefix)
+                && prefix.windows(16).any(|s| s == b"<office:document") =>
+        {
+            LocalFormat::Fodg
+        }
+        Some("xfdf")
+            if is_safe_plain_text_prefix(prefix) && prefix.windows(5).any(|s| s == b"<xfdf") =>
+        {
+            LocalFormat::Xfdf
+        }
+        Some("tsv") if is_safe_plain_text_prefix(prefix) => LocalFormat::Tsv,
         Some("csv") => {
             if !is_safe_plain_text_prefix(prefix) {
                 return Err(WebErrorCode::Unsupported);
             }
             LocalFormat::Csv
         }
-        Some("txt") | Some("md") => {
+        Some("md") if is_safe_plain_text_prefix(prefix) => LocalFormat::Markdown,
+        Some("txt") => {
             if !is_safe_plain_text_prefix(prefix) {
                 return Err(WebErrorCode::Unsupported);
             }
@@ -414,6 +493,10 @@ pub fn detect_local_format(
         _ => return Err(WebErrorCode::Unsupported),
     };
 
+    let package = &magic_prefix[..magic_prefix.len().min(ODF_SNIFF_MAX_BYTES)];
+    if odf_format(package).is_some_and(|declared| declared != format) {
+        return Err(WebErrorCode::Unsupported);
+    }
     let engine = format.engine();
     let effective_limit = engine.max_file_bytes().min(session_memory_limit);
     if byte_len > effective_limit {
@@ -430,6 +513,28 @@ fn lowercase_extension(filename: &str) -> Option<alloc::string::String> {
         return None;
     }
     Some(ext.to_ascii_lowercase())
+}
+
+/// ODF stores the media type in its first, uncompressed member without extra fields.
+pub fn odf_format(bytes: &[u8]) -> Option<LocalFormat> {
+    let head = bytes.get(..38)?;
+    if !head.starts_with(b"PK\x03\x04")
+        || head[8..10] != [0, 0]
+        || head[26..30] != [8, 0, 0, 0]
+        || &head[30..] != b"mimetype"
+    {
+        return None;
+    }
+    let len = u32::from_le_bytes(head[18..22].try_into().ok()?) as usize;
+    let mime = bytes.get(38..38usize.checked_add(len)?)?;
+    [
+        LocalFormat::Odt,
+        LocalFormat::Ods,
+        LocalFormat::Odp,
+        LocalFormat::Odg,
+    ]
+    .into_iter()
+    .find(|f| mime == f.mime_type().as_bytes())
 }
 
 fn is_zip_magic(prefix: &[u8]) -> bool {
@@ -513,4 +618,45 @@ fn trim_incomplete_utf8_tail(prefix: &[u8]) -> &[u8] {
             }
         }
     }
+}
+
+#[test]
+fn open_format_routing_and_package_conflicts() {
+    for (name, bytes, format) in [
+        ("a.tsv", &b"x\ty"[..], LocalFormat::Tsv),
+        ("a.odg", b"PK\x03\x04", LocalFormat::Odg),
+        ("a.xfdf", b"<xfdf/>", LocalFormat::Xfdf),
+    ] {
+        assert_eq!(
+            detect_local_format(name, bytes, bytes.len() as u64, 4096),
+            Ok((format.engine(), format))
+        );
+    }
+    let mut prefix = [0u8; 30];
+    prefix[..4].copy_from_slice(b"PK\x03\x04");
+    prefix[26] = 8;
+    let mime = b"application/vnd.oasis.opendocument.text";
+    prefix[18] = mime.len() as u8;
+    prefix[22] = prefix[18];
+    let bytes = [&prefix[..], b"mimetype", mime].concat();
+    assert!(detect_local_format("bad.ods", &bytes, bytes.len() as u64, 4096).is_err());
+}
+
+#[test]
+fn the_picker_and_retained_copy_inspect_the_same_svg_preamble() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+        <script>void 0</script></svg>"#;
+    // Full markup is refused by the Rosoom worker, which surfaces the stopped state.
+    let prefix = &svg[..MAGIC_SNIFF_MAX_BYTES];
+    assert_eq!(prefix.len(), 64);
+    for input in [prefix, &svg[..]] {
+        assert_eq!(
+            detect_local_format("a.svg", input, svg.len() as u64, 4096),
+            Ok((WebEngine::Rosoom, LocalFormat::Svg))
+        );
+    }
+    assert_eq!(
+        detect_local_format("a.svg", b"<svg><script/></svg>", 20, 4096),
+        Err(WebErrorCode::Unsupported)
+    );
 }

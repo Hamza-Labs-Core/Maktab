@@ -3,7 +3,7 @@
 import { cellPlace } from "./live-document.mjs";
 import { Session, edits } from "./live-session.mjs";
 import { journal, seed } from "./live-journal.mjs";
-import { blank, read, write } from "./live-files.mjs";
+import { blank, read, formats, exportFile, convertLocal } from "./live-files.mjs";
 import { action, arrange, cellName, color, el, input, reword, tr, view } from "./live-view.mjs";
 
 const request=(path,body)=>fetch(path,{method:body?"POST":"GET",headers:{"content-type":"application/json"},
@@ -37,7 +37,8 @@ export function mount({loro,wasm,recovery},launch) {
   status.setAttribute("role","status");
   message.setAttribute("role","alert");
   head.append(title,status,people,action(tr("Close","إغلاق"),()=>panel.close()));
-  side.append(comments,admin);
+  const downloads=el("section");
+  side.append(downloads,comments,admin);
   panel.append(head,message,content,side);
   document.body.append(panel);
   // The application under the panel has shortcuts of its own. Here they mean nothing.
@@ -103,7 +104,7 @@ export function mount({loro,wasm,recovery},launch) {
       action(tr("Save a copy","حفظ نسخة"),run(async()=>{ await keep(); kept=true; })));
     if(!session.over) return;
     shown?.freeze();
-    for(const part of [comments,admin,people]) part.replaceChildren();
+    for(const part of [downloads,comments,admin,people]) part.replaceChildren();
   }
   const chips=new Map();
   function present() {
@@ -186,8 +187,8 @@ export function mount({loro,wasm,recovery},launch) {
 
   // ---- Who may do what ----
   /** A copy as a file. True if it is known to be there. */
-  async function keep() {
-    const text=write(ctx.view(),session.threads), suggestedName="shared-"+ctx.view().app+".json";
+  async function keep(ext="json") {
+    const text=exportFile(ctx.view(),session.threads,ext), suggestedName="shared-"+ctx.view().app+"."+ext;
     if(!window.showSaveFilePicker) {
       const link=el("a");
       Object.assign(link,{href:URL.createObjectURL(new Blob([text])),download:suggestedName});
@@ -198,7 +199,8 @@ export function mount({loro,wasm,recovery},launch) {
     const handle=await window.showSaveFilePicker({suggestedName}), file=await handle.createWritable();
     await file.write(text);
     await file.close();
-    if(await (await handle.getFile()).text()!==text) throw Error("changed");
+    const saved=new Uint8Array(await (await handle.getFile()).arrayBuffer());
+    if(saved.length!==text.length || !saved.every((byte,i)=>text[i]===byte)) throw Error("changed");
     return true;
   }
   function manage() {
@@ -247,7 +249,11 @@ export function mount({loro,wasm,recovery},launch) {
       shown=null;
       const made=view(ctx);
       shown=made;
+      const output=el("select");
+      output.setAttribute("aria-label",tr("File format","صيغة الملف"));
+      for(const ext of ["json",...formats[ctx.view().app]]) output.append(new Option(ext.toUpperCase(),ext));
       content.replaceChildren(made.root);
+      downloads.replaceChildren(output,action(tr("Download a copy","تنزيل نسخة"),run(()=>keep(output.value))));
       made.role();
       present();
       about();
@@ -304,11 +310,30 @@ export function mount({loro,wasm,recovery},launch) {
     catch(error){ throw Error(error.message==="budget_exceeded"?"413":"unsupported"); }
     await join((await api("/v1/live",made)).id);
   });
+  function localDownloads(app) {
+    downloads.replaceChildren();
+    if(!globalThis.maktabLocalCopy || !Object.hasOwn(formats,app) || app==="wathaeq") return;
+    const output=el("select");
+    output.setAttribute("aria-label",tr("Download format","صيغة التنزيل"));
+    for(const ext of formats[app]) output.append(new Option(ext.toUpperCase(),ext));
+    const save=action(tr("Download locally","تنزيل محلي"),run(async()=>{
+      const ext=output.value;
+      const {bytes,ending}=await current();
+      const result=await convertLocal(bytes,ending,ext);
+      const link=el("a");
+      Object.assign(link,{href:URL.createObjectURL(new Blob([result])),download:"maktab-copy."+ext});
+      link.click();
+      setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+    }));
+    downloads.append(el("p",tr("A local copy keeps visible content. Formatting, notes and comments may be lost.",
+      "تحتفظ النسخة المحلية بالمحتوى الظاهر وقد تفقد التنسيق والملاحظات والتعليقات.")),output,save);
+  }
   function begin() {
     const app=document.querySelector("#main-workspace")?.dataset.editor, file=el("input"), pick=el("label",tr("Share a file: ","مشاركة ملف: "));
     title.textContent=label();
+    localDownloads(app);
     file.type="file";
-    file.accept=".docx,.xlsx,.pptx,.pdf,.csv,.txt,.md,.drawio,.mktb,.json";
+    file.accept=".docx,.xlsx,.pptx,.pdf,.csv,.tsv,.txt,.md,.odt,.ods,.odp,.odg,.svg,.drawio,.mktb,.json";
     file.onchange=share(async()=>{ const [chosen]=file.files; return chosen && {bytes:new Uint8Array(await chosen.arrayBuffer()),ending:chosen.name.split(".").at(-1).toLowerCase()}; });
     pick.append(file);
     const start=el("div",null,"live-begin");

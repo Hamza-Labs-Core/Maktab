@@ -555,6 +555,8 @@ fn nothing_outside_the_folder_can_be_reached() {
     copy("~$Plan.docx");
     copy("id_rsa");
     copy("notes.txt");
+    copy("requirements.txt");
+    copy("CMakeLists.TXT");
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
@@ -582,6 +584,8 @@ fn nothing_outside_the_folder_can_be_reached() {
         ".hidden.docx",
         "id_rsa",
         "notes.txt",
+        "requirements.txt",
+        "CMakeLists.TXT",
         "missing.docx",
         "link.docx",
         "linked/Sample.docx",
@@ -656,4 +660,61 @@ fn the_same_name_is_the_same_agent() {
         LocalGrant::new("Codex").unwrap().mode,
         AgentGrantMode::Suggest
     );
+}
+
+#[test]
+fn text_requires_creation_or_an_explicit_document_grant() {
+    let folder = tempfile::tempdir().unwrap();
+    let editor = agent(folder.path(), "Writer", AgentGrantMode::Edit);
+    let made = ask(
+        &editor,
+        "create_document",
+        json!({
+            "title": "Note", "format": "txt",
+            "seed": { "engine": "nosos", "paragraphs": [{ "text": "canary" }] }
+        }),
+    )
+    .unwrap();
+    let id: DocumentId = from_value(made["document_id"].clone()).unwrap();
+    assert_eq!(editor.find("Note.txt").unwrap(), id);
+    let mut reader = agent(folder.path(), "Reader", AgentGrantMode::Read);
+    assert_eq!(
+        reader.find("Note.txt").unwrap_err().code,
+        AgentErrorCode::NotFound
+    );
+    reader.grant_mut().documents = Some(BTreeSet::from([id]));
+    assert_eq!(reader.find("Note.txt").unwrap(), id);
+    let result = ask(
+        &reader,
+        "search_document",
+        json!({ "document_id": id, "query": "canary" }),
+    )
+    .unwrap();
+    assert_eq!(result["data"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn annotation_files_are_discovered_and_searched_as_marks() {
+    let folder = tempfile::tempdir().unwrap();
+    let editor = agent(folder.path(), "Writer", AgentGrantMode::Edit);
+    let made = ask(
+        &editor,
+        "create_document",
+        json!({
+            "title": "Review", "format": "xfdf", "seed": seed(AppType::Wathaeq)
+        }),
+    )
+    .unwrap();
+    let bytes = fs::read(folder.path().join("Review.xfdf")).unwrap();
+    assert!(bytes.windows(5).any(|w| w == b"<xfdf"));
+    let reader = agent(folder.path(), "Reader", AgentGrantMode::Read);
+    let id = reader.find("Review.xfdf").unwrap();
+    assert_eq!(json!(id), made["document_id"]);
+    let result = ask(
+        &reader,
+        "search_document",
+        json!({ "document_id": id, "query": "تقرير" }),
+    )
+    .unwrap();
+    assert_eq!(result["data"].as_array().unwrap().len(), 1);
 }
