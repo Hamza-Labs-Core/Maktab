@@ -9,7 +9,12 @@ sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 image="system-images;android-30;google_apis;x86"
 package=dev.hamzalabs.maktab
 
-(yes || true) | "$sdk/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools "$image" > /dev/null
+# The download fails now and then.
+for try in 1 2 3; do
+  (yes 2> /dev/null || true) | "$sdk/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools "$image" > /dev/null && break
+  test "$try" != 3
+  sleep 15
+done
 export ANDROID_AVD_HOME="${RUNNER_TEMP:-/tmp}/avd"
 mkdir -p "$ANDROID_AVD_HOME" "$pictures"
 echo no | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd --force --name maktab --package "$image" --device pixel_3a
