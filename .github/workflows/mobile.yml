@@ -142,6 +142,8 @@ jobs:
   # The x86 slice on the emulator that developers use, with the real core and real documents.
   android-emulator:
     needs: android-16kb-apk
+    # A failed test of the app does not keep it from being tried.
+    if: ${{ !cancelled() && needs.android-16kb-apk.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
