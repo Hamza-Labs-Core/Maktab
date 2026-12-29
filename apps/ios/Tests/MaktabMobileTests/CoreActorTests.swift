@@ -121,7 +121,8 @@ final class CoreActorTests: CoreTestCase {
         )
         var frames = 0
         model.onFrame = { frames += 1 }
-        let view = PageRegion(page: 0, x: 0, y: 0, width: 600, height: 700)
+        // Inside the page, which is 595 wide.
+        let view = PageRegion(page: 0, x: 0, y: 0, width: 560, height: 700)
         model.show(Wish(zoomMilli: 1000, regions: [view]))
         let drawn = try await settled { @MainActor in Self.covered(model, view, zoom: 1000) }
         XCTAssertTrue(drawn, "\(model.tiles.page(0, zoom: 1000).count) tiles, failure \(String(describing: model.failure))")

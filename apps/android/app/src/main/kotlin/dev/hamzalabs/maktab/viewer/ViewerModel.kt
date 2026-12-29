@@ -38,6 +38,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -60,6 +62,9 @@ class ViewerModel(
         Executors.newSingleThreadExecutor { Thread(it, "maktab-tiles") }.asCoroutineDispatcher()
     private val scope = CoroutineScope(parent.coroutineContext + Job(parent.coroutineContext.job))
     private val wishes = MutableStateFlow<Wish?>(null)
+
+    /** Strokes reach the core one after the other. It must know one before it can take it back. */
+    private val inking = Mutex()
 
     val tiles = TileStore<Bitmap>(SURFACE_BYTES) { it.recycle() }
     var info: DocumentInfo by mutableStateOf(session.info())
@@ -234,7 +239,7 @@ class ViewerModel(
         strokes = strokes + PlacedStroke(id, page.toUInt(), stroke)
         scope.launch {
             try {
-                save = io { session.commitInkStroke(page.toUInt(), id, stroke) }
+                inking.withLock { save = io { session.commitInkStroke(page.toUInt(), id, stroke) } }
             } catch (error: MobileException) {
                 strokes = strokes.filter { it.id != id }
                 refused(error)
@@ -245,7 +250,7 @@ class ViewerModel(
     fun undoStroke() {
         val last = strokes.lastOrNull() ?: return
         scope.launch {
-            runCatching { io { session.undoInkStroke(last.id) } }.onSuccess {
+            runCatching { inking.withLock { io { session.undoInkStroke(last.id) } } }.onSuccess {
                 save = it
                 strokes = strokes.filter { stroke -> stroke.id != last.id }
             }
@@ -254,7 +259,10 @@ class ViewerModel(
 
     private suspend fun loadStrokes() {
         runCatching { io { info.surfaces.indices.flatMap { session.inkStrokes(it.toUInt()) } } }
-            .onSuccess { strokes = it }
+            .onSuccess { kept ->
+                // Somebody may already have written meanwhile.
+                strokes = kept + strokes.filter { new -> kept.none { it.id == new.id } }
+            }
     }
 
     // ---- Files and approvals ----

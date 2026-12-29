@@ -51,6 +51,8 @@ public final class ViewerModel: Identifiable {
     @ObservationIgnored private var wish: Wish?
     @ObservationIgnored private var following: Task<Void, Never>?
     @ObservationIgnored private var resting: Task<Void, Never>?
+    /// The last stroke that is being written down.
+    @ObservationIgnored private var keeping: Task<Void, Never>?
 
     public init(core: CoreActor, document: OpenDocument, title: String, staged: String?) {
         self.core = core
@@ -64,7 +66,9 @@ public final class ViewerModel: Identifiable {
 
     private func loadExtras() async {
         save = try? await core.saved(document)
-        strokes = (try? await core.strokes(document)) ?? []
+        let kept = (try? await core.strokes(document)) ?? []
+        // Somebody may already have written meanwhile.
+        strokes = kept + strokes.filter { new in !kept.contains { $0.id == new.id } }
         if info.engine == .wathaeq { signatures = try? await core.signatures(document, now: unixNow()) }
         onFrame()
     }
@@ -90,6 +94,8 @@ public final class ViewerModel: Identifiable {
             do {
                 let plan = try await ask(current, generation: generation, failed: failed)
                 let events = try await core.events(document, wait: plan == nil ? 0 : 20)
+                // Closed meanwhile. The tiles go back with the events.
+                if Task.isCancelled { return }
                 for event in events { take(event, plan: plan ?? [:], failed: &failed) }
                 if plan == nil, events.isEmpty, wish == current { await rest() }
             } catch MobileError.Stale {
@@ -192,7 +198,9 @@ public final class ViewerModel: Identifiable {
         let placed = PlacedStroke(id: UUID().uuidString.lowercased(), surface: UInt32(page), stroke: stroke)
         strokes.append(placed)
         onFrame()
-        Task {
+        let before = keeping
+        keeping = Task {
+            await before?.value
             do {
                 save = try await core.keep(document, stroke: placed)
             } catch {
@@ -204,6 +212,8 @@ public final class ViewerModel: Identifiable {
     }
 
     public func undoStroke() async {
+        // The core must know a stroke before it can take it back.
+        await keeping?.value
         guard let last = strokes.last, let report = try? await core.takeBack(document, stroke: last.id) else { return }
         save = report
         strokes.removeAll { $0.id == last.id }
