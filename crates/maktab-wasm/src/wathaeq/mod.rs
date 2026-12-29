@@ -78,9 +78,11 @@ struct CachedPagePreflight {
 
 /// Stateful Wathaeq engine session inside the dedicated `wathaeq` WASM worker.
 pub struct WathaeqSession {
-    original_bytes: Vec<u8>,
     digest: [u8; 32],
-    locked: bool,
+    // Only a locked PDF needs a separate buffer for another unlock attempt.
+    locked_bytes: Option<Vec<u8>>,
+    document: Option<Arc<Document>>,
+    labels: Vec<wathaeq_core::PageLabelRange>,
     edit_session: Option<EditSession>,
     slots: Option<SlotTable>,
     doc_partial_reasons: Vec<PartialReason>,
@@ -100,9 +102,10 @@ impl Default for WathaeqSession {
 impl WathaeqSession {
     pub fn new() -> Self {
         Self {
-            original_bytes: Vec::new(),
             digest: [0u8; 32],
-            locked: false,
+            locked_bytes: None,
+            document: None,
+            labels: Vec::new(),
             edit_session: None,
             slots: None,
             doc_partial_reasons: Vec::new(),
@@ -122,13 +125,13 @@ impl WathaeqSession {
 
     pub fn fingerprint(&self) -> Option<[u8; 32]> {
         let slots = self.slots.as_ref()?;
-        if !self.locked && self.edit_session.is_none() {
+        if self.locked_bytes.is_none() && self.document.is_none() {
             return None;
         }
         let mut buf = Vec::new();
         buf.extend_from_slice(b"wathaeq-state-v2");
         buf.extend_from_slice(&self.digest);
-        buf.push(u8::from(self.locked));
+        buf.push(u8::from(self.locked_bytes.is_some()));
         slots.write_fingerprint(&mut buf);
         Some(sha256(&buf))
     }
@@ -138,13 +141,42 @@ impl WathaeqSession {
     }
 
     fn base_document(&self) -> Option<&Arc<Document>> {
-        self.edit_session.as_ref().map(EditSession::base_document)
+        self.document.as_ref()
+    }
+
+    /// The parsed document owns the input. Wathaeq's editor needs another full
+    /// copy for incremental saves. Keep that allocation off the viewing path.
+    #[tracing::instrument(level = "debug", skip_all, fields(engine = "wathaeq"))]
+    fn new_edit_session(doc: &Arc<Document>) -> EditSession {
+        EditSession::from_document(Arc::clone(doc), doc.raw_pdf().data().as_ref().to_vec())
+    }
+
+    fn editor(&mut self) -> Result<(&mut SlotTable, &mut EditSession), WebErrorCode> {
+        let doc = self.document.as_ref().ok_or(WebErrorCode::Conflict)?;
+        let slots = self.slots.as_mut().ok_or(WebErrorCode::Conflict)?;
+        let session = self
+            .edit_session
+            .get_or_insert_with(|| Self::new_edit_session(doc));
+        Ok((slots, session))
+    }
+
+    fn page_label(&self, index: usize) -> String {
+        let labels = self
+            .edit_session
+            .as_ref()
+            .map_or(self.labels.as_slice(), EditSession::page_labels);
+        let label = wathaeq_core::format_page_label(labels, index);
+        if label.is_empty() {
+            (index + 1).to_string()
+        } else {
+            truncate_utf8(&label, MAX_PAGE_LABEL_BYTES)
+        }
     }
 
     /// Compute the security and permission report strictly from Wathaeq's inspection
     /// (covering xref streams, object streams, real `/P` bits and signatures).
     fn security_report(&self) -> SecurityReport {
-        if self.locked {
+        if self.locked_bytes.is_some() {
             return SecurityReport {
                 encrypted: true,
                 password_required: true,
@@ -159,12 +191,15 @@ impl WathaeqSession {
                 read_only_reason: PdfReadOnlyReason::Encrypted,
             };
         }
-        let Some(session) = self.edit_session.as_ref() else {
+        let Some(doc) = self.base_document() else {
             return SecurityReport::default();
         };
-        let doc = session.base_document();
         let rep = doc.security_report();
-        let encrypted = rep.encryption.encrypted || session.requires_decrypt_consent();
+        let encrypted = rep.encryption.encrypted
+            || self
+                .edit_session
+                .as_ref()
+                .is_some_and(EditSession::requires_decrypt_consent);
         let has_signatures = !rep.signatures.is_empty();
         let signature_count = rep.signatures.len().min(u32::MAX as usize) as u32;
         // Always false pending revision-aware cryptographic verification and DocMDP policy.
@@ -225,11 +260,11 @@ impl WathaeqSession {
             push_reason(&mut doc_reasons, PartialReason::ResourceLimit);
         }
 
-        let arc_doc = Arc::new(doc);
-        let edit_session = EditSession::from_document(arc_doc, self.original_bytes.clone());
         let slots = SlotTable::from_page_count(&self.digest, page_count as u32);
-        self.locked = false;
-        self.edit_session = Some(edit_session);
+        self.locked_bytes = None;
+        self.labels = wathaeq_core::read_page_labels(&doc);
+        self.document = Some(Arc::new(doc));
+        self.edit_session = None;
         self.slots = Some(slots);
         self.doc_partial_reasons = doc_reasons;
         self.page_preflight = (0..page_count).map(|_| OnceLock::new()).collect();
@@ -355,7 +390,7 @@ impl WathaeqSession {
         Ok(Meta {
             format: LocalFormat::Pdf,
             blocks: slots.live().len().min(u32::MAX as usize) as u32,
-            editable: !self.locked && security.can_save_incremental,
+            editable: self.locked_bytes.is_none() && security.can_save_incremental,
             rtl,
             across: [0; 4],
             fingerprint: self.fingerprint().unwrap_or([0; 32]),
@@ -369,9 +404,7 @@ impl WathaeqSession {
         let mut links = Vec::new();
         let mut next_link_id = 1u32;
 
-        if let Some(session) = self.edit_session.as_ref().filter(|_| !self.locked) {
-            let doc = session.base_document();
-            let edit_summaries = session.page_summaries();
+        if let Some(doc) = self.base_document() {
             // Eagerly classify image-only on small/medium docs; for large docs keep it lazy
             // so opening a 500-page PDF stays O(1) on page 0.
             let eager_page_details = slots.live().len() <= 64;
@@ -445,15 +478,7 @@ impl WathaeqSession {
                         .copied()
                         .unwrap_or(false)
                 };
-                let raw_label = edit_summaries
-                    .get(live_idx)
-                    .map(|s| s.label.as_str())
-                    .unwrap_or("");
-                let label = if raw_label.is_empty() {
-                    (live_idx + 1).to_string()
-                } else {
-                    truncate_utf8(raw_label, MAX_PAGE_LABEL_BYTES)
-                };
+                let label = self.page_label(live_idx);
                 pages.push(PageSummary {
                     slot: slot.id,
                     source_page: slot.source_page,
@@ -472,7 +497,7 @@ impl WathaeqSession {
 
         Ok(PdfDocumentSummary {
             rev: self.rev,
-            page_count: if self.locked {
+            page_count: if self.locked_bytes.is_some() {
                 0
             } else {
                 slots.live().len() as u32
@@ -480,10 +505,10 @@ impl WathaeqSession {
             security,
             pages,
             links,
-            can_undo: !self.locked && slots.can_undo(),
-            can_redo: !self.locked && slots.can_redo(),
-            dirty: !self.locked && slots.is_dirty(),
-            has_deleted_pages: !self.locked && slots.has_deleted_pages(),
+            can_undo: self.locked_bytes.is_none() && slots.can_undo(),
+            can_redo: self.locked_bytes.is_none() && slots.can_redo(),
+            dirty: self.locked_bytes.is_none() && slots.is_dirty(),
+            has_deleted_pages: self.locked_bytes.is_none() && slots.has_deleted_pages(),
             partial_reasons: self.doc_partial_reasons.clone(),
         })
     }
@@ -505,7 +530,7 @@ impl WathaeqSession {
         let slots = self.slots.as_ref().ok_or(WebErrorCode::Conflict)?;
         let security = self.security_report();
         let fp = self.fingerprint().unwrap_or([0; 32]);
-        if self.locked {
+        if self.locked_bytes.is_some() {
             return Ok(Patch {
                 rev: self.rev,
                 view: 0,
@@ -563,8 +588,7 @@ impl WathaeqSession {
 
     /// Map a slot-based organizer edit onto both `EditSession` and `SlotTable` atomically.
     fn apply_organizer_edit(&mut self, edit: &PdfEdit) -> Result<Vec<u64>, WebErrorCode> {
-        let slots = self.slots.as_mut().ok_or(WebErrorCode::Conflict)?;
-        let session = self.edit_session.as_mut().ok_or(WebErrorCode::Conflict)?;
+        let (slots, session) = self.editor()?;
         let before_ids: Vec<u64> = slots.live().iter().map(|s| s.id.semantic_id()).collect();
 
         match edit {
@@ -700,10 +724,7 @@ impl EngineSession for WathaeqSession {
                 return Err(WebErrorCode::Limit);
             }
             let mut meta = self.create(false)?;
-            let session = self
-                .edit_session
-                .as_mut()
-                .ok_or(WebErrorCode::Unsupported)?;
+            let (_, session) = self.editor()?;
             wathaeq_core::marks::exchange::import(session, bytes)
                 .map_err(|_| WebErrorCode::BadFrame)?;
             meta.format = format;
@@ -738,10 +759,8 @@ impl EngineSession for WathaeqSession {
             return Err(WebErrorCode::Limit);
         }
 
-        self.original_bytes = bytes.to_vec();
         self.digest = sha256(bytes);
-
-        match Document::open(self.original_bytes.clone(), limits) {
+        match Document::open(bytes.to_vec(), limits) {
             Ok(doc) => {
                 self.init_unlocked(doc);
                 let open_bucket = self.elapsed_bucket_since(started);
@@ -777,7 +796,9 @@ impl EngineSession for WathaeqSession {
                 self.meta()
             }
             Err(WathaeqError::PasswordRequired) => {
-                self.locked = true;
+                self.locked_bytes = Some(bytes.to_vec());
+                self.document = None;
+                self.labels.clear();
                 self.edit_session = None;
                 self.slots = Some(SlotTable::from_page_count(&self.digest, 0));
                 self.doc_partial_reasons.clear();
@@ -810,8 +831,7 @@ impl EngineSession for WathaeqSession {
             }
             Err(err) => {
                 let code = map_wathaeq_error(&err);
-                self.original_bytes.clear();
-                self.digest = [0; 32];
+                self.close();
                 tracing::warn!(
                     name: "pdf.open",
                     engine = WebEngine::Wathaeq.as_str(),
@@ -850,7 +870,7 @@ impl EngineSession for WathaeqSession {
             return Err(WebErrorCode::Conflict);
         }
         let security = self.security_report();
-        if self.locked
+        if self.locked_bytes.is_some()
             || !security.can_save_incremental
             || !security.allow_modify
             || security.encrypted
@@ -913,7 +933,7 @@ impl EngineSession for WathaeqSession {
     ) -> Result<Surface, WebErrorCode> {
         let slots = self.slots.as_ref().ok_or(WebErrorCode::Conflict)?;
         let len = checked_len(view.w, view.h, limits.max_surface_px)?;
-        if self.locked || slots.live().is_empty() {
+        if self.locked_bytes.is_some() || slots.live().is_empty() {
             let mut data = Vec::new();
             data.try_reserve_exact(len)
                 .map_err(|_| WebErrorCode::Limit)?;
@@ -923,7 +943,7 @@ impl EngineSession for WathaeqSession {
                 h: view.h,
                 stride: view.w * 4,
                 premultiplied: false,
-                partial: self.locked,
+                partial: self.locked_bytes.is_some(),
                 data,
             });
         }
@@ -1036,7 +1056,7 @@ impl EngineSession for WathaeqSession {
         }
         let slots = self.slots.as_ref().ok_or(WebErrorCode::Conflict)?;
         let security = self.security_report();
-        let Some(session) = self.edit_session.as_ref() else {
+        let Some(doc) = self.base_document() else {
             tracing::warn!(
                 name: "pdf.save",
                 engine = WebEngine::Wathaeq.as_str(),
@@ -1053,12 +1073,11 @@ impl EngineSession for WathaeqSession {
 
         // Refuse to export encrypted, restricted, or signed PDFs using Wathaeq's full
         // detection (covering xref streams, object streams and active sources).
-        if self.locked
+        if self.locked_bytes.is_some()
             || security.encrypted
             || security.has_signatures
             || security.restricted
             || !security.allow_copy
-            || session.requires_decrypt_consent()
         {
             tracing::warn!(
                 name: "pdf.save",
@@ -1075,7 +1094,10 @@ impl EngineSession for WathaeqSession {
         }
 
         if format == LocalFormat::Xfdf {
-            let (marks, partial) = session.marks();
+            let (marks, partial) = self
+                .edit_session
+                .as_ref()
+                .map_or_else(|| Self::new_edit_session(doc).marks(), EditSession::marks);
             if partial {
                 return Err(WebErrorCode::UnsafeExport);
             }
@@ -1083,7 +1105,7 @@ impl EngineSession for WathaeqSession {
                 .map_err(|_| WebErrorCode::UnsafeExport);
         }
         if !slots.is_dirty() {
-            let bytes = self.original_bytes.clone();
+            let bytes = doc.raw_pdf().data().as_ref().to_vec();
             tracing::info!(
                 name: "pdf.save",
                 engine = WebEngine::Wathaeq.as_str(),
@@ -1098,6 +1120,10 @@ impl EngineSession for WathaeqSession {
             return Ok(bytes);
         }
 
+        let session = self
+            .edit_session
+            .as_ref()
+            .ok_or(WebErrorCode::UnsafeExport)?;
         match session.save_bytes(SaveMode::Incremental) {
             Ok(bytes) => {
                 tracing::info!(
@@ -1132,9 +1158,10 @@ impl EngineSession for WathaeqSession {
 
     fn close(&mut self) {
         self.cancel.store(true, Ordering::SeqCst);
-        self.original_bytes.clear();
+        self.locked_bytes = None;
+        self.document = None;
+        self.labels.clear();
         self.digest = [0; 32];
-        self.locked = false;
         self.edit_session = None;
         self.slots = None;
         self.doc_partial_reasons.clear();
@@ -1149,14 +1176,13 @@ impl EngineSession for WathaeqSession {
 
     fn pdf_page_meta(&self, index: u32) -> Result<PageSummary, WebErrorCode> {
         let slots = self.slots.as_ref().ok_or(WebErrorCode::Conflict)?;
-        if self.locked {
+        if self.locked_bytes.is_some() {
             return Err(WebErrorCode::Permission);
         }
-        let session = self.edit_session.as_ref().ok_or(WebErrorCode::Conflict)?;
         let live_idx = index as usize;
         let slot = slots.live().get(live_idx).ok_or(WebErrorCode::Conflict)?;
         let src = slot.source_page as usize;
-        let doc = session.base_document();
+        let doc = self.base_document().ok_or(WebErrorCode::Conflict)?;
         let info = doc.page_info(src).map_err(|e| map_wathaeq_error(&e))?;
         let crop = Self::effective_crop_key(doc, src);
         let link_count = doc
@@ -1165,16 +1191,7 @@ impl EngineSession for WathaeqSession {
             .unwrap_or(0);
         let partial_reasons = self.preflight_page_lazy(src)?.to_vec();
         let image_only = self.page_is_image_only_lazy(src)?;
-        let edit_summaries = session.page_summaries();
-        let raw_label = edit_summaries
-            .get(live_idx)
-            .map(|s| s.label.as_str())
-            .unwrap_or("");
-        let label = if raw_label.is_empty() {
-            (live_idx + 1).to_string()
-        } else {
-            truncate_utf8(raw_label, MAX_PAGE_LABEL_BYTES)
-        };
+        let label = self.page_label(live_idx);
         Ok(PageSummary {
             slot: slot.id,
             source_page: slot.source_page,
@@ -1192,7 +1209,7 @@ impl EngineSession for WathaeqSession {
 
     fn pdf_page_meta_by_slot(&self, slot: PageSlotId) -> Result<(u32, PageSummary), WebErrorCode> {
         let slots = self.slots.as_ref().ok_or(WebErrorCode::Conflict)?;
-        if self.locked {
+        if self.locked_bytes.is_some() {
             return Err(WebErrorCode::Permission);
         }
         let live_idx = slots.position_of(slot).ok_or(WebErrorCode::Conflict)?;
@@ -1203,14 +1220,11 @@ impl EngineSession for WathaeqSession {
 
     fn pdf_unlock(&mut self, input: &UnlockInput) -> Result<PdfDocumentSummary, WebErrorCode> {
         let started = (self.clock)();
-        if self.slots.is_none() || self.original_bytes.is_empty() {
-            return Err(WebErrorCode::Conflict);
-        }
-        if !self.locked {
+        let Some(bytes) = self.locked_bytes.as_ref() else {
             return self.build_summary();
-        }
+        };
         let limits = web_wathaeq_limits();
-        match Document::open_with_password(self.original_bytes.clone(), input.as_str(), limits) {
+        match Document::open_with_password(bytes.clone(), input.as_str(), limits) {
             Ok(doc) => {
                 self.init_unlocked(doc);
                 let _ = self.preflight_page_lazy(0);
@@ -1246,7 +1260,7 @@ impl EngineSession for WathaeqSession {
 
     fn pdf_search(&self, query: &PdfSearchQuery) -> Result<PdfSearchResults, WebErrorCode> {
         let slots = self.slots.as_ref().ok_or(WebErrorCode::Conflict)?;
-        if self.locked {
+        if self.locked_bytes.is_some() {
             return Err(WebErrorCode::Permission);
         }
         let doc = self.base_document().ok_or(WebErrorCode::Conflict)?;
@@ -1346,7 +1360,7 @@ impl EngineSession for WathaeqSession {
     ) -> Result<Surface, WebErrorCode> {
         let started = (self.clock)();
         let slots = self.slots.as_ref().ok_or(WebErrorCode::Conflict)?;
-        if self.locked {
+        if self.locked_bytes.is_some() {
             return Err(WebErrorCode::Permission);
         }
         let slot = slots
