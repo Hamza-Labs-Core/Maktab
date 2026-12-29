@@ -112,7 +112,7 @@ jobs:
           echo 'int answer(void) { return 42; }' > "$RUNNER_TEMP/small.c"
           "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang" \
             -shared -Wl,-z,max-page-size=4096 -o "$RUNNER_TEMP/small.so" "$RUNNER_TEMP/small.c"
-          ! python3 scripts/mobile/check_elf_alignment.py "$RUNNER_TEMP/small.so"
+          ! python3 scripts/mobile/check_elf_alignment.py "$RUNNER_TEMP/small.so" > /dev/null
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
@@ -131,8 +131,10 @@ jobs:
             python3 scripts/mobile/check_elf_alignment.py --expect libmaktab_mobile.so --expect libjnidispatch.so "$apk"
             "$tools/zipalign" -c -P 16 -v 4 "$apk"
           done
-          # Signed with the key for debugging, so that the emulator takes it. It is not for people.
-          "$tools/apksigner" sign --ks ~/.android/debug.keystore --ks-pass pass:android \
+          # Signed with a key that is thrown away, so that the emulator takes it. It is not for people.
+          keytool -genkeypair -keystore "$RUNNER_TEMP/check.keystore" -storepass emulator -alias check \
+            -keyalg RSA -validity 2 -dname CN=check
+          "$tools/apksigner" sign --ks "$RUNNER_TEMP/check.keystore" --ks-pass pass:emulator \
             --out "$RUNNER_TEMP/app-release-check.apk" "$apk"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
