@@ -4,7 +4,7 @@
 // is handed in: the page, the Worker and the tests each load it in their own way.
 import { CODEC, EPOCH, GENESIS_PEER, LIMITS as WIRE, SCHEMA_VERSION, entityId, isUuid } from "./live-wire.mjs";
 
-export const LIMITS={nodes:50000,bytes:25000000,note:4000};
+export const LIMITS={nodes:50000,cells:100000,bytes:25000000,note:4000};
 const PIECE=8192, INTENT=60000;
 const NUMBER="-?\\d{1,7}(\\.\\d{1,4})?";
 const PAIR=new RegExp(`^${NUMBER},${NUMBER}$`);
@@ -16,13 +16,16 @@ const ATTRS={ref:SHORT,name:SHORT,dir:/^(ltr|rtl)$/,align:/^(start|center|end|ju
   at:PAIR,size:PAIR,angle:new RegExp(`^${NUMBER}$`),fill:COLOR,stroke:COLOR,color:COLOR,from:END,to:END,
   areas:new RegExp(`^${NUMBER}(,${NUMBER}){3}(;${NUMBER}(,${NUMBER}){3}){0,255}$`)};
 const CELL=/^c:\d{1,7}:\d{1,5}$/, CELL_BYTES=32768;
+/** A cell as one number, for a cursor or a comment on it. It has to fit 32 bits. */
+export const cellNumber=(row,col)=>row<2**18?row*2**14+col:0;
+export const cellPlace=n=>[Math.floor(n/2**14),n%2**14];
 /** What each application may hold: where a kind stands, and what it carries. */
 export const KINDS={
   nosos:{paragraph:{in:"",attrs:["dir","align","style","list"],text:true},table:{in:"",attrs:[]},
     cell:{in:"table",attrs:["row","col","dir"],text:true}},
   // A cell is one entry of its sheet, under its row and column. The last writer of a cell wins.
   jadawel:{sheet:{in:"",attrs:["name","dir"],cells:true}},
-  shara2e7:{slide:{in:"",attrs:["name","dir","hidden"]},
+  shara2e7:{slide:{in:"",attrs:["name","dir","hidden","size"]},
     shape:{in:"slide",attrs:["name","shape","line","dir","at","size","angle","fill","stroke"],text:true}},
   rosoom:{page:{in:"",attrs:["name","size"]},
     node:{in:"page",attrs:["shape","dir","at","size","angle","fill","stroke"],text:true},
@@ -107,7 +110,7 @@ export class Outline {
   }
   detach(id) {
     const list=this.children.get(this.nodes.get(id)?.parent??"");
-    const at=list?.indexOf(id)??-1;
+    const at=this.nodes.has(id)?list?.indexOf(id)??-1:-1;
     if(at>=0) list.splice(at,1);
   }
   apply({upserts,removed}) {
@@ -125,16 +128,17 @@ export class Outline {
       const parent=node.parent??"";
       if(!this.children.has(parent)) this.children.set(parent,[]);
       const list=this.children.get(parent);
-      list.splice(after?list.indexOf(after)+1:0,0,node.id);
+      if(after && list.at(-1)===after) list.push(node.id); else list.splice(after?list.indexOf(after)+1:0,0,node.id);
     }
   }
 }
 
 export class Model {
-  constructor(loro,{id,peer,bytes,first=false}) {
-    Object.assign(this,{loro,id,peer,known:new Map(),spots:new Map(),places:new Map(),names:new Map(),weights:new Map()});
+  constructor(loro,{id,peer,bytes,doc=new loro.LoroDoc()}) {
+    Object.assign(this,{loro,id,peer,known:new Map(),spots:new Map(),places:new Map(),names:new Map(),weights:new Map(),filled:new Map()});
+    this.cells=0;
     this.bytes=0;
-    const doc=this.doc=new loro.LoroDoc();
+    this.doc=doc;
     doc.setPeerId(String(peer));
     doc.configTextStyle(STYLES);
     this.tree=doc.getTree("nodes");
@@ -143,14 +147,11 @@ export class Model {
     const meta=doc.getMap("doc_meta");
     this.app=meta.get("app");
     this.revision=meta.get("revision");
-    this.learn();
     this.outline=new Outline(this.app,this.revision);
     // What an edit or an import changed, told right after it.
     this.events=[];
     doc.subscribe(({events})=>this.events.push(...events));
-    const all=this.changes(true);
-    if(first) this.check(all,true);
-    this.accept(all);
+    this.accept(this.all());
   }
   /** The first version of a shared document, from what the application has open. */
   static async create(loro,id,{app,nodes,revision}) {
@@ -160,36 +161,52 @@ export class Model {
     const ids=new Map();
     for(const node of nodes) {
       need(node && typeof node.ref==="string" && node.ref && !ids.has(node.ref));
-      ids.set(node.ref,await entityId(id,digest,node.ref));
+      ids.set(node.ref,"");
     }
+    for(let i=0;i<nodes.length;i+=1000) await Promise.all(nodes.slice(i,i+1000).map(async({ref})=>{ ids.set(ref,await entityId(id,digest,ref)); }));
     const doc=new loro.LoroDoc();
     doc.setPeerId(String(GENESIS_PEER));
     doc.configTextStyle(STYLES);
-    const tree=doc.getTree("nodes"), places=new Map();
+    const tree=doc.getTree("nodes"), places=new Map(), registry=doc.getMap("texts_registry");
     tree.enableFractionalIndex(0);
     doc.getMap("doc_meta").set("app",app);
     if(revision) doc.getMap("doc_meta").set("revision",revision);
-    for(const {ref,parent,kind,attrs={},text,...rest} of nodes) {
+    for(const {ref,parent,kind,attrs={},text,runs,...rest} of nodes) {
       need(!Object.keys(rest).length && (parent===undefined || places.has(parent)) && attrs && typeof attrs==="object");
       need(text===undefined || typeof text==="string");
-      const node=tree.createNode(places.get(parent));
+      const node=tree.createNode(places.get(parent)), data=node.data;
       places.set(ref,node.id);
-      node.data.set("entity_id",ids.get(ref));
-      node.data.set("node_kind",String(kind));
+      data.set("entity_id",ids.get(ref));
+      data.set("node_kind",String(kind));
       for(const [key,value] of Object.entries({...attrs,ref})) {
         need(typeof value==="string");
-        node.data.set("attr:"+key,(key==="from"||key==="to") && ids.get(value) || value);
+        data.set("attr:"+key,(key==="from"||key==="to") && ids.get(value) || value);
       }
       if(text) {
-        doc.getMap("texts_registry").set(ids.get(ref),true);
-        doc.getText("text:"+ids.get(ref)).insert(0,text);
+        registry.set(ids.get(ref),true);
+        const words=doc.getText("text:"+ids.get(ref));
+        words.insert(0,text);
+        let at=0;
+        for(const part of runs??[]) {
+          need(part && typeof part.text==="string" && part.marks && typeof part.marks==="object");
+          const range={start:at,end:at+=part.text.length};
+          need(range.end>range.start && range.end<=text.length);
+          for(const [key,value] of Object.entries(part.marks)){ need(Object.hasOwn(MARKS,key)); words.mark(range,key,value); }
+        }
       }
+      // Loro looks through all that is not committed yet.
+      if(places.size%200===0) doc.commit();
     }
     doc.commit();
-    return new Model(loro,{id,peer:GENESIS_PEER,bytes:doc.export({mode:"snapshot"}),first:true});
+    const model=new Model(loro,{id,peer:GENESIS_PEER,doc});
+    model.check({upserts:model.list().map(node=>({...node,fresh:true,parent:node.parent??null,after:null})),removed:[],texts:[]},true);
+    return model;
   }
+  /** The names of nodes that are not on the screen as well: nobody may use one again. */
   learn() {
+    this.learned=true;
     for(const node of this.tree.getNodes({withDeleted:true})) {
+      if(this.names.has(node.id)) continue;
       const id=node.data.get("entity_id");
       if(!this.known.has(id)) this.known.set(id,node.id);
     }
@@ -202,10 +219,26 @@ export class Model {
       frontier:this.loro.encodeFrontiers(this.doc.oplogFrontiers())};
   }
 
+  /** Everything there is, for a screen that has nothing. In one go: node by node takes Loro longer. */
+  all() {
+    const upserts=[], registry=new Set(this.doc.getMap("texts_registry").keys());
+    const walk=(nodes,parent)=>{
+      let after=null;
+      for(const {id:tid,meta,children} of nodes) {
+        const id=meta.entity_id, attrs={};
+        for(const [key,value] of Object.entries(meta)) if(key.startsWith("attr:")) attrs[key.slice(5)]=value;
+        upserts.push({tid,fresh:true,id,parent,after,kind:meta.node_kind,attrs,...registry.has(id)?this.words(id):{text:""}});
+        after=id;
+        walk(children,id);
+      }
+    };
+    walk(this.tree.toJSON(),null);
+    return {upserts,removed:[]};
+  }
   /** What is different on the screen since the last time: only what is there now, and nothing
       that was. It follows the events, because to compare two versions Loro reads all of them. */
-  changes(all=false) {
-    const placed=new Set(all?this.tree.getNodes({withDeleted:false}).map(node=>node.id):[]);
+  changes() {
+    const placed=new Set();
     const attrs=new Map(), texts=new Set(), gone=[];
     let threads=false, metadata=false;
     for(const {target:cid,diff:{diff,updated}} of this.events.splice(0)) {
@@ -232,10 +265,12 @@ export class Model {
     }
     // The others keep their order, so each one that moved can go straight to its number.
     const leaving=new Set([...removed,...[...placed].map(tid=>this.names.get(tid))]);
-    const visit=({parent,moved})=>{
+    const visit=({parent,moved,ordered=false})=>{
       const above=parent?.data.get("entity_id")??null;
       const order=(this.outline.children.get(above??"")??[]).filter(id=>!leaving.has(id));
-      for(const {child,index} of moved.map(child=>({child,index:child.index()})).sort((a,b)=>a.index-b.index)) {
+      // To ask for one number takes Loro longer the more siblings there are.
+      const numbers=!ordered && moved.length>8 && new Map((parent?parent.children()??[]:this.tree.roots()).map((child,i)=>[child.id,i]));
+      for(const {child,index} of moved.map((child,i)=>({child,index:ordered?i:numbers?numbers.get(child.id):child.index()})).sort((a,b)=>a.index-b.index)) {
         if(done.has(child.id)) continue;
         done.add(child.id);
         const fresh=!this.names.has(child.id), id=this.names.get(child.id)??child.data.get("entity_id");
@@ -246,7 +281,7 @@ export class Model {
         // What comes back brings along what is in it.
         const inside=fresh?child.children()??[]:families.get(child.id)?.moved;
         families.delete(child.id);
-        if(inside) visit({parent:child,moved:inside});
+        if(inside) visit({parent:child,moved:inside,ordered:fresh});
       }
     };
     // From the top down: a new slide comes before the shapes on it.
@@ -270,7 +305,7 @@ export class Model {
   }
   look(node) {
     const attrs={};
-    for(const key of node.data.keys()) if(key.startsWith("attr:")) attrs[key.slice(5)]=node.data.get(key);
+    for(const [key,value] of node.data.entries()) if(key.startsWith("attr:")) attrs[key.slice(5)]=value;
     return {attrs};
   }
   words(id) {
@@ -287,7 +322,7 @@ export class Model {
     const fixed=id=>!first && kinds[this.get(id)?.kind]?.fixed;
     ok(!threads && !metadata && !removed.some(fixed));
     // Something added to a slide that was deleted meanwhile is there, but never on a screen.
-    if([...texts].some(id=>!this.known.has(id))) this.learn();
+    if([...texts].some(id=>!this.known.has(id)) || !this.learned && !first && upserts.some(u=>u.fresh)) this.learn();
     for(const id of texts) ok(this.known.has(id));
     const fresh=new Map(upserts.filter(u=>u.fresh).map(u=>[u.id,u]));
     for(const u of upserts) {
@@ -317,7 +352,9 @@ export class Model {
         this.places.delete(id);
         this.spots.delete(id);
         this.bytes-=this.weights.get(id)??0;
+        this.cells-=this.filled.get(id)??0;
         this.weights.delete(id);
+        this.filled.delete(id);
       };
       forget(id);
     }
@@ -328,10 +365,16 @@ export class Model {
     });
     for(const {id,text,attrs} of upserts) {
       const was=this.weights.has(id)?this.get(id):{text:"",attrs:{}};
-      let more=text===undefined?0:size(text)-size(was.text);
-      for(const [key,value] of Object.entries(attrs??{})) more+=size(value??"")-size(was.attrs[key]??"");
+      let more=text===undefined?0:size(text)-size(was.text), cells=0;
+      for(const [key,value] of Object.entries(attrs??{})) {
+        const old=was.attrs[key];
+        more+=size(value??"")-size(old??"");
+        if(CELL.test(key)) cells+=(value===null?0:1)-(old===undefined?0:1);
+      }
       this.bytes+=more;
+      this.cells+=cells;
       this.weights.set(id,(this.weights.get(id)??0)+more);
+      this.filled.set(id,(this.filled.get(id)??0)+cells);
     }
     this.outline.apply({upserts,removed:changes.removed});
     return {upserts,removed:changes.removed,threads:changes.threads};
@@ -354,9 +397,10 @@ export class Model {
     const changes=this.changes();
     this.check(changes);
     const out=this.accept(changes);
-    need(this.places.size<=LIMITS.nodes && this.bytes<=LIMITS.bytes,"budget_exceeded");
+    need(!this.full,"budget_exceeded");
     return out;
   }
+  get full(){ return this.places.size>LIMITS.nodes || this.cells>LIMITS.cells || this.bytes>LIMITS.bytes; }
 
   /** Write intents, in as many operations as they need to fit their frames. */
   run(intents) {
@@ -462,15 +506,17 @@ export class Model {
   pin({target,start,end}) {
     const node=this.get(target);
     need(node && Number.isInteger(start) && Number.isInteger(end) && start>=0 && start<=end);
+    if(KINDS[this.app][node.kind].cells){ need(start===end); return {target,cell:start}; }
     const text=this.doc.getText("text:"+target), last=[...node.text??""].length;
     need(end<=last);
     const cursor=(pos,side)=>pack(text.getCursor(text.convertPos(pos,"unicode","utf16"),side).encode());
     if(start===end) return {target,...start && {left:cursor(start-1,0)}};
     return {target,first:cursor(start,0),last:cursor(end-1,0)};
   }
-  locate({target,left,first,last}) {
+  locate({target,left,first,last,cell}) {
     const node=this.get(target);
     if(!node) return {target,start:0,end:0,detached:true};
+    if(cell!==undefined) return {target,start:cell,end:cell,detached:false};
     const text=this.doc.getText("text:"+target);
     const find=packed=>{
       const cursor=this.loro.Cursor.decode(unpack(packed));
@@ -488,6 +534,7 @@ export class Model {
   /** The pin of a place that somebody saw in an earlier version of the text. */
   shift({target,start,end},from) {
     need(this.get(target) && Number.isInteger(start) && Number.isInteger(end) && start>=0 && start<=end);
+    if(KINDS[this.app][this.get(target).kind].cells) return this.pin({target,start,end});
     const [,change]=this.doc.diff(from,this.doc.frontiers(),true).find(([cid])=>cid==="cid:root-text:"+target+":Text")??[];
     // Which characters of now were there then, by their old number.
     const text=[...this.get(target).text??""], old=new Map();

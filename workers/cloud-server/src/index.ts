@@ -30,7 +30,7 @@ export default {
         const id=crypto.randomUUID();
         let model;
         try { model=await Model.create(loro,id,{app,nodes,revision}); } catch { throw Error("body"); }
-        if(model.bytes>LIMITS.bytes) throw Object.assign(Error("size"),{code:"MK413"});
+        if(model.full) throw Object.assign(Error("size"),{code:"MK413"});
         const copy=model.snapshot();
         await share(connect(env.DATABASE_URL),env.BLOBS,id,owner.sub,app,model.bytes,copy,await Room.mark(model,0,copy));
         console.info("live.create.ok");

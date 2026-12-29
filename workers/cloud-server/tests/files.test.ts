@@ -1,0 +1,117 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { deflateRawSync } from "node:zlib";
+import { loro } from "./harness.ts";
+import { blank, letters, read, shift, unzip, xml } from "../../../crates/maktab-web/js/live-files.mjs";
+import { Model } from "../../../crates/maktab-web/js/live-document.mjs";
+
+const desktop="tests/web/fixtures/desktop/", audit="bench/office/results/arabic-26.8.3/audit.";
+const open=(path:string)=>read(new Uint8Array(readFileSync(path)),path.split(".").pop()!);
+const share=async(path:string)=>{ const doc=await open(path); return {doc,model:await Model.create(loro,crypto.randomUUID(),doc)}; };
+const count=(doc:any)=>doc.nodes.reduce((n:any,{kind}:any)=>({...n,[kind]:(n[kind]??0)+1}),{});
+const cells=(node:any)=>Object.entries(node.attrs).filter(([key])=>key.startsWith("c:")) as [string,string][];
+
+// How many there are was counted with lxml and pypdfium2, not with this reader.
+const samples:[string,any][]=[
+  [desktop+"Loom Yard.docx",{paragraph:10,table:2,cell:13}],[desktop+"دار الخزف.docx",{paragraph:10,table:2,cell:17}],[audit+"docx",{paragraph:11,table:1,cell:4}],
+  [desktop+"sales-en-light.xlsx",{sheet:1}],[desktop+"sales-ar-dark.xlsx",{sheet:1}],["tests/web/fixtures/calendar.xlsx",{sheet:1}],
+  [desktop+"Tideline.pptx",{slide:6,shape:97}],[desktop+"مرافئ.pptx",{slide:6,shape:97}],["tests/web/fixtures/fields.pptx",{slide:1,shape:2}],
+  [desktop+"Contract_approval.drawio",{page:1,node:9,connector:10}],[audit+"drawio",{page:1,node:6}],
+  [desktop+"agreement-ar.pdf",{page:1}],[desktop+"agreement-en.pdf",{page:1}],[audit+"pdf",{page:1}],
+];
+test("real files of the five applications become whole shared documents",async()=>{
+  for(const [path,expected] of samples) {
+    const {doc,model}=await share(path);
+    assert.deepEqual(count(doc),expected,path);
+    assert.deepEqual(model.list().map((n:any)=>n.text),doc.nodes.map((n:any)=>n.text??""),path);
+    if(doc.app==="wathaeq") assert.match(model.revision,/^[0-9a-f]{64}$/);
+  }
+});
+
+test("paragraphs keep their direction and formatting, cells their formulas, shapes their places",async()=>{
+  const words=(await open(desktop+"دار الخزف.docx")).nodes;
+  assert.deepEqual([words[1].text,words[1].attrs.dir,words[1].attrs.style],["مبيعات الربع الثالث 2027","rtl","Heading1"]);
+  assert.deepEqual(words[1].runs[0].marks,{bold:"true"});
+  const [sheet]=(await open(desktop+"sales-ar-dark.xlsx")).nodes;
+  assert.deepEqual([sheet.attrs.dir,sheet.attrs["c:3:4"],sheet.attrs["c:3:1"]],["rtl","=SUM(B4:D4)","48500"]);
+  assert.equal(cells(sheet).length,75);
+  assert.equal(cells(sheet).filter(([,v])=>v.startsWith("=")).length,15);
+  const deck=(await open(desktop+"مرافئ.pptx")).nodes;
+  assert.deepEqual([deck[0].attrs.size,deck[2].attrs.at,deck[2].attrs.size,deck[2].attrs.dir],["960,540","257,38","650,31.35","rtl"]);
+  assert.ok(deck.filter((n:any)=>n.kind==="shape").every((n:any)=>n.attrs.at && n.attrs.size));
+  const diagram=(await open(desktop+"Contract_approval.drawio")).nodes, line=diagram.find((n:any)=>n.kind==="connector");
+  assert.deepEqual([diagram[1].text,diagram[1].attrs.at,diagram[1].attrs.fill],["New request\nVendor services","21,12","#ffffff"]);
+  assert.ok(diagram.some((n:any)=>n.ref===line.attrs.from) && diagram.some((n:any)=>n.ref===line.attrs.to));
+});
+
+/** A small Office file, so that a test can say exactly what is in it. */
+function pack(parts:Record<string,string>) {
+  const bodies:Buffer[]=[], index:Buffer[]=[];
+  let at=0;
+  for(const [name,text] of Object.entries(parts)) {
+    const file=Buffer.from(name), data=deflateRawSync(Buffer.from(text)), head=Buffer.alloc(30), entry=Buffer.alloc(46);
+    head.writeUInt32LE(0x04034b50,0); head.writeUInt16LE(8,8); head.writeUInt32LE(data.length,18); head.writeUInt16LE(file.length,26);
+    entry.writeUInt32LE(0x02014b50,0); entry.writeUInt16LE(8,10); entry.writeUInt32LE(data.length,20); entry.writeUInt16LE(file.length,28); entry.writeUInt32LE(at,42);
+    bodies.push(head,file,data); index.push(entry,file);
+    at+=30+file.length+data.length;
+  }
+  const end=Buffer.alloc(22), list=Buffer.concat(index);
+  end.writeUInt32LE(0x06054b50,0); end.writeUInt16LE(Object.keys(parts).length,10); end.writeUInt32LE(list.length,12); end.writeUInt32LE(at,16);
+  return new Uint8Array(Buffer.concat([...bodies,list,end]));
+}
+const word=(body:string,more={})=>pack({"word/document.xml":`<w:document xmlns:w="w"><w:body>${body}</w:body></w:document>`,...more});
+const rels=(...links:[string,string,string][])=>`<Relationships>${links.map(([id,type,target])=>`<Relationship Id="${id}" Type="http://x/${type}" Target="${target}"/>`).join("")}</Relationships>`;
+
+test("deleted text, comments, notes and properties of a file are never read",async()=>{
+  const {nodes}=await read(word(`<w:p><w:r><w:t>kept</w:t></w:r><w:del><w:r><w:delText>SECRET</w:delText></w:r></w:del><w:ins><w:r><w:t> new</w:t></w:r></w:ins>
+    <w:r><w:instrText>SECRET</w:instrText></w:r></w:p><w:sdt><w:sdtPr><w:alias w:val="SECRET"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>control</w:t></w:r></w:p></w:sdtContent></w:sdt>`,
+    {"word/comments.xml":"<c>SECRET</c>","docProps/core.xml":"<c>SECRET</c>"}),"docx");
+  assert.deepEqual(nodes.map((n:any)=>n.text),["kept new","control"]);
+  const deck=await read(pack({"ppt/presentation.xml":'<p:presentation><p:sldIdLst><p:sldId id="256" r:id="a"/></p:sldIdLst><p:sldSz cx="12700000" cy="6350000"/></p:presentation>',
+    "ppt/_rels/presentation.xml.rels":rels(["a","slide","slides/slide1.xml"]),
+    "ppt/slides/slide1.xml":`<p:sld><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title" descr="SECRET"/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:p><a:r><a:t>Hello</a:t></a:r></a:p></p:txBody></p:sp>
+      <p:grpSp><p:grpSpPr><a:xfrm><a:off x="1270000" y="0"/><a:ext cx="2540000" cy="2540000"/><a:chOff x="0" y="0"/><a:chExt cx="1270000" cy="1270000"/></a:xfrm></p:grpSpPr>
+      <p:sp><p:nvSpPr><p:cNvPr id="3" name="In"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm rot="5400000"><a:off x="127000" y="127000"/><a:ext cx="127000" cy="254000"/></a:xfrm></p:spPr></p:sp></p:grpSp></p:spTree></p:cSld></p:sld>`,
+    "ppt/slides/_rels/slide1.xml.rels":rels(["n","notesSlide","../notesSlides/notesSlide1.xml"],["l","slideLayout","../slideLayouts/slideLayout1.xml"]),
+    "ppt/slideLayouts/slideLayout1.xml":'<p:sldLayout><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="ctrTitle"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="12700" y="25400"/><a:ext cx="38100" cy="50800"/></a:xfrm></p:spPr></p:sp></p:spTree></p:cSld></p:sldLayout>',
+    "ppt/notesSlides/notesSlide1.xml":"<n>SECRET</n>"}),"pptx");
+  assert.ok(!JSON.stringify(deck).includes("SECRET"));
+  // The place of the title comes from its layout. What is in a group is where the group puts it.
+  assert.deepEqual(deck.nodes.slice(1).map((n:any)=>[n.attrs.at,n.attrs.size,n.attrs.angle]),[["1,2","3,4",undefined],["120,20","20,40","90"]]);
+});
+
+test("shared formulas, dates and text that looks like a formula read as a person would type them",async()=>{
+  assert.deepEqual([shift("SUM(A1:B$2)+$C3*2",1,1),shift('IF(A1="A1",Sheet2!B2,LOG10(C3))',2,0),shift("A1",-1,0)],
+    ["SUM(B2:C$2)+$C4*2",'IF(A3="A1",Sheet2!B4,LOG10(C5))',"#REF!"]);
+  assert.deepEqual([0,25,26,701,702].map(letters),["A","Z","AA","ZZ","AAA"]);
+  const book=(sheet:string)=>read(pack({"xl/workbook.xml":'<workbook><sheets><sheet name="S" sheetId="4" r:id="a"/></sheets></workbook>',
+    "xl/_rels/workbook.xml.rels":rels(["a","worksheet","worksheets/sheet1.xml"],["b","sharedStrings","sharedStrings.xml"],["c","styles","styles.xml"]),
+    "xl/sharedStrings.xml":"<sst><si><r><t>two </t></r><r><t>runs</t></r><rPh><t>SECRET</t></rPh></si><si><t>=not</t></si></sst>",
+    "xl/styles.xml":'<styleSheet><numFmts><numFmt numFmtId="170" formatCode="yyyy/mm/dd hh:mm"/><numFmt numFmtId="171" formatCode="0.0 &quot;days&quot;"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="170"/><xf numFmtId="171"/></cellXfs></styleSheet>',
+    "xl/worksheets/sheet1.xml":`<worksheet><sheetData>${sheet}</sheetData></worksheet>`}),"xlsx");
+  const {nodes:[{attrs}]}=await book(`<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" s="1"><v>45292</v></c><c r="D1" s="2"><v>45292.5</v></c><c r="E1" s="3"><v>2.5</v></c><c r="F1" t="b"><v>1</v></c></row>
+    <row r="3"><c r="A3"><f t="shared" ref="A3:A4" si="0">B3*2</f><v>1</v></c></row><row><c><f t="shared" si="0"/><v>2</v></c></row>`);
+  assert.deepEqual(attrs,{name:"S","c:0:0":"two runs","c:0:1":"'=not","c:0:2":"2024-01-01","c:0:3":"2024-01-01 12:00","c:0:4":"2.5","c:0:5":"TRUE","c:2:0":"=B3*2","c:3:0":"=B4*2"});
+  const table=await read(new TextEncoder().encode('الاسم;القيمة\r\n"a;b";"say ""hi"""\r\n;3'),"csv");
+  assert.deepEqual(table.nodes[0].attrs,{name:"Sheet1","c:0:0":"الاسم","c:0:1":"القيمة","c:1:0":"a;b","c:1:1":'say "hi"',"c:2:1":"3"});
+});
+
+test("compressed diagrams, damaged and unknown files, and empty documents",async()=>{
+  const model='<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><UserObject id="u" label="&lt;b&gt;A&lt;/b&gt;&lt;br&gt;ب"><mxCell vertex="1" parent="1" style="ellipse;html=1;"><mxGeometry x="5" y="6" width="7" height="8"/></mxCell></UserObject>'+
+    '<mxCell id="k" vertex="1" parent="u"><mxGeometry x="1" y="1" width="2" height="2"/></mxCell><mxCell id="e" edge="1" parent="1" source="u"><mxGeometry><mxPoint x="50" y="60" as="targetPoint"/></mxGeometry></mxCell>'+
+    '<mxCell id="t" value="on the line" vertex="1" parent="e"><mxGeometry relative="1"/></mxCell></root></mxGraphModel>';
+  const packed=deflateRawSync(Buffer.from(encodeURIComponent(model))).toString("base64");
+  const {nodes}=await read(new TextEncoder().encode(`<mxfile><diagram name="P">${packed}</diagram></mxfile>`),"drawio");
+  assert.deepEqual(nodes.slice(1).map((n:any)=>[n.kind,n.text,n.attrs.at??n.attrs.to]),[["node","A\nب","5,6"],["node","","6,7"],["connector","on the line","50,60"]]);
+  for(const [bytes,ending] of [[new Uint8Array(50),"docx"],[word("<w:p>"),"docx"],[new TextEncoder().encode("%PDF-1.4"),"pdf"]] as [Uint8Array,string][])
+    await assert.rejects(read(bytes,ending),{message:"unreadable"});
+  await assert.rejects(read(new Uint8Array(),"svg"),{message:"unsupported"});
+  // A part that unpacks to far more than it should is stopped, not kept.
+  const bomb=unzip(pack({a:"0".repeat(6e7)}));
+  for(let i=0;i<6;i++) await bomb.text("a");
+  await assert.rejects(bomb.text("a"),{message:"too_large"});
+  assert.throws(()=>xml("<a><b></a></b>"));
+  assert.equal(xml('<!DOCTYPE a [<!ENTITY x "SECRET">]><a>&x;&#65;</a>').words,"&x;A");
+  for(const app of ["nosos","jadawel","shara2e7","rosoom"]) await Model.create(loro,crypto.randomUUID(),blank(app));
+});

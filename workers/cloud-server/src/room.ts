@@ -406,8 +406,9 @@ export class Room {
         if(!version) throw Error("stale");
         place=model.shift(anchor,version);
       } else {
-        const {target,left,first,last}=anchor;
-        place=JSON.parse(JSON.stringify({target,left,first,last}));
+        const {target,left,first,last,cell}=anchor;
+        if(cell!==undefined && !(Number.isInteger(cell) && cell>=0 && cell<2**32)) throw Error("stale");
+        place=JSON.parse(JSON.stringify({target,left,first,last,cell}));
         if(model.locate(place).detached) throw Error("stale");
       }
     } catch { return respond({error:"stale"},409); }

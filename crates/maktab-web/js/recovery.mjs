@@ -44,8 +44,8 @@ function replay(path, data) {
   });
 }
 
-export async function recover(file) {
-  const data = unpack(new Uint8Array(await file.arrayBuffer()));
+/** The document as it was last, from the original and the edits after it. `partial`: not all of them. */
+export async function restore(data) {
   const manifest = JSON.parse(globalThis.maktabManifest.json);
   const current = manifest.workers[data.app];
   // A bundle must never choose arbitrary script URLs, even on our origin.
@@ -60,6 +60,12 @@ export async function recover(file) {
       partial = reply.applied !== data.count;
     } catch { /* The original remains available even after a worker trap. */ }
   }
+  return { result, partial };
+}
+
+export async function recover(file) {
+  const data = unpack(new Uint8Array(await file.arrayBuffer()));
+  const { result, partial } = await restore(data);
   const ar = document.documentElement.lang === "ar";
   const dialog = document.createElement("dialog");
   const note = document.createElement("p");
