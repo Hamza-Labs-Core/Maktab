@@ -348,3 +348,12 @@ impl DocumentEngine for EngineDispatcher {
         Ok((units.len() <= MAX_UNITS).then_some(units))
     }
 }
+
+#[test]
+fn text_dispatch_reopens_without_an_office_suffix() {
+    let bytes = b"hello canary";
+    let engine=FormatDispatcher("txt");
+    let outline=engine.outline(AppType::Nosos,bytes).unwrap();
+    assert_eq!(outline[0].text,"hello canary");
+    assert_eq!(engine.search(AppType::Nosos,bytes,"canary",10).unwrap().len(),1);
+}

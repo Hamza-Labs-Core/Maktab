@@ -232,3 +232,15 @@ mod tests {
         assert_eq!(from_message("invalid page"), MobileError::Unsupported);
     }
 }
+
+#[test]
+fn text_and_grid_keep_their_container() {
+    use maktab_protocol::web::LocalFormat;
+    for (kind,format,input) in [(EngineKind::Nosos,LocalFormat::PlainText,&b"hello world"[..]),(EngineKind::Jadawel,LocalFormat::Tsv,b"x\ty\n3\t4")] {
+        let engine=open(kind,format,input.to_vec()).unwrap();
+        assert!(engine.editable());
+        let saved=engine.export().unwrap();
+        assert!(!saved.starts_with(b"PK"));
+        assert!(saved.windows(1).any(|byte|byte==&input[0..1]));
+    }
+}
