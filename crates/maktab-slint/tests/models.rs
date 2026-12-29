@@ -41,7 +41,7 @@ fn stale_duplicate_gap_and_recovery() {
     assert_eq!(state.apply(status(3)), Effect::Refresh);
     assert_eq!(state.apply(status(2)), Effect::Ignored);
     assert_eq!(
-        state.apply(event(4, UiPatch::Snapshot(Model::default()))),
+        state.apply(event(4, UiPatch::Snapshot(Box::default()))),
         Effect::Render
     );
     assert_eq!(state.model().pending, None);
@@ -62,13 +62,13 @@ fn grants_are_independent_and_rechecked() {
                 frozen_version: Some(9),
                 ..Default::default()
             };
-            s.apply(event(1, UiPatch::Snapshot(m.clone())));
+            s.apply(event(1, UiPatch::Snapshot(Box::new(m.clone()))));
             assert!(s.submit(CloudIntent::Request(9), &port).is_err());
             assert!(s.submit(CloudIntent::Revoke(4), &port).is_err());
             assert!(s.submit(CloudIntent::Mention(99), &port).is_err());
             m.pending = Some(0);
             m.can_request = true;
-            s.apply(event(2, UiPatch::Snapshot(m)));
+            s.apply(event(2, UiPatch::Snapshot(Box::new(m))));
             assert!(s.submit(CloudIntent::Request(9), &port).is_ok());
             assert!(s.submit(CloudIntent::Request(8), &port).is_err());
         }
@@ -82,12 +82,12 @@ fn stale_subscription_and_dirty_switch_are_inert() {
     let port = Port::default();
     state.apply(event(
         1,
-        UiPatch::Snapshot(Model {
+        UiPatch::Snapshot(Box::new(Model {
             subscription: 7,
             dirty: true,
             accounts: [1].into(),
             ..Default::default()
-        }),
+        })),
     ));
     assert_eq!(
         state.apply(event(
@@ -135,7 +135,7 @@ fn agents_never_get_more_than_their_person_and_only_their_person_manages_them() 
             document_agents: [mine, theirs].into(),
             ..Default::default()
         };
-        state.apply(event(1, UiPatch::Snapshot(model.clone())));
+        state.apply(event(1, UiPatch::Snapshot(Box::new(model.clone()))));
         let allows = |intent| state.submit(intent, &port).is_ok();
         for mode in [Read, Comment, Suggest, Edit] {
             assert_eq!(allows(CloudIntent::ApproveAgent(mode)), mode <= most);
@@ -157,7 +157,7 @@ fn agents_never_get_more_than_their_person_and_only_their_person_manages_them() 
             locked: true,
             ..model
         };
-        state.apply(event(2, UiPatch::Snapshot(locked)));
+        state.apply(event(2, UiPatch::Snapshot(Box::new(locked))));
         for intent in [
             CloudIntent::ApproveAgent(Read),
             CloudIntent::ChangeAgentMode(mine, Read),

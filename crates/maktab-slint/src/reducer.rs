@@ -154,7 +154,7 @@ pub struct UiEvent {
     pub patch: UiPatch,
 }
 pub enum UiPatch {
-    Snapshot(Model),
+    Snapshot(Box<Model>),
     Status(u32),
     Peers {
         subscription: u64,
@@ -229,7 +229,7 @@ impl State {
         self.seq = event.seq;
         match event.patch {
             UiPatch::Snapshot(m) => {
-                self.model = m;
+                self.model = *m;
                 self.gap = None;
             }
             UiPatch::Status(count) => self.model.pending = Some(count),
