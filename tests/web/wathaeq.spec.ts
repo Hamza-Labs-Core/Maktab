@@ -1024,18 +1024,24 @@ for (const engine of [chromium, firefox, webkit]) {
       return !!d && d[3] > 200 && d[0] > 200 && (red ? d[1] < 60 : d[1] > 240 && d[2] > 240);
     }, red);
     await paperIs(true);
-    // The previews next to these pages are all forty.
-    for (const number of ["1", "10", "19", "28", "37"]) {
+    const jump = async (number: string) => {
       await page.locator("#pdfPageInput").fill(number);
       await page.locator("#pdfPageInput").press("Enter");
       await page.locator(`#wathaeqViewer[data-pdf-page="${number}"]`).waitFor();
+    };
+    // Five windows of nine thumbnails cover all forty pages.
+    for (const number of ["1", "10", "19", "28", "37"]) {
+      await jump(number);
       await page.waitForFunction(() => {
         const all = [...document.querySelectorAll<HTMLCanvasElement>("#pdfOrganizerList .pdf-thumbnail")];
         return all.length === 9 && all.every(c =>
           c.width > 20 && c.height > 20 && c.getContext("2d")!.getImageData(c.width >> 1, c.height >> 1, 1, 1).data[3] > 200);
       });
     }
-    // No room for a copy of this one: it is empty, and the banner says why.
+    // Idle copies make room for page 37 even after more than 280 MiB of copies.
+    await paperIs(true);
+    // A single copy over half the cache budget leaves its page empty.
+    await jump("40");
     await paperIs(false);
     const banner = page.locator("#pdfPartialBanner");
     assert.match(await banner.innerText(), /pictures that are too large are grey, or their page stays empty/);
