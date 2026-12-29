@@ -26,6 +26,9 @@ use std::sync::Arc;
 const MIN_SHEET: (f64, f64) = (320.0, 240.0);
 /// Scales the renderer accepts. Beyond them the layout is zoomed.
 const RENDER_SCALE: (f32, f32) = (0.5, 3.0);
+
+/// Part of a pixel by which every tile is moved.
+const OFF_THE_TIE: f64 = 0.03;
 /// Layouts kept, one for each sheet in view.
 const MAX_LAYOUTS: usize = 4;
 
@@ -193,7 +196,10 @@ impl DocumentEngine for JadawelEngine {
         let zoom = total / scale;
         let bled = rect.with_bleed(size);
         let right = size.0 - (bled.x + bled.width);
-        let scroll = |pixels: u32| f64::from(pixels) / f64::from(total);
+        // The engine moves every line to a whole pixel. A line that is exactly between two of
+        // them would go to one side in this tile and to the other side in the next one, so all
+        // tiles are drawn a little away from such places.
+        let scroll = |pixels: u32| (f64::from(pixels) + OFF_THE_TIE) / f64::from(total);
         let viewport = Viewport {
             width: extent_for(f32::MAX, scale, bled.width),
             height: extent_for(f32::MAX, scale, bled.height),

@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Maktab</string>
+
+    <string name="language">Language</string>
+    <string name="settings">Settings</string>
+    <string name="back">Back</string>
+    <string name="close">Close</string>
+    <string name="open_file">Open a file</string>
+    <string name="open_file_detail">Word, Excel, PowerPoint, PDF or a diagram</string>
+    <string name="scan">Scan to PDF</string>
+    <string name="scan_detail">Photograph pages with the camera</string>
+    <string name="samples">Look around</string>
+    <string name="opening">Opening…</string>
+
+    <string name="export">Save a copy</string>
+    <string name="edit">Edit text</string>
+    <string name="pen">Pen</string>
+    <string name="undo">Undo</string>
+    <string name="signatures">Signatures</string>
+    <string name="page_colour">Page colour</string>
+    <string name="page_count">%1$d of %2$d</string>
+    <string name="sheet">Sheet %1$d</string>
+    <string name="partial">Something in this file cannot be shown here.</string>
+    <string name="exported">The copy is saved.</string>
+    <string name="ink_left_out">The copy is saved without your pen strokes. This kind of file cannot hold them yet.</string>
+
+    <string name="edit_hint">Choose a paragraph or a cell</string>
+    <string name="edit_text">Text</string>
+    <string name="edit_empty">There is no text to change here.</string>
+
+    <string name="scan_first">Take a picture of the first page</string>
+    <string name="scan_first_detail">Place, time and phone model are removed from every picture.</string>
+    <string name="scan_add">Add a page</string>
+    <string name="scan_finish">Make the PDF</string>
+    <string name="scan_page">Page %1$d</string>
+    <string name="scan_remove">Remove</string>
+    <string name="scan_refused">Page %1$d is damaged. Take it again.</string>
+
+    <string name="sign_none">Nobody has signed this file.</string>
+    <string name="sign_signed_detail">The file has not changed since it was signed. The identity of the signer is not confirmed on this phone.</string>
+    <string name="sign_verified_detail">The file has not changed since it was signed, and the identity of the signer is confirmed.</string>
+    <string name="sign_modified_detail">The file was changed after it was signed. Do not rely on it.</string>
+    <string name="sign_unavailable_detail">This signature cannot be checked here.</string>
+    <string name="sign_revision">Signature %1$d</string>
+    <string name="sign_timestamp">With a trusted time</string>
+    <string name="sign_covers">Covers the whole file</string>
+    <string name="sign_covers_part">Something was added after it</string>
+    <string name="approve_title">Approve with your fingerprint or face</string>
+    <string name="approve_detail">Try it with this file. The key stays in this phone, and nothing is sent.</string>
+    <string name="approve_action">Try it now</string>
+    <string name="approve_done">It works. This phone can approve documents.</string>
+    <string name="approve_prompt">Approve this document</string>
+    <string name="approve_unavailable">Set up a fingerprint or face lock in the phone settings first.</string>
+
+    <string name="account">Account</string>
+    <string name="sign_in">Sign in</string>
+    <string name="organisation">Short name of your organisation</string>
+    <string name="region">Home region</string>
+    <string name="region_ksa">Saudi Arabia</string>
+    <string name="region_eu">Europe</string>
+    <string name="region_us">United States</string>
+    <string name="sign_in_closed">Signing in from the phone is not open yet in this region.</string>
+    <string name="sign_in_cancelled">You did not finish signing in.</string>
+    <string name="sign_in_done">You are signed in.</string>
+    <string name="theme">Appearance</string>
+    <string name="theme_system">Like the phone</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="hide_content">Hide documents from screenshots</string>
+    <string name="hide_content_detail">Also hides them in the list of open apps</string>
+
+    <string name="error_unsupported">This file cannot be opened. It may be damaged, or of another kind.</string>
+    <string name="error_permission">The phone no longer allows access to this file. Choose it again.</string>
+    <string name="error_budget">This file is too large for this phone.</string>
+    <string name="error_key">This needs the lock of your phone. Unlock it and try again.</string>
+    <string name="error_stale">The document changed in the meantime. Try again.</string>
+    <string name="error_offline">There is no connection.</string>
+    <string name="error_internal">Something went wrong. Open the file again.</string>
+    <string name="error_no_camera">There is no camera app on this phone.</string>
+</resources>

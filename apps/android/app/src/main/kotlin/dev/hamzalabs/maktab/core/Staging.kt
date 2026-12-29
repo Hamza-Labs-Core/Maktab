@@ -1,0 +1,51 @@
+package dev.hamzalabs.maktab.core
+
+import dev.hamzalabs.maktab.core.generated.MobileException
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+
+/** Private copies of opened and exported files. Their names say nothing about them. */
+class Staging(val folder: File) {
+    init {
+        folder.mkdirs()
+    }
+
+    /** Copy [input] under [name]. The name appears only when every byte is written. */
+    fun take(name: String, input: InputStream, limit: Long = MAX_BYTES) {
+        val part = File(folder, "$name.part")
+        try {
+            FileOutputStream(part).use { out ->
+                val buffer = ByteArray(CHUNK)
+                var total = 0L
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    if (total > limit) throw MobileException.BudgetExceeded()
+                    out.write(buffer, 0, count)
+                }
+                if (total == 0L) throw MobileException.Unsupported()
+                out.fd.sync()
+            }
+            if (!part.renameTo(File(folder, name))) throw IOException()
+        } finally {
+            part.delete()
+        }
+    }
+
+    /** Write the staged file [name] to [output], which fails unless all of it arrives. */
+    fun give(name: String, bytes: Long, output: OutputStream) {
+        val copied = File(folder, name).inputStream().use { it.copyTo(output, CHUNK) }
+        output.flush()
+        if (copied != bytes) throw IOException()
+    }
+
+    companion object {
+        const val CHUNK = 64 * 1024
+        /** The core refuses what does not fit the memory. This only protects the storage. */
+        const val MAX_BYTES = 256L * 1024 * 1024
+    }
+}

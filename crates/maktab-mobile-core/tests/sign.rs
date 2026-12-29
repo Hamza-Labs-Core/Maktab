@@ -13,16 +13,14 @@ use maktab_sign_pki::{Digest32, UnixTime};
 use pki::{Key, Pki, HOUR, NOW, SIGNED_AT};
 use support::{config, Host};
 use wathaeq_core::signature::{embed, prepare, FieldPlan, FieldSlot, HexCapacity, VerifiedBase};
-use wathaeq_core::{Limits, Rect};
+use wathaeq_core::{inspect_signatures, Limits, Rect};
 
 fn agreement() -> Vec<u8> {
     maktab_mobile::demo::bytes(EngineKind::Wathaeq, true).to_vec()
 }
 
-/// Sign the next revision of `bytes`, with a time stamp or without one.
-fn sign(pki: &Pki, bytes: Vec<u8>, number: u32, stamped: bool) -> Vec<u8> {
-    let base = VerifiedBase::new(bytes, Limits::attachment()).unwrap();
-    let slot = FieldSlot {
+fn slot(number: u32) -> FieldSlot {
+    FieldSlot {
         name: format!("signature{number}"),
         page: 0,
         rect: Rect {
@@ -31,8 +29,17 @@ fn sign(pki: &Pki, bytes: Vec<u8>, number: u32, stamped: bool) -> Vec<u8> {
             w: 120.0,
             h: 60.0,
         },
-    };
-    let plan = FieldPlan::new(slot, "20260601000000Z");
+    }
+}
+
+/// Sign the next revision of `bytes`, with a time stamp or without one. The first of two
+/// signatures makes the place of the second one.
+fn sign(pki: &Pki, bytes: Vec<u8>, number: u32, stamped: bool) -> Vec<u8> {
+    let base = VerifiedBase::new(bytes, Limits::attachment()).unwrap();
+    let mut plan = FieldPlan::new(slot(number), "20260601000000Z");
+    if number == 1 {
+        plan.reserve.push(slot(2));
+    }
     let prepared = prepare(&base, &plan, HexCapacity::KiB32).unwrap();
     let stamp = stamped.then_some((&pki.tsa, SIGNED_AT + HOUR));
     let cms = pki.pades(Digest32(prepared.range_digest()), stamp);
@@ -85,7 +92,12 @@ fn a_changed_byte_is_a_modified_file() {
         + 40;
     changed[start] ^= 1;
     let state = verify(&changed, None, UnixTime(NOW)).state;
-    assert_eq!(state, SignatureState::Modified);
+    assert_eq!(
+        state,
+        SignatureState::Modified,
+        "{:?}",
+        inspect_signatures(&changed, Limits::attachment())
+    );
 }
 
 #[test]

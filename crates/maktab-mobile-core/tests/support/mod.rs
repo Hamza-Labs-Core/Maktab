@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 pub const KEY: [u8; 32] = [7; 32];
 
 pub struct Host {
+    low_memory: bool,
     pub folder: tempfile::TempDir,
     pub runtime: Arc<MobileRuntime>,
 }
@@ -36,16 +37,28 @@ impl Host {
     pub fn new(low_memory: bool) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let runtime = MobileRuntime::new(config(folder.path(), low_memory)).unwrap();
-        Self { folder, runtime }
+        Self {
+            low_memory,
+            folder,
+            runtime,
+        }
     }
 
     /// The app was ended and starts again with the same files.
     pub fn restart(self) -> Self {
-        let Self { folder, runtime } = self;
+        let Self {
+            low_memory,
+            folder,
+            runtime,
+        } = self;
         runtime.close();
         drop(runtime);
-        let runtime = MobileRuntime::new(config(folder.path(), false)).unwrap();
-        Self { folder, runtime }
+        let runtime = MobileRuntime::new(config(folder.path(), low_memory)).unwrap();
+        Self {
+            low_memory,
+            folder,
+            runtime,
+        }
     }
 
     pub fn sample(&self, engine: EngineKind, arabic: bool) -> Arc<MobileSession> {
