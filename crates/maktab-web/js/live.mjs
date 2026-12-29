@@ -1,22 +1,27 @@
 // Optional staging entry. Never read file bytes, the clipboard, speaker notes
 // or hidden document metadata into a shared projection.
 export function capture(app,find=s=>document.querySelector(s)) {
+  const editable=input=>input && !input.readOnly && !input.hidden && !input.disabled;
   if(app==="nosos") {
     const rich=find('#enginePanel[data-engine-rich="true"]') && find("#caretOverlay");
-    if(rich) return {target:"paragraph."+rich.dataset.block,input:rich};
+    if(rich) {
+      if(!editable(rich) || !rich.dataset.block) return;
+      const cell=rich.dataset.cell?".cell."+rich.dataset.cell.replaceAll(",","."):"";
+      return {target:"paragraph."+rich.dataset.block+cell,input:rich};
+    }
     const input=find("#editorSurface");
-    if(input && !input.readOnly) return {target:"body",input};
+    if(editable(input)) return {target:"body",input};
   }
   if(app==="jadawel") {
     const cell=find("#jadawelWorkspace")?.dataset.sheetActive;
     const sheet=find('.sheet-tab[aria-selected="true"]')?.dataset.sheetTab;
     const input=find("#sheetFormulaInput");
-    if(cell && sheet && input) return {target:"cell."+sheet+"."+cell,input};
+    if(cell && sheet && editable(input)) return {target:"cell."+sheet+"."+cell,input};
   }
   if(app==="shara2e7" || app==="rosoom") {
     const id=find(".scene-text:not([hidden])[data-text]")?.dataset.text;
     const input=find("#sceneText");
-    if(id && input) return {target:"shape."+id,input};
+    if(id && editable(input)) return {target:"shape."+id,input};
   }
   if(app==="wathaeq") {
     const slot=find(".pdf-org-item.active[data-slot-id]")?.dataset.slotId;
@@ -77,7 +82,27 @@ export function mount(workerPath,launch) {
   const people=new Map();
   panel.append(close,title,status,message,peers,fields,range,comments,admin);
   let worker,room,snapshot,target,surface,composing=false,saved=false,revoked=false;
-  let inputVersion=0;
+  let inputVersion=0,render=0,mirroring=false;
+  function sourceActive(){
+    if(!surface?.input?.isConnected || !surface.session || !snapshot || revoked) return false;
+    const active=capture(snapshot.app);
+    return active?.input===surface.input && active.target===target &&
+      surface.session===document.querySelector("#enginePanel")?.dataset.localSession;
+  }
+  function listen() {
+    const field=surface?.input;
+    if(!field) return;
+    field.addEventListener("compositionstart",()=>{if(sourceActive()) composing=true;});
+    field.addEventListener("compositionend",()=>{composing=false;});
+    field.addEventListener("input",event=>{
+      if(mirroring || composing || event.isComposing || text.readOnly || !sourceActive()) return;
+      text.value=field.value;
+      changed();
+    });
+    field.addEventListener("select",()=>{
+      if(!mirroring && sourceActive()) send({kind:"presence",anchor:anchor(target,field)});
+    });
+  }
   const names={
     saved:["Saved","تم الحفظ"],local:["Saved on this device","تم الحفظ على هذا الجهاز"],
     offline:["Offline","غير متصل"],revoked:["No longer shared","لم تعد المشاركة متاحة"],
@@ -106,8 +131,8 @@ export function mount(workerPath,launch) {
   };
   function send(event) {
     if(!worker || revoked) return;
-    if(event.kind!=="presence") state("pending");
-    worker.postMessage(event);
+    if(event.kind!=="presence" && event.kind!=="paint") state("pending");
+    worker.postMessage(event.anchor?{...event,render}:event);
   }
   const cursor=()=>send({kind:"presence",anchor:anchor(target,text)});
   text.onselect=cursor;
@@ -118,7 +143,7 @@ export function mount(workerPath,launch) {
   function changed(){
     if(!composing && !text.readOnly) {
       inputVersion++;
-      send({kind:"edit",target,text:text.value,version:inputVersion});
+      send({kind:"edit",target,text:text.value,version:inputVersion,render});
     }
   }
   text.oninput=changed;
@@ -213,13 +238,18 @@ export function mount(workerPath,launch) {
     const key="maktab-live-"+id;
     const seed=sessionStorage.getItem(key)??JSON.stringify([...crypto.getRandomValues(new Uint8Array(32))]);
     sessionStorage.setItem(key,seed);
-    worker.onmessage=({data:{kind,value}})=>{
+    worker.onmessage=({data:{kind,value,version}})=>{
       if(revoked) return;
-      if(kind==="status"){state(value);return;}
+      if(kind==="status"){
+        if(version>=inputVersion || !["saved","local"].includes(value)) state(value);
+        return;
+      }
       if(kind==="leave"){people.delete(value.actor);presence();return;}
       if(kind==="presence"){people.set(value.actor,value.anchor);presence();return;}
       if(kind!=="snapshot") return;
       const first=!snapshot;
+      if(value.waiting || snapshot?.waiting) message.textContent=value.waiting?
+        tr("100 people are editing. You can watch until a place opens.","يحرّر ١٠٠ شخص الآن. يمكنك المشاهدة حتى يتاح مكان."):"";
       snapshot=value;
       target??=Object.keys(value.fields)[0];
       title.textContent=value.app+" · "+target;
@@ -227,9 +257,12 @@ export function mount(workerPath,launch) {
       if(first) {
         fields.replaceChildren(text);
         if(snapshot.role==="owner") manage();
-        cursor();
+        listen();
       }
-      if(!composing && (value.version??0)>=inputVersion){
+      const paint=!composing && value.version>=inputVersion;
+      if(paint) render=value.render;
+      send({kind:"paint",render,seen:value.render});
+      if(paint){
         const next=value.fields[target].text;
         if(text.value!==next) {
           const {selectionStart,selectionEnd}=text;
@@ -237,11 +270,13 @@ export function mount(workerPath,launch) {
           text.setSelectionRange(selectionStart,selectionEnd);
         }
       }
-      if(surface?.input && !text.readOnly && surface.input.isConnected &&
-         surface.session && surface.session===document.querySelector("#enginePanel")?.dataset.localSession &&
-         capture(value.app)?.target===target && surface.input.value!==text.value && !composing){
-        surface.input.value=text.value;
-        surface.input.dispatchEvent(new InputEvent("input",{bubbles:true,inputType:"insertText"}));
+      if(first) cursor();
+      if(paint && !text.readOnly && sourceActive() && surface.input.value!==text.value){
+        mirroring=true;
+        try {
+          surface.input.value=text.value;
+          surface.input.dispatchEvent(new InputEvent("input",{bubbles:true,inputType:"insertText"}));
+        } finally { mirroring=false; }
       }
       showComments();presence();
     };

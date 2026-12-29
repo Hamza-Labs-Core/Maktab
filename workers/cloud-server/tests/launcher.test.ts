@@ -42,3 +42,12 @@ test("selection uses scalars, each app has a stable collaboration target",()=>{
     if(app!=="wathaeq") assert.equal(found?.input,box);
   }
 });
+
+test("a hidden or read-only input never becomes the source of a share",()=>{
+  for(const box of [{hidden:true},{readOnly:true},{disabled:true}]) {
+    const get=key=>key==="#editorSurface"?box:null;
+    assert.equal(capture("nosos",get),undefined);
+  }
+  const rich={dataset:{block:"5",cell:"5,2,3"}};
+  assert.equal(capture("nosos",s=>s.includes("enginePanel")?{}:rich).target,"paragraph.5.cell.5.2.3");
+});

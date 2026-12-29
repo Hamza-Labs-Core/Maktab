@@ -66,6 +66,7 @@ jobs:
         working-directory: workers/cloud-server
         run: |
           npm ci
+          npm run typecheck
           npm run dry-run
 
   edge-gateway-tests:

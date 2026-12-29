@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { neon } from "@neondatabase/serverless";
 import { account, auth } from "./auth.ts";
 import { allows } from "./policy.ts";
-import { apply, authorize, can, identify, initial, project, protocol, validateUpgrade } from "./live.ts";
+import { apply, authorize, can, identify, initial, project, protocol, seat, validateUpgrade } from "./live.ts";
 import type { Change, Identity, Meta, Role, State } from "./live.ts";
 
 export interface Env {
@@ -14,16 +14,16 @@ export interface Env {
   OIDC_CLIENT_SECRET:string;
   ORIGIN:string;
 }
-type Peer = Identity & {room:string,digest?:string,actor:string};
+type Peer = Identity & {room:string,digest?:string,actor:string,joined?:number,waiting?:boolean};
 type RecordRow = {state:State,policy:Meta};
 const encode=(value:unknown)=>new TextEncoder().encode(JSON.stringify(value));
 const respond=(payload:unknown,status=200)=>Response.json(payload,{status,headers:{
   "cache-control":"no-store","referrer-policy":"no-referrer","x-content-type-options":"nosniff"}});
 const denied=()=>respond({error:"denied"},403);
-const roomPattern=/^\/v1\/live\/([0-9a-f-]{36})\/(room|projection|comments|invite|link|stop|revoke|changes)$/;
+const roomPattern=/^\/v1\/live\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(room|projection|comments|invite|link|stop|revoke|changes)$/;
 const tokenPattern=/^\/s\/([0-9a-f]{32})([0-9a-f]{64})$/;
 const uuid=(s:string)=>s.slice(0,8)+"-"+s.slice(8,12)+"-"+s.slice(12,16)+"-"+s.slice(16,20)+"-"+s.slice(20);
-const current=(role:Role,doc:State,ack?:string)=>({kind:"snapshot",...project(doc,role),ack});
+const current=(role:Role,doc:State,ack?:string,waiting=false)=>({kind:"snapshot",...project(doc,role),ack,waiting});
 const fault=(err:any)=>{
   if (err?.code==="MK413" || err?.code==="MK429") return respond({error:"limit"},err.code==="MK413"?413:429);
   console.warn("live.request.failed");
@@ -66,10 +66,23 @@ export default {
         const id=crypto.randomUUID(), data=encode(fields);
         const sql=neon(env.DATABASE_URL);
         const policy={owner:owner.sub,grants:{},links:{}};
+        await sql`INSERT INTO maktab_live.uploads(id) VALUES(${id})`;
         await env.BLOBS.put("initial/"+id,data);
-        // Never acknowledge before both the immutable genesis and SQL commit.
-        await sql`INSERT INTO maktab_live.rooms(id,owner,state,policy,bytes)
-          VALUES(${id},${owner.sub},${JSON.stringify(doc)}::jsonb,${JSON.stringify(policy)}::jsonb,${data.length})`;
+        try {
+          const [created]=await sql`INSERT INTO maktab_live.rooms(id,owner,state,policy,bytes)
+            SELECT id,${owner.sub},${JSON.stringify(doc)}::jsonb,${JSON.stringify(policy)}::jsonb,${data.length}
+            FROM maktab_live.uploads WHERE id=${id} AND created_at>now()-interval '1 hour' RETURNING id`;
+          if(!created) throw Error("expired");
+        } catch(err:any) {
+          // Only a definitive rejection permits immediate deletion. On an
+          // unknown SQL outcome, let the sweeper check for a committed room.
+          if(err.code==="MK413" || err.code==="MK429") {
+            await env.BLOBS.delete("initial/"+id);
+            await sql`DELETE FROM maktab_live.uploads WHERE id=${id}`;
+          }
+          throw err;
+        }
+        await sql`DELETE FROM maktab_live.uploads WHERE id=${id}`.catch(()=>console.warn("live.upload.cleanup.pending"));
         console.info("live.create.ok");
         return respond({id},201);
       }
@@ -85,6 +98,12 @@ export default {
     if (env.LIVE_ENABLED!=="true") return;
     const sql=neon(env.DATABASE_URL);
     await sql`DELETE FROM maktab_live.sessions WHERE expires<=now()`;
+    const abandoned=await sql`SELECT u.id,r.id IS NULL AS orphan FROM maktab_live.uploads u
+      LEFT JOIN maktab_live.rooms r ON r.id=u.id WHERE u.created_at<now()-interval '24 hours' LIMIT 100`;
+    for(const {id,orphan} of abandoned) {
+      if(orphan) await env.BLOBS.delete("initial/"+id);
+      await sql`DELETE FROM maktab_live.uploads WHERE id=${id}`;
+    }
     const due=await sql`SELECT id FROM maktab_live.rooms WHERE purge_after<=now() LIMIT 100`;
     for(const {id} of due){
       await env.BLOBS.delete("initial/"+id);
@@ -102,6 +121,29 @@ export class DocumentRoom extends DurableObject<Env> {
     this.tail=next.then(()=>{},()=>{});
     return next;
   }
+  private async remember(key:string,value:{expires:number,link?:string,count?:number}) {
+    const store=this.ctx.storage;
+    if(!await store.getAlarm()) await store.setAlarm(Date.now()+60000);
+    await store.put(key,value);
+  }
+  async alarm() {
+    await this.ordered(async()=>{
+      const store=this.ctx.storage;
+      let startAfter="",next=Infinity;
+      for(;;) {
+        const page=await store.list<{expires:number}>({startAfter,limit:100});
+        const expired=[];
+        for(const [key,item] of page){
+          startAfter=key;
+          if(item.expires<=Date.now()) expired.push(key);
+          else next=Math.min(next,item.expires);
+        }
+        if(expired.length) await store.delete(expired);
+        if(page.size<100) break;
+      }
+      if(Number.isFinite(next)) await store.setAlarm(Math.min(next,Date.now()+60000));
+    });
+  }
   private async read(room:string):Promise<RecordRow|null> {
     const sql=neon(this.env.DATABASE_URL);
     const [row]=await sql`SELECT state,policy FROM maktab_live.rooms WHERE id=${room} AND purge_after IS NULL`;
@@ -116,12 +158,24 @@ export class DocumentRoom extends DurableObject<Env> {
     return authorize(meta,peer,Date.now());
   }
   private async sendAll(row:RecordRow,extra?:object,source?:WebSocket,ack?:string) {
-    for(const socket of this.ctx.getWebSockets()){
-      const peer:Peer=socket.deserializeAttachment();
-      const role=await this.check(peer,row.policy);
-      if(!role){ socket.close(4003,"revoked"); continue; }
-      if(extra && socket===source) continue;
-      try { socket.send(encode(extra??current(role,row.state,source===socket?ack:undefined))); }
+    const active=this.ctx.getWebSockets().map(socket=>({socket,peer:socket.deserializeAttachment() as Peer}))
+      .sort((a,b)=>(a.peer.joined??0)-(b.peer.joined??0));
+    let occupied=0;
+    for(const {socket,peer} of active){
+      if(socket===source && extra && "kind" in extra && extra.kind==="leave") continue;
+      const grant=await this.check(peer,row.policy);
+      if(!grant){ socket.close(4003,"revoked"); continue; }
+      const role=seat(grant,occupied);
+      if(can(role,"edit")) occupied++;
+      const changed=!!peer.waiting!==(grant!==role);
+      if(changed) {
+        peer.waiting=grant!==role;
+        socket.serializeAttachment(peer);
+      }
+      try {
+        if(!extra || changed) socket.send(encode(current(role,row.state,source===socket?ack:undefined,peer.waiting)));
+        if(extra && socket!==source) socket.send(encode(extra));
+      }
       catch { socket.close(1011); }
     }
   }
@@ -173,9 +227,19 @@ export class DocumentRoom extends DurableObject<Env> {
         const link=policy.links[digest];
         if(!link || link.expires<=Date.now()) return denied();
         const {password}=await payload(req,1024);
-        if(link.pass && (!password || await passcode(password,digest)!==link.pass)) return denied();
+        if(link.pass) {
+          const bucket="fail/"+digest;
+          const prior=await this.ctx.storage.get<{expires:number,count:number}>(bucket);
+          const failures=prior && prior.expires>Date.now()?prior:{expires:Date.now()+300000,count:0};
+          if(failures.count>=5) return respond({error:"limit"},429);
+          if(typeof password!=="string" || !password || await passcode(password,digest)!==link.pass) {
+            await this.remember(bucket,{...failures,count:failures.count+1});
+            return denied();
+          }
+          await this.ctx.storage.delete(bucket);
+        }
         const ticket=crypto.randomUUID();
-        await this.ctx.storage.put("ticket/"+await identify(ticket),{link:digest,expires:Math.min(link.expires,Date.now()+3600000)});
+        await this.remember("ticket/"+await identify(ticket),{link:digest,expires:Math.min(link.expires,Date.now()+3600000)});
         return new Response(JSON.stringify({id:room}),{headers:{
           "content-type":"application/json","cache-control":"no-store",
           "set-cookie":"__Host-live_"+room+"="+ticket+"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=3600"}});
@@ -192,15 +256,26 @@ export class DocumentRoom extends DurableObject<Env> {
       if(!role || !allows(role,req.method,action==="room"?"/v1/live/"+room+"/projection":path)) return denied();
       if(action==="room"){
         if(!validateUpgrade(req.headers,this.env.ORIGIN)) return denied();
+        const occupied=this.ctx.getWebSockets().filter(socket=>{
+          const p=socket.deserializeAttachment() as Peer;
+          const allowed=authorize(policy,p,Date.now());
+          return !p.waiting && allowed && can(allowed,"edit");
+        }).length;
+        const assigned=seat(role,occupied);
+        peer.waiting=role!==assigned;
+        peer.joined=Date.now();
         const [client,server]=Object.values(new WebSocketPair());
         this.ctx.acceptWebSocket(server);
         server.serializeAttachment(peer);
-        server.send(encode(current(role,state)));
+        server.send(encode(current(assigned,state,undefined,peer.waiting)));
         return new Response(null,{status:101,webSocket:client,headers:{"Sec-WebSocket-Protocol":protocol}});
       }
       if(req.method==="GET") return respond(current(role,state));
       const body=await payload(req);
-      if(action==="changes"||action==="comments") return this.change(peer,row,role,body);
+      if(action==="changes"||action==="comments"){
+        if(action==="changes"?body.kind!=="edit":!["comment","reply","resolve"].includes(body.kind)) return denied();
+        return this.change(peer,row,role,body);
+      }
       if(role!=="owner") return denied();
       const sql=neon(this.env.DATABASE_URL);
       const expires=body.expires;
@@ -215,11 +290,12 @@ export class DocumentRoom extends DurableObject<Env> {
       } else {
         if(!Number.isSafeInteger(expires) || expires<=Date.now()) return denied();
         if(action==="invite"){
-          if(!["viewer","editor","commenter"].includes(body.role) || !/^[a-zA-Z0-9_.@:-]{1,200}$/.test(body.subject)
+          if(typeof body.subject!=="string" || !["viewer","editor","commenter"].includes(body.role) || !/^[a-zA-Z0-9_.@:-]{1,200}$/.test(body.subject)
             || Object.hasOwn(Object.prototype,body.subject)) return denied();
           policy.grants[body.subject]={role:body.role,expires};
           result={url:this.env.ORIGIN+"/#live/"+room};
         } else if(action==="link"){
+          if(body.password!==undefined && (typeof body.password!=="string" || new TextEncoder().encode(body.password).length>512)) return denied();
           const secret=room.replaceAll("-","")+crypto.randomUUID().replaceAll("-","")+crypto.randomUUID().replaceAll("-","");
           const digest=await identify(secret);
           policy.links[digest]={expires,pass:body.password?await passcode(body.password,digest):undefined};
@@ -241,8 +317,8 @@ export class DocumentRoom extends DurableObject<Env> {
       const row=await this.read(peer.room);
       const role=row && await this.check(peer,row.policy);
       if(!row || !role) return socket.close(4003,"revoked");
-      const change=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(message));
-      const res=await this.change(peer,row,role,change,socket);
+      const change=JSON.parse(new TextDecoder("utf-8",{fatal:true,ignoreBOM:false}).decode(message));
+      const res=await this.change(peer,row,peer.waiting?"viewer":role,change,socket);
       if(!res.ok) socket.close(4003,"revoked");
     }).catch(()=>socket.close(1011));
   }

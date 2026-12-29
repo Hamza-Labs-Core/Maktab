@@ -10,14 +10,20 @@ export class Replica {
     const event=this.queue[0];
     if(event && event.id!==this.sent && this.send(event)!==false) this.sent=event.id;
   }
-  async write(target,value) {
+  async write(target,value,displayed=this.fields[target]) {
     if(!["owner","editor"].includes(this.role)) throw Error("denied");
     const field=this.fields[target];
-    if(field.text===value) return;
-    const action=edit(target,field,value);
+    if(displayed.text===value) {
+      this.status(this.queue.length?"local":"saved");
+      return displayed;
+    }
+    // The latest received snapshot may still be in the UI event queue.
+    // Name only characters that were actually displayed to this writer.
+    const action=edit(target,displayed,value);
     const copy=merge(field,action);
     await this.push(action);
     this.fields[target]=copy;
+    return displayed===field?copy:merge(displayed,action);
   }
   async push(event) {
     const queue=[...this.queue,event];

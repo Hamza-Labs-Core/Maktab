@@ -138,7 +138,7 @@ export function stageRelease(build: string, dir = output, engines?: EngineInputs
     const script = (name: string) => readFileSync(join(web, "js", name + ".mjs"), "utf8");
     const model = emitLazy("live-model", "js", jsType, script("live-model"));
     const replica = emitLazy("live-replica", "js", jsType, script("replica").replace("./live-model.mjs", model));
-    const worker = emitLazy("live-worker", "js", jsType, script("live-worker").replace("./replica.mjs", replica));
+    const worker = emitLazy("live-worker", "js", jsType, script("live-worker").replace("./replica.mjs", replica).replace("./live-model.mjs", model));
     const panel = emitLazy("live-panel", "js", jsType, script("live"));
     const style = emitLazy("live-panel", "css", "text/css; charset=utf-8", minifyCss(readFileSync(join(web, "js/live.css"), "utf8")));
     liveBoot = `const share=document.createElement("button");

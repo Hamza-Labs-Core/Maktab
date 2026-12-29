@@ -53,11 +53,11 @@ const isOpen = async (page: Page, name: string, text: string) => {
     document.querySelector<HTMLTextAreaElement>("#editorSurface")?.value === value, [name.split(".")[0]!, text])
     .catch(async cause => {
       const state = await page.evaluate(() => ({
-        name: document.querySelector("#docFilename")?.textContent,
-        text: document.querySelector<HTMLTextAreaElement>("#editorSurface")?.value,
-        question: document.querySelector('.confirm-dialog[aria-labelledby="dirtyTitle"]')?.textContent,
-        waiting: document.querySelector("#queuedFiles")?.textContent,
-        message: document.querySelector("#toast")?.textContent,
+        hasName: Boolean(document.querySelector("#docFilename")?.textContent),
+        characters: document.querySelector<HTMLTextAreaElement>("#editorSurface")?.value.length,
+        question: !!document.querySelector('.confirm-dialog[aria-labelledby="dirtyTitle"]'),
+        waiting: document.querySelector("#queuedFiles")?.childElementCount,
+        hasMessage: Boolean(document.querySelector("#toast")?.textContent),
       }));
       throw new Error("Open timed out " + JSON.stringify(state), { cause });
     });
@@ -170,6 +170,20 @@ for (const engine of [chromium, firefox, webkit]) {
     const s = locales[lang] as Record<string, string>;
     const about = (key: string, ...files: string[]) =>
       s[key]!.replace("{files}", files.join(" · ")).replace("{file}", files[0]!).replace("{max}", "128");
+
+    test(`${name} ${lang} reopen a local recovery bundle as a new document`, async t => {
+      const page = await launcher(t, engine, lang);
+      const original = "first";
+      const draft = "مسودة 🙂";
+      const head = JSON.stringify({ version: 1, format: "plain_text",
+        originalBytes: Buffer.byteLength(original), draftBytes: Buffer.byteLength(draft) });
+      await choose(page, [["maktab-recovery.bin", head + "\n" + original + draft]]);
+      const dialog = page.locator("dialog[open]");
+      assert.equal(await dialog.locator("a").getAttribute("download"), "original.txt");
+      await dialog.getByRole("button").first().click();
+      await isOpen(page, "recovered.txt", draft);
+      assert.equal(await dialog.count(), 0);
+    });
 
     test(`${name} ${lang} while a file is read the buttons, the shortcut and the palette choose another one`, async t => {
       const page = await launcher(t, engine, lang);

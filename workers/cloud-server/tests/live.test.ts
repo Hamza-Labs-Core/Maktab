@@ -52,3 +52,24 @@ test("expired links, stopped rooms, downgraded users, wrong origin and protocol 
   assert.ok(!validateUpgrade(new Headers({...headers,"sec-websocket-protocol":"other"}),headers.origin));
   assert.notEqual(await identify("secret"), "secret");
 });
+
+test("a delayed comment and cursor still point at the selected words after a remote prefix",async()=>{
+  const {pin}=await import("../../../crates/maktab-web/js/live-model.mjs");
+  const doc=initial("nosos",{body:"بسم الله"});
+  const anchor=pin(doc.fields.body,{target:"body",start:4,end:8});
+  apply(doc,edit("body",doc.fields.body,"🙂 بسم الله"),"two","editor");
+  const at={target:"body",start:6,end:10};
+  apply(doc,{kind:"comment",id:crypto.randomUUID(),text:"ok",anchor},"one","commenter");
+  assert.deepEqual(doc.comments[0].anchor,at);
+  assert.deepEqual(apply(doc,{kind:"presence",id:crypto.randomUUID(),anchor},"one","commenter").anchor,at);
+  apply(doc,edit("body",doc.fields.body,"🙂 بسم الل"),"two","editor");
+  assert.equal(doc.comments[0].detached,false);
+  assert.equal(doc.comments[0].anchor.end,9);
+});
+test("an overflow editor watches until an editor slot becomes available",async()=>{
+  const {seat}=await import("../src/live.ts");
+  assert.equal(seat("editor",99),"editor");
+  assert.equal(seat("editor",100),"viewer");
+  assert.equal(seat("viewer",0),"viewer");
+  assert.equal(seat("commenter",100),"commenter");
+});

@@ -1,7 +1,10 @@
+import { pin } from "./live-model.mjs";
 import { Replica } from "./replica.mjs";
 
 const encoder = new TextEncoder();
-const post = (kind,value)=>self.postMessage({kind,value});
+const post = (kind,value)=>self.postMessage({kind,value,version});
+const views=new Map();
+let render=0;
 let socket,replica,stopped=false,attempt=0,room,version=0;
 let serial=Promise.resolve();
 function ordered(fn){
@@ -27,7 +30,8 @@ function connect() {
     if(msg.kind==="snapshot") {
       attempt=0;
       await replica.receive(msg);
-      post("snapshot",{...msg,fields:replica.fields,version});
+      views.set(++render,{...replica.fields});
+      post("snapshot",{...msg,fields:replica.fields,version,render});
     } else post(msg.kind,msg);
   });
   socket.onclose=({code})=>{
@@ -68,11 +72,24 @@ async function journal(seed) {
 
 self.onmessage=({data})=>ordered(async()=>{
   if(stopped) return;
+  if(data.anchor) {
+    const field=views.get(data.render)?.[data.anchor.target];
+    if(!field) return;
+    data.anchor=pin(field,data.anchor);
+    delete data.render;
+  }
   if(data.kind==="join" && !room) {
     room=data.room;
     replica=await journal(data.seed);
     connect();
-  } else if(data.kind==="edit") { await replica.write(data.target,data.text); version=data.version; }
+  } else if(data.kind==="paint") {
+    for(const key of views.keys()) if(key!==data.render && key<=data.seen) views.delete(key);
+  } else if(data.kind==="edit") {
+    version=data.version;
+    const view=views.get(data.render);
+    if(!view) throw Error("stale");
+    view[data.target]=await replica.write(data.target,data.text,view[data.target]);
+  }
   else if(data.kind==="presence") send({...data,id:crypto.randomUUID()});
   else if(["comment","resolve","reply"].includes(data.kind)) await replica.push({...data,id:crypto.randomUUID()});
 });

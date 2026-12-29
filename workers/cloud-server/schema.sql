@@ -18,6 +18,11 @@ CREATE TABLE IF NOT EXISTS maktab_live.sessions (
 CREATE TABLE IF NOT EXISTS maktab_live.owners (
     subject text PRIMARY KEY, active integer NOT NULL DEFAULT 0 CHECK (active >= 0)
 );
+-- Reserve the R2 key before writing, so a lost SQL response or interrupted
+-- upload always leaves a durable cleanup record.
+CREATE TABLE IF NOT EXISTS maktab_live.uploads (
+    id uuid PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS maktab_live.rooms (
     id uuid PRIMARY KEY, owner text NOT NULL REFERENCES maktab_live.owners(subject),
     rev bigint NOT NULL DEFAULT 0, state jsonb NOT NULL, policy jsonb NOT NULL,

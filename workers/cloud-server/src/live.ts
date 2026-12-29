@@ -30,6 +30,10 @@ export function authorize(meta:Meta, user:Identity, now:number):Role|null {
   return null;
 }
 
+export function seat(role:Role,occupied:number):Role {
+  return role==="editor" && occupied>=100?"viewer":role;
+}
+
 export function can(role:Role,kind:string) {
   if (kind === "presence") return true;
   if (["comment","reply","resolve"].includes(kind)) return role !== "viewer";
@@ -55,11 +59,25 @@ export function initial(app:string,values:Record<string,string>):State {
   return {app,fields,rev:0,comments:[]};
 }
 
-function anchor(doc:State,a?:Anchor) {
-  requireValid(a && typeof a.target==="string" && only(a,["target","start","end"]) && Object.hasOwn(doc.fields,a.target)
-    && Number.isInteger(a.start) && Number.isInteger(a.end) && a.start>=0 &&
-    a.start<=a.end && a.end<=doc.fields[a.target].ids.length);
-  return {target:a.target,start:a.start,end:a.end};
+function anchor(doc:State,a?:Anchor & {first?:string,last?:string,left?:string}) {
+  requireValid(a && typeof a.target==="string" && only(a,["target","start","end","first","last","left"]) &&
+    Object.hasOwn(doc.fields,a.target) && Number.isInteger(a.start) && Number.isInteger(a.end) &&
+    a.start>=0 && a.start<=a.end);
+  const {target}=a;
+  const ids=doc.fields[target].ids;
+  if(a.left!==undefined) {
+    const start=ids.indexOf(a.left)+1;
+    requireValid(start>0 && a.start===a.end);
+    return {target,start,end:start};
+  }
+  if(a.first!==undefined || a.last!==undefined) {
+    requireValid(typeof a.first==="string" && typeof a.last==="string");
+    const start=ids.indexOf(a.first), end=ids.indexOf(a.last)+1;
+    requireValid(start>=0 && start<end);
+    return {target,start,end};
+  }
+  requireValid(a.end<=ids.length);
+  return {target,start:a.start,end:a.end};
 }
 
 export function apply(doc:State,e:Change,actor:string,role:Role) {
@@ -77,14 +95,22 @@ export function apply(doc:State,e:Change,actor:string,role:Role) {
     const old=doc.fields[e.target];
     const next=merge(old,e);
     requireValid(next.ids.length<=200000 && new Set(next.ids).size===next.ids.length);
+    const positions=new Map(next.ids.map((id,i)=>[id,i]));
     for (const c of doc.comments) {
       if (c.detached || c.anchor.target!==e.target) continue;
       const {start,end}=c.anchor;
       if (start===end && !start) continue; // whole object
-      const first=next.ids.indexOf(old.ids[start]);
-      const last=next.ids.indexOf(old.ids[Math.max(start,end-1)]);
-      if (first<0 || last<first) c.detached=true;
-      else Object.assign(c.anchor,{start:first,end:last+Number(end!==start)});
+      if(start===end){
+        const left=positions.get(old.ids[start-1]);
+        if(left===undefined) c.detached=true;
+        else c.anchor.start=c.anchor.end=left+1;
+        continue;
+      }
+      let lo=start,hi=end-1;
+      while(lo<=hi && !positions.has(old.ids[lo])) lo++;
+      while(hi>=lo && !positions.has(old.ids[hi])) hi--;
+      if(lo>hi) c.detached=true;
+      else Object.assign(c.anchor,{start:positions.get(old.ids[lo]),end:positions.get(old.ids[hi])!+1});
     }
     doc.fields[e.target]=next;
   } else {

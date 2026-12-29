@@ -37,3 +37,23 @@ test("a failed journal never sends or claims a save", async()=>{
   assert.deepEqual(sent,[]);
   assert.ok(!status.includes("local") && !status.includes("saved"));
 });
+
+test("a delayed paint never deletes a peer's insertion that this writer has not seen",async()=>{
+  const doc=initial("nosos",{body:"a"});
+  const sent=[];
+  const r=new Replica(async()=>{},e=>sent.push(e),()=>{});
+  const base=project(doc,"editor");
+  await r.receive(base);
+  const prior=structuredClone(r.fields.body);
+  const other=new Replica(async()=>{},e=>apply(doc,e,"other","editor"),()=>{});
+  await other.receive(base);
+  await other.write("body","ab");
+  await r.receive(project(doc,"editor"));
+  const rendered=await r.write("body","ac",prior);
+  assert.equal(rendered.text,"ac");
+  assert.deepEqual(sent[0].remove,[]);
+  apply(doc,sent[0],"one","editor");
+  assert.equal(doc.fields.body.text,"acb");
+  await r.receive({...project(doc,"editor"),ack:sent[0].id});
+  assert.equal(r.fields.body.text,"acb");
+});

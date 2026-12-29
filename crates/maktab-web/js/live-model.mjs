@@ -30,3 +30,10 @@ export function merge(field, delta) {
   }
   return {ids, text:chars.join("")};
 }
+
+// Carry only stable character IDs across the network, never the selected words.
+export function pin(field,range) {
+  const {start,end}=range;
+  if(start===end) return start ? {...range,left:field.ids[start-1]} : range;
+  return {...range,first:field.ids[start],last:field.ids[end-1]};
+}
