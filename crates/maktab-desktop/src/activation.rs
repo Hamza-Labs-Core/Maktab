@@ -173,3 +173,9 @@ impl Upgrade {
         allowed
     }
 }
+
+#[test]
+fn open_format_grants_keep_the_original_media_type() {
+    let grant=FileGrant::new(OsStr::new("example.ODS")).unwrap();
+    assert_eq!(grant.format().unwrap().mime_type(),"application/vnd.oasis.opendocument.spreadsheet");
+}

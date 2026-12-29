@@ -293,3 +293,11 @@ mod tests {
         );
     }
 }
+
+#[test]
+fn open_container_signatures() {
+    assert!(accepts_signature(Engine::Jadawel,b"x\ty\n1\t2"));
+    assert!(accepts_signature(Engine::Nosos,b"# Heading\n"));
+    assert!(accepts_signature(Engine::Rosoom,b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"));
+    assert!(!accepts_signature(Engine::Nosos,b"#!/bin/sh\n"));
+}
