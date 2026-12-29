@@ -5,16 +5,17 @@ Compose app around it, for Android 9 (API 28) and newer.
 
 ## Build
 
-On Linux or a Mac with the Android SDK, an NDK, Java 17 and Gradle 8.11.1:
+On Linux with the Android SDK, an NDK and Java 17:
 
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android i686-linux-android
 scripts/mobile/build-android.sh         # three libraries and the Kotlin bindings
 cd apps/android
-MAKTAB_HOST_LIBRARY="$PWD/../../target/debug" gradle testDebugUnitTest assembleDebug
+MAKTAB_HOST_LIBRARY="$PWD/../../target/debug" ./gradlew testDebugUnitTest assembleDebug
 ```
 
-There is no Gradle wrapper, because its jar would be a program in the repository. Every Mobile run on
+`gradlew` is a script that fetches the pinned Gradle and checks it. The usual wrapper jar would be a
+program in the repository. Every Mobile run on
 GitHub Actions has a ready `maktab-android-debug-apk` that also runs on x86 emulators.
 
 ## Rules

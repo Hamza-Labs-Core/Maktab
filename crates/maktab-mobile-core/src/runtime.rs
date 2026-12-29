@@ -12,7 +12,7 @@ use crate::sign::SignedTrustList;
 use crate::source::{self, new_staging_id, DocumentSource};
 use crate::text_window::{self, BoundaryCheck, TextChange};
 use crate::tiles::TileCache;
-use maktab_crypto::blob::hkdf_sha256_32;
+use maktab_crypto::kdf::hkdf_sha256;
 use maktab_protocol::mobile::{
     pin_document_host, region_from_code, MemoryPool, MemoryProfile, MIB, PIXEL_ABI_VERSION,
 };
@@ -95,16 +95,23 @@ impl MobileRuntime {
                 if key.len() != 32 {
                     return Err(MobileError::KeyLocked);
                 }
-                let derive = |use_for: &[u8]| {
-                    Zeroizing::new(hkdf_sha256_32(b"maktab.mobile.device.v1", &key, use_for))
+                // The key is random in every bit, so it needs no salt. The names keep what is
+                // made from it apart.
+                let derive = |use_for: &str| {
+                    let info = format!("maktab.mobile.device.v1.{use_for}");
+                    let mut own = Zeroizing::new([0u8; 32]);
+                    match hkdf_sha256(&key, &[], info.as_bytes(), own.as_mut_slice()) {
+                        Ok(()) => Ok(own),
+                        Err(_) => Err(MobileError::Internal),
+                    }
                 };
                 vault = Some(Vault {
                     journals: state.join("journals"),
-                    journal_key: derive(b"journal"),
-                    name_key: derive(b"names"),
+                    journal_key: derive("journal")?,
+                    name_key: derive("names")?,
                 });
                 // Diagnostics are never a reason not to start.
-                log = EncryptedLog::open(&state.join("log"), &derive(b"log"), LogScope::Host).ok();
+                log = EncryptedLog::open(&state.join("log"), &derive("log")?, LogScope::Host).ok();
             }
             log::install(log.clone());
             sweep(&staging);

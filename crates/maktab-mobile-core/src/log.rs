@@ -31,6 +31,7 @@ use zeroize::Zeroizing;
 const MAGIC: [u8; 8] = *b"MKLOG\0\0\x01";
 /// Magic, scope, random epoch, time of creation.
 const HEADER: usize = 8 + 1 + 16 + 8;
+const EPOCH: std::ops::Range<usize> = 9..25;
 const NONCE: usize = 12;
 const TAG: usize = 16;
 /// Length field, nonce and tag of one sealed frame.
@@ -79,7 +80,7 @@ impl LogScope {
 
 struct Open {
     file: File,
-    header: [u8; HEADER],
+    header: Vec<u8>,
     cipher: Aes256Gcm,
     length: u64,
     frames: u64,
@@ -115,23 +116,30 @@ fn now_unix() -> u64 {
 }
 
 /// Every file has a key of its own, so equal frame numbers of two files share nothing.
-fn cipher_for(key: &[u8; 32], header: &[u8; HEADER]) -> Aes256Gcm {
-    let own = Zeroizing::new(hkdf_sha256_32(header, key, b"maktab.mobile.log.v1"));
+/// Each file has a key of its own, made with the random epoch in its header.
+fn cipher_for(key: &[u8; 32], epoch: &[u8]) -> Aes256Gcm {
+    let own = Zeroizing::new(hkdf_sha256_32(epoch, key, b"maktab.mobile.log.v1"));
     Aes256Gcm::new((&*own).into())
 }
 
-fn associated(header: &[u8; HEADER], number: u64) -> [u8; HEADER + 8] {
-    let mut data = [0; HEADER + 8];
-    data[..HEADER].copy_from_slice(header);
-    data[HEADER..].copy_from_slice(&number.to_le_bytes());
-    data
+/// The start of a file, if it is one of ours.
+fn read_header(file: &mut File) -> Option<Vec<u8>> {
+    let mut header = Vec::with_capacity(HEADER);
+    let mut start = file.by_ref().take(HEADER as u64);
+    start.read_to_end(&mut header).ok()?;
+    (header.len() == HEADER && header[..8] == MAGIC).then_some(header)
+}
+
+/// A frame opens only in its own file and at its own place.
+fn associated(header: &[u8], number: u64) -> Vec<u8> {
+    [header, &number.to_le_bytes()].concat()
 }
 
 /// Read a frame. `None` at the end, at a torn write and at a forged frame alike.
 fn read_frame(
     file: &mut File,
     cipher: &Aes256Gcm,
-    header: &[u8; HEADER],
+    header: &[u8],
     number: u64,
     room: u64,
 ) -> Option<(Zeroizing<Vec<u8>>, u64)> {
@@ -174,12 +182,11 @@ impl EncryptedLog {
         let path = self.scope.path(&self.folder, 0);
         let mut file = OpenOptions::new().read(true).write(true).open(path).ok()?;
         let end = file.metadata().ok()?.len();
-        let mut header = [0; HEADER];
-        file.read_exact(&mut header).ok()?;
-        if header[..8] != MAGIC || header[8] != self.scope.tag() {
+        let header = read_header(&mut file)?;
+        if header[8] != self.scope.tag() {
             return None;
         }
-        let cipher = cipher_for(&self.key, &header);
+        let cipher = cipher_for(&self.key, &header[EPOCH]);
         let (mut length, mut frames) = (HEADER as u64, 0);
         while let Some((_, size)) = read_frame(
             &mut file,
@@ -220,11 +227,13 @@ impl EncryptedLog {
         }
         let epoch: [u8; 16] = random_array(&OsRandom).ok()?;
         let created = now_unix();
-        let mut header = [0; HEADER];
-        header[..8].copy_from_slice(&MAGIC);
-        header[8] = self.scope.tag();
-        header[9..25].copy_from_slice(&epoch);
-        header[25..].copy_from_slice(&created.to_le_bytes());
+        let header = [
+            MAGIC.as_slice(),
+            &[self.scope.tag()],
+            &epoch,
+            &created.to_le_bytes(),
+        ]
+        .concat();
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -233,7 +242,7 @@ impl EncryptedLog {
         file.write_all(&header).ok()?;
         Some(Open {
             file,
-            cipher: cipher_for(&self.key, &header),
+            cipher: cipher_for(&self.key, &epoch),
             header,
             length: HEADER as u64,
             frames: 0,
@@ -307,11 +316,10 @@ impl EncryptedLog {
                 continue;
             };
             let end = file.metadata().map_or(0, |known| known.len());
-            let mut header = [0; HEADER];
-            if file.read_exact(&mut header).is_err() || header[..8] != MAGIC {
+            let Some(header) = read_header(&mut file) else {
                 continue;
-            }
-            let cipher = cipher_for(&self.key, &header);
+            };
+            let cipher = cipher_for(&self.key, &header[EPOCH]);
             let (mut length, mut number) = (HEADER as u64, 0);
             while let Some((plain, size)) = read_frame(
                 &mut file,
