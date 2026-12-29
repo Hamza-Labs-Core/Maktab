@@ -277,7 +277,9 @@ fn ink_is_committed_once_undone_by_number_and_leaves_with_the_pdf() {
     let signed = host.open_staged(&copy.id).unwrap();
     let after = draw(&signed, 0, 1_000, (0, 0, 595, 842), 1);
     let violet = |rgba: &[u8]| {
-        rgba.chunks_exact(4)
+        rgba.as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| p[2] > 180 && p[1] < 120 && p[0] > 80 && p[0] < 180)
             .count()
     };

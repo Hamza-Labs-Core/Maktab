@@ -35,7 +35,7 @@ pub const fn premultiply_channel(channel: u8, alpha: u8) -> u8 {
 
 /// Convert straight alpha to premultiplied exactly once. A transparent pixel gets no colour.
 pub fn premultiply(rgba: &mut [u8]) {
-    for pixel in rgba.chunks_exact_mut(BYTES_PER_PIXEL) {
+    for pixel in rgba.as_chunks_mut::<BYTES_PER_PIXEL>().0 {
         let alpha = pixel[3];
         if alpha == u8::MAX {
             continue;

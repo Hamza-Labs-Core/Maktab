@@ -1556,7 +1556,9 @@ fn decode_ink(data: &str) -> Option<InkStroke> {
     let stroke = InkStroke {
         color: u32::try_from(head[1]).ok()?,
         curves: curves
-            .chunks_exact(10)
+            .as_chunks::<10>()
+            .0
+            .iter()
             .map(|chunk| {
                 let value = |at: usize| (chunk[at] as f64 / 100.0) as f32;
                 InkCurve {

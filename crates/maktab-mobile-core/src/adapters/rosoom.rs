@@ -136,7 +136,7 @@ impl DocumentEngine for RosoomEngine {
 
 /// Put premultiplied pixels on paper of one colour, which is always opaque.
 fn lay_on(rgba: &mut [u8], paper: [u8; 4]) {
-    for pixel in rgba.chunks_exact_mut(BYTES_PER_PIXEL) {
+    for pixel in rgba.as_chunks_mut::<BYTES_PER_PIXEL>().0 {
         let through = u8::MAX - pixel[3];
         if through == 0 {
             continue;

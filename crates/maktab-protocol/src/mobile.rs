@@ -344,7 +344,7 @@ mod digest_hex {
                 .ok_or_else(|| D::Error::custom("digest digit"))
         };
         let mut digest = [0u8; 32];
-        for (byte, pair) in digest.iter_mut().zip(digits.chunks_exact(2)) {
+        for (byte, pair) in digest.iter_mut().zip(digits.as_chunks::<2>().0) {
             *byte = (value(pair[0])? << 4) | value(pair[1])?;
         }
         Ok(digest)

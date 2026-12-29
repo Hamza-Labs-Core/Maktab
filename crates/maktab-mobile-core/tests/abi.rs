@@ -124,7 +124,7 @@ fn pixels_outlive_their_session_until_they_are_released() {
     assert_eq!(acquire(id, waiting).0, MK_STALE);
     // SAFETY: the lease is not released yet, so the core keeps these bytes alive.
     let bytes = unsafe { std::slice::from_raw_parts(pixels.data, pixels.byte_len as usize) };
-    assert!(bytes.chunks_exact(4).all(|pixel| pixel[3] == 255));
+    assert!(bytes.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255));
     assert!(host.runtime.budget().tile_bytes >= pixels.byte_len);
     assert_eq!(mk_release_v1(pixels.lease_id), MK_OK);
     assert_eq!(host.runtime.budget().tile_bytes, 0);

@@ -14,8 +14,10 @@ const VIEW: (u32, u32, u32, u32) = (0, 0, 1_100, 1_100);
 fn differing(one: &Picture, two: &Picture, tolerance: u8) -> usize {
     assert_eq!((one.width, one.height), (two.width, two.height));
     one.rgba
-        .chunks_exact(4)
-        .zip(two.rgba.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(two.rgba.as_chunks::<4>().0)
         .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > tolerance))
         .count()
 }
@@ -34,7 +36,12 @@ fn no_seams(engine: EngineKind, arabic: bool, tolerance: u8, allowed: usize) {
         let zoom = 1_375.min(info.surfaces[0].max_zoom_milli);
         let picture = draw(&session, 0, zoom, VIEW, 1);
         assert!(picture.ink() > 2_000, "{engine:?} is almost empty");
-        assert!(picture.rgba.chunks_exact(4).all(|pixel| pixel[3] == 255));
+        assert!(picture
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel[3] == 255));
         let report = host.runtime.budget();
         assert!(report.peak_bytes <= HOST_CEILING_BYTES);
         assert!(report.tile_bytes <= 32 * MIB);

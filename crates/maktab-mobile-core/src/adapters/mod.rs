@@ -217,7 +217,7 @@ mod tests {
         };
         let drawn: Vec<u8> = (0..16u8).flat_map(|pixel| [pixel; 4]).collect();
         let tile = trim_bleed(&drawn, (4, 4), bled, rect, false).unwrap();
-        let pixels: Vec<u8> = tile.rgba.chunks_exact(4).map(|p| p[0]).collect();
+        let pixels: Vec<u8> = tile.rgba.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
         assert_eq!(pixels, [8, 9, 12, 13]);
         assert!(trim_bleed(&drawn, (4, 3), bled, rect, false).is_err());
     }

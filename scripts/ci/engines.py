@@ -42,7 +42,7 @@ PACK = "workers/edge-gateway/scripts/build-pack.ts"
 FACE = re.compile(r'(file: "([^"]+)"[^}]*?sha256: ")([0-9a-f]{64})(")')
 # GitHub starts no workflow for what GITHUB_TOKEN pushes, except those that are asked for by
 # name. These are all that a pull request of a person starts.
-CHECKS = ["ci.yml", "web.yml", "edge.yml", "codeql.yml"]
+CHECKS = ["ci.yml", "web.yml", "edge.yml", "mobile.yml", "codeql.yml"]
 BOT = "41898282+github-actions[bot]@users.noreply.github.com"
 DAY = 24 * 60 * 60
 # What stands between these in a pull request is ours. People can write around it.
