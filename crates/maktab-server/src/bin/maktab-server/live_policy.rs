@@ -357,3 +357,16 @@ impl Store {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expiries_fit_the_browser_and_database() {
+        assert!(future(&json!({"expires":9_007_199_254_740_991_u64})));
+        for expires in [0, 9_007_199_254_740_992_u64, 1 << 63, u64::MAX] {
+            assert!(!future(&json!({"expires":expires})));
+        }
+    }
+}

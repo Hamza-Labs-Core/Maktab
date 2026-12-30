@@ -356,6 +356,25 @@ impl Stage {
         access
     }
 
+    fn live_change(
+        &self,
+        change: impl FnOnce(&mut maktab_server::drive::pg::PgDriveTx<'_>) -> Result<(), DriveError>,
+    ) -> Result<(), DriveError> {
+        let w = &self.w;
+        w.db.connect_superuser()
+            .batch_execute("UPDATE sharing_settings SET enabled=true")
+            .unwrap();
+        let (mut client, login) = w.db.connect_app();
+        let mut tx = maktab_server::drive::pg::PgDriveTx::begin_as(
+            &mut client,
+            &login,
+            w.sc,
+            w.owner.actor_id,
+        )?;
+        change(&mut tx)?;
+        tx.commit()
+    }
+
     fn ungrant(&self, item: ItemId, subject: AclSubject) {
         let w = &self.w;
         w.try_app(|tx| w.perms.delete(tx, &w.owner, w.op(), item, subject))
@@ -696,6 +715,28 @@ const fn op(name: &'static str, ledger: &'static [&'static str], run: fn(&Stage)
 }
 
 const OPS: &[Op] = &[
+    op("live invite revoked", &["Grant"], |s| {
+        s.live_change(|tx| tx.live_grant(&s.w.authority, s.shared.0, s.viewer.actor_id, None))
+            .unwrap();
+    }),
+    op("live editor downgraded", &["Grant"], |s| {
+        s.live_change(|tx| {
+            tx.live_grant(
+                &s.w.authority,
+                s.shared.0,
+                s.editor.actor_id,
+                Some((ShareRole::Viewer, 4_102_444_800_000)),
+            )
+        })
+        .unwrap();
+    }),
+    Op {
+        then: |s| s.take_out_of_trash(s.report, None),
+        ..op("live sharing stopped", &["SharingStopped"], |s| {
+            s.live_change(|tx| tx.live_stop(&s.w.authority, s.report.0, s.w.owner.actor_id))
+                .unwrap();
+        })
+    },
     // Grants.
     op("grant removed", &["Grant"], |s| {
         s.ungrant(s.shared, user(&s.viewer))
@@ -1163,11 +1204,29 @@ type Write = (&'static str, &'static [(&'static str, Why)]);
 /// that only passes one on, and everything that calls it. An `INSERT` is not here: a new
 /// row takes nothing away.
 const WRITES: &[Write] = &[
+    (
+        "drive/pg/live.rs::live_grant",
+        &[(
+            "bin/maktab-server/live_policy.rs::manage",
+            Rows(&["live invite revoked", "live editor downgraded"]),
+        )],
+    ),
+    (
+        "drive/pg/live.rs::live_stop",
+        &[(
+            "bin/maktab-server/live_policy.rs::manage",
+            Rows(&["live sharing stopped"]),
+        )],
+    ),
     // Sharing.
     (
         "drive/sharing.rs::revoke_sharing",
         &[
             ("drive/sharing.rs::stop", Rows(&["sharing stopped"])),
+            (
+                "drive/pg/live.rs::live_stop",
+                Rows(&["live sharing stopped"]),
+            ),
             ("drive/gateway/pg_store.rs::reconcile_workspace", RECONCILE),
         ],
     ),
@@ -2337,4 +2396,23 @@ fn a_limit_does_not_block_the_reconcile_of_an_accepted_transfer() {
     s.reconcile();
     assert_eq!(s.fence(), 0, "the workspace opens again");
     assert_sharing_counts(&s, "after the reconcile");
+}
+
+#[test]
+fn live_access_changes_roll_back_when_the_ledger_is_unavailable() {
+    let Some(s) = Stage::new("liveledger") else {
+        return;
+    };
+    let before = s.access();
+    s.w.ledger.set_failing(true);
+    assert!(s
+        .live_change(|tx| tx.live_grant(&s.w.authority, s.shared.0, s.viewer.actor_id, None))
+        .is_err());
+    assert!(s
+        .live_change(|tx| tx.live_stop(&s.w.authority, s.report.0, s.w.owner.actor_id))
+        .is_err());
+    s.w.ledger.set_failing(false);
+    assert_eq!(before, s.access());
+    assert!(s.ledger().is_empty());
+    assert_eq!(s.fence(), 0);
 }

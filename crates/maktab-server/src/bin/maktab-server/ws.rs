@@ -323,6 +323,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn empty_continuations_are_bounded_across_control_frames_and_reset_after_fin() {
+        let start = [0x02, 0x80, 0, 0, 0, 0];
+        let more = [0x00, 0x80, 0, 0, 0, 0];
+        let end = [0x80, 0x80, 0, 0, 0, 0];
+        let ping = [0x89, 0x80, 0, 0, 0, 0];
+        let mut frames = start.to_vec();
+        frames.extend(more.repeat(255));
+        frames.extend(end);
+        frames.extend(start);
+        frames.extend(ping);
+        frames.extend(more.repeat(257));
+        frames.extend(end);
+        let mut input = frames.as_slice();
+        let mut decoder = Decoder::default();
+        assert_eq!(decoder.read(&mut input).await, Ok(Frame(2, vec![])));
+        assert_eq!(decoder.read(&mut input).await, Ok(Frame(9, vec![])));
+        assert_eq!(decoder.read(&mut input).await, Err(1009));
+        // The ping cannot reset the budget. At least one continuation and FIN remain.
+        assert!(input.len() >= more.len() + end.len());
+    }
+
+    #[tokio::test]
     async fn invalid_headers_are_refused_before_allocating_or_reading_payloads() {
         for mut bytes in [
             &[0x82, 0][..],

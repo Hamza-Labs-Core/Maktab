@@ -42,6 +42,7 @@ const HOST: &str = "eu.maktab.qa.hamzalabs.dev";
 const OWNER: u8 = 11;
 const EDITOR: u8 = 12;
 const VIEWER: u8 = 13;
+const COMMENTER: u8 = 14;
 
 fn request(
     addr: SocketAddr,
@@ -76,9 +77,10 @@ fn request(
     (status, io)
 }
 fn http(addr: SocketAddr, actor: u8, path: &str, body: Option<Value>, status: u16) -> Vec<u8> {
-    let (actual, mut io) = request(addr, actor, path, body, "");
+    let (actual, io) = request(addr, actor, path, body, "");
     let mut bytes = Vec::new();
-    io.read_to_end(&mut bytes).unwrap();
+    io.take(1_048_577).read_to_end(&mut bytes).unwrap();
+    assert!(bytes.len() <= 1_048_576);
     assert_eq!(
         actual,
         status,
@@ -104,6 +106,7 @@ fn read(io: &mut BufReader<TcpStream>) -> Vec<u8> {
         }
         n => n as usize,
     };
+    assert!(len <= 1_048_576 + 36);
     let mut data = vec![0; len];
     io.read_exact(&mut data).unwrap();
     data
@@ -148,6 +151,25 @@ fn start(
     })
 }
 
+// Responses come from TCP. Only the two generated UUID fields and the
+// numeric receipt vary. Check the entire envelope against locally encoded JSON.
+fn response_uuid(bytes: &[u8], prefix: &str) -> Uuid {
+    let (_, tail) = std::str::from_utf8(bytes)
+        .unwrap()
+        .split_once(prefix)
+        .unwrap();
+    let (id, _) = tail.split_once('"').unwrap();
+    assert_eq!(id.len(), 36);
+    Uuid::parse_str(id).unwrap()
+}
+
+fn ready(reader: &mut BufReader<TcpStream>, rev: u64) {
+    let bytes = read(reader);
+    let session = response_uuid(&bytes, r#""session":""#);
+    let expected = json!({"kind":"ready","session":session,"rev":rev,"waiting":false});
+    assert_eq!(bytes, expected.to_string().into_bytes());
+}
+
 fn fixture() -> Value {
     serde_json::from_str(include_str!("live_parity.json")).unwrap()
 }
@@ -163,6 +185,63 @@ fn hello() -> FrameBody {
         generation: 0,
         capabilities: 0,
     })
+}
+
+#[test]
+fn regional_revocations_are_write_once_and_survive_reopening() {
+    use maktab_protocol::{
+        auth::UnixTime, drive::ItemId, drive_gateway::BlobRegion, sharing::ShareRole,
+    };
+    use maktab_server::drive::{
+        acl::{AclRevocation, AclSubject},
+        gateway::{RevocationLedgerEntry, RevocationLedgerSink},
+        pg::live::LiveLedger,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let scope = DriveScope {
+        tenant_id: TenantId(Uuid::from_u128(1)),
+        workspace_id: WorkspaceId(Uuid::from_u128(2)),
+        region: HomeRegion::Eu,
+    };
+    let item_id = ItemId(Uuid::from_u128(3));
+    let subject = AclSubject::User(ActorId(Uuid::from_u128(4)));
+    let open = || LiveLedger::new(scope, dir.path().to_owned());
+    let mut entries = Vec::new();
+    for (index, acl) in [
+        AclRevocation::Grant {
+            item_id,
+            subject,
+            kept: Some((ShareRole::Viewer, false)),
+        },
+        AclRevocation::Grant {
+            item_id,
+            subject,
+            kept: None,
+        },
+        AclRevocation::SharingStopped { item_id },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let entry = RevocationLedgerEntry {
+            entry_id: Uuid::from_u128(5 + index as u128),
+            region: BlobRegion::Eu,
+            tenant_id: scope.tenant_id,
+            workspace_id: scope.workspace_id,
+            doc_id: DocumentId(item_id.0),
+            subject_id: acl.subject_id(scope),
+            min_generation: 2 + index as u64,
+            revoked_at: UnixTime(42),
+            acl: Some(acl),
+            items: vec![],
+        };
+        open().append_locked(&entry).unwrap();
+        assert!(open().append_locked(&entry).is_err());
+        entries.push(entry);
+    }
+    assert_eq!(open().read_all().unwrap(), entries);
+    std::fs::write(dir.path().join("incomplete"), b"{").unwrap();
+    assert!(open().read_all().is_err());
 }
 
 #[test]
@@ -230,7 +309,7 @@ fn share_edit_restart_replay_export_and_stop() {
     let keys = Arc::new(
         RegionalKeyring::from_root(HomeRegion::Eu, &SecretBytes::from_slice(&[7; 32])).unwrap(),
     );
-    for n in [OWNER, EDITOR, VIEWER] {
+    for n in [OWNER, EDITOR, VIEWER, COMMENTER] {
         let actor = Uuid::from_u128(u128::from(n));
         owner.batch_execute(&format!("INSERT INTO identities(id,iss,sub) VALUES ('{actor}','https://auth.qa.hamzalabs.dev','user{n}');
  INSERT INTO org_members(tenant_id,actor_id,role,status) VALUES ('{tenant}','{actor}','member','active');
@@ -247,6 +326,7 @@ fn share_edit_restart_replay_export_and_stop() {
             .ok()
     });
     let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("revocations")).unwrap();
     let config = live::Config {
         site: RegionalSite::new(AuthEnvironment::Qa, HomeRegion::Eu).unwrap(),
         scope: DriveScope {
@@ -262,14 +342,34 @@ fn share_edit_restart_replay_export_and_stop() {
     };
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let (addr, server) = start(&runtime, config.clone(), db.clone());
-    let parse = |v: Vec<u8>| serde_json::from_slice::<Value>(&v).unwrap();
     let create = json!({"app":"nosos","nodes":[{"ref":"p","kind":"paragraph","text":"canary"}]});
-    let id: Uuid = serde_json::from_value(
-        parse(http(addr, OWNER, "/v1/live", Some(create), 201))["id"].clone(),
-    )
-    .unwrap();
+    let created = http(addr, OWNER, "/v1/live", Some(create), 201);
+    let id = response_uuid(&created, r#""id":""#);
+    assert_eq!(created, json!({"id":id}).to_string().into_bytes());
     let path = |leaf: &str| format!("/v1/live/{id}/{leaf}");
-    for (actor, role) in [(EDITOR, "editor"), (VIEWER, "viewer")] {
+    for expires in [9_007_199_254_740_992_u64, 1 << 63, u64::MAX] {
+        http(
+            addr,
+            OWNER,
+            &path("invite"),
+            Some(json!({"subject":"user12","role":"editor","expires":expires})),
+            400,
+        );
+        http(
+            addr,
+            OWNER,
+            &path("link"),
+            Some(json!({"expires":expires})),
+            400,
+        );
+        // A refused grant must leave no unusable bigint in the access query.
+        http(addr, EDITOR, &path("room"), None, 403);
+    }
+    for (actor, role) in [
+        (EDITOR, "editor"),
+        (VIEWER, "viewer"),
+        (COMMENTER, "commenter"),
+    ] {
         http(
             addr,
             OWNER,
@@ -359,7 +459,7 @@ fn share_edit_restart_replay_export_and_stop() {
     owner
         .batch_execute("UPDATE collab_rooms SET lease_until=now()-interval '1 second'")
         .unwrap();
-    let (addr, server) = start(&runtime, config, db);
+    let (addr, server) = start(&runtime, config.clone(), db.clone());
     let (mut stream, _) = connect(addr);
     assert!(matches!(
         decode_frame(&read(&mut stream), Some(doc)).unwrap().body,
@@ -371,29 +471,91 @@ fn share_edit_restart_replay_export_and_stop() {
     );
     let (status, mut reader) = request(addr, VIEWER, &path("room"), None, "maktab.live.v1");
     assert_eq!(status, 101);
-    let ready = parse(read(&mut reader));
-    assert_eq!(ready["kind"], "ready");
-    assert_eq!(ready["rev"], 1);
-    let projection = parse(http(addr, VIEWER, &path("projection"), None, 200));
+    ready(&mut reader, 1);
+    let projection = http(addr, VIEWER, &path("projection"), None, 200);
     let mut expected = fixture()["projection"].take();
     expected["nodes"][0]["id"] = json!(target);
-    assert_eq!(projection, expected);
-    let export = parse(http(addr, OWNER, &path("projection"), None, 200));
-    assert_eq!(export["nodes"], projection["nodes"]);
-    http(addr, OWNER, &path("stop"), Some(json!({"savedRev":0})), 409);
-    http(
-        addr,
-        OWNER,
-        &path("stop"),
-        Some(json!({"savedRev":export["rev"]})),
-        200,
+    let nodes = json!([{"id":target,"parent":null,"after":null,"kind":"paragraph",
+        "attrs":{"ref":"p"},"text":""}]);
+    let view = |role: &str, rev: u64, threads: &[Value]| {
+        json!({
+            "app":"nosos","rev":rev,"role":role,"nodes":nodes,"threads":threads
+        })
+    };
+    assert_eq!(view("viewer", 1, &[]), expected);
+    assert_eq!(projection, view("viewer", 1, &[]).to_string().into_bytes());
+    drop(reader);
+
+    let mut actor = String::new();
+    for byte in &maktab_crypto::sha256(format!("{id}user{COMMENTER}").as_bytes())[..6] {
+        use std::fmt::Write as _;
+        write!(&mut actor, "{byte:02x}").unwrap();
+    }
+    let mut threads = Vec::new();
+    let mut rev = 1_u64;
+    for n in 0..2_u64 {
+        let op = Uuid::from_u128(1000 + u128::from(n));
+        let comment = json!({
+            "id":op, "kind":"comment", "text":"note",
+            "anchor":{"target":target,"start":0,"end":0,"rev":rev}
+        });
+        let post = || {
+            http(
+                addr,
+                COMMENTER,
+                &path("comments"),
+                Some(comment.clone()),
+                200,
+            )
+        };
+        let receipt = post();
+        assert_eq!(post(), receipt);
+        let digits = std::str::from_utf8(&receipt)
+            .unwrap()
+            .strip_prefix(r#"{"rev":"#)
+            .unwrap()
+            .strip_suffix('}')
+            .unwrap();
+        rev = digits.parse().unwrap();
+        assert_eq!(rev, n + 2);
+        threads.push(json!({
+            "id":op, "n":n, "actor":actor, "text":"note",
+            "anchor":{"target":target,"start":0,"end":0},
+            "detached":false,"resolved":false,"replies":[]
+        }));
+    }
+    let comments = http(addr, COMMENTER, &path("projection"), None, 200);
+    assert_eq!(
+        comments,
+        view("commenter", rev, &threads).to_string().into_bytes()
     );
+    let (status, mut reader) = request(addr, VIEWER, &path("room"), None, "maktab.live.v1");
+    assert_eq!(status, 101);
+    ready(&mut reader, rev);
+    let export = http(addr, OWNER, &path("projection"), None, 200);
+    assert_eq!(export, view("owner", 1, &threads).to_string().into_bytes());
+    http(addr, OWNER, &path("stop"), Some(json!({"savedRev":0})), 409);
+    http(addr, OWNER, &path("stop"), Some(json!({"savedRev":1})), 200);
     http(addr, EDITOR, &path("room"), None, 403);
     http(addr, VIEWER, &path("projection"), None, 403);
     let mut closed = [0; 4];
     reader.read_exact(&mut closed).unwrap();
     assert_eq!(closed, [0x88, 2, 15, 163]);
     drop((stream, reader));
+    server.abort();
+    // A DB restore can lose the stop and its receipt but not the independent ledger.
+    owner
+        .batch_execute(
+            "DELETE FROM drive_ledger_applied;
+        UPDATE drive_items SET trashed_at=NULL,purge_after=NULL WHERE trashed_at IS NOT NULL",
+        )
+        .unwrap();
+    let (addr, server) = start(&runtime, config, db);
+    http(addr, OWNER, &path("room"), None, 503);
+    assert!(owner
+        .query_one("SELECT reconcile_pending FROM workspaces", &[])
+        .unwrap()
+        .get::<_, bool>(0));
     server.abort();
     runtime.shutdown_timeout(Duration::from_secs(3));
     drop(owner);

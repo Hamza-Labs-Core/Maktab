@@ -751,3 +751,89 @@ impl Peer {
         Ok(replies)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn regional_outcomes_are_redacted_by_the_server_subscriber() {
+        let dir = tempfile::tempdir().unwrap();
+        let subscriber = maktab_telemetry::subscriber(maktab_telemetry::TelemetryConfig {
+            log_dir: dir.path().into(),
+        })
+        .unwrap();
+        let cases = [
+            ("POST", "", "live.room.create", 201),
+            ("POST", "/invite", "live.policy.invite", 400),
+            ("POST", "/link", "live.policy.link", 200),
+            ("POST", "/revoke", "live.policy.revoke", 403),
+            ("POST", "/stop", "live.policy.stop", 409),
+            ("GET", "/login", "live.oidc.login", 302),
+            ("GET", "/callback?code=canary", "live.oidc.callback", 403),
+            ("POST", "/logout", "live.oidc.logout", 204),
+            ("GET", "/room", "live.ws.upgrade", 101),
+            ("GET", "/room", "live.ws.upgrade", 400),
+        ];
+        tracing::subscriber::with_default(subscriber, || {
+            for (method, leaf, _, status) in cases {
+                let doc = if matches!(leaf, "/invite" | "/link" | "/revoke" | "/stop" | "/room") {
+                    "/af81117a-bc7c-411e-b777-12f9af801171"
+                } else {
+                    ""
+                };
+                let mut req = axum::http::Request::builder()
+                    .uri(format!("/v1/live{doc}{leaf}"))
+                    .method(method)
+                    .header("cookie", "session=canary")
+                    .header("sec-websocket-key", "canary");
+                if leaf == "/room" {
+                    req = req.header("upgrade", "websocket");
+                }
+                let req = req.body(Body::from("canary@example.test")).unwrap();
+                http_outcome(&req)(status);
+            }
+            ws::protocol_error(1009);
+            ws::record_close(4003);
+            // Probe the filter itself, even if a future emitter adds unsafe fields.
+            tracing::info!(name:"live.policy.link", accepted=true, status=200_u64,
+                subject="canary", url="/s/canary", filename="canary.txt",
+                cookie="canary", websocket_key="canary", payload=?b"canary",
+                close_code=4003_u64, "canary");
+            tracing::info!(name:"live.other", accepted=true, status=200_u64, close_code=1000_u64);
+        });
+        let mut output = String::new();
+        for entry in std::fs::read_dir(dir.path()).unwrap() {
+            output.push_str(&std::fs::read_to_string(entry.unwrap().path()).unwrap());
+        }
+        assert!(!output.contains("canary"));
+        let logs: Vec<Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(logs.len(), cases.len() + 4);
+        for (_, _, name, status) in cases {
+            assert!(
+                logs.iter().any(|v| v["event"] == name
+                    && v["status"] == status
+                    && v["accepted"] == (status < 400)
+                    && v.as_object().unwrap().len() == 5),
+                "{name}"
+            );
+        }
+        for (event, code) in [("live.ws.protocol_error", 1009), ("live.ws.close", 4003)] {
+            assert!(
+                logs.iter().any(|v| v["event"] == event
+                    && v["close_code"] == code
+                    && v.as_object().unwrap().len() == 4),
+                "{event}"
+            );
+        }
+        assert!(logs
+            .iter()
+            .all(|v| v["event"] != "live.policy.link" || v.get("close_code").is_none()));
+        assert!(logs
+            .iter()
+            .any(|v| v["event"] == "live.other" && v.as_object().unwrap().len() == 3));
+    }
+}

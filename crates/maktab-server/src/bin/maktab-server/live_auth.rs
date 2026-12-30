@@ -413,3 +413,35 @@ impl Https {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oidc_get_omits_content_length_but_post_frames_its_body() {
+        for (method, data, expected) in [
+            (Method::Get, "", None),
+            (Method::Post, "", Some(0)),
+            (Method::Post, "code=test", Some(9)),
+            (Method::Get, "x", Some(1)),
+        ] {
+            let req = OutboundRequest {
+                method,
+                url: "https://example.test/oidc".into(),
+                headers: vec![],
+                body: data.as_bytes().to_vec(),
+                max_response_bytes: 128,
+            };
+            let mut bytes = vec![];
+            write_request(&mut bytes, &req, "example.test", "/oidc").unwrap();
+            let wire = String::from_utf8(bytes).unwrap();
+            let (head, body) = wire.split_once("\r\n\r\n").unwrap();
+            assert_eq!(body, data);
+            let length = head
+                .lines()
+                .find_map(|line| line.strip_prefix("Content-Length: "));
+            assert_eq!(length, expected.map(|n| n.to_string()).as_deref());
+        }
+    }
+}
