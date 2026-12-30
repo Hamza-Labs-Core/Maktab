@@ -2,7 +2,7 @@
 // opens a shared one, so the cold start carries nothing of it.
 import { cellPlace } from "./live-document.mjs";
 import { Session, edits } from "./live-session.mjs";
-import { journal, seed } from "./live-journal.mjs";
+import { previous, provision, projectionJournal } from "./live-journal.mjs";
 import { blank, read, formats, exportFile, convertLocal, nativeSource, nativeFormats, exportNative } from "./live-files.mjs";
 import { action, arrange, cellName, color, el, input, reword, tr, view } from "./live-view.mjs";
 
@@ -217,9 +217,10 @@ export function mount({loro,wasm,recovery},launch) {
     result.setAttribute("aria-live","polite");
     const report=(state,words)=>{ result.dataset.state=state; result.textContent=words; };
     if(branch.unsealed || reason==="journal") report("error",tr(...WRONG.journal));
+    else if(branch.localOnly) report("warning",tr("Kept on this device only. Save a separate copy.","حُفظت على هذا الجهاز فقط. احفظ نسخة مستقلة."));
     else if(reason==="budget_exceeded") report("warning",tr(...WRONG.budget_exceeded));
     else report("warning",branch.due?tr("This copy is over 30 days old. Save it now.","مرّ أكثر من ٣٠ يومًا على هذه النسخة. احفظها الآن."):
-      tr("Save before closing this tab. The recovery key expires when it closes.","احفظ قبل إغلاق علامة التبويب. تنتهي صلاحية مفتاح الاسترداد عند إغلاقها."));
+      tr("Sign in with the same account on this device to reopen this copy.","سجّل الدخول بالحساب نفسه على هذا الجهاز لإعادة فتح هذه النسخة."));
     const offered=tr("Download offered","التنزيل متاح");
     let busy=false;
     const attempt=fn=>async()=>{
@@ -616,17 +617,23 @@ export function mount({loro,wasm,recovery},launch) {
     },
     unsent:({count})=>say(tr(count+" changes were not sent: you can no longer edit this document.","لم يُرسل "+count+" من التغييرات: لم يعد بإمكانك تعديل هذا المستند.")),
   };
-  async function join(id,store) {
-    try { store??=await journal(id,seed(id)); }
-    catch { say(tr(...WRONG.journal)); return; }
+  async function join(id,info) {
+    info??=await api("/v1/live/"+id+"/room");
+    let store;
+    const refresh=({role,waiting,actor},current)=>edits(role) || waiting?provision(id,actor,current):projectionJournal();
+    try { store=await refresh(info); }
+    catch(error) {
+      if(["401","403"].includes(error.message)) throw error;
+      say(tr(...WRONG.journal)); return;
+    }
     shown=last=null;
-    session=new Session({id,journal:store,load,request,emit:event=>heard[event.kind](event),
+    session=new Session({id,journal:store,refresh,load,request,emit:event=>heard[event.kind](event),
       open:(path,protocol)=>new WebSocket(location.origin.replace(/^http/,"ws")+path,protocol),later:(fn,ms)=>setTimeout(fn,ms)});
     // The id alone opens nothing. It brings this tab back here after a reload.
     history.replaceState(null,"","#live/"+id);
     content.replaceChildren(el("p",tr("Opening…","جارٍ الفتح…")));
     state("pending");
-    await session.start();
+    await session.start(info);
   }
   window.addEventListener("online",()=>session?.wake());
   window.addEventListener("beforeunload",event=>{ if(session?.unsaved && !session.over || !kept){ event.preventDefault(); event.returnValue=true; } });
@@ -724,15 +731,16 @@ export function mount({loro,wasm,recovery},launch) {
       const id=invited[1];
       let store, pending=false;
       try {
-        if(sessionStorage.getItem("maktab-live-"+id)) {
-          store=await journal(id,seed(id));
-          pending=await store.hasPending();
-        }
+        store=await previous(id);
+        pending=await store?.hasPending();
       } catch { /* Unavailable storage must not hide the room's access response. */ }
       const recoverLogin=()=>say(tr("Sign in to recover your edits","سجّل الدخول لاسترداد تعديلاتك"),signin);
       // The room also returns 403 for anonymous requests. Check for an expired cookie first.
-      if(pending && (await request("/v1/live")).status===401) return recoverLogin();
-      try { await api("/v1/live/"+id+"/room"); }
+      let info;
+      try {
+        if(pending && (await request("/v1/live")).status===401) return recoverLogin();
+        info=await api("/v1/live/"+id+"/room");
+      }
       catch(error) {
         if(error.message==="401" && pending) return recoverLogin();
         if(store && ["403","404"].includes(error.message)) {
@@ -740,7 +748,8 @@ export function mount({loro,wasm,recovery},launch) {
         }
         throw error;
       }
-      await join(id,store);
+      finally { store?.close(); }
+      await join(id,info);
     });
     content.append(action(tr("Try again","إعادة المحاولة"),enter));
     enter();

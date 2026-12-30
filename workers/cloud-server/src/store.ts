@@ -17,6 +17,42 @@ export function database(sql:Sql,blobs:Blobs,room:string):Store {
       return row?{rev:Number(row.rev),policy:row.policy,checkpoint:row.checkpoint,
         ...row.import_profile==="native-review" && {source:{format:row.source_format,sha256:row.source_sha256,manifest:row.manifest_digest}}} as Row:null;
     },
+    async envelope(subject,generation,material) {
+      const [row]=await sql`INSERT INTO maktab_live.recovery_envelopes(room,subject,generation,material)
+        VALUES(${room},${subject},${generation},decode(${material},'hex'))
+        ON CONFLICT(room,subject) DO UPDATE SET subject=EXCLUDED.subject
+        RETURNING generation,encode(material,'hex') AS material`;
+      return row;
+    },
+    async recoveryGeneration(subject) {
+      const [row]=await sql`SELECT generation FROM maktab_live.recovery_envelopes WHERE room=${room} AND subject=${subject}`;
+      return row?.generation??null;
+    },
+    async recoveryList(subject) {
+      const rows=await sql`SELECT branch FROM maktab_live.recovery_branches WHERE room=${room} AND subject=${subject} ORDER BY branch`;
+      return rows.map(row=>row.branch);
+    },
+    async recoveryGet(subject,branch) {
+      const [row]=await sql`SELECT encode(ciphertext,'base64') AS data FROM maktab_live.recovery_branches
+        WHERE room=${room} AND subject=${subject} AND branch=${branch}`;
+      if(!row) return null;
+      const raw=atob(row.data), bytes=new Uint8Array(raw.length);
+      for(let i=0;i<bytes.length;i++) bytes[i]=raw.charCodeAt(i);
+      return bytes;
+    },
+    async recoveryWrite(subject,generation,branch,data) {
+      if(!data) {
+        await sql`DELETE FROM maktab_live.recovery_branches WHERE room=${room} AND subject=${subject}
+          AND generation=${generation} AND branch=${branch}`;
+        return;
+      }
+      // Bound the encoded statement as well as the binary checkpoint.
+      const parts=[];
+      for(let at=0;at<data.length;at+=24576) parts.push(btoa(String.fromCharCode(...data.subarray(at,at+24576))));
+      await sql`INSERT INTO maktab_live.recovery_branches(room,subject,generation,branch,ciphertext)
+        VALUES(${room},${subject},${generation},${branch},decode(${parts.join("")},'base64'))
+        ON CONFLICT(room,subject,branch) DO UPDATE SET ciphertext=EXCLUDED.ciphertext`;
+    },
     async signedIn(digests) {
       const rows=await sql`SELECT digest FROM maktab_live.sessions
         WHERE digest IN (SELECT jsonb_array_elements_text(${JSON.stringify(digests)}::jsonb)) AND expires>now()`;
@@ -100,6 +136,9 @@ export async function share(sql:Sql,blobs:Blobs,id:string,owner:string,app:strin
 /** Every hour: sessions that ended, uploads that broke off, and rooms whose time in Trash is over. */
 export async function sweep(sql:Sql,blobs:Blobs) {
   await sql`DELETE FROM maktab_live.sessions WHERE expires<=now()`;
+  await sql`DELETE FROM maktab_live.recovery_envelopes e USING maktab_live.rooms r
+    WHERE r.id=e.room AND r.owner<>e.subject AND
+      coalesce((r.policy->'grants'->e.subject->>'expires')::bigint,0)<=extract(epoch FROM now())*1000`;
   const abandoned=await sql`SELECT u.id,r.id IS NULL AS orphan FROM maktab_live.uploads u
     LEFT JOIN maktab_live.rooms r ON r.id=u.id WHERE u.created_at<now()-interval '24 hours' LIMIT 100`;
   for(const {id,orphan} of abandoned) {

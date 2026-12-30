@@ -14,6 +14,11 @@ export type Entry = {rev:number,id:string,offer:Uint8Array,update:Uint8Array};
 export type Commit = Entry & {subject:string,digest?:string,kind:string,peer:number,counter:number,bytes:number};
 export interface Store {
   read():Promise<Row|null>;
+  envelope(subject:string,generation:string,material:string):Promise<{generation:string,material:string}>;
+  recoveryGeneration(subject:string):Promise<string|null>;
+  recoveryList(subject:string):Promise<string[]>;
+  recoveryGet(subject:string,branch:string):Promise<Uint8Array|null>;
+  recoveryWrite(subject:string,generation:string,branch:string,data:Uint8Array|null):Promise<void>;
   signedIn(digests:string[]):Promise<Set<string>>;
   source():Promise<Uint8Array>;
   base(rev:number):Promise<Uint8Array>;
@@ -90,7 +95,7 @@ async function passcode(value:string,salt:string) {
 const decodeOffer=(bytes:Uint8Array)=>decodeFrame(bytes).body;
 const only=(value:object,...keys:string[])=>Object.keys(value).every(key=>keys.includes(key));
 const uuid=(s:string)=>[s.slice(0,8),s.slice(8,12),s.slice(12,16),s.slice(16,20),s.slice(20)].join("-");
-const ROUTE=/^\/v1\/live\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(room|checkpoint|source|projection|comments|invite|link|stop|revoke)$/;
+const ROUTE=/^\/v1\/live\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(room|checkpoint|source|projection|comments|invite|link|stop|revoke|recovery(?:\/(key|[0-9a-f-]{36}))?)$/;
 export const TOKEN=/^\/s\/([0-9a-f]{32})([0-9a-f]{64})$/;
 /** The room that a path is about. */
 export const roomOf=(path:string)=>{ const token=TOKEN.exec(path); return token?uuid(token[1]):ROUTE.exec(path)?.[1]; };
@@ -488,15 +493,51 @@ export class Room {
     if(!await this.o.storage.getAlarm()) await this.o.storage.setAlarm(Date.now()+60000);
     await this.o.storage.put(key,value);
   }
+  /** These bytes never enter the document model, event log or a socket. */
+  private async recovery(req:Request,row:Row,who:Identity|null,leaf?:string) {
+    const {store,origin,id}=this.o, {method}=req;
+    if(req.headers.has("upgrade") || method!=="GET" && req.headers.get("origin")!==origin) return denied();
+    if(!who?.sub || !who.digest) return respond({error:"login"},401);
+    const {sub:subject,digest}=who;
+    const active=async()=>edits(authorize(row.policy,who,Date.now())) && (await store.signedIn([digest])).has(digest);
+    if(!await active()) return denied();
+    if(leaf==="key" && method==="POST") {
+      const envelope=await store.envelope(subject,crypto.randomUUID(),hex(crypto.getRandomValues(new Uint8Array(32))));
+      return respond({...envelope,actor:(await identify(id+subject)).slice(0,12)});
+    }
+    if(!leaf && method==="GET") return respond({branches:await store.recoveryList(subject)});
+    if(!leaf || !isUuid(leaf)) return denied();
+    if(method==="GET") {
+      const data=await store.recoveryGet(subject,leaf);
+      if(!data) return respond({error:"missing"},404);
+      if(!await active()) return denied();
+      return new Response(data as BodyInit,{headers:{"cache-control":"no-store","content-type":"application/octet-stream",
+        "x-content-type-options":"nosniff"}});
+    }
+    if(method!=="PUT" && method!=="DELETE") return denied();
+    const generation=req.headers.get("recovery-generation");
+    if(!generation || !isUuid(generation)) return denied();
+    let data=null;
+    if(method==="PUT") {
+      if(req.headers.get("content-type")!=="application/octet-stream") throw Error("body");
+      data=new Uint8Array(await (await bounded(req,6000000)).arrayBuffer());
+      if(data.length<29 || data[0]!==1) throw Error("body");
+    }
+    if(!await active()) return denied();
+    if(generation!==await store.recoveryGeneration(subject)) return denied();
+    await store.recoveryWrite(subject,generation,leaf,data);
+    return respond({ok:true});
+  }
   async fetch(req:Request):Promise<Response> {
     const {id,store,storage,origin,allows,account}=this.o;
     return this.ordered(async()=>{
-      const path=new URL(req.url).pathname, token=TOKEN.exec(path), action=ROUTE.exec(path)?.[2];
+      const path=new URL(req.url).pathname, token=TOKEN.exec(path), route=ROUTE.exec(path), action=route?.[2];
       const row=await this.read();
       if(!row || roomOf(path)!==id) return denied();
       if(token) return req.method==="POST"?this.enter(token[1]+token[2],row,req):denied();
       const ticket=req.headers.get("cookie")?.split(";").map(v=>v.trim()).find(s=>s.startsWith("__Host-live_"+id+"="))?.split("=")[1];
       const who=await account(req);
+      if(action?.startsWith("recovery")) return this.recovery(req,row,who,route?.[3]);
       const link=ticket && await storage.get<Identity>("ticket/"+await identify(ticket));
       const identity=who && authorize(row.policy,who,Date.now())?who:link;
       const role=identity && authorize(row.policy,identity,Date.now());
