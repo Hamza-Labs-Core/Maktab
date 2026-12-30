@@ -1,0 +1,384 @@
+//! Real TCP, RFC 6455 and restricted PostgreSQL logins. Only the test connector
+//! uses NoTls, since CI's disposable postgres service has no certificate.
+#![cfg(not(target_arch = "wasm32"))]
+
+#[path = "../src/bin/maktab-server/live.rs"]
+mod live;
+#[path = "../src/bin/maktab-server/ws.rs"]
+mod ws;
+
+use maktab_collab::{
+    engine::{EngineCapabilities, EngineConfig},
+    open_engine,
+};
+use maktab_crypto::{
+    base64url_encode, KeyPurpose, OsRandom, RegionalKeyring, SecretBytes, SecureRandom,
+};
+use maktab_protocol::{
+    auth::{AuthEnvironment, ClientId},
+    collab::{
+        decode_frame, encode_frame, ActionSource, Codec, Digest, FrameBody, HelloPayload, Intent,
+        LocalOrigin, OfferMetadata, PeerId,
+    },
+    drive::DriveScope,
+    ActorId, DocumentId, DocumentRole, HomeRegion, KeyId, TenantId, WorkspaceId,
+};
+use maktab_server::{
+    collab::RoomCipherKey,
+    db::{APP_SERVICE_ROLE, COLLAB_SERVICE_ROLE, DRIVE_APP_SERVICE_ROLE},
+    http::origin::RegionalSite,
+};
+use postgres::{Client, NoTls};
+use serde_json::{json, Value};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::{SocketAddr, TcpStream},
+    sync::Arc,
+    time::Duration,
+};
+use uuid::Uuid;
+
+const HOST: &str = "eu.maktab.qa.hamzalabs.dev";
+const OWNER: u8 = 11;
+const EDITOR: u8 = 12;
+const VIEWER: u8 = 13;
+
+fn request(
+    addr: SocketAddr,
+    actor: u8,
+    path: &str,
+    body: Option<Value>,
+    protocol: &str,
+) -> (u16, BufReader<TcpStream>) {
+    let socket = TcpStream::connect(addr).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let method = if body.is_some() { "POST" } else { "GET" };
+    let data = body.map(|v| v.to_string()).unwrap_or_default();
+    let headers = if protocol.is_empty() {
+        "Connection: close".to_string()
+    } else {
+        format!("Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: {protocol}")
+    };
+    let token = base64url_encode(&[actor; 32]);
+    let mut io = BufReader::new(socket);
+    write!(io.get_mut(),"{method} {path} HTTP/1.1\r\nHost: {HOST}\r\nOrigin: https://{HOST}\r\nCookie: __Host-maktab_session={token}\r\n{headers}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{data}",data.len()).unwrap();
+    let mut head = String::new();
+    while !head.ends_with("\r\n\r\n") {
+        assert_ne!(io.read_line(&mut head).unwrap(), 0);
+    }
+    let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+    if status == 101 {
+        assert!(head.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
+        assert!(head.contains(protocol));
+    }
+    (status, io)
+}
+fn http(addr: SocketAddr, actor: u8, path: &str, body: Option<Value>, status: u16) -> Vec<u8> {
+    let (actual, mut io) = request(addr, actor, path, body, "");
+    let mut bytes = Vec::new();
+    io.read_to_end(&mut bytes).unwrap();
+    assert_eq!(
+        actual,
+        status,
+        "{path}: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    bytes
+}
+fn read(io: &mut BufReader<TcpStream>) -> Vec<u8> {
+    let mut header = [0; 2];
+    io.read_exact(&mut header).unwrap();
+    assert_eq!(header[0], 0x82);
+    assert!(header[1] < 128);
+    let len = match header[1] {
+        126 => {
+            io.read_exact(&mut header).unwrap();
+            u16::from_be_bytes(header) as usize
+        }
+        127 => {
+            let mut n = [0; 8];
+            io.read_exact(&mut n).unwrap();
+            u64::from_be_bytes(n) as usize
+        }
+        n => n as usize,
+    };
+    let mut data = vec![0; len];
+    io.read_exact(&mut data).unwrap();
+    data
+}
+fn send(io: &mut BufReader<TcpStream>, id: DocumentId, seq: u32, body: FrameBody) {
+    let epoch = if matches!(body, FrameBody::Hello(_)) {
+        0
+    } else {
+        1
+    };
+    let bytes = encode_frame(id, epoch, seq, &body).unwrap();
+    let mut out = vec![0x82];
+    if bytes.len() < 126 {
+        out.push(128 + bytes.len() as u8);
+    } else {
+        out.push(254);
+        out.extend(u16::try_from(bytes.len()).unwrap().to_be_bytes());
+    }
+    let mask = OsRandom.generate(4).unwrap();
+    out.extend(&mask);
+    out.extend(bytes.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+    io.get_mut().write_all(&out).unwrap();
+}
+
+fn start(
+    runtime: &tokio::runtime::Runtime,
+    config: live::Config,
+    db: live::Connections,
+) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    runtime.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let rooms = live::RoomRegistry::new(config, db);
+        let router = axum::Router::new().fallback(move |req: axum::extract::Request| {
+            let rooms = rooms.clone();
+            async move { rooms.serve(req).await }
+        });
+        (
+            addr,
+            tokio::spawn(async move { axum::serve(listener, router).await.unwrap() }),
+        )
+    })
+}
+
+#[test]
+fn share_edit_restart_replay_export_and_stop() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        assert_ne!(std::env::var("MAKTAB_REQUIRE_POSTGRES").as_deref(), Ok("1"));
+        return;
+    };
+    let mut admin = Client::connect(&url, NoTls).unwrap();
+    let name = "maktab_live_parity";
+    admin
+        .batch_execute("SELECT pg_advisory_lock(5568621401980123456)")
+        .unwrap();
+    admin
+        .batch_execute("DROP DATABASE IF EXISTS maktab_live_parity WITH (FORCE)")
+        .unwrap();
+    admin
+        .batch_execute("CREATE DATABASE maktab_live_parity")
+        .unwrap();
+    let mut base = url.parse::<postgres::Config>().unwrap();
+    base.dbname(name);
+    let mut owner = base.connect(NoTls).unwrap();
+    for m in maktab_server::MIGRATIONS {
+        owner
+            .batch_execute(m.sql)
+            .unwrap_or_else(|e| panic!("{}: {e}", m.id));
+    }
+    let pass = base64url_encode(&OsRandom.generate(32).unwrap());
+    for role in [
+        APP_SERVICE_ROLE,
+        DRIVE_APP_SERVICE_ROLE,
+        COLLAB_SERVICE_ROLE,
+    ] {
+        let login = format!("parity_{role}");
+        owner.batch_execute(&format!("DO $$ BEGIN IF NOT EXISTS(SELECT FROM pg_roles WHERE rolname='{login}') THEN CREATE ROLE {login} LOGIN NOINHERIT; END IF; END $$;
+ ALTER ROLE {login} PASSWORD '{pass}'; GRANT {role} TO {login} WITH INHERIT FALSE, SET TRUE; GRANT CONNECT ON DATABASE {name} TO {login}")).unwrap();
+    }
+    admin
+        .batch_execute("SELECT pg_advisory_unlock(5568621401980123456)")
+        .unwrap();
+    let tenant = Uuid::from_u128(1);
+    let workspace = Uuid::from_u128(2);
+    owner.batch_execute(&format!("UPDATE sharing_settings SET enabled=true;
+ INSERT INTO organizations(tenant_id) VALUES ('{tenant}');
+ INSERT INTO workspaces(tenant_id,workspace_id,home_region,quota_bytes) VALUES ('{tenant}','{workspace}','eu',1000000000);
+ INSERT INTO org_identity_bindings(tenant_id,org_handle,region,environment,identity_mode,enabled) VALUES ('{tenant}','parity','eu','qa','default_hamza_sso',true);
+ INSERT INTO drive_items(tenant_id,workspace_id,item_id,kind,name,owner_id,encryption_mode) VALUES ('{tenant}','{workspace}','{}','folder','Root','{}','standard')",Uuid::from_u128(3),Uuid::from_u128(11))).unwrap();
+    let keys = Arc::new(
+        RegionalKeyring::from_root(HomeRegion::Eu, &SecretBytes::from_slice(&[7; 32])).unwrap(),
+    );
+    for n in [OWNER, EDITOR, VIEWER] {
+        let actor = Uuid::from_u128(u128::from(n));
+        owner.batch_execute(&format!("INSERT INTO identities(id,iss,sub) VALUES ('{actor}','https://auth.qa.hamzalabs.dev','user{n}');
+ INSERT INTO org_members(tenant_id,actor_id,role,status) VALUES ('{tenant}','{actor}','member','active');
+ INSERT INTO workspace_members(tenant_id,workspace_id,principal_id,kind) VALUES ('{tenant}','{workspace}','{actor}','member')")).unwrap();
+        let mac = keys.mac(KeyPurpose::SessionHandle, &[&[n; 32]]);
+        owner.execute("INSERT INTO web_sessions(handle_mac,session_id,tenant_id,actor_id,issuer,sid_mac,csrf_mac,assurance,auth_time,binding_ver,idle_until,absolute_until)
+ VALUES ($1,$2,$3,$4,'https://auth.qa.hamzalabs.dev',$1,$1,2,now(),1,now()+interval '30 minutes',now()+interval '1 hour')",&[&mac.as_bytes().as_slice(),&Uuid::from_u128(100+u128::from(n)),&tenant,&actor]).unwrap();
+    }
+    let db: live::Connections = Arc::new(move |role| {
+        base.clone()
+            .user(&format!("parity_{role}"))
+            .password(&pass)
+            .connect(NoTls)
+            .ok()
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let config = live::Config {
+        site: RegionalSite::new(AuthEnvironment::Qa, HomeRegion::Eu).unwrap(),
+        scope: DriveScope {
+            tenant_id: TenantId(tenant),
+            workspace_id: WorkspaceId(workspace),
+            region: HomeRegion::Eu,
+        },
+        key: RoomCipherKey::new(HomeRegion::Eu, KeyId(Uuid::from_u128(4)), [5; 32]),
+        root: dir.path().to_owned(),
+        client: ClientId::configured("live-qa").unwrap(),
+        secret: maktab_crypto::SecretString::new("test"),
+        keys,
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (addr, server) = start(&runtime, config.clone(), db.clone());
+    let parse = |v: Vec<u8>| serde_json::from_slice::<Value>(&v).unwrap();
+    let create = json!({"app":"nosos","nodes":[{"ref":"p","kind":"paragraph","text":"canary"}]});
+    let id: Uuid = serde_json::from_value(
+        parse(http(addr, OWNER, "/v1/live", Some(create), 201))["id"].clone(),
+    )
+    .unwrap();
+    let path = |leaf: &str| format!("/v1/live/{id}/{leaf}");
+    for (actor, role) in [(EDITOR, "editor"), (VIEWER, "viewer")] {
+        http(
+            addr,
+            OWNER,
+            &path("invite"),
+            Some(json!({"subject":format!("user{actor}"),"role":role,"expires":4102444800000_i64})),
+            200,
+        );
+    }
+    assert_eq!(
+        request(addr, VIEWER, &path("room"), None, "maktab.collab.v1").0,
+        403
+    );
+    http(addr, VIEWER, &path("checkpoint"), None, 403);
+    let doc = DocumentId(id);
+    let peer = PeerId(31);
+    let connect = |addr| {
+        let (status, mut stream) = request(addr, EDITOR, &path("room"), None, "maktab.collab.v1");
+        assert_eq!(status, 101);
+        send(
+            &mut stream,
+            doc,
+            1,
+            FrameBody::Hello(HelloPayload {
+                codec: Codec::LoroV1,
+                schema: 1,
+                peer,
+                vector: vec![0],
+                frontier: vec![0],
+                last_lsn: 0,
+                generation: 0,
+                capabilities: 0,
+            }),
+        );
+        assert!(matches!(
+            decode_frame(&read(&mut stream), Some(doc)).unwrap().body,
+            FrameBody::Welcome(_)
+        ));
+        let FrameBody::Snapshot(snap) = decode_frame(&read(&mut stream), Some(doc)).unwrap().body
+        else {
+            panic!("missing snapshot")
+        };
+        (stream, snap)
+    };
+    let (mut stream, snap) = connect(addr);
+    let snapshot = http(addr, EDITOR, &path("checkpoint"), None, 200);
+    assert_eq!(snap.digest, Digest(maktab_crypto::sha256(&snapshot)));
+    let mut engine = open_engine(
+        EngineConfig {
+            doc_id: doc,
+            codec: Codec::LoroV1,
+            schema: 1,
+            epoch: 1,
+            peer,
+            manifest: snap.manifest,
+        },
+        EngineCapabilities {
+            loro_enabled: true,
+            yrs_enabled: false,
+        },
+    )
+    .unwrap();
+    engine.import(&snapshot).unwrap();
+    let target = *engine.project().unwrap().nodes.keys().next().unwrap();
+    let origin = LocalOrigin {
+        doc_id: doc,
+        account_id: ActorId(Uuid::from_u128(12)),
+        peer,
+        action_group: Uuid::from_u128(21),
+        source: ActionSource::UserEdit,
+        role: DocumentRole::Editor,
+    };
+    let edit = engine
+        .transact(
+            origin,
+            Intent::TextDelete {
+                target,
+                pos: 0,
+                len: 6,
+            },
+        )
+        .unwrap();
+    let offer = OfferMetadata::from_parts(
+        edit.op_id,
+        peer,
+        edit.base,
+        serde_json::to_vec(&edit.intent).unwrap(),
+        edit.raw.len(),
+        Digest(maktab_crypto::sha256(&edit.raw)),
+        1,
+    )
+    .unwrap()
+    .with_peer_counter(1);
+    send(&mut stream, doc, 2, FrameBody::Offer(offer));
+    send(&mut stream, doc, 3, FrameBody::Update(edit.raw.clone()));
+    assert!(
+        matches!(decode_frame(&read(&mut stream),Some(doc)).unwrap().body,FrameBody::Ack(a) if a.lsn==1)
+    );
+    drop(stream);
+    server.abort();
+    // Simulate the previous writer's lease expiring after a crash.
+    owner
+        .batch_execute("UPDATE collab_rooms SET lease_until=now()-interval '1 second'")
+        .unwrap();
+    let (addr, server) = start(&runtime, config, db);
+    let (mut stream, _) = connect(addr);
+    assert!(matches!(
+        decode_frame(&read(&mut stream), Some(doc)).unwrap().body,
+        FrameBody::Offer(_)
+    ));
+    assert_eq!(
+        decode_frame(&read(&mut stream), Some(doc)).unwrap().body,
+        FrameBody::Update(edit.raw)
+    );
+    let (status, mut reader) = request(addr, VIEWER, &path("room"), None, "maktab.live.v1");
+    assert_eq!(status, 101);
+    let ready = parse(read(&mut reader));
+    assert_eq!(ready["kind"], "ready");
+    assert_eq!(ready["rev"], 1);
+    let projection = parse(http(addr, VIEWER, &path("projection"), None, 200));
+    assert_eq!(
+        projection,
+        json!({"role":"viewer","rev":1,"app":"nosos","threads":[],"nodes":[{"id":target,"parent":null,"after":null,"kind":"paragraph","attrs":{"ref":"p"},"text":""}]})
+    );
+    let export = parse(http(addr, OWNER, &path("projection"), None, 200));
+    assert_eq!(export["nodes"], projection["nodes"]);
+    http(addr, OWNER, &path("stop"), Some(json!({"savedRev":0})), 409);
+    http(
+        addr,
+        OWNER,
+        &path("stop"),
+        Some(json!({"savedRev":export["rev"]})),
+        200,
+    );
+    http(addr, EDITOR, &path("room"), None, 403);
+    http(addr, VIEWER, &path("projection"), None, 403);
+    let mut closed = [0; 4];
+    reader.read_exact(&mut closed).unwrap();
+    assert_eq!(closed, [0x88, 2, 15, 163]);
+    drop((stream, reader));
+    server.abort();
+    runtime.shutdown_timeout(Duration::from_secs(3));
+    drop(owner);
+    admin
+        .batch_execute("DROP DATABASE maktab_live_parity WITH (FORCE)")
+        .unwrap();
+}

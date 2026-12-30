@@ -16,6 +16,8 @@ mod routes;
 mod settings;
 #[cfg(not(target_arch = "wasm32"))]
 mod stop;
+#[cfg(not(target_arch = "wasm32"))]
+mod ws;
 
 /// The library also builds for wasm32; the program does not run there.
 #[cfg(target_arch = "wasm32")]

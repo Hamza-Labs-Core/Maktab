@@ -341,7 +341,7 @@ mod tests {
             ("MAKTAB_REGION", String::from("me-ksa")),
             ("PORT", String::from("0")),
             ("PORT", String::from("canary")),
-            (SHARING, String::from("on")),
+            (SHARING, String::from("invalid")),
             (OWNER_URL, url("owner", "db.example", "")),
             (app, String::new()),
             (app, String::from("canary")),
