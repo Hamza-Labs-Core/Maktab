@@ -3654,3 +3654,49 @@ fn both_open_drawing_encodings_keep_rotated_labels_editable() {
         assert!(!shape.locked);
     }
 }
+
+#[test]
+fn editable_visio_exports_reopen_with_their_labels_and_original_bytes() {
+    let format = LocalFormat::Vsdx;
+    assert_eq!(format.extension(), "vsdx");
+    assert_eq!(
+        LocalFormat::from_mime("application/vnd.ms-visio.drawing.main+xml"),
+        Some(format)
+    );
+    let mut h = RosoomHarness::ready();
+    assert!(matches!(
+        h.send(Request::New { rtl: false }, None).0,
+        Reply::Opened(_)
+    ));
+    assert!(matches!(
+        h.apply(
+            1,
+            SceneOp::AddNode {
+                page: 0,
+                kind: DiagramNodeKind::RoundedRect,
+                bounds: SceneRect::new(40.0, 50.0, 150.0, 60.0).unwrap(),
+                label: "Review".into(),
+                rtl: None,
+            },
+        ),
+        Reply::Applied { .. }
+    ));
+    let Payload::Bytes(bytes) = h.send(Request::Export(format), None).1 else {
+        panic!("expected Visio bytes");
+    };
+    assert!(bytes.starts_with(b"PK\x03\x04"));
+    let mut reopened = RosoomHarness::ready();
+    let open = Request::Open {
+        format,
+        len: bytes.len() as u32,
+    };
+    assert!(matches!(
+        reopened.send(open, Some(&bytes)).0,
+        Reply::Opened(meta) if meta.editable
+    ));
+    assert_eq!(reopened.inspect().pages[0].nodes[0].label, "Review");
+    assert!(matches!(
+        reopened.send(Request::Export(format), None).1,
+        Payload::Bytes(copy) if copy == bytes
+    ));
+}

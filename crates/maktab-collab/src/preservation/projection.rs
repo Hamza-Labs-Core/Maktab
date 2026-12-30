@@ -166,7 +166,33 @@ pub fn plan_export(req: &ProjectionRequest<'_>) -> Result<ExportPlan, CollabErro
     Ok(ExportPlan::Patch(patch_parts))
 }
 
-/// Execute an approved `ExportPlan` to produce verified native output bytes.
+/// Engine boundary for callers that have a native session. Implementations open
+/// the immutable package and apply typed changes at the supplied frontier.
+pub trait EngineProjection {
+    fn project(
+        &self,
+        req: &ProjectionRequest<'_>,
+        dirty: &[NativeRef],
+    ) -> Result<Vec<u8>, CollabError>;
+}
+
+/// Plan from the verified genesis and independently reopen the engine's result.
+pub fn project_with_engine(
+    req: &ProjectionRequest<'_>,
+    engine: &dyn EngineProjection,
+) -> Result<Vec<u8>, CollabError> {
+    let plan = plan_export(req)?;
+    let bytes = match &plan {
+        ExportPlan::Patch(dirty) => engine.project(req, dirty)?,
+        ExportPlan::Original(_) | ExportPlan::Blocked(_) => build_export(req, &plan)?,
+    };
+    super::verify::verify_export(req, &plan, &bytes)?;
+    Ok(bytes)
+}
+
+/// Legacy archive adapter for callers whose semantic entries already contain
+/// serialized XML. Plain-text substitution is deprecated for native edits.
+/// Use [`project_with_engine`] for engine-backed projection and verification.
 ///
 /// - `ExportPlan::Original`: streams the verified immutable source bytes directly.
 /// - `ExportPlan::Patch`: patches only supported editable parts and copies every untouched

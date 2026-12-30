@@ -1764,6 +1764,7 @@ fn open_format_wire_tags_round_trip_without_moving_drawio() {
         (14, LocalFormat::Odg),
         (15, LocalFormat::Fodg),
         (16, LocalFormat::Xfdf),
+        (17, LocalFormat::Vsdx),
         (40, LocalFormat::Drawio),
     ] {
         let request = envelope(Request::Export(kind));

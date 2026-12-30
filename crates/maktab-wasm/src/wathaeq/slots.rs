@@ -170,6 +170,11 @@ impl SlotTable {
                 self.redo_stack.clear();
                 Ok(())
             }
+            PdfEdit::ImportXfdf(_) => {
+                self.push_undo();
+                self.redo_stack.clear();
+                Ok(())
+            }
             PdfEdit::Undo => {
                 let previous = self.undo_stack.pop().ok_or(WebErrorCode::Conflict)?;
                 let current = std::mem::replace(&mut self.live, previous);

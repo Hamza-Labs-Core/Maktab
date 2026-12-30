@@ -2011,6 +2011,7 @@ pub fn AppShell() -> impl IntoView {
                         format,
                         LocalFormat::Drawio
                             | LocalFormat::MaktabDiagram
+                            | LocalFormat::Vsdx
                             | LocalFormat::Odg
                             | LocalFormat::Fodg
                     ) && is_rosoom_document.get_untracked()
@@ -2137,6 +2138,7 @@ pub fn AppShell() -> impl IntoView {
                 format,
                 LocalFormat::Drawio
                     | LocalFormat::MaktabDiagram
+                    | LocalFormat::Vsdx
                     | LocalFormat::Odg
                     | LocalFormat::Fodg
             );
@@ -2557,6 +2559,7 @@ pub fn AppShell() -> impl IntoView {
                                 | LocalFormat::Odp
                                 | LocalFormat::Xfdf
                                 | LocalFormat::Drawio
+                                | LocalFormat::Vsdx
                                 | LocalFormat::Odg
                                 | LocalFormat::Fodg
                                 | LocalFormat::Svg
@@ -4695,7 +4698,7 @@ pub fn AppShell() -> impl IntoView {
             class="visually-hidden-input"
             node_ref=file_input_ref
             multiple=true
-            accept=".txt,.md,.csv,.tsv,.svg,.drawio,.odg,.fodg,.pdf,.xfdf,.docx,.odt,.xlsx,.ods,.pptx,.odp,.mktb,.bin"
+            accept=".txt,.md,.csv,.tsv,.svg,.drawio,.vsdx,.odg,.fodg,.pdf,.xfdf,.docx,.odt,.xlsx,.ods,.pptx,.odp,.mktb,.bin"
             on:change=on_file_input_change
         />
 
@@ -5047,7 +5050,7 @@ pub fn AppShell() -> impl IntoView {
                                 <span>{tr(|s| &s.open_file)}</span>
                             </button>
                         </div>
-                        <p class="drop-formats">".pdf · .xfdf · .docx · .odt · .md · .txt · .xlsx · .ods · .csv · .tsv · .pptx · .odp · .odg · .drawio · .svg · .mktb"</p>
+                        <p class="drop-formats">".pdf · .xfdf · .docx · .odt · .md · .txt · .xlsx · .ods · .csv · .tsv · .pptx · .odp · .odg · .vsdx · .drawio · .svg · .mktb"</p>
                     </div>
 
                     // Keyed editor surface remains mounted across language toggles so active

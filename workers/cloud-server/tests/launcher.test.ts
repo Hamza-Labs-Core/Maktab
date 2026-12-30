@@ -22,7 +22,7 @@ test("sharing is opt in, and everything of it is pinned and outside the cold fil
   // Only the small start script is another one. The cold start carries nothing else of it.
   assert.deepEqual(manifest.launcher.filter(path=>path!==boot),plain.manifest.launcher.filter(path=>path!==plain.boot));
   assert.ok(read(boot).length-plain.read(plain.boot).length<1500);
-  for(const part of ["wire","document","files","journal","session","view","panel","loro","loro-glue"])
+  for(const part of ["wire","document","engine","files","journal","session","view","panel","loro","loro-glue"])
     assert.equal(lazy.filter(path=>new RegExp(`/live-${part}\\.[a-f0-9]{12}\\.js$`).test(path)).length,1,part);
   assert.equal(lazy.filter(path=>path.endsWith(".wasm")).length,1);
   for(const path of lazy.filter(path=>path.endsWith(".js"))) {

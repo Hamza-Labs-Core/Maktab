@@ -507,7 +507,9 @@ fn binary_formats_are_copy_only_and_text_rejects_invalid_utf8() {
             Fodg => b"<office:document/>",
             Drawio => b"<mxfile/>",
             Xfdf => b"<xfdf/>",
-            Docx | Odt | Xlsx | Ods | Pptx | Odp | MaktabDiagram | Odg => b"PK\x03\x04original",
+            Docx | Odt | Xlsx | Ods | Pptx | Odp | MaktabDiagram | Odg | Vsdx => {
+                b"PK\x03\x04original"
+            }
         };
         let mut sup = SessionSupervisor::mount(InMemorySessionPort::default(), None, &["en"]);
         let src = LocalSource::from_bytes(

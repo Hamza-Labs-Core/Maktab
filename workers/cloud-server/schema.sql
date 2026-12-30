@@ -31,6 +31,13 @@ CREATE TABLE IF NOT EXISTS maktab_live.rooms (
 );
 -- The newest whole copy: its number, size, digest and version. The copy itself lies in R2.
 ALTER TABLE maktab_live.rooms ADD COLUMN IF NOT EXISTS checkpoint jsonb;
+-- Only an opted-in room has an immutable package.
+ALTER TABLE maktab_live.rooms
+    ADD COLUMN IF NOT EXISTS import_profile text NOT NULL DEFAULT 'visible-only',
+    ADD COLUMN IF NOT EXISTS source_format text,
+    ADD COLUMN IF NOT EXISTS source_sha256 text,
+    ADD COLUMN IF NOT EXISTS manifest_digest text,
+    ADD COLUMN IF NOT EXISTS source_bytes bigint;
 CREATE INDEX IF NOT EXISTS live_expiry ON maktab_live.rooms(purge_after) WHERE purge_after IS NOT NULL;
 CREATE TABLE IF NOT EXISTS maktab_live.changes (
     room uuid NOT NULL REFERENCES maktab_live.rooms(id) ON DELETE CASCADE,
@@ -49,6 +56,24 @@ LANGUAGE plpgsql SET search_path=pg_catalog,maktab_live AS $$
 DECLARE cfg maktab_live.settings;
 BEGIN
     SELECT * INTO STRICT cfg FROM maktab_live.settings;
+    IF TG_OP='UPDATE' AND
+       ROW(NEW.import_profile,NEW.source_format,NEW.source_sha256,NEW.manifest_digest,NEW.source_bytes)
+       IS DISTINCT FROM ROW(OLD.import_profile,OLD.source_format,OLD.source_sha256,OLD.manifest_digest,OLD.source_bytes) THEN
+        RAISE EXCEPTION 'immutable source' USING ERRCODE='23514';
+    END IF;
+    IF TG_OP='INSERT' THEN
+        IF NOT COALESCE(
+            (NEW.import_profile='visible-only' AND NEW.source_format IS NULL AND NEW.source_sha256 IS NULL
+                AND NEW.manifest_digest IS NULL AND NEW.source_bytes IS NULL)
+            OR (NEW.import_profile='native-review' AND NEW.source_format IN ('docx','xlsx','pptx','vsdx','pdf')
+                AND NEW.source_sha256 ~ '^[0-9a-f]{64}$' AND NEW.manifest_digest ~ '^[0-9a-f]{64}$'
+                AND NEW.source_bytes>0),false) THEN
+            RAISE EXCEPTION 'invalid genesis' USING ERRCODE='23514';
+        END IF;
+        IF NEW.source_bytes > cfg.file_bytes THEN
+            RAISE EXCEPTION 'size limit' USING ERRCODE='MK413';
+        END IF;
+    END IF;
     IF NEW.bytes > cfg.file_bytes AND (TG_OP='INSERT' OR NEW.bytes > OLD.bytes) THEN
         RAISE EXCEPTION 'size limit' USING ERRCODE='MK413';
     END IF;

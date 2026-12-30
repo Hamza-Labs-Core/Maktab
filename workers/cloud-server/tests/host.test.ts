@@ -47,8 +47,8 @@ async function fixture({reject="" }={}) {
     if(text.startsWith("INSERT INTO maktab_live.uploads") || text.startsWith("DELETE FROM maktab_live")) return [];
     if(text.startsWith("INSERT INTO maktab_live.rooms")) {
       if(reject) throw Object.assign(Error("SECRET sql text"),{code:reject});
-      Object.assign(row,{policy:JSON.parse(args[2]),checkpoint:JSON.parse(args[4])});
-      return [{id:args[5]}];
+      Object.assign(row,{policy:JSON.parse(args[2]),checkpoint:JSON.parse(args[4]),source_sha256:args[5],source_format:args[6],manifest_digest:args[7],import_profile:args[8]});
+      return [{id:args.at(-1)}];
     }
     if(text.startsWith("WITH written")) {
       const [,,,,change,subject,,,,offer,data]=args;
@@ -166,4 +166,65 @@ test("somebody who is signed in can see which account to name for an invitation"
   assert.equal((await host.fetch(request("/v1/live",undefined,""),env)).status,401);
   assert.equal((await host.fetch(new Request(origin+"/v1/live",{method:"DELETE",headers:{origin}}),env)).status,404);
   assert.equal(calls.length,0);
+});
+
+test("native review seals a separate source, unavailable to readers and link tickets",async()=>{
+  const {nativeSource}=await import("../../../crates/maktab-web/js/live-files.mjs");
+  const {readFileSync}=await import("node:fs");
+  const original=new Uint8Array(readFileSync("tests/web/fixtures/desktop/Loom Yard.docx"));
+  const f=await fixture(), legacy=await f.open();
+  assert.equal(f.blobs.has("source/"+legacy),false);
+  assert.equal((await host.fetch(request("/v1/live/"+legacy+"/source"),f.env)).status,404);
+  const upload=await nativeSource(original,"docx");
+  const send=(body:Uint8Array,headers:any)=>host.fetch(new Request(origin+"/v1/live",{method:"POST",body,
+    headers:{origin,"x-fixture":"alice",...headers}}),f.env);
+  assert.equal((await send(original,{...upload.headers,"import-profile":"visible-only"})).status,400);
+  assert.equal((await send(original,{...upload.headers,"manifest-digest":"0".repeat(64)})).status,400);
+  assert.equal((await send(original.slice(1),upload.headers)).status,400);
+  assert.equal((await send(new Uint8Array(25000001),upload.headers)).status,413);
+  const res=await send(original,upload.headers);
+  assert.equal(res.status,201);
+  const {id}=await res.json(), path="/v1/live/"+id+"/", key="source/"+id;
+  assert.deepEqual(f.blobs.get(key),original);
+  assert.equal(f.row.import_profile,"native-review");
+  assert.match(f.row.source_sha256,/^[a-f0-9]{64}$/);
+  assert.equal(f.row.source_format,"docx");
+  assert.equal(f.row.manifest_digest,upload.headers["manifest-digest"]);
+  const expires=Date.now()+60000;
+  for(const role of ["viewer","commenter","editor"]) f.row.policy.grants[role]={role,expires};
+  for(const who of ["alice","editor"]) {
+    const reply=await host.fetch(request(path+"source",undefined,who),f.env);
+    assert.equal(reply.headers.get("cache-control"),"no-store");
+    assert.equal(reply.headers.get("source-sha256"),f.row.source_sha256);
+    assert.deepEqual(new Uint8Array(await reply.arrayBuffer()),original);
+  }
+  f.row.policy.grants.editor.role="viewer";
+  for(const who of ["viewer","commenter","editor",""]) {
+    assert.equal((await host.fetch(request(path+"source",undefined,who),f.env)).status,403);
+    assert.ok(!(await (await host.fetch(request(path+"projection",undefined,who),f.env)).text()).includes(f.row.manifest_digest));
+  }
+  const token=id.replaceAll("-","")+"b".repeat(64);
+  f.row.policy.links[await identify(token)]={expires};
+  const ticket=await host.fetch(request("/s/"+token,{},""),f.env);
+  const cookie=ticket.headers.get("set-cookie")!.split(";")[0];
+  assert.equal((await host.fetch(request(path+"source",undefined,"",{cookie}),f.env)).status,403);
+  f.blobs.set(key,Buffer.from("deleted revision and private notes"));
+  const bad=await host.fetch(request(path+"source"),f.env);
+  assert.equal(bad.status,503);
+  assert.doesNotMatch(await bad.text(),/deleted revision/);
+});
+
+test("native upload rejects a small ZIP expanding beyond the Worker budget with 413",async()=>{
+  const {pack}=await import("./office.ts");
+  const {createHash}=await import("node:crypto");
+  const {LIMITS}=await import("../../../crates/maktab-web/js/live-document.mjs");
+  // No declared inflated size. The actual stream must still be bounded.
+  const body=pack({"[Content_Types].xml":" ".repeat(LIMITS.bytes+1)});
+  assert.ok(body.length<100000);
+  const f=await fixture();
+  const response=await host.fetch(new Request(origin+"/v1/live",{method:"POST",body,
+    headers:{origin,"x-fixture":"alice","content-type":"application/octet-stream","import-profile":"native-review",
+      "source-format":"docx","source-sha256":createHash("sha256").update(body).digest("hex"),"manifest-digest":"0".repeat(64)}}),f.env);
+  assert.equal(response.status,413);
+  assert.equal(f.blobs.size,0);
 });

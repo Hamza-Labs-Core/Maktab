@@ -120,6 +120,7 @@ impl LocalSource {
             WebEngine::Jadawel if ext.eq_ignore_ascii_case("tsv") => LocalFormat::Tsv,
             WebEngine::Jadawel if ext.eq_ignore_ascii_case("ods") => LocalFormat::Ods,
             WebEngine::Shara2e7 if ext.eq_ignore_ascii_case("odp") => LocalFormat::Odp,
+            WebEngine::Rosoom if ext.eq_ignore_ascii_case("vsdx") => LocalFormat::Vsdx,
             WebEngine::Rosoom if ext.eq_ignore_ascii_case("drawio") => LocalFormat::Drawio,
             WebEngine::Rosoom if ext.eq_ignore_ascii_case("svg") => LocalFormat::Svg,
             WebEngine::Rosoom if ext.eq_ignore_ascii_case("odg") => LocalFormat::Odg,

@@ -2414,6 +2414,7 @@ pub fn is_valid_scene_action(s: &str) -> bool {
             | "begin_edit"
             | "undo"
             | "redo"
+            | "export_vsdx"
             | "export_drawio"
             | "export_svg"
             | "export_pptx"

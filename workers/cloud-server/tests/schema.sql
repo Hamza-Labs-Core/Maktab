@@ -26,6 +26,11 @@ BEGIN
           SELECT id,2,'00000000-0000-4000-8000-000000000001','test','{}',7,1,'\x01','\x02' FROM maktab_live.rooms;
         RAISE EXCEPTION 'a change was written twice';
     EXCEPTION WHEN unique_violation THEN NULL; END;
+    BEGIN
+        UPDATE maktab_live.rooms SET source_sha256=repeat('0',64),source_format='docx',
+            manifest_digest=repeat('1',64),import_profile='native-review';
+        RAISE EXCEPTION 'genesis changed';
+    EXCEPTION WHEN check_violation THEN NULL; END;
     UPDATE maktab_live.rooms SET checkpoint='{"rev":1}';
     UPDATE maktab_live.rooms SET purge_after=now();
     IF NOT EXISTS (SELECT 1 FROM maktab_live.rooms WHERE purge_after=statement_timestamp()+interval '720 hours')

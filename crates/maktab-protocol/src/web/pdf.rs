@@ -370,8 +370,13 @@ impl SlotRect {
 /// Slot-based PDF organizer commands carried in [`super::frame::Command::Pdf`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PdfEdit {
+    /// A bounded batch of live annotations, applied through the normal security checks.
+    ImportXfdf(String),
     Reorder(Vec<PageSlotId>),
-    Move { slot: PageSlotId, to: u32 },
+    Move {
+        slot: PageSlotId,
+        to: u32,
+    },
     Rotate(Vec<PageSlotId>, i16),
     Delete(Vec<PageSlotId>),
     Undo,
@@ -381,6 +386,7 @@ pub enum PdfEdit {
 impl PdfEdit {
     pub fn heap_bytes(&self) -> usize {
         match self {
+            Self::ImportXfdf(data) => data.capacity(),
             Self::Reorder(slots) | Self::Rotate(slots, _) | Self::Delete(slots) => slots
                 .capacity()
                 .saturating_mul(core::mem::size_of::<PageSlotId>()),
@@ -390,6 +396,9 @@ impl PdfEdit {
 
     pub fn is_within_limits(&self) -> bool {
         match self {
+            Self::ImportXfdf(data) => {
+                data.starts_with("<xfdf") && data.len() <= super::frame::MAX_COMMAND_TEXT_BYTES
+            }
             Self::Reorder(slots) | Self::Delete(slots) => {
                 !slots.is_empty() && slots.len() <= MAX_PDF_EDIT_SLOTS
             }
@@ -404,6 +413,7 @@ impl PdfEdit {
 
     pub const fn op_kind(&self) -> PdfOpKind {
         match self {
+            Self::ImportXfdf(_) => PdfOpKind::Annotate,
             Self::Reorder(_) | Self::Move { .. } => PdfOpKind::Reorder,
             Self::Rotate(_, _) => PdfOpKind::Rotate,
             Self::Delete(_) => PdfOpKind::Delete,
@@ -414,6 +424,10 @@ impl PdfEdit {
 
     pub(crate) fn write(&self, w: &mut Writer) {
         match self {
+            Self::ImportXfdf(data) => {
+                w.u8(7);
+                w.str(data);
+            }
             Self::Reorder(slots) => {
                 w.u8(1);
                 write_slots(w, slots);
@@ -439,6 +453,7 @@ impl PdfEdit {
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
         Ok(match r.u8()? {
+            7 => Self::ImportXfdf(r.string(super::frame::MAX_COMMAND_TEXT_BYTES)?),
             1 => Self::Reorder(read_slots(r)?),
             2 => {
                 let slots = read_slots(r)?;
@@ -652,6 +667,7 @@ impl PdfCacheOutcome {
 /// Allowlisted PDF operation kind for telemetry.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum PdfOpKind {
+    Annotate,
     Reorder,
     Rotate,
     Delete,
@@ -670,6 +686,7 @@ pub enum PdfOpKind {
 impl PdfOpKind {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Annotate => "annotate",
             Self::Reorder => "reorder",
             Self::Rotate => "rotate",
             Self::Delete => "delete",
@@ -688,6 +705,7 @@ impl PdfOpKind {
 
     pub fn from_code(code: &str) -> Option<Self> {
         match code {
+            "annotate" => Some(Self::Annotate),
             "reorder" => Some(Self::Reorder),
             "rotate" => Some(Self::Rotate),
             "delete" => Some(Self::Delete),
