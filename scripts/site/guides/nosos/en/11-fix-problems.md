@@ -24,7 +24,7 @@ Nosos looks for a new version by itself. You can also check at any time.
 ## A file does not open
 
 - Read the line in the window. It says why.
-- **Damaged, or not a Word or OpenDocument file.** Open the file in the program that made it.
+- **Damaged, or not in a format that Nosos opens.** Open the file in the program that made it.
 - **Too large or too complex.** The file is over 64 MB or too complex to show. Split it.
 - **The path is wrong.** Check the name and that you are allowed to open the file.
 - A file that Nosos cannot show in full opens for reading only. See [Open a document](02-open-a-document.md#if-the-file-opens-for-reading-only).

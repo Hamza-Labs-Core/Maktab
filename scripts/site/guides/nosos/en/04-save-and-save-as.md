@@ -9,7 +9,9 @@ Press <kbd>Ctrl+S</kbd>, click **Save** in the title bar, or click **File** and 
 - For Word files, only changed paragraphs are rewritten. For OpenDocument, Nosos keeps other package files and updates the original XML for compatible text edits. Changing structure or formatting may rebuild the content and lose unsupported fields or objects.
 - Nothing is written when there is nothing to save.
 
-This works for Rich Text Format (.rtf), Word (`.docx` and `.docm`) and OpenDocument Text (`.odt`).
+This works for Word (`.docx` and `.docm`), OpenDocument Text (`.odt` and `.fodt`), Markdown (`.md`), plain text (`.txt`) and Rich Text Format (`.rtf`). A file is saved in its own format: Nosos never turns an `.odt` or an `.md` file into a Word file on its own.
+
+In a Markdown file, the parts you did not change are written back exactly as they were.
 
 ## When Save asks for a new name
 
@@ -25,8 +27,8 @@ This works for Rich Text Format (.rtf), Word (`.docx` and `.docm`) and OpenDocum
 ## Save As
 
 1. Press <kbd>Ctrl+Shift+S</kbd> or <kbd>F12</kbd>, click **File** and then **Save as…**, or click **Save as** in the **More** row.
-2. Your system's own window opens and suggests a name. For a new document it is `Untitled.docx` in your Documents folder. For an open file it is the same name with `-edited` added, beside the file. For a temporary copy, such as a mail attachment, it is in your Documents folder.
-3. Choose **OpenDocument Text** in the file type list or type a name ending in `.odt`. Press <kbd>Enter</kbd> to save. The original format is selected first.
+2. Your system's own window opens and suggests a name. For a new document it is `Untitled` in your Documents folder, in the [format you chose for new documents](08-settings-and-themes.md#format-of-new-documents). For an open file it is the same name with `-edited` added, beside the file. For a temporary copy, such as a mail attachment, it is in your Documents folder.
+3. Choose the format in the file type list, or end the name with it, such as `.odt` or `.md`. The format of the open document comes first. Press <kbd>Enter</kbd> to save.
 
 When converting from Word, keep the original if you need macros, floating drawings, custom numbering, or different page layouts and headers across sections. Nosos writes a single page layout and puts pictures in line with the text. Save a copy and check it in LibreOffice before replacing an important document. A conversion that would lose tracked changes is refused.
 
@@ -35,6 +37,21 @@ If there is already a file with that name, the system asks before it is replaced
 On a Linux desktop that has no such window, Nosos asks for the path instead. There, it never replaces a file that already exists: enter another name.
 
 After **Save as**, the new file is the one you are editing. <kbd>Ctrl+S</kbd> saves over it from then on.
+
+## What each format keeps
+
+| Format | Use it for | What it keeps |
+|---|---|---|
+| `.docx` | Word | Everything Nosos can edit |
+| `.odt` | LibreOffice and other office apps | Text, styles, lists, tables, pictures, headers and footers |
+| `.fodt` | The same as `.odt`, in one XML file for version control | The same as `.odt` |
+| `.ott` | A template for new OpenDocument texts | The same as `.odt` |
+| `.md` | Notes, web sites and code projects | Headings, bold, italic and struck text, lists, tasks, quotes, code, tables, links and pictures |
+| `.txt` | Text for any app | The words only |
+
+When you save a document as `.md` or `.txt`, a notice says what the file does not keep. The window still shows everything until you close it, so you can save a `.docx` or `.odt` copy as well. A document with a password or limits on editing can only be saved as a Word file.
+
+An `.ott` template opens as a new document. To change the template itself, save the new document over it with **Save as**.
 
 ## Close with unsaved changes
 
@@ -130,4 +147,4 @@ A notice appears when a file contains VBA, OpenDocument scripts or Office add-in
 
 To share a copy, choose **Save Copy Without Macros** in the notice, or press <kbd>Alt+Q</kbd> and search for the command. Choose a new `.docx` name. The copy contains your edits and excludes macros and web add-ins. The original stays open. Other embedded files can still be present.
 
-Nosos deliberately avoids programmable document macros and Office.js add-ins. This keeps editing predictable offline and prevents a file from running code. Use a template or a reusable block of text for recurring work.
+Nosos deliberately avoids programmable document macros and Office.js add-ins. This keeps editing predictable offline and prevents a file from running code. For recurring work use a template, a reusable block of text or a [quick macro](03-write-and-format.md#repeat-steps-with-a-quick-macro). A quick macro only repeats formatting and text changes you made yourself. It is not in the document and cannot run code.

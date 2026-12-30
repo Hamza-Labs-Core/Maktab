@@ -67,8 +67,9 @@ Select text or place the caret in a word. Press <kbd>Shift+F3</kbd> to cycle thr
 3. Press <kbd>Enter</kbd>, or click the font.
 
 - **All text**, **Latin** and **Arabic** set which part of the text takes the font. In a text with both, each can have its own font and its own size. For **Arabic**, the list has only fonts with Arabic letters.
-- When a file names a font this computer does not have, a mark stands before its name in the font box, and the text is shown in another font. The file keeps the name, so the text looks right on a computer that has the font.
+- When a file names a font this computer does not have, a mark stands before its name in the font box, and the text is shown in another font. The file keeps the name, so the text looks right on a computer that has the font. The same is done with a font file that is too large to use (over 96 MB), and the panel says so.
 - You can also type the name of a font this computer does not have, and press <kbd>Enter</kbd>.
+- If you install the font Tashkeel Kitab, it draws vowel marks by itself. They are suggestions and can be wrong. They are not part of the text, so another font shows the text without them.
 
 ## Choose a size
 
@@ -311,17 +312,6 @@ A line under the ribbon tells you when an edit is not made:
 
 See [What is not supported yet](10-not-supported-yet.md).
 
-## Check accessibility before sharing
-
-Press <kbd>Shift+F7</kbd> or open <kbd>Alt+Q</kbd> and choose **Check accessibility**. Use the arrow keys to choose a problem. Press <kbd>Tab</kbd> to reach **Go to** or **Apply fix**. **Go to** closes the list and selects the text, picture or first cell. Press <kbd>Shift+F7</kbd> to check again. <kbd>Esc</kbd> closes the dialog.
-
-- For a picture, type what the reader needs to know in **Picture description** before applying the fix. To read or change it later, select the picture and choose **Picture: description…** in the command field.
-- Mark the first row as a header only if it names the columns. Save as **DOCX** to keep the header and picture descriptions in Word.
-- For a skipped heading level, check the suggested level against the outline. For weak contrast, the fix chooses black or white against the text background.
-- For Arabic text, review the paragraph direction and language separately. Check mixed-language passages before changing them.
-
-Each fix refreshes the list. Close it and press <kbd>Ctrl+Z</kbd> to undo one fix. The checker covers body paragraphs and table cells. It cannot judge whether a description is useful.
-
 ## Insert and update a field
 
 In a paragraph, press <kbd>Alt+Q</kbd>, choose **Insert field…**, type a code and press <kbd>Enter</kbd>. Use **DATE** for today, **TIME** for local time, **FILENAME** for the file name, **AUTHOR** for the author or **TITLE** for the title. For a custom property, type `DOCPROPERTY "Case ID"`. Missing properties appear blank.
@@ -361,6 +351,17 @@ Press <kbd>Alt+Q</kbd>, search for **Review tracked changes…** and press <kbd>
 Hover over a marked passage to see the name and time as recorded in the file. Press <kbd>Tab</kbd> to reach the list of changes. Each entry includes the change type, author, time and a text sample for screen readers. Use **Previous** and **Next** to visit changes, including formatting and the two ends of a move. The list includes changes hidden by the current view. Choose **All changes** to locate them on the page.
 
 Press <kbd>Esc</kbd> to return to editing. Choosing a view does not accept or reject changes or alter the saved names and times.
+
+## Check accessibility before sharing
+
+Press <kbd>Shift+F7</kbd> or open <kbd>Alt+Q</kbd> and choose **Check accessibility**. Use the arrow keys to choose a problem. Press <kbd>Tab</kbd> to reach **Go to** or **Apply fix**. **Go to** closes the list and selects the text, picture or first cell. Press <kbd>Shift+F7</kbd> to check again. <kbd>Esc</kbd> closes the dialog.
+
+- For a picture, type what the reader needs to know in **Picture description** before applying the fix. To read or change it later, select the picture and choose **Picture: description…** in the command field.
+- Mark the first row as a header only if it names the columns. Save as **DOCX** to keep the header and picture descriptions in Word.
+- For a skipped heading level, check the suggested level against the outline. For weak contrast, the fix chooses black or white against the text background.
+- For Arabic text, review the paragraph direction and language separately. Check mixed-language passages before changing them.
+
+Each fix refreshes the list. Close it and press <kbd>Ctrl+Z</kbd> to undo one fix. The checker covers body paragraphs and table cells. It cannot judge whether a description is useful.
 
 ## Mark every page
 
@@ -456,6 +457,18 @@ Press <kbd>Alt+Q</kbd>, type a command name and press <kbd>Enter</kbd>. Use <kbd
 - Choose **Check grammar** to review repeated words, spacing, common English agreement errors and Arabic hamza and punctuation. Choose **Next** to skip or **Replace** to accept. Run the command again to continue.
 - Place the caret in a word such as quick or سريع and choose **Thesaurus and synonyms**. Select a suggestion with the arrow keys and choose **Replace**. Both tools use built-in English and Arabic rules and words offline. Press <kbd>Ctrl+Z</kbd> to undo a replacement.
 
+## Clean up text and vowel marks
+
+Select text, or place the caret in a paragraph to clean up all of it. Open **More** and choose **Clean up text and vowel marks**, or find the same commands with <kbd>Alt+Q</kbd>. Fonts, colors and links stay as they are.
+
+- **Tashkeel: mark common words** adds the certain marks to a short list of common Arabic words, such as في and إلى. A word that has a mark already stays as you wrote it. Words that are not in the list stay bare. Check the result before you rely on it.
+- **Tashkeel: remove vowel marks** takes out all Arabic vowel marks.
+- **Clean up text: remove kashida (tatweel)** takes out the lines that stretch a word.
+- **Clean up text: remove extra spaces** leaves one space between words and none at the ends of a line.
+- **Clean up text: fix Arabic punctuation** changes `,` `;` and `?` after an Arabic word to `،` `؛` and `؟`.
+
+Press <kbd>Ctrl+Z</kbd> once to undo.
+
 ## Count text
 
 Choose **Word count** with <kbd>Alt+Q</kbd>. Compare words, characters with and without spaces, paragraphs and pages for the document and the selection. A page touched by two selected passages counts once. With no selection the selection column shows zero.
@@ -467,6 +480,18 @@ Select the text or cells to keep. Press <kbd>Alt+Q</kbd>, choose **Save selectio
 In the document or a copy opened from that template, place the caret and choose **Insert building block**. Pick a name from the gallery or type it exactly, then press <kbd>Enter</kbd>. The inserted copy is editable.
 
 Choose **Cover page** and select Report, Academic, Banner, Brief, Thesis or Portfolio. Switch **Right to left** on for an Arabic cover. The cover uses the document title, subtitle or subject, author and date. When a property is missing, edit the text on the new first page.
+
+## Repeat steps with a quick macro
+
+A quick macro keeps steps you use often under a name, and plays all of them at once.
+
+1. Press <kbd>Alt+Q</kbd>, choose **Quick macros…** and then **Record new macro**.
+2. Format text, choose a style, use **Replace all** or clean up text. Nosos records these steps. It tells you when a change is not recorded, such as typing. <kbd>Ctrl+Z</kbd> takes the last step out again.
+3. Choose **Stop recording** in the status bar. Read the steps, type a name and choose **Save macro**.
+
+To use it, select text or place the caret in a paragraph. Open **Quick macros…**, choose the macro and then **Play**. With nothing selected, it works on the paragraph with the caret. **Replace all** always works on the whole document. Press <kbd>Ctrl+Z</kbd> once to undo all of it. If one step cannot be done, the document stays as it was.
+
+You can rename or delete a macro in the same window. Quick macros stay on this computer and are not saved in the document. They cannot open files, use the internet or run programs.
 
 ## Sort lists or tables and calculate totals
 
@@ -523,7 +548,7 @@ Open **Review tracked changes…** to see the edits. In Word you can accept or r
 
 ## Insert text from a file
 
-Place the cursor where the new text belongs. Press <kbd>Alt+Q</kbd> and choose **Insert text from file…**. Choose a DOCX, ODT or UTF-8 text file, then press **Insert**. Imported paragraphs keep their styling and direction. The text on either side keeps its own formatting. Objects and scripts stay in the source file. Press <kbd>Ctrl+Z</kbd> to undo the insertion.
+Place the cursor where the new text belongs. Press <kbd>Alt+Q</kbd> and choose **Insert text from file…**. Choose a Word (`.docx`), OpenDocument (`.odt`, `.fodt`, `.ott`), Markdown (`.md`) or plain text (`.txt`) file, then press **Insert**. Imported paragraphs keep their styling and direction. The text on either side keeps its own formatting. Objects and scripts stay in the source file. Press <kbd>Ctrl+Z</kbd> to undo the insertion.
 
 ## Footnotes and endnotes
 

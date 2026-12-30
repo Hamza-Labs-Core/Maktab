@@ -452,7 +452,8 @@ A new rule does not change the values that are there already. Choose **Circle th
 
 - Rules of a kind that Jadawel does not know stay in the file. They refuse nothing here, and you can only delete them.
 - If Jadawel cannot work out a rule, it refuses nothing. This also applies while the formula of a rule gives an error, or while the cell with a limit has a text. A value without a circle is therefore not always right.
-- If a list comes from a name and one of its cells is empty, Jadawel still takes only the items of the list. With **Ignore empty cells**, Excel accepts every value there.
+- With **Ignore empty cells**, a named list that contains an empty cell accepts any value. A list that refers directly to the same range still requires a listed item.
+- Inserting or deleting rows or columns can make a rule formula longer than 255 characters. Jadawel warns before saving without the affected rule. Undo the edit or shorten the formula to keep it.
 - In a very large sheet, the circles go away with the next change. Choose **Circle them** again.
 - A screen reader says that the active cell has a list, reads its hint, and says when its value does not fit.
 

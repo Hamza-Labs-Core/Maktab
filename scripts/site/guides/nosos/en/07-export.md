@@ -6,7 +6,7 @@ Export writes the document to a new file. The file you opened does not change.
 
 1. Click **Export** in the ribbon, or run **Export…** from the command field or the **File** menu.
 2. Your system's own window opens. Choose the folder and type a name.
-3. End the name with the format you want: `.docx`, `.md`, `.html` or `.txt`. You can also choose the file type where the window has a list of types.
+3. End the name with the format you want: `.docx`, `.odt`, `.md`, `.txt`, `.fodt`, `.ott`, `.rtf` or `.html`. You can also choose the file type where the window has a list of types.
 4. Click **Save**.
 
 If there is already a file with that name, the system asks before it is replaced. **Cancel** changes nothing.
@@ -18,11 +18,15 @@ On a Linux desktop that has no such window, Nosos asks for the path instead, wit
 | Choice | File type | What you get |
 |---|---|---|
 | `.docx` | Word file | The document, as with **Save as** |
-| `.md` | Markdown | The text with Markdown marks |
-| `.html` | Web page | The text as a web page |
-| `.txt` | Plain text | The text only |
+| `.odt` | OpenDocument text | The document, as with **Save as** |
+| `.fodt` | OpenDocument text in one XML file | The document, as with **Save as** |
+| `.ott` | OpenDocument template | The document, as with **Save as** |
+| `.rtf` | Rich Text Format | The document, as with **Save as** |
+| `.md` | Markdown | A copy with headings, lists, tables, links and pictures |
+| `.txt` | Plain text | A copy of the text only |
+| `.html` | Web page | A copy of the text as a web page |
 
-A name without an ending becomes a Word file.
+A name without an ending takes the format chosen in the list of types, which starts with that of the open document. See [What each format keeps](04-save-and-save-as.md#what-each-format-keeps).
 
 ## Print or save as PDF
 
@@ -47,10 +51,16 @@ A dark page prints in the real colors of the document.
 
 ## What to know
 
-- Exporting to `.docx` works like **Save as**: the new file becomes the one you are editing, and <kbd>Ctrl+S</kbd> saves over it from then on. A document that holds macros is written as `.docm`.
-- A text export (`.md`, `.html`, `.txt`) does not save your work. The document still has unsaved changes. Use <kbd>Ctrl+S</kbd> to save. See [Save and Save As](04-save-and-save-as.md).
+- Exporting to `.docx`, `.odt`, `.fodt`, `.ott` or `.rtf` works like **Save as**: the new file becomes the one you are editing, and <kbd>Ctrl+S</kbd> saves over it from then on. A document that holds macros is written as `.docm`.
+- A text export (`.md`, `.html`, `.txt`) does not save your work. The document still has unsaved changes. Use <kbd>Ctrl+S</kbd> to save. To go on working in a Markdown or text file, use **Save as** instead. See [Save and Save As](04-save-and-save-as.md).
 - You cannot export into the Nosos program folder. Choose your Documents folder or another one.
 - The colors of the page are for the screen only. A dark page does not change what you export. See [Settings and themes](08-settings-and-themes.md#dark-page).
+
+## Export from a terminal
+
+`nosos export report.odt -o report.md` writes the document in the format that the name ends with. `--format=` names it instead: `docx`, `odt`, `fodt`, `ott`, `rtf`, `md`, `txt`, `html` or `pdf`. Without a name, Markdown, plain text and web pages are written to the terminal. A file that exists is replaced only with `--force`.
+
+`nosos new notes.md` makes a blank document in the format that the name ends with. Add `--rtl` for a document from right to left.
 
 ## Mail merge
 

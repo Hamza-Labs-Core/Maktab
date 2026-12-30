@@ -1,6 +1,6 @@
 # Start here
 
-Nosos opens Word (`.docx`) and OpenDocument (`.odt`) text files. You read them, change the text, and save.
+Nosos opens Word (`.docx`), OpenDocument (`.odt`), Markdown (`.md`) and plain text (`.txt`) files. You read them, change the text, and save. Each file stays in its own format.
 
 ## Start the app
 
@@ -27,7 +27,7 @@ Hold the pointer over an icon button to see its name.
 
 ## Change the language and the appearance
 
-Click **Settings** in the title bar, or press <kbd>Ctrl+,</kbd>. The language and the theme are one choice for all Maktab apps that use the shared Settings.
+Click **Settings** in the title bar, or press <kbd>Ctrl+,</kbd>. The language and the theme are one choice for all Maktab apps that use the shared Settings. The format of new documents is there too, for Nosos only.
 
 See [Settings and themes](08-settings-and-themes.md).
 

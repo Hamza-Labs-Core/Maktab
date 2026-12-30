@@ -10,12 +10,13 @@ Rosoom follows the language and the theme of your computer. To choose your own, 
 
 ## What Rosoom can open
 
-The **Open** dialog offers native and imported diagram files: `.drawio`, `.dio`, `.xml`, `.svg`, `.png`, `.vsdx`, `.vsdm`, `.vsd`, `.vstx`, `.vstm`, `.vssx`, `.vssm`, `.odg`, `.html`, `.excalidraw`, `.graphml`, `.gliffy`, `.gon`, `.lucid`, `.rtb` and `.json`.
+The **Open** dialog offers native and imported diagram files: `.drawio`, `.dio`, `.xml`, `.svg`, `.png`, `.vsdx`, `.vsdm`, `.vsd`, `.vstx`, `.vstm`, `.vssx`, `.vssm`, `.odg`, `.fodg`, `.otg`, `.html`, `.excalidraw`, `.graphml`, `.gliffy`, `.gon`, `.lucid`, `.rtb`, `.json`, `.mmd`, `.mermaid`, `.dot` and `.gv`.
 
 - Most `.drawio` diagrams open for editing.
 - Open a Visio drawing (`.vsdx`, `.vsdm` or legacy binary `.vsd`) to edit pages, layers, shapes, Arabic and English labels, and connectors. Pressing <kbd>Ctrl+S</kbd> on a `.vsdx` or `.vsdm` saves in place, while pressing <kbd>Ctrl+S</kbd> on a `.vsd` opens **Save as** to write a new `.drawio` file and leaves the original `.vsd` unchanged.
 - Open a Visio template (`.vstx` or `.vstm`) to start an untitled diagram, or open a Visio stencil (`.vssx` or `.vssm`) to load its masters as a reusable custom shape library in **All shapes**.
-- Open an OpenDocument drawing (`.odg`) to edit its pages, layers, shapes, connectors, styles and bilingual or right-to-left text, then save your work as a new `.drawio` file without overwriting the `.odg`.
+- Open an OpenDocument drawing (`.odg` or `.fodg`) to edit its pages, layers, shapes, connectors, styles and bilingual or right-to-left text. <kbd>Ctrl+S</kbd> saves it in its own file, unless Rosoom cannot show a part of it. An `.otg` template starts a new diagram.
+- Open Mermaid (`.mmd`) and Graphviz (`.dot`) text as a diagram, and save it as text again. See [Open formats](02-open-and-save.md#open-formats).
 - Diagrams exported from Excalidraw, GraphML (including yEd), Gliffy, Lucidchart and Miro open offline as editable diagrams that you can save as `.drawio`. See [Import from other diagram tools](02-open-and-save.md#import-from-other-diagram-tools).
 - If a `.drawio` file requests plug-ins or scripts, or a Visio file contains VBA macros, Rosoom shows a notice at the top: plug-ins and macros are never executed, and remain untouched in the file when you save. See [Plug-ins, macros and safe automation](02-open-and-save.md#plug-ins-macros-and-safe-automation).
 - A drawing that Rosoom can show but not edit, such as an SVG file without a diagram or a `.drawio` file with a shape tied to a connector, opens **view only**. A line at the top says: “View only: this diagram has parts Rosoom cannot edit.” You can zoom, change page and open another file, but you cannot change or save the drawing. See [A file opens view only](11-fix-problems.md#a-file-opens-view-only).

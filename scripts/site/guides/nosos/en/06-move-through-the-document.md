@@ -7,7 +7,7 @@
 - Click a thumbnail under **Pages** in the side pane.
 - Click a heading under **Outline** to go to it. The outline lists the headings with numbers. The first row is **Document start**.
 
-In the status bar, **Outline** shows or hides the side pane. **Thumbnails** opens it and switches between **Pages** and **Outline**.
+In the status bar, **Outline** shows or hides the side pane. **Pages** opens it and switches between **Pages** and **Outline**.
 
 The status bar names the page in view. Scrolling leaves the caret where it is, and typing brings you back to it.
 

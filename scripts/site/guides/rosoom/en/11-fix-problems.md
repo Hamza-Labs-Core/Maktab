@@ -25,7 +25,7 @@ On macOS, the system may warn before the first launch. The archive is not signed
 
 Rosoom says: “Could not open ‘name’. The current diagram is unchanged.”
 
-- Check that the file is a `.drawio`, `.dio`, `.xml`, `.svg`, `.png`, `.vsdx`, `.vsdm`, `.vsd`, `.vstx`, `.vstm`, `.vssx`, `.vssm`, `.odg`, `.html`, `.excalidraw`, `.graphml`, `.gliffy`, `.gon`, `.lucid`, `.rtb` or supported diagram `.json` file.
+- Check that the file is a `.drawio`, `.dio`, `.xml`, `.svg`, `.png`, `.vsdx`, `.vsdm`, `.vsd`, `.vstx`, `.vstm`, `.vssx`, `.vssm`, `.odg`, `.fodg`, `.otg`, `.html`, `.excalidraw`, `.graphml`, `.gliffy`, `.gon`, `.lucid`, `.rtb`, `.mmd`, `.dot`, `.gv` or supported diagram `.json` file.
 - A file larger than 80 MB is not opened.
 - A damaged file is not opened.
 
@@ -51,7 +51,7 @@ The status bar says **Partial preview: this drawing is very complex.** Rosoom sh
 
 The status bar starts with **Not shown:** and lists what this page leaves out, such as unexecuted macros, pictures in EMF, WMF or SVM format, external pictures, 3D scenes, animations, form controls, custom shape formulas, skewed transforms, objects of other programs or unreadable legacy binary records in `.vsd` files. One or two parts are named, more are counted. The rest of the page remains editable. A page with more than 32 MB of data is left out and named too.
 
-- To see every omitted part, open the original file in Visio or LibreOffice Draw. Rosoom never modifies your original `.vsd`, `.vstx`, `.vstm`, `.vssx`, `.vssm` or `.odg` file when you save to `.drawio`.
+- To see every omitted part, open the original file in Visio or LibreOffice Draw. Rosoom never modifies your original file when you save under a new name, and an `.odg` or `.fodg` with parts that are not shown is always saved under a new name.
 - If **theme colors** are missing, the file names a theme that is not in it, and the shapes are white. Save the file again in Visio.
 - If a picture is missing, embed a PNG or JPEG picture in the source program and save the file again.
 
@@ -61,7 +61,7 @@ The message is: “Could not complete the action. Check the values or choose a n
 
 - If a file with that name is already there, choose another name. **Save as** and **Export** never replace a file.
 - Rosoom does not save inside its own program folder. Choose a folder such as Documents.
-- An SVG or PNG path works in **Export** only, not in **Save as**.
+- A picture path such as PNG works in **Export** only, not in **Save as**. An `.svg` works in both.
 - Check that the folder exists and that you may write in it.
 
 ## A file mentions plug-ins or macros

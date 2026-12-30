@@ -32,6 +32,10 @@ To see the page in white, press <kbd>Ctrl+Shift+9</kbd> or choose **White page**
 - A page with its own background color keeps it, so the button is not available there.
 - The button is shown only in dark.
 
+## Format of new diagrams
+
+**Save new diagrams as** in Settings, under **Rosoom**, chooses the format that **Save as** suggests: `drawio` or `odg`. Both keep everything in the diagram. Office programs such as LibreOffice open `.odg` files too. A file that is already open keeps its own format, and you can still choose any other format in **Save as**. This choice is only for Rosoom.
+
 ## Help
 
 Choose **Help** in the title bar or press <kbd>F1</kbd> to read this guide in the app. It works without the internet. **Open online** asks first, then opens the guide on the website.
