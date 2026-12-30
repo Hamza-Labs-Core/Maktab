@@ -692,3 +692,51 @@ test("sharing stops only for the version that was saved",async t=>{
   await net.settle(()=>a.status==="revoked");
   assert.equal((await net.http("alice","/v1/live/"+net.id+"/room")).status,403);
 });
+
+test("private recovery checkpoints are scoped to a writer and grant, outside the room history",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  const path="/v1/live/"+net.id+"/", branch=crypto.randomUUID(), bytes=crypto.getRandomValues(new Uint8Array(96));
+  bytes[0]=1;
+  const send=(who:string,method:string,leaf="",generation="",body?:Uint8Array,from=origin)=>net.room.fetch(
+    new Request(origin+path+"recovery"+(leaf?"/"+leaf:""),{method,body,headers:{origin:from,"x-who":who,
+      "recovery-generation":generation,"content-type":"application/octet-stream"}}));
+  const key=async(who:string)=>{
+    const res=await send(who,"POST","key");
+    assert.equal(res.status,200);
+    return (await res.json()).generation;
+  };
+  const grant=(role:string)=>net.http("alice",path+"invite",{subject:"bob",role,expires:Date.now()+60000});
+  await grant("editor");
+  const generation=await key("bob"), owner=await key("alice");
+  assert.equal((await send("bob","PUT",branch,generation,bytes,"https://wrong.test")).status,403);
+  assert.equal((await send("bob","PUT",branch,generation,new Uint8Array(3))).status,400);
+  assert.equal((await send("bob","PUT",branch,generation,bytes)).status,200);
+  assert.equal((await send("bob","PUT",branch,generation,bytes)).status,200);
+  assert.equal(net.store.row.rev,0);
+  assert.equal(net.store.entries.length,0);
+  net.wake();
+  assert.deepEqual(await (await send("alice","GET")).json(),{branches:[]});
+  assert.equal((await send("alice","GET",branch)).status,404);
+  assert.equal((await send("alice","DELETE",branch,owner)).status,200);
+  assert.deepEqual(await (await send("bob","GET")).json(),{branches:[branch]});
+  const copy=await send("bob","GET",branch);
+  assert.equal(copy.headers.get("cache-control"),"no-store");
+  assert.deepEqual(new Uint8Array(await copy.arrayBuffer()),bytes);
+  assert.equal((await send("bob","DELETE",branch,generation)).status,200);
+  assert.equal((await send("bob","GET",branch)).status,404);
+  for(let i=0;i<8;i++) assert.equal((await send("bob","PUT",crypto.randomUUID(),generation,bytes)).status,200);
+  assert.equal((await send("bob","PUT",branch,generation,bytes)).status,429);
+  await grant("viewer");
+  for(const method of ["GET","PUT","DELETE"]) assert.equal((await send("bob",method,branch,generation)).status,403);
+  assert.equal((await send("bob","POST","key")).status,403);
+  await grant("editor");
+  assert.notEqual(await key("bob"),generation);
+  assert.deepEqual(await (await send("bob","GET")).json(),{branches:[]});
+  assert.equal((await send("bob","PUT",branch,generation,bytes)).status,403);
+  await net.http("alice",path+"revoke",{subject:"bob"});
+  assert.equal((await send("bob","GET")).status,403);
+  assert.equal((await send("alice","PUT",branch,owner,bytes)).status,200);
+  await net.http("alice",path+"stop",{savedRev:0});
+  assert.equal((await send("alice","GET",branch)).status,403);
+});

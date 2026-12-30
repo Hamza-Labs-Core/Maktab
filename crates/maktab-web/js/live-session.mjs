@@ -16,8 +16,8 @@ function writer() {
 
 export class Session {
   /** `load` gives the Loro module. Only somebody who edits needs it. */
-  constructor({id,journal,load,request,open,emit,later=setTimeout}) {
-    Object.assign(this,{id,journal,load,request,open,emit,later,path:"/v1/live/"+id+"/",status:"pending",reason:null,
+  constructor({id,journal,refresh,load,request,open,emit,later=setTimeout}) {
+    Object.assign(this,{id,journal,refresh,load,request,open,emit,later,path:"/v1/live/"+id+"/",status:"pending",reason:null,
       role:null,waiting:false,app:null,actor:null,rev:-1,head:0,model:null,outline:null,notes:[],outbox:[],unsaved:0,
       others:new Map(),socket:null,synced:false,lost:false,frozen:false,over:false,attempt:0,turn:0,at:null,
       chain:Promise.resolve(),writing:Promise.resolve(),gate:null,holds:new Set()});
@@ -43,23 +43,36 @@ export class Session {
   }
 
   // ---- Connection ----
-  async start() {
+  async start(info) {
     try { for(const {key,value} of await this.journal.list()) this.outbox.push({...value,key,fresh:false}); }
     catch { return this.sealConflict("journal"); }
-    return this.connect();
+    return this.connect(info);
   }
-  async connect() {
+  async connect(info) {
     if(this.frozen) return;
     const turn=++this.turn, current=()=>!this.frozen && turn===this.turn;
-    let info;
     try {
-      const res=await this.request(this.path+"room");
-      if(!current()) return;
-      if([401,403,404].includes(res.status)) return this.revoke();
-      if(!res.ok) throw Error("unavailable");
-      info=await res.json();
+      if(!info) {
+        const res=await this.request(this.path+"room");
+        if(!current()) return;
+        if([401,403,404].includes(res.status)) return this.revoke();
+        if(!res.ok) throw Error("unavailable");
+        info=await res.json();
+        if(!current()) return;
+        // The same account may have lost and regained its grant while offline.
+        // Never replay an old generation into that new grant.
+        if(this.refresh && this.actor===info.actor && (edits(info.role) || info.waiting)) {
+          const journal=await this.refresh(info,this.journal);
+          if(!current()) return;
+          this.journal=journal;
+        }
+      }
       if(edits(info.role)) this.loro??=await this.load();
-    } catch { return current() && this.retry(); }
+    } catch(error) {
+      if(!current()) return;
+      if(["401","403","404"].includes(error.message)) return this.revoke();
+      return this.retry();
+    }
     if(!current()) return;
     if(this.actor && this.actor!==info.actor) return this.revoke();
     // A tab can change accounts while signed out. Only replay the returning writer's queue.
@@ -99,9 +112,12 @@ export class Session {
         unsent=this.outbox.filter(item=>item.op).length;
         console.debug("live.outbox.discard",{reason:"downgrade",queued:this.outbox.length});
         this.outbox=[];
-        await this.journal.clear({activeOnly:true}).catch(()=>{});
+        await this.journal.clear({activeOnly:!this.journal.generation}).catch(()=>{});
         if(!current()) return;
       }
+    }
+    if(!collab && !waiting && this.journal.generation) {
+      this.journal=this.refresh(info);
     }
     this.emit({kind:"role"});
     if(unsent) this.emit({kind:"unsent",count:unsent});

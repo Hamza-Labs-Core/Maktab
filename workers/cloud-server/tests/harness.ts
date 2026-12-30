@@ -11,6 +11,25 @@ export const origin="https://example.test";
 /** What a room asks of its database and blob store. */
 export class MemoryStore {
   row:any; entries:any[]=[]; blobs=new Map<number,Uint8Array>(); signedOut=new Set<string>(); fail=""; trash=false;
+  envelopes=new Map<string,{generation:string,material:string,branches:Map<string,Uint8Array>}>();
+  async envelope(subject:string,generation:string,material:string){
+    if(!this.envelopes.has(subject)) this.envelopes.set(subject,{generation,material,branches:new Map()});
+    const row=this.envelopes.get(subject)!;
+    return {generation:row.generation,material:row.material};
+  }
+  async recoveryGeneration(subject:string){ return this.envelopes.get(subject)?.generation??null; }
+  async recoveryList(subject:string){ return [...this.envelopes.get(subject)?.branches.keys()??[]]; }
+  async recoveryGet(subject:string,branch:string){ return this.envelopes.get(subject)?.branches.get(branch)?.slice()??null; }
+  async recoveryWrite(subject:string,generation:string,branch:string,data:Uint8Array|null){
+    const row=this.envelopes.get(subject)!;
+    if(row.generation!==generation) throw Error("changed");
+    if(!data){ row.branches.delete(branch); return; }
+    const all=[...this.envelopes.values()].flatMap(e=>[...e.branches.values()]);
+    if(!row.branches.has(branch) && (row.branches.size>=8 || all.length>=32)) throw Object.assign(Error("count"),{code:"MK429"});
+    if(all.reduce((n,b)=>n+b.length,data.length)-(row.branches.get(branch)?.length??0)>25000000)
+      throw Object.assign(Error("size"),{code:"MK413"});
+    row.branches.set(branch,data.slice());
+  }
   async read(){ this.trip("read"); return this.trash?null:structuredClone(this.row); }
   async signedIn(digests:string[]){ return new Set(digests.filter(d=>!this.signedOut.has(d))); }
   async base(rev:number){ return this.blobs.get(rev)!.slice(); }
@@ -29,6 +48,8 @@ export class MemoryStore {
   async checkpoint(mark:any,bytes:Uint8Array){ this.trip("checkpoint"); this.blobs.set(mark.rev,bytes); this.row.checkpoint=mark; }
   async policy(policy:any,rev:number){
     if(rev!==this.row.rev) return false;
+    for(const sub of this.envelopes.keys()) if(policy.stopped || sub!==policy.owner &&
+      (policy.grants[sub]?.role!=="editor" || this.row.policy.grants[sub]?.expires<=Date.now())) this.envelopes.delete(sub);
     this.row.policy=structuredClone(policy);
     if(policy.stopped) this.trash=true;
     return true;

@@ -87,6 +87,7 @@ export class DocumentRoom extends DurableObject<Env> {
       }});
   }
   async fetch(req:Request) {
+    if(this.env.LIVE_ENABLED!=="true" || new URL(req.url).origin!==this.env.ORIGIN) return denied();
     const id=roomOf(new URL(req.url).pathname);
     return id?this.at(id).fetch(req):denied();
   }

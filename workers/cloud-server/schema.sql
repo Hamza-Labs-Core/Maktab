@@ -92,5 +92,61 @@ BEGIN
 END $$;
 CREATE OR REPLACE TRIGGER live_limit BEFORE INSERT OR UPDATE ON maktab_live.rooms
     FOR EACH ROW EXECUTE FUNCTION maktab_live.limit_room();
+-- Recovery is private to the current grant. Only one input to the device's KDF
+-- is held here. Neither the device key nor the document key reaches the service.
+CREATE TABLE IF NOT EXISTS maktab_live.recovery_envelopes (
+    room uuid NOT NULL REFERENCES maktab_live.rooms(id) ON DELETE CASCADE,
+    subject text NOT NULL, generation uuid NOT NULL,
+    material bytea NOT NULL CHECK (octet_length(material)=32),
+    PRIMARY KEY(room,subject), UNIQUE(room,subject,generation)
+);
+CREATE TABLE IF NOT EXISTS maktab_live.recovery_branches (
+    room uuid NOT NULL, subject text NOT NULL, generation uuid NOT NULL, branch uuid NOT NULL,
+    ciphertext bytea NOT NULL CHECK (octet_length(ciphertext) BETWEEN 29 AND 6000000),
+    PRIMARY KEY(room,subject,branch),
+    FOREIGN KEY(room,subject,generation) REFERENCES maktab_live.recovery_envelopes(room,subject,generation) ON DELETE CASCADE
+);
+-- Limit even empty envelopes, independently of the number of invitations.
+CREATE OR REPLACE FUNCTION maktab_live.limit_envelopes() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,maktab_live AS $$
+BEGIN
+    PERFORM 1 FROM maktab_live.rooms WHERE id=NEW.room AND purge_after IS NULL FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'closed'; END IF;
+    IF (SELECT count(*) FROM maktab_live.recovery_envelopes WHERE room=NEW.room AND subject<>NEW.subject)>=1024 THEN
+        RAISE EXCEPTION 'envelope count' USING ERRCODE='MK429';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER envelope_limit BEFORE INSERT ON maktab_live.recovery_envelopes
+    FOR EACH ROW EXECUTE FUNCTION maktab_live.limit_envelopes();
+CREATE OR REPLACE FUNCTION maktab_live.limit_recovery() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,maktab_live AS $$
+DECLARE total bigint; mine bigint; used bigint; cap bigint;
+BEGIN
+    -- Serialize competing uploads with policy changes. An idempotent PUT replaces its own bytes.
+    PERFORM 1 FROM maktab_live.rooms WHERE id=NEW.room AND purge_after IS NULL FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'closed'; END IF;
+    SELECT least(file_bytes,25000000) INTO STRICT cap FROM maktab_live.settings;
+    SELECT count(*),count(*) FILTER (WHERE subject=NEW.subject),coalesce(sum(octet_length(ciphertext)),0)
+      INTO total,mine,used FROM maktab_live.recovery_branches
+      WHERE room=NEW.room AND (subject,branch)<>(NEW.subject,NEW.branch);
+    IF total>=32 OR mine>=8 THEN RAISE EXCEPTION 'checkpoint count' USING ERRCODE='MK429'; END IF;
+    IF used+octet_length(NEW.ciphertext)>cap THEN RAISE EXCEPTION 'checkpoint size' USING ERRCODE='MK413'; END IF;
+    RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER recovery_limit BEFORE INSERT OR UPDATE ON maktab_live.recovery_branches
+    FOR EACH ROW EXECUTE FUNCTION maktab_live.limit_recovery();
+CREATE OR REPLACE FUNCTION maktab_live.invalidate_recovery() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,maktab_live AS $$
+BEGIN
+    -- Regranting an expired or revoked seat cannot bring its previous generation back.
+    DELETE FROM maktab_live.recovery_envelopes e WHERE e.room=NEW.id AND
+      (NEW.purge_after IS NOT NULL OR (e.subject<>NEW.owner AND
+        ((NEW.policy->'grants'->e.subject->>'role') IS DISTINCT FROM 'editor'
+         OR (OLD.policy->'grants'->e.subject->>'expires')::bigint <= extract(epoch FROM statement_timestamp())*1000)));
+    RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER recovery_access AFTER UPDATE OF policy,purge_after ON maktab_live.rooms
+    FOR EACH ROW EXECUTE FUNCTION maktab_live.invalidate_recovery();
 REVOKE ALL ON ALL TABLES IN SCHEMA maktab_live FROM PUBLIC;
 COMMIT;

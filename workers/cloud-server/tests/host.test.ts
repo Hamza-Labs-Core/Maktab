@@ -32,6 +32,7 @@ const request=(path:string,body?:any,subject="alice",headers={})=>new Request(or
 async function fixture({reject="" }={}) {
   const id="af81117a-bc7c-411e-b777-12f9af801171";
   const calls:[string,any[]][]=[], blobs=new Map<string,any>(), storage:any=new Map(), sockets:any[]=[], changes:any[]=[];
+  const envelopes=new Map<string,any>();
   const row:any={rev:"0",policy:{owner:"alice",grants:{},links:{}}};
   storage.put=async(k:string,v:any)=>storage.set(k,v);
   storage.list=async()=>new Map(storage);
@@ -40,6 +41,11 @@ async function fixture({reject="" }={}) {
   g.sql=async(parts:string[],...args:any[])=>{
     const text=parts.join("?").replace(/\s+/g," ").trim();
     calls.push([text,args]);
+    if(text.startsWith("INSERT INTO maktab_live.recovery_envelopes")) {
+      const [room,subject,generation,material]=args, key=room+"/"+subject;
+      if(!envelopes.has(key)) envelopes.set(key,{generation,material});
+      return [envelopes.get(key)];
+    }
     if(text.startsWith("SELECT rev,policy")) return row.checkpoint?[structuredClone(row)]:[];
     if(text.startsWith("SELECT digest")) return JSON.parse(args[0]).map((digest:string)=>({digest}));
     if(text.startsWith("SELECT rev,id,encode")) return changes.filter(c=>c.rev>args[1]).slice(0,args[2]);
@@ -227,4 +233,23 @@ test("native upload rejects a small ZIP expanding beyond the Worker budget with 
       "source-format":"docx","source-sha256":createHash("sha256").update(body).digest("hex"),"manifest-digest":"0".repeat(64)}}),f.env);
   assert.equal(response.status,413);
   assert.equal(f.blobs.size,0);
+});
+
+test("recovery keys require an enabled host, origin and signed-in writer and stay private",async()=>{
+  const f=await fixture(), id=await f.open(), path="/v1/live/"+id+"/recovery/key";
+  const expires=Date.now()+60000;
+  for(const role of ["editor","viewer","commenter"]) f.row.policy.grants[role]={role,expires};
+  const post=(who:string,headers={})=>host.fetch(request(path,{},who,headers),f.env);
+  assert.equal((await host.fetch(request(path,{}),{...f.env,LIVE_ENABLED:"false"})).status,403);
+  assert.equal((await post("alice",{origin:"https://wrong.test"})).status,403);
+  assert.equal((await post("")).status,401);
+  for(const who of ["viewer","commenter","other"]) assert.equal((await post(who)).status,403);
+  const response=await post("alice");
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get("cache-control"),"no-store");
+  const key=await response.json();
+  assert.match(key.material,/^[a-f0-9]{64}$/);
+  assert.deepEqual(await (await post("alice")).json(),key);
+  assert.notEqual((await (await post("editor")).json()).material,key.material);
+  assert.ok(!(await (await host.fetch(request("/v1/live/"+id+"/projection"),f.env)).text()).includes(key.material));
 });

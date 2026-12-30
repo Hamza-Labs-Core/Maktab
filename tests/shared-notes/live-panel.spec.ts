@@ -346,6 +346,73 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(...all);
   });
 
+  for(const sealed of [false,true]) await t.test("cross-tab recovery of "+(sealed?"a private branch":"the pending queue"),{timeout:60000},async t=>{
+    const {server,share,well}=await setup(t,browser);
+    const {page,id}=await share("nosos",fixture("Loom Yard.docx"));
+    const context=page.context(), url=page.url(), room=server.rooms.get(id), canary="private-draft-0734.docx";
+    const path="/v1/live/"+id+"/recovery", logs:string[]=[];
+    context.on("console",msg=>logs.push(msg.text()));
+    const signIn=(value:string)=>context.addCookies([{name:"who",value,url:server.origin}]);
+    const reopen=async()=>{
+      const tab=await context.newPage();
+      tab.setDefaultTimeout(12000);
+      await tab.goto(url);
+      return tab;
+    };
+    const list=(p:Page)=>p.evaluate(async path=>(await (await fetch(path)).json()).branches as string[],path);
+    server.grant(id,"bob","editor");
+    await page.evaluate(()=>{ WebSocket.prototype.send=()=>{}; });
+    await fields(page).first().fill(canary);
+    await page.locator('output[data-state="local"]').waitFor();
+    if(sealed) {
+      [...room.sockets].find(s=>s.who==="alice").ws.close(4002);
+      await page.locator(".recovery-prompt").waitFor();
+    }
+    assert.ok(await page.evaluate(id=>!sessionStorage.getItem("maktab-live-"+id),id));
+    await t.waitFor(async()=>assert.equal((await list(page)).length,1),{timeout:8000});
+    const [branch]=await list(page);
+    const raw=await page.evaluate(async path=>new TextDecoder().decode(await (await fetch(path)).arrayBuffer()),path+"/"+branch);
+    assert.ok(!raw.includes(canary));
+    await page.evaluate(()=>sessionStorage.clear());
+    await page.close();
+    await signIn("bob");
+    const other=await reopen();
+    await saved(other);
+    assert.deepEqual(await list(other),[]);
+    assert.equal(await other.locator(".recovery-prompt").count(),0);
+    assert.ok(!(await texts(other)).includes(canary));
+    assert.equal(room.store.row.rev,0);
+    const extractable=await other.evaluate(async sealed=>{
+      const db=await new Promise<IDBDatabase>(resolve=>{
+        const open=indexedDB.open("maktab-live"); open.onsuccess=()=>resolve(open.result);
+      });
+      const tx=db.transaction(["devices","branches","meta"],"readwrite");
+      const keys=tx.objectStore("devices").getAll();
+      // Force the branch to come from the remote checkpoint, keeping only the device key.
+      if(sealed) for(const name of ["branches","meta"]) tx.objectStore(name).clear();
+      await new Promise<void>((resolve,reject)=>{ tx.oncomplete=()=>resolve(); tx.onabort=()=>reject(tx.error); });
+      db.close();
+      return keys.result.map(row=>row.key.extractable);
+    },sealed);
+    assert.deepEqual(extractable,[false]);
+    await other.close();
+    await signIn("alice");
+    const again=await reopen();
+    if(sealed) {
+      await button(again,"Open recovery copy").click();
+      assert.equal((await texts(again))[0],canary);
+      await button(again,"Discard").click();
+      await again.getByRole("dialog",{name:"Discard these edits?"}).getByRole("button",{name:"Discard",exact:true}).click();
+      await again.locator(".recovery-prompt").waitFor({state:"detached"});
+    }
+    await saved(again);
+    if(!sealed) assert.equal(server.stored(id).list()[0].text,canary);
+    else assert.equal(room.store.row.rev,0);
+    await t.waitFor(async()=>assert.deepEqual(await list(again),[]));
+    assert.ok(!JSON.stringify([logs,server.problems]).includes(canary));
+    await well(again);
+  });
+
   await t.test("a v2 journal survives upgrade, including old encrypted unsent edits",async t=>{
     const {person,well}=await setup(t,browser);
     const page=await person("alice");
@@ -353,8 +420,8 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await button(page,"Start an empty one").waitFor();
     const result=await page.evaluate(async()=>{
       const path=performance.getEntriesByType("resource").find(e=>e.name.includes("/live-journal."))!.name;
-      const {seed,journal}=await import(path);
-      const room=crypto.randomUUID(), secret=seed(room), encoder=new TextEncoder(), additionalData=encoder.encode(room);
+      const {journal}=await import(path);
+      const room=crypto.randomUUID(), secret=crypto.getRandomValues(new Uint8Array(32)), encoder=new TextEncoder(), additionalData=encoder.encode(room);
       const key=await crypto.subtle.importKey("raw",secret,"AES-GCM",false,["encrypt"]);
       const digest=await crypto.subtle.digest("SHA-256",new Uint8Array([...secret,...additionalData]));
       const name=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");
@@ -419,8 +486,8 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     assert.equal(await page.locator("aside").getByRole("tablist").count(),0);
     assert.equal(await fields(page).first().getAttribute("readonly"),"");
     const after=await raw();
-    assert.equal(after.version,3);
-    assert.deepEqual(after.stores,["branches","edits","meta"]);
+    assert.equal(after.version,4);
+    assert.deepEqual(after.stores,["branches","devices","edits","meta"]);
     assert.equal(after.branches,1);
     assert.equal(after.iv[0].length,12);
     assert.notDeepEqual(after.iv[0],before.iv[0]);
