@@ -29,6 +29,7 @@ const WRONG={
   429:["You have reached your limit for shared documents.","وصلت إلى الحد الأقصى للمستندات المشتركة."],
   budget_exceeded:["The shared document is full. This change was not made.","المستند المشترك ممتلئ. لم يتم هذا التغيير."],
   invalid:["This value is not possible here.","هذه القيمة غير ممكنة هنا."],
+  unreadable:["This file could not be read.","تعذّرت قراءة هذا الملف."],
   unsupported:["This kind of file cannot be shared yet.","لا يمكن مشاركة هذا النوع من الملفات بعد."],
   nothing:["No document is open.","لا يوجد مستند مفتوح."],
   partial:["Not all of your latest edits could be read. Save the document and choose the file.","تعذّرت قراءة كل تعديلاتك الأخيرة. احفظ المستند ثم اختر الملف."]};
@@ -378,26 +379,35 @@ export function mount({loro,wasm,recovery},launch) {
       made.role();
       if(session.over){ made.freeze(); downloads.replaceChildren(); return; }
       const app=ctx.view().app, ext=nativeFormats[app], room=session;
-      // Legacy rooms and readers have only a rebuilt copy. Offer preservation
-      // only after the server confirms this account can access an original.
-      const rebuilt=app==="wathaeq"?tr("PDF (notes on blank pages)","PDF (ملاحظات على صفحات فارغة)"):
-        ext.toUpperCase()+tr(" (rebuilt copy)"," (نسخة معاد إنشاؤها)");
+      const pdf=ext==="pdf", rebuilt=ext.toUpperCase()+tr(" (rebuilt copy)"," (نسخة معاد إنشاؤها)");
       const option=new Option(rebuilt,ext);
+      const clean=action(tr("Save a copy without history","حفظ نسخة بدون سجلّ"),run(()=>keep(output.value,{profile:"clean-copy"})));
+      output.onchange=()=>{ clean.disabled=output.value==="pdf"; };
       let profile="clean-copy";
+      // PDF page streams live only in the original. Never offer a rebuilt PDF.
       if(JSON.parse(globalThis.maktabManifest.json).workers[app]) {
-        output.append(option);
-        if(edits(room.role)) api("/v1/live/"+room.id+"/room").then(info=>{
-          if(room===session && edits(room.role) && info.sourceFormat===ext) {
-            profile="preserve";
-            option.textContent=ext.toUpperCase();
+        if(!pdf) output.append(option);
+        made.sourceRole=()=>{
+          if(!edits(room.role)) {
+            profile="clean-copy";
+            if(pdf) option.remove(); else option.textContent=rebuilt;
+            output.onchange();
+            return;
           }
-        }).catch(()=>{});
+          api("/v1/live/"+room.id+"/room").then(info=>{
+            if(room===session && made===shown && edits(room.role) && info.sourceFormat===ext) {
+              profile="preserve-source";
+              option.textContent=ext.toUpperCase();
+              if(pdf && !option.parentNode) output.append(option);
+            }
+          }).catch(()=>{});
+        };
+        made.sourceRole();
       }
       downloads.replaceChildren(output,
         action(tr("Download a copy","تنزيل نسخة"),run(()=>keep(output.value,{profile:output.value===ext?profile:"preserve"}))),
-        action(tr("Save a copy without history","حفظ نسخة بدون سجلّ"),run(()=>keep(output.value,{profile:"clean-copy"}))),
-        el("p",tr("Rebuilt copies may lose formatting. Clean PDFs contain only live annotations on blank pages.",
-          "قد تفقد النسخ المعاد إنشاؤها التنسيق. تحتوي ملفات PDF النظيفة على التعليقات المباشرة فقط على صفحات فارغة.")));
+        clean);
+      if(!pdf) downloads.append(el("p",tr("Rebuilt copies may lose formatting.","قد تفقد النسخ المعاد إنشاؤها التنسيق.")));
       present();
       about();
       discuss();
@@ -413,7 +423,7 @@ export function mount({loro,wasm,recovery},launch) {
     role() {
       title.textContent={nosos:"Nosos",jadawel:"Jadawel",shara2e7:"Shara2e7",rosoom:"Rosoom",wathaeq:"Wathaeq"}[session.app];
       say(session.waiting?tr("100 people are editing. You can watch until a place opens.","يحرّر ١٠٠ شخص الآن. يمكنك المشاهدة حتى يتاح مكان."):"");
-      if(shown){ shown.role(); discuss(); }
+      if(shown){ shown.role(); shown.sourceRole?.(); discuss(); }
       manage();
     },
     refused({note,status}) {
@@ -455,7 +465,11 @@ export function mount({loro,wasm,recovery},launch) {
     if(!found) return;
     let made;
     if(review && found.bytes) {
-      const upload=await nativeSource(found.bytes,found.ending);
+      if(!Object.values(nativeFormats).includes(found.ending)) throw Error("unsupported");
+      const upload=await nativeSource(found.bytes,found.ending).catch(error=>{
+        if(error.message==="too_large") throw Error("413");
+        throw error;
+      });
       const res=await fetch("/v1/live",{...upload,credentials:"same-origin",cache:"no-store",redirect:"error"});
       if(!res.ok) throw Error(String(res.status));
       return join((await res.json()).id);

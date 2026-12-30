@@ -27,16 +27,20 @@ async function inflate(bytes,format,left) {
   return out;
 }
 /** The parts of an Office file. Each is unpacked when it is asked for, within one budget. */
-export function unzip(bytes) {
+export function unzip(bytes,maxInflatedBytes=MOST.bytes) {
   const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength), files=new Map();
   let end=bytes.length-22;
   while(end>=0 && end>bytes.length-65600 && view.getUint32(end,true)!==0x06054b50) end--;
   need(end>=0 && view.getUint32(end,true)===0x06054b50);
   const count=view.getUint16(end+10,true);
   need(count<=MOST.entries,"too_large");
-  let at=view.getUint32(end+16,true);
+  let at=view.getUint32(end+16,true), declared=0;
+  let left=Math.min(MOST.bytes,maxInflatedBytes);
   for(let i=0;i<count;i++) {
     need(at+46<=bytes.length && view.getUint32(at,true)===0x02014b50);
+    // Reject oversized packages early. Also count actual bytes below, even if the index lies.
+    declared+=view.getUint32(at+24,true);
+    need(declared<=left,"too_large");
     const name=view.getUint16(at+28,true);
     const path=decoder.decode(bytes.subarray(at+46,at+46+name)).replace(/^\//,"");
     need(!files.has(path) && !path.split("/").includes(".."));
@@ -44,8 +48,7 @@ export function unzip(bytes) {
       size:view.getUint32(at+20,true),start:view.getUint32(at+42,true)});
     at+=46+name+view.getUint16(at+30,true)+view.getUint16(at+32,true);
   }
-  let left=MOST.bytes;
-  return {names:[...files.keys()],has:name=>files.has(name),async text(name) {
+  return {relationships:new Map(),names:[...files.keys()],has:name=>files.has(name),async text(name) {
     const file=files.get(name);
     need(file && !(file.flags&1) && file.start+30<=bytes.length);
     need(view.getUint32(file.start,true)===0x04034b50);
@@ -97,6 +100,7 @@ const on=node=>!!node && !["0","false","off","none"].includes(val(node)??"");
 async function relations(zip,part) {
   const at=part.lastIndexOf("/"), name=part.slice(0,at+1)+"_rels/"+part.slice(at+1)+".rels", out=new Map();
   if(!zip.has(name)) return out;
+  if(zip.relationships.has(name)) return zip.relationships.get(name);
   const rels=xml(await zip.text(name));
   need(rels.name==="Relationships");
   for(const {attrs} of rels.all("Relationship")) {
@@ -110,6 +114,7 @@ async function relations(zip,part) {
     }
     out.set(attrs.Id,{path:path.join("/"),type:attrs.Type.split("/").pop()});
   }
+  zip.relationships.set(name,out);
   return out;
 }
 /** The main part, wherever the file says it is. */
@@ -405,13 +410,20 @@ async function drawio(text) {
 // ---- PDF ----
 /** The pages and their sizes. The file itself stays as it is, and its digest names the version
     that notes belong to. */
-async function pdf(bytes) {
+async function pdf(bytes,maxInflatedBytes=MOST.bytes) {
   const file=latin(bytes);
-  let objects=file, left=MOST.bytes;
+  let objects=file, left=Math.min(MOST.bytes,maxInflatedBytes);
   for(const found of file.matchAll(/\/Type\s*\/ObjStm\b[^]*?stream\r?\n/g)) {
     const start=found.index+found[0].length, end=file.indexOf("endstream",start);
     if(end<0 || !/\/FlateDecode/.test(found[0])) continue;
-    try { const text=await inflate(bytes.subarray(start,end).slice(),"deflate",left); left-=text.length; objects+="\n"+latin(text); } catch { /* A damaged part has no pages for us. */ }
+    try {
+      const text=await inflate(bytes.subarray(start,end),"deflate",left);
+      left-=text.length;
+      objects+="\n"+latin(text);
+    } catch(error) {
+      if(error.message==="too_large") throw error;
+      // A damaged part has no pages for us.
+    }
   }
   // Incremental updates can repeat the same page object. Count its last definition
   // once, in the original order, while retaining pages in object streams.
@@ -440,13 +452,13 @@ export const blank=app=>({app,nodes:[{nosos:{ref:"0",kind:"paragraph"},jadawel:{
 export const write=(view,threads)=>JSON.stringify({maktab:1,app:view.app,revision:view.revision,nodes:view.list().map(({id,parent,kind,attrs:{ref,...attrs},text,runs})=>
   ({ref:id,...parent && {parent},kind,attrs,...text && {text},...runs && {runs:runs.map(({text,marks={}})=>({text,marks}))}})),threads});
 /** Read a file, known by its ending: {app, nodes, revision?}. */
-export async function read(bytes,ending) {
+export async function read(bytes,ending,zip,maxInflatedBytes) {
   const text=()=>decoder.decode(bytes);
-  if(ending==="docx") return docx(unzip(bytes));
-  if(ending==="xlsx") return xlsx(unzip(bytes));
-  if(ending==="pptx") return pptx(unzip(bytes));
-  if(ending==="vsdx") return visio(unzip(bytes));
-  if(ending==="pdf") return pdf(bytes);
+  if(ending==="docx") return docx(zip??unzip(bytes));
+  if(ending==="xlsx") return xlsx(zip??unzip(bytes));
+  if(ending==="pptx") return pptx(zip??unzip(bytes));
+  if(ending==="vsdx") return visio(zip??unzip(bytes));
+  if(ending==="pdf") return pdf(bytes,maxInflatedBytes);
   if(["odt","ods","odp","odg"].includes(ending)) return openDocument(bytes,ending);
   if(ending==="md") return markdown(text());
   if(ending==="tsv") return csv(text(),"\t");
@@ -753,14 +765,17 @@ export async function convertLocal(bytes,ending,ext) {
 // ---- Visio ----
 // Only foreground shapes, their text and glue. Never inspect comments, properties or masters.
 async function visio(zip) {
-  const path="visio/pages/pages.xml", pages=xml(await zip.text(path)), links=await relations(zip,path), nodes=[];
+  const document=[...(await relations(zip,"")).values()].find(r=>r.type==="document")?.path??"visio/document.xml";
+  const path=[...(await relations(zip,document)).values()].find(r=>r.type==="pages")?.path??"visio/pages/pages.xml";
+  const pages=xml(await zip.text(path)), links=await relations(zip,path), nodes=[];
   const unit=n=>String(Math.round(n*9600)/100);
   const cell=(node,key,otherwise=0)=>Number(node?.all("Cell").find(c=>c.attrs.N===key)?.attrs.V??otherwise);
   for(const page of pages.all("Page")) {
     if(["1","true"].includes(page.attrs.Background)) continue;
     const ref="page-"+page.attrs.ID, sheet=page.one("PageSheet"), height=cell(sheet,"PageHeight",11);
     nodes.push({ref,kind:"page",attrs:{name:page.attrs.Name??ref,size:pair(unit(cell(sheet,"PageWidth",8.5)),unit(height))}});
-    const contents=xml(await zip.text(links.get(page.one("Rel")?.attrs["r:id"])?.path));
+    const id=Object.entries(page.one("Rel")?.attrs??{}).find(([key])=>key.endsWith(":id"))?.[1];
+    const contents=xml(await zip.text(links.get(id)?.path));
     const glue=new Map();
     for(const {attrs:a} of contents.one("Connects")?.all("Connect")??[]) glue.set(a.FromSheet+":"+a.FromCell,ref+"."+a.ToSheet);
     const edges=[];
@@ -788,13 +803,13 @@ const mainTypes={docx:office+"wordprocessingml.document.main+xml",xlsx:office+"s
   pptx:office+"presentationml.presentation.main+xml",vsdx:"application/vnd.ms-visio.drawing.main+xml"};
 const digest=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),v=>v.toString(16).padStart(2,"0")).join("");
 
-async function inventory(bytes,format) {
+async function inventory(bytes,format,zip) {
   if(format==="pdf") {
     need(latin(bytes.subarray(0,5))==="%PDF-" && latin(bytes.slice(-1024)).includes("%%EOF"));
     return [];
   }
   need(Object.hasOwn(mainTypes,format) && new DataView(bytes.buffer,bytes.byteOffset).getUint32(0,true)===0x04034b50);
-  const zip=unzip(bytes), types=xml(await zip.text("[Content\x5fTypes].xml"));
+  const types=xml(await zip.text("[Content\x5fTypes].xml"));
   const defaults=new Set(types.all("Default").map(n=>n.attrs.Extension.toLowerCase()));
   const explicit=new Set(types.all("Override").map(n=>n.attrs.PartName));
   for(const part of zip.names) if(part!=="[Content\x5fTypes].xml" && !part.endsWith("/"))
@@ -814,18 +829,19 @@ async function inventory(bytes,format) {
 
 /** The same manifest is reconstructed on upload and download. Only its hash goes in SQL.
  * It binds the original, package inventory and native references of the visible genesis. */
-async function describeSource(bytes,format,expected) {
+async function describeSource(bytes,format,expected,maxInflatedBytes) {
   need(bytes.length<=25e6,"413");
   const sha256=await digest(bytes);
   if(expected) need(expected.get("source-sha256")===sha256 && expected.get("import-profile")==="native-review","integrity");
-  const parts=await inventory(bytes,format), doc=await read(bytes,format);
+  const zip=format==="pdf"?null:unzip(bytes,maxInflatedBytes);
+  const parts=await inventory(bytes,format,zip), doc=await read(bytes,format,zip,maxInflatedBytes);
   const visible=await digest(encodeFile(JSON.stringify(doc)));
   const manifest=await digest(encodeFile(JSON.stringify({version:1,format,sha256,size:bytes.length,parts,visible})));
   if(expected) need(expected.get("manifest-digest")===manifest,"integrity");
   return {doc,source:{bytes,format,sha256,manifest}};
 }
-export function inspectSource(bytes,headers) {
-  return describeSource(bytes,headers.get("source-format"),headers);
+export function inspectSource(bytes,headers,maxInflatedBytes=MOST.bytes) {
+  return describeSource(bytes,headers.get("source-format"),headers,maxInflatedBytes);
 }
 export async function nativeSource(bytes,format) {
   const {source}=await describeSource(bytes,format);
@@ -851,8 +867,9 @@ function sameNode(before,now) {
 
 /** Re-read the actual package independently of the worker. Native IDs may be reassigned. */
 export async function verifyNative(bytes,format,list) {
-  await inventory(bytes,format);
-  const doc=await read(bytes,format);
+  const zip=format==="pdf"?null:unzip(bytes);
+  await inventory(bytes,format,zip);
+  const doc=await read(bytes,format,zip);
   const semantic=nodes=>nodes.filter(n=>format!=="pdf" || n.kind==="page").map(({kind,text,attrs={}})=>{
     if(kind==="sheet") return [kind,attrs.name,sorted(attrs).filter(([key])=>key.startsWith("c:"))];
     if(kind==="page" && format==="pdf") return [kind,attrs.size];
@@ -864,51 +881,34 @@ export async function verifyNative(bytes,format,list) {
 
 // A fresh document contains only empty paragraphs and table cells. Nosos fills
 // them using the same text and format operations as a preserved document.
-function emptyWord(nodes) {
+export function emptyWord(nodes) {
   const ns="http://schemas.openxmlformats.org/";
   const body=[];
-  let table=false, row;
-  for(const n of nodes) {
-    if(n.kind==="cell") {
-      need(table);
-      if(row!==n.attrs.row) {
-        body.push(row===undefined?"<w:tr>":"</w:tr><w:tr>");
-        row=n.attrs.row;
-      }
-      body.push("<w:tc><w:p/></w:tc>");
+  for(let i=0;i<nodes.length;i++) {
+    const n=nodes[i];
+    if(n.kind!=="table") {
+      need(n.kind!=="cell");
+      body.push(n.attrs.dir==="rtl"?"<w:p><w:pPr><w:bidi/></w:pPr></w:p>":"<w:p/>");
       continue;
     }
-    if(table) body.push("</w:tr></w:tbl>");
-    table=n.kind==="table";
-    row=undefined;
-    body.push(table?"<w:tbl>":n.attrs.dir==="rtl"?"<w:p><w:pPr><w:bidi/></w:pPr></w:p>":"<w:p/>");
+    const rows=[];
+    let row, width=0;
+    while(nodes[i+1]?.kind==="cell") {
+      const next=nodes[++i].attrs.row;
+      if(!rows.length || row!==next) rows.push(0);
+      row=next;
+      width=Math.max(width,++rows[rows.length-1]);
+    }
+    if(!rows.length) continue;
+    body.push("<w:tbl><w:tblPr/><w:tblGrid>","<w:gridCol/>".repeat(width),"</w:tblGrid>");
+    for(const cells of rows) body.push("<w:tr>","<w:tc><w:p/></w:tc>".repeat(cells),"</w:tr>");
+    body.push("</w:tbl>");
   }
-  if(table) body.push("</w:tr></w:tbl>");
   return archive({
     "[Content\x5fTypes].xml":'<Types xmlns="'+ns+'package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="'+mainTypes.docx+'"/></Types>',
     "\x5frels/.rels":'<Relationships xmlns="'+ns+'package/2006/relationships"><Relationship Id="rId1" Type="'+ns+'officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
     "word/document.xml":'<w:document xmlns:w="'+ns+'wordprocessingml/2006/main"><w:body>'+body.join("")+"</w:body></w:document>",
   });
-}
-
-// The live PDF surface contains page boxes and annotations only. A clean copy
-// must not reuse the original page streams, incremental revisions or signatures.
-function emptyPdf(nodes) {
-  const pages=nodes.filter(n=>n.kind==="page");
-  const objects=["<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Count "+pages.length+
-    " /Kids ["+pages.map((n,i)=>(i+3)+" 0 R").join(" ")+"] >>"];
-  for(const page of pages) {
-    const size=page.attrs.size.split(",").map(Number);
-    need(size.length===2 && size.every(n=>n>0 && n<=14400));
-    objects.push("<< /Type /Page /Parent 2 0 R /Resources << >> /MediaBox [0 0 "+size.join(" ")+"] >>");
-  }
-  let pdf="%PDF-1.7\n", index="0000000000 65535 f \n";
-  for(const [i,obj] of objects.entries()) {
-    index+=String(pdf.length).padStart(10,"0")+" 00000 n \n";
-    pdf+=(i+1)+" 0 obj\n"+obj+"\nendobj\n";
-  }
-  const count=objects.length+1;
-  return encodeFile(pdf+"xref\n0 "+count+"\n"+index+"trailer\n<< /Size "+count+" /Root 1 0 R >>\nstartxref\n"+pdf.length+"\n%%EOF\n");
 }
 
 async function words(worker,before,nodes) {
@@ -1017,14 +1017,24 @@ function checkNotes(bytes,notes) {
 }
 
 /** Freeze the projection before the first await. A clean copy has no path to the source. */
-export async function exportNative(view,format,{profile,source}) {
-  const {app,revision}=view, list=structuredClone(view.list()), nodes=visibleNodes(list);
-  need(nativeFormats[app]===format && ["preserve","clean-copy"].includes(profile),"unsupported");
+export async function exportNative(view,format,{profile,source}={}) {
+  const {app,revision}=view;
+  const preserve=profile==="preserve-source" || profile==="preserve";
+  need(nativeFormats[app]===format && (preserve || profile==="clean-copy" && format!=="pdf"),"unsupported");
+  if(preserve) need(typeof source==="function","unsupported");
+  const list=structuredClone(view.list());
+  // A cell-less table has no visible content. Omit it from block indices and verification too.
+  const projected=app==="nosos" && profile==="clean-copy"?
+    list.filter((n,i)=>n.kind!=="table" || list[i+1]?.kind==="cell"):list;
+  const nodes=visibleNodes(projected);
   let before, input, from=format;
-  if(profile==="preserve") {
+  if(preserve) {
     const response=await source();
-    need(response.ok,String(response.status));
+    if(format==="pdf") need(response?.ok && response.headers.get("source-format")==="pdf" &&
+      response.headers.get("source-sha256") && response.headers.get("manifest-digest"),"unsupported");
+    else need(response?.ok,String(response?.status));
     input=new Uint8Array(await response.arrayBuffer());
+    if(format==="pdf") need(input.length,"unsupported");
     const {doc,source:meta}=await inspectSource(input,response.headers);
     need(doc.app===app && meta.format===format,"integrity");
     before=doc.nodes;
@@ -1035,7 +1045,6 @@ export async function exportNative(view,format,{profile,source}) {
     }
     if(before.length===nodes.length && before.every((n,i)=>sameNode(n,nodes[i]))) return input;
   } else if(app==="nosos") input=emptyWord(nodes);
-  else if(app==="wathaeq") input=emptyPdf(nodes);
   else {
     from={jadawel:"ods",shara2e7:"odp",rosoom:"drawio"}[app];
     input=exportFile({app,list:()=>list},[],from);
@@ -1060,6 +1069,6 @@ export async function exportNative(view,format,{profile,source}) {
       if(notes) checkNotes(await worker.export("xfdf"),notes);
     }
   });
-  await verifyNative(out,format,list);
+  await verifyNative(out,format,projected);
   return out;
 }

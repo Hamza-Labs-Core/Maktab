@@ -10,7 +10,16 @@ const number=(size,write,value)=>{
   return bytes;
 };
 const u16=n=>number(2,"setUint16",n), u32=n=>number(4,"setUint32",n), u64=n=>number(8,"setBigUint64",n);
-const float=n=>number(4,"setFloat32",n);
+// The frame decoder rejects negative zero and angles that round up to 360 in f32.
+export function sceneFloat(value) {
+  const n=Math.fround(value);
+  check(Number.isFinite(n),"invalid");
+  return number(4,"setFloat32",n===0?0:n);
+}
+export function sceneAngle(value) {
+  const angle=Math.fround(((value%360)+360)%360);
+  return sceneFloat(angle>=360?0:angle);
+}
 const hex=s=>Uint8Array.from(s.match(/../g),pair=>parseInt(pair,16));
 const random=()=>crypto.getRandomValues(new Uint8Array(16));
 function join(...parts) {
@@ -171,13 +180,13 @@ export async function engine(app,format,bytes,work) {
       deleteSlide:id=>apply(40,12,u64(id)),
       hide:(slide,hidden)=>apply(40,14,u64(slide),+hidden),
       label:(target,text,dir)=>apply(40,4,target,string(text),dir==="rtl"?2:dir==="ltr"?1:0),
-      resize:(target,rect)=>apply(40,2,target,...rect.map(float)),
-      rotate:(target,angle)=>apply(40,3,target,float(angle)),
+      resize:(target,rect)=>apply(40,2,target,...rect.map(sceneFloat)),
+      rotate:(target,angle)=>apply(40,3,target,sceneAngle(angle)),
       remove:target=>apply(40,6,target),
       add:({page,slide},rect,text,rtl,shape)=>{
         const kind={rect:1,roundRect:2,ellipse:3,diamond:4}[shape]??1;
-        return slide===undefined?apply(40,5,u32(page),kind,...rect.map(float),string(text),rtl?2:1):
-          apply(40,15,u64(slide),kind+1,...rect.map(float),string(text),+rtl);
+        return slide===undefined?apply(40,5,u32(page),kind,...rect.map(sceneFloat),string(text),rtl?2:1):
+          apply(40,15,u64(slide),kind+1,...rect.map(sceneFloat),string(text),+rtl);
       },
     });
   } finally {worker.terminate();}
