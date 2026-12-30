@@ -164,9 +164,9 @@ pub fn run_child_mode(
     let result = serve(mode, host, stdin, stdout);
     let success = result.is_ok();
     match mode {
-        HubMode::Select => tracing::info!(name:"hub.select",success),
-        HubMode::Request => tracing::info!(name:"hub.request",success),
-        HubMode::Recent => tracing::info!(name:"hub.recent",success),
+        HubMode::Select => tracing::info!(name: "hub.select", accepted = success),
+        HubMode::Request => tracing::info!(name: "hub.request", accepted = success),
+        HubMode::Recent => tracing::info!(name: "hub.recent", accepted = success),
     }
     if success {
         ExitCode::SUCCESS

@@ -1,11 +1,13 @@
 //! A harness-free executable so libtest cannot write banners into the private pipe.
 #![forbid(unsafe_code)]
-#[path = "../src/launcher.rs"]
-pub mod launcher;
-use launcher::{name, now, Intent, Scope, ScopeRequest, APPS};
+// Compile only the private transport here. The helper supplies its own
+// command without adding a command override to the public launcher.
+#[path = "../src/launcher/pipe.rs"]
+mod pipe;
 use maktab_desktop::ipc::{
     reply, run_child_mode, Action, HubHost, HubMode, Outcome, Rejected, ReplayStore, Router,
 };
+use maktab_desktop_hub::launcher::{name, now, Intent, Scope, ScopeRequest, APPS};
 use maktab_protocol::AppType;
 use serde_json::{json, Value};
 use std::{
@@ -117,7 +119,7 @@ fn launcher_failures() {
         } else {
             Duration::from_secs(10)
         };
-        assert!(launcher::test_exchange(cmd, app, SELECT, &[], limit).is_err());
+        assert!(pipe::exchange(cmd, name(app), SELECT, &[], limit).is_err());
         assert!(start.elapsed() < Duration::from_secs(15));
     }
 }
@@ -128,7 +130,7 @@ fn send(dir: &Path, app: AppType, mode: &str, input: &[u8]) -> Option<Vec<u8>> {
         .env_remove("PIPE_CASE")
         .current_dir(dir)
         .stderr(Stdio::null());
-    launcher::test_exchange(cmd, app, mode, input, Duration::from_secs(10)).ok()
+    pipe::exchange(cmd, name(app), mode, input, Duration::from_secs(10)).ok()
 }
 
 fn suite(app: AppType) {
