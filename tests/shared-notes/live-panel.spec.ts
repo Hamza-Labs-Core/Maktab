@@ -72,6 +72,16 @@ const button=(page:Page,name:string)=>page.locator("dialog").getByRole("button",
 
 for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
   const browser=await engine.launch();
+  await t.test("the original package is opt-in and clean export is explicit",async t=>{
+    const {person,well}=await setup(t,browser);
+    const page=await person("alice");
+    await page.locator("#liveShare").click();
+    assert.equal(await page.getByRole("checkbox",{name:/original file/i}).isChecked(),false);
+    await page.locator('dialog input[type="file"]').setInputFiles(fixture("Loom Yard.docx"));
+    await saved(page);
+    await button(page,"Save a copy without history").waitFor();
+    await well(page);
+  });
   t.after(()=>browser.close());
 
   await t.test("a whole Word document: writing together, formatting, suggestions, offline edits and revocation",{timeout:120000},async t=>{

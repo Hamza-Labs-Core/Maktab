@@ -196,3 +196,40 @@ test("SVG round trip keeps a labelled box as one editable item",async()=>{
   assert.equal(output.nodes.length,2);
   assert.equal(output.nodes[1].text,"canary");
 });
+
+test("JSON keeps thread anchors and replies, clean copies never read the original",async()=>{
+  const {exportFile,exportNative}=await import("../../../crates/maktab-web/js/live-files.mjs");
+  const {model}=await share(desktop+"Loom Yard.docx");
+  const threads=[{id:"t",anchor:{target:model.list()[0].id,start:0,end:1},replies:[{text:"PRIVATE"}]}];
+  assert.deepEqual((await read(exportFile(model,threads,"json"),"json")).threads,threads);
+  let asked=false;
+  const clean=exportFile(model,threads,"json","clean-copy");
+  assert.doesNotMatch(new TextDecoder().decode(clean),/PRIVATE/);
+  await assert.rejects(exportNative(model,"docx",{profile:"clean-copy",source:()=>{asked=true;}}));
+  assert.equal(asked,false);
+});
+
+test("preserve verifies both digests before reusing unchanged native bytes",async()=>{
+  const {nativeSource,exportNative}=await import("../../../crates/maktab-web/js/live-files.mjs");
+  for(const file of ["Loom Yard.docx","sales-en-light.xlsx","Tideline.pptx","agreement-en.pdf"]) {
+    const ext=file.split(".").pop()!, bytes=new Uint8Array(readFileSync(desktop+file));
+    const {model}=await share(desktop+file), {headers}=await nativeSource(bytes,ext);
+    const save=(body=bytes,meta=headers)=>exportNative(model,ext,{profile:"preserve",source:async()=>new Response(body,{headers:meta})});
+    assert.deepEqual(await save(),bytes);
+    await assert.rejects(save(bytes.slice(1)),/integrity/);
+    await assert.rejects(save(bytes,{...headers,"manifest-digest":"f".repeat(64)}),/integrity/);
+  }
+});
+
+test("native validation rejects renamed files, bad relationships and stale content",async()=>{
+  const {verifyNative}=await import("../../../crates/maktab-web/js/live-files.mjs");
+  const {model}=await share(desktop+"Loom Yard.docx");
+  const good=new Uint8Array(readFileSync(desktop+"Loom Yard.docx"));
+  await verifyNative(good,"docx",model.list());
+  for(const bad of [encode("{}"),await saved(blank("nosos"),"odt"),word("<w:p/>"),
+    word("<w:p/>",{"[Content_Types].xml":await unzip(good).text("[Content_Types].xml"),"_rels/.rels":rels(["id","officeDocument","missing.xml"])})])
+    await assert.rejects(verifyNative(bad,"docx",model.list()));
+  const nodes=structuredClone(model.list());
+  nodes[0].text="another revision";
+  await assert.rejects(verifyNative(good,"docx",nodes));
+});

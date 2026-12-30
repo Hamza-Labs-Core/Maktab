@@ -591,3 +591,38 @@ for (const engine of [chromium, firefox, webkit]) {
     assertRedacted(log);
   });
 }
+
+test("chromium live native exports reopen in each pinned worker after an edit",async t=>{
+  const {origin}=await serve(t), browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const {page}=await open(browser,origin);
+  // This release deliberately disables cloud sharing. Serve only the two local export modules.
+  await page.route(/\/live-(files|engine)\.mjs$/,route=>route.fulfill({
+    contentType:"text/javascript",body:readFileSync("crates/maktab-web/js/"+new URL(route.request().url()).pathname.slice(1))
+  }));
+  for(const [app,ext] of Object.entries({nosos:"docx",jadawel:"xlsx",shara2e7:"pptx",rosoom:"vsdx",wathaeq:"pdf"})) {
+    const result=await page.evaluate(async({app,ext})=>{
+      const {blank,nativeSource,read,exportNative}=await import("/live-files.mjs");
+      const doc=app==="wathaeq"?{app,nodes:[{kind:"page",ref:"1",attrs:{name:"1",size:"595,842"}}]}:blank(app);
+      if(app==="nosos") doc.nodes[0].text="old";
+      if(app==="jadawel") doc.nodes[0].attrs["c:0:0"]="42";
+      if(app==="shara2e7" || app==="rosoom") doc.nodes.push({kind:app==="rosoom"?"node":"shape",ref:"item",
+        parent:doc.nodes[0].ref,attrs:{at:"50,50",size:"180,80",shape:"rect"},text:"old"});
+      const view=(items:any[])=>({app,list:()=>items.map(({ref,attrs,...n})=>({...n,id:ref,attrs:{...attrs,ref}}))});
+      const original=await exportNative(view(doc.nodes),ext,{profile:"clean-copy"});
+      const {headers}=await nativeSource(original,ext);
+      const options={profile:"preserve",source:async()=>new Response(original,{headers})};
+      const {nodes}=await read(original,ext), current=view(nodes);
+      const same=await exportNative(current,ext,options);
+      if(!same.every((b:number,i:number)=>b===original[i]) || same.length!==original.length) return false;
+      if(app==="jadawel") nodes[0].attrs["c:0:0"]="=2+3";
+      else if(app==="wathaeq") nodes.push({ref:"n",parent:"1",kind:"note",attrs:{at:"10,10"},text:"new"});
+      else nodes.at(-1).text="new";
+      const bytes=await exportNative(current,ext,options);
+      const copy=await read(bytes,ext);
+      if(app==="wathaeq") return bytes.length>original.length && original.every((b:number,i:number)=>b===bytes[i]);
+      return app==="jadawel"?copy.nodes[0].attrs["c:0:0"]==="=2+3":copy.nodes.at(-1).text==="new";
+    },{app,ext});
+    assert.equal(result,true,app);
+  }
+});

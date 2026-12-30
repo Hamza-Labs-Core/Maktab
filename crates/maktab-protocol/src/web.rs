@@ -625,6 +625,7 @@ fn open_format_routing_and_package_conflicts() {
     for (name, bytes, format) in [
         ("a.tsv", &b"x\ty"[..], LocalFormat::Tsv),
         ("a.odg", b"PK\x03\x04", LocalFormat::Odg),
+        ("a.vsdx", b"PK\x03\x04", LocalFormat::Vsdx),
         ("a.xfdf", b"<xfdf/>", LocalFormat::Xfdf),
     ] {
         assert_eq!(
