@@ -370,43 +370,95 @@ test("a second wake promotes an editor while the full room reconnect is still sa
   assert.equal(b.journal.entries.size,0);
 });
 
-test("a reset replays changes saved before the close event into the replacement model",async t=>{
+class RecoveryJournal extends MemoryJournal {
+  branches=new Map<string,any>();
+  async sealBranch(branch:any) {
+    if(this.fail) throw Error("full");
+    this.branches.set(branch.branchId,structuredClone(branch));
+    for(const {key} of branch.entries) this.entries.delete(key);
+  }
+  async listBranches(){ return [...this.branches.values()]; }
+  async deleteBranch(id:string){ this.branches.delete(id); }
+}
+
+for(const how of ["queued","writing","reset"]) test("conflict isolates pending edits: "+how,async t=>{
   const net=await open("nosos");
   t.after(()=>net.close());
-  const a=net.join("alice",{later:()=>{}});
+  const journal=new RecoveryJournal(), a=net.join("alice",{journal,later:()=>{}});
   await net.settle();
-  const write=delayWrite(a.journal);
-  a.edit((m:any)=>m.edit(at(a,"p1").id,"Before reset"));
-  await write.started;
-  const server=new Outbound(net.id,undefined,a.inbound.seq);
-  const reset=server.frame("reset",{reason:"reset",current_epoch:1,checkpoint_id:crypto.randomUUID(),floor_lsn:0});
-  await assert.rejects(a.receive(reset),/reset/);
-  // The browser has not delivered the close event yet.
-  write.finish();
+  // Hold offers on the device. The socket can still deliver a reset.
+  a.synced=false;
+  a.edit((m:any)=>m.edit(at(a,"p1").id,"Already kept"));
   await a.writing;
-  assert.equal(a.journal.entries.size,1);
+  const write=delayWrite(journal);
+  a.edit((m:any)=>m.edit(at(a,"p2").id,"In flight"));
+  if(how!=="queued") await write.started;
+  const server=new Outbound(net.id,undefined,a.inbound.seq);
+  const reason=how==="reset"?"reset":"need_base";
+  const sealing=how==="reset"?a.receive(server.frame("reset",{reason,current_epoch:1,checkpoint_id:crypto.randomUUID(),floor_lsn:0})):a.sealConflict(reason);
+  await t.waitFor(()=>assert.equal(a.status,"conflict"));
+  assert.equal(a.over,false);
+  assert.throws(()=>a.edit(()=>[]),/denied/);
+  await assert.rejects(a.note({kind:"reply",text:"too late"}),/denied/);
+  write.finish();
+  await sealing;
+  assert.equal(a.over,true);
+  assert.equal(journal.entries.size,0);
+  assert.equal(a.outbox.length,0);
+  const [branch]=await journal.listBranches();
+  assert.deepEqual(a.events.at(-1),{kind:"status",value:"conflict",reason,branch});
+  assert.equal(branch.baseRev,0);
+  assert.deepEqual(branch.baseDigest,await sha256(net.store.blobs.get(0)!));
+  assert.equal(branch.entries.length,2);
+  const copy=new Model(loro,{id:net.id,peer:7,bytes:branch.snapshotBytes});
+  assert.equal(at({view:copy.outline},"p1").text,"Already kept");
+  assert.equal(at({view:copy.outline},"p2").text,"In flight");
+  if(how==="reset") assert.equal(a.model,null);
+  const again=net.join("alice",{journal});
+  await net.settle();
+  assert.equal(again.events.at(-1).branch.branchId,branch.branchId);
   assert.equal(net.store.row.rev,0);
-  a.socketEnd.close();
-  await a.chain;
-  await a.wake();
-  await converged(net,a);
-  assert.equal(at(a,"p1").text,"Before reset");
+  await again.clearBranch(branch.branchId);
+  assert.deepEqual(await journal.listBranches(),[]);
 });
 
-test("a journal write completing after a conflict leaves no orphan entry",async t=>{
+test("a failed seal retains the last committed edit and freezes the unsaved copy",async t=>{
   const net=await open("nosos");
   t.after(()=>net.close());
-  const a=net.join("alice");
+  const journal=new RecoveryJournal(), a=net.join("alice",{journal});
   await net.settle();
-  const write=delayWrite(a.journal);
+  net.offline(a);
+  await net.settle(()=>a.status==="offline");
+  a.edit((m:any)=>m.edit(at(a,"p1").id,"Durable"));
+  await a.writing;
+  const before=await journal.list();
+  journal.fail=true;
+  a.edit((m:any)=>m.edit(at(a,"p2").id,"Still visible"));
+  await net.settle(()=>a.over);
+  assert.deepEqual(await journal.list(),before);
+  assert.equal(a.events.at(-1).reason,"journal");
+  assert.equal(at(a,"p2").text,"Still visible");
+  assert.throws(()=>a.edit(()=>[]),/denied/);
+  assert.equal(net.store.row.rev,0);
+});
+
+test("revocation wins even while a conflict is waiting on a journal write",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  const journal=new RecoveryJournal(), a=net.join("alice",{journal});
+  await net.settle();
+  const write=delayWrite(journal);
   a.edit((m:any)=>m.edit(at(a,"p1").id,"In flight"));
   await write.started;
-  a.fail("need_base");
+  const sealing=a.sealConflict("need_base");
+  a.revoke();
   write.finish();
+  await sealing;
   await a.writing;
-  assert.equal(a.status,"conflict");
-  assert.equal(a.journal.entries.size,0);
-  assert.equal(a.outbox.length,0);
+  assert.equal(a.status,"revoked");
+  assert.equal(journal.entries.size,0);
+  assert.equal(journal.branches.size,0);
+  assert.equal(a.view,null);
   assert.equal(net.store.row.rev,0);
 });
 
