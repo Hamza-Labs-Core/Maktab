@@ -171,9 +171,13 @@ export class Room {
       else this.drop(socket,ROLE,"role");
     }
     for(const {socket,peer,role} of others) {
-      const next=seat(role,editing);
+      const next=seat(role,editing), waiting=next!==role;
       if(edits(next)) editing++;
-      if(next!==peer.role) this.drop(socket,ROLE,"role");
+      // A waiting editor and a permanent viewer have the same projected role.
+      if(next!==peer.role || waiting!==peer.waiting) {
+        if(waiting!==peer.waiting) console.info("live.seat.changed",{waiting,editing:edits(next)});
+        this.drop(socket,ROLE,"role");
+      }
     }
   }
   private say(socket:Socket,kind:string,body:any,update?:Uint8Array) {
@@ -329,7 +333,7 @@ export class Room {
     return this.ordered(async()=>{
       const peer:Peer=socket.deserializeAttachment(), row=await this.read(LIGHT);
       if(peer.mode!=="live" || !row) return;
-      this.tell(socket,{kind:"ready",rev:row.rev,session:peer.session});
+      this.tell(socket,{kind:"ready",rev:row.rev,session:peer.session,waiting:peer.waiting});
       this.greet(socket,peer);
     }).catch(()=>this.drop(socket,1011,"unavailable"));
   }

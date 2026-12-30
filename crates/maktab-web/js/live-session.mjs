@@ -52,15 +52,32 @@ export class Session {
       if(edits(info.role)) this.loro??=await this.load();
     } catch { return current() && this.retry(); }
     if(!current()) return;
-    Object.assign(this,{role:info.role,waiting:info.waiting,app:info.app,actor:info.actor,policy:info.policy_rev});
-    const collab=edits(info.role);
-    if(collab) this.outline=null;
-    else if(this.model || this.outbox.some(item=>item.op)) {
-      // Whoever may only read keeps no history on this device, and has nothing to send.
-      const count=this.outbox.filter(item=>item.op).length;
-      Object.assign(this,{model:null,rev:-1,outbox:[]});
-      await this.journal.clear().catch(()=>{});
-      if(count) this.emit({kind:"unsent",count});
+    const collab=edits(info.role), waiting=info.role==="viewer" && info.waiting===true;
+    const wasWaiting=this.waiting;
+    Object.assign(this,{role:info.role,waiting,app:info.app,actor:info.actor,policy:info.policy_rev});
+    if(collab) {
+      // A projection's revision says nothing about the new model's checkpoint.
+      if(!this.model) this.rev=-1;
+      this.outline=null;
+      if(wasWaiting) console.debug("live.outbox.resume",{queued:this.outbox.length});
+    } else {
+      // Watch the projection only. Finish saving edits made just before the role changed.
+      const hadModel=!!this.model;
+      if(hadModel) Object.assign(this,{model:null,rev:-1});
+      await this.writing;
+      if(!current()) return;
+      if(waiting) {
+        // Promotion builds a new model. It needs even the edits shown in the old one.
+        for(const item of this.outbox) item.fresh=false;
+        console.debug("live.outbox.pause",{queued:this.outbox.length});
+      } else if(hadModel || this.outbox.some(item=>item.op || info.role==="viewer")) {
+        const count=this.outbox.filter(item=>item.op).length;
+        console.debug("live.outbox.discard",{reason:"downgrade",queued:this.outbox.length});
+        this.outbox=[];
+        await this.journal.clear().catch(()=>{});
+        if(!current()) return;
+        if(count) this.emit({kind:"unsent",count});
+      }
     }
     this.emit({kind:"role"});
     const socket=this.socket=this.open(this.path+"room",collab?COLLAB:LIVE);
@@ -112,7 +129,11 @@ export class Session {
     this.journal.clear().catch(()=>{});
     this.emit({kind:"status",value:status,reason:this.reason});
   }
-  revoke(){ Object.assign(this,{model:null,outline:null,notes:[]}); this.end("revoked"); }
+  revoke(){
+    console.debug("live.outbox.discard",{reason:"revoked",queued:this.outbox.length});
+    Object.assign(this,{model:null,outline:null,notes:[],outbox:[]});
+    this.end("revoked");
+  }
   /** Something cannot be merged or kept. The text stays on the screen, so it can be copied. */
   fail(reason){ this.reason=reason; this.end("conflict"); }
   tell() {
@@ -181,6 +202,8 @@ export class Session {
     this.quiet=false;
     const {kind,rev}=message;
     if(kind==="ready") {
+      // A seat or grant may have changed between the room request and the upgrade.
+      if(message.waiting!==undefined && message.waiting!==this.waiting) return this.socket.close(4001);
       this.session=message.session;
       this.head=rev;
       if(!this.outline || rev!==this.rev) {
@@ -254,14 +277,19 @@ export class Session {
     this.tell();
     return this.writing=this.writing.then(async()=>{
       if(this.over) return;
-      for(const item of await make()) this.outbox.push({...item,key:await this.journal.add(item),fresh:true});
+      for(const item of await make()) {
+        const key=await this.journal.add(item);
+        // Access could have ended while IndexedDB was writing, after the journal was cleared.
+        if(this.status==="revoked") return this.journal.remove(key);
+        this.outbox.push({...item,key,fresh:true});
+      }
       this.unsaved--;
       this.flush();
       this.tell();
     }).catch(()=>{ if(!this.over) this.fail("journal"); });
   }
   flush() {
-    if(!this.synced || this.over) return;
+    if(!this.synced || this.over || this.waiting) return;
     if(this.gate) return void this.gate.then(()=>this.flush());
     try {
       for(const item of this.outbox) {
