@@ -1,4 +1,257 @@
 #![forbid(unsafe_code)]
+//! The sole HTTP/1.1 upgrade adapter. No extensions are negotiated.
+use axum::{body::Body, extract::Request, response::Response};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use hyper_util::rt::TokioIo;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::time::{timeout, Duration};
+
+pub const LIVE: &str = "maktab.live.v1";
+pub const COLLAB: &str = "maktab.collab.v1";
+const MAX: usize = 1_048_576 + 36;
+
+pub struct Handshake {
+    accept: String,
+    pub protocol: &'static str,
+}
+
+pub fn handshake(req: &Request) -> Option<Handshake> {
+    if req.method() != "GET" || req.version() != hyper::Version::HTTP_11 {
+        return None;
+    }
+    let one = |name: &'static str| {
+        let mut values = req.headers().get_all(name).iter();
+        let v = values.next()?.to_str().ok()?;
+        values.next().is_none().then_some(v)
+    };
+    let key = one("sec-websocket-key")?;
+    if !one("upgrade")?.eq_ignore_ascii_case("websocket")
+        || !one("connection")?
+            .split(',')
+            .any(|v| v.trim().eq_ignore_ascii_case("upgrade"))
+        || one("sec-websocket-version")? != "13"
+        || key.len() != 24
+        || STANDARD.decode(key).ok()?.len() != 16
+    {
+        return None;
+    }
+    let protocol = match one("sec-websocket-protocol")? {
+        LIVE => LIVE,
+        COLLAB => COLLAB,
+        _ => return None,
+    };
+    Some(Handshake {
+        protocol,
+        accept: STANDARD.encode(accept_digest(key)),
+    })
+}
+
+// RFC 3174, specialized to the fixed 24 + 36 byte WebSocket challenge.
+// This digest is used only for the RFC 6455 handshake.
+fn accept_digest(key: &str) -> [u8; 20] {
+    let mut input = [0u8; 128];
+    input[..24].copy_from_slice(key.as_bytes());
+    input[24..60].copy_from_slice(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    input[60] = 128;
+    input[120..].copy_from_slice(&480u64.to_be_bytes());
+    let mut h = [
+        0x67452301u32,
+        0xefcdab89,
+        0x98badcfe,
+        0x10325476,
+        0xc3d2e1f0,
+    ];
+    for block in input.chunks_exact(64) {
+        let mut words = [0u32; 80];
+        for (slot, bytes) in words.iter_mut().zip(block.chunks_exact(4)) {
+            *slot = u32::from_be_bytes(bytes.try_into().expect("four bytes"));
+        }
+        for i in 16..80 {
+            words[i] = (words[i - 3] ^ words[i - 8] ^ words[i - 14] ^ words[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = h;
+        for (i, w) in words.into_iter().enumerate() {
+            let (f, k) = match i {
+                0..20 => ((b & c) | (!b & d), 0x5a827999),
+                20..40 => (b ^ c ^ d, 0x6ed9eba1),
+                40..60 => ((b & c) | (b & d) | (c & d), 0x8f1bbcdc),
+                _ => (b ^ c ^ d, 0xca62c1d6),
+            };
+            let next = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(w);
+            [a, b, c, d, e] = [next, a, b.rotate_left(30), c, d];
+        }
+        for (value, delta) in h.iter_mut().zip([a, b, c, d, e]) {
+            *value = value.wrapping_add(delta);
+        }
+    }
+    let mut digest = [0; 20];
+    for (chunk, word) in digest.chunks_exact_mut(4).zip(h) {
+        chunk.copy_from_slice(&word.to_be_bytes());
+    }
+    digest
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Frame(pub u8, pub Vec<u8>);
+impl Frame {
+    pub fn close(code: u16) -> Self {
+        Self(8, code.to_be_bytes().to_vec())
+    }
+    async fn write(&self, w: &mut (impl AsyncWrite + Unpin)) -> std::io::Result<()> {
+        let len = self.1.len();
+        w.write_u8(128 | self.0).await?;
+        match len {
+            0..=125 => w.write_u8(len as u8).await?,
+            126..=65535 => {
+                w.write_u8(126).await?;
+                w.write_u16(len as u16).await?;
+            }
+            _ => {
+                w.write_u8(127).await?;
+                w.write_u64(len as u64).await?;
+            }
+        }
+        w.write_all(&self.1).await
+    }
+}
+
+#[derive(Default)]
+struct Decoder {
+    partial: Option<Frame>,
+}
+impl Decoder {
+    async fn read(&mut self, r: &mut (impl AsyncRead + Unpin)) -> Result<Frame, u16> {
+        let lost = |_| 1006u16;
+        loop {
+            let first = r.read_u8().await.map_err(lost)?;
+            let second = r.read_u8().await.map_err(lost)?;
+            let fin = first & 128 != 0;
+            let op = first & 15;
+            let control = op >= 8;
+            if first & 112 != 0
+                || second & 128 == 0
+                || !matches!(op,0..=2|8..=10)
+                || (control && (!fin || second & 127 > 125))
+                || (!control && (op == 0) != self.partial.is_some())
+            {
+                return Err(1002);
+            }
+            let len = match second & 127 {
+                126 => {
+                    let n = r.read_u16().await.map_err(lost)?;
+                    if n < 126 {
+                        return Err(1002);
+                    }
+                    u64::from(n)
+                }
+                127 => {
+                    let n = r.read_u64().await.map_err(lost)?;
+                    if !(65536..=i64::MAX as u64).contains(&n) {
+                        return Err(1002);
+                    }
+                    n
+                }
+                n => u64::from(n),
+            };
+            let prior = if control {
+                0
+            } else {
+                self.partial.as_ref().map_or(0, |p| p.1.len())
+            };
+            if len > (MAX - prior) as u64 {
+                return Err(1009);
+            }
+            let mut mask = [0; 4];
+            r.read_exact(&mut mask).await.map_err(lost)?;
+            let mut frame = if op == 0 {
+                self.partial.take().ok_or(1002u16)?
+            } else {
+                Frame(op, Vec::new())
+            };
+            frame.1.resize(prior + len as usize, 0);
+            let data = &mut frame.1[prior..];
+            r.read_exact(data).await.map_err(lost)?;
+            for (i, b) in data.iter_mut().enumerate() {
+                *b ^= mask[i % 4];
+            }
+            if !fin {
+                self.partial = Some(frame);
+                continue;
+            }
+            if op == 8 && !data.is_empty() {
+                if data.len() == 1
+                    || !matches!(u16::from_be_bytes([data[0],data[1]]),1000..=1003|1007..=1014|3000..=4999)
+                {
+                    return Err(1002);
+                }
+                std::str::from_utf8(&data[2..]).map_err(|_| 1007u16)?;
+            }
+            if frame.0 == 1 {
+                std::str::from_utf8(&frame.1).map_err(|_| 1007u16)?;
+            }
+            return Ok(frame);
+        }
+    }
+}
+
+pub fn upgrade(mut req: Request, hs: Handshake, mut socket: crate::live::Socket) -> Response {
+    let inbound = hyper::upgrade::on(&mut req);
+    tokio::spawn(async move {
+        let Ok(io) = inbound.await else { return };
+        let (mut r, mut w) = tokio::io::split(TokioIo::new(io));
+        let mut decoder = Decoder::default();
+        let mut tick = tokio::time::interval(Duration::from_millis(500));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            // A timer must never cancel a partially read header or payload.
+            let next = timeout(Duration::from_secs(90), decoder.read(&mut r));
+            tokio::pin!(next);
+            loop {
+                let incoming = tokio::select! {
+                    _=tick.tick()=>None,
+                    result=&mut next=>Some(match result{
+                        Ok(Ok(frame))=>frame,
+                        Ok(Err(1006))=>return,
+                        Ok(Err(code))=>Frame::close(code),
+                        Err(_)=>Frame::close(1000),
+                    }),
+                };
+                let received = incoming.is_some();
+                let replies = match incoming {
+                    Some(frame @ Frame(8, _)) => vec![frame],
+                    Some(Frame(9, data)) => vec![Frame(10, data)],
+                    Some(Frame(10, _)) => Vec::new(),
+                    data => socket.step(data).await,
+                };
+                for reply in replies {
+                    if !matches!(
+                        timeout(Duration::from_secs(5), reply.write(&mut w)).await,
+                        Ok(Ok(()))
+                    ) || reply.0 == 8
+                    {
+                        return;
+                    }
+                }
+                if received {
+                    break;
+                }
+            }
+        }
+    });
+    axum::http::Response::builder()
+        .status(101)
+        .header("connection", "Upgrade")
+        .header("upgrade", "websocket")
+        .header("sec-websocket-accept", hs.accept)
+        .header("sec-websocket-protocol", hs.protocol)
+        .body(Body::empty())
+        .expect("validated upgrade")
+}
 
 #[cfg(test)]
 mod tests {

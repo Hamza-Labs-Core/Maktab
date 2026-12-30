@@ -1,0 +1,753 @@
+//! Regional live sharing. Each document has one ordered mailbox. The Loro
+//! engine and the synchronous Postgres clients stay on the blocking side.
+use crate::ws::{self, Frame};
+use axum::{body::Body, extract::Request, response::Response};
+use maktab_collab::{adapters::live::Surface, engine::EngineCapabilities, semantic::SemanticDoc};
+use maktab_crypto::{sha256, OsRandom, RegionalKeyring, SecretString, SecureRandom};
+use maktab_protocol::{
+    auth::ClientId,
+    collab::{decode_frame, encode_frame, EffectSet, EntityId, FrameBody, PeerId, WireErrorCode},
+    drive::DriveScope,
+    ActorId, DocumentId, DocumentRole, TenantId,
+};
+use maktab_server::{
+    clock::{Clock, SystemClock},
+    collab::{
+        self, AuthSessionRef, AuthenticatedSession, CollabSocketSession, PostgresRoomWalStore,
+        RoomActor, RoomCipherKey, RoomPolicyGuard, RoomScope, RoomWalStore, WsMessage,
+    },
+    db,
+    drive::{
+        pg::{live::Access, verify_runtime_login_role, PgDriveTx},
+        DriveDbRole, DriveError,
+    },
+    http::{live as api, origin::RegionalSite, Method, RequestHead},
+};
+use postgres::Client;
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    path::PathBuf,
+    sync::{Arc, Mutex, Weak},
+    time::{Duration, Instant},
+};
+use tokio::sync::{mpsc, oneshot};
+use uuid::Uuid;
+
+#[path = "live_auth.rs"]
+mod auth;
+#[path = "live_model.rs"]
+mod model;
+#[path = "live_policy.rs"]
+mod policy;
+
+const CAPS: EngineCapabilities = EngineCapabilities {
+    loro_enabled: true,
+    yrs_enabled: false,
+};
+const SEATS: usize = 100;
+#[derive(Clone)]
+pub struct Config {
+    pub site: RegionalSite,
+    pub scope: DriveScope,
+    pub key: RoomCipherKey,
+    pub root: PathBuf,
+    pub client: ClientId,
+    pub secret: SecretString,
+    pub keys: Arc<RegionalKeyring>,
+}
+pub type Connections = Arc<dyn Fn(&str) -> Option<Client> + Send + Sync>;
+
+#[derive(Clone, Copy)]
+struct Failure(u16, &'static str);
+const BUSY: Failure = Failure(503, "unavailable");
+const DENIED: Failure = Failure(403, "denied");
+const INVALID: Failure = Failure(400, "invalid");
+const LIMIT: Failure = Failure(413, "limit");
+const CHANGED: Failure = Failure(409, "changed");
+type Result<T> = std::result::Result<T, Failure>;
+impl From<postgres::Error> for Failure {
+    fn from(_: postgres::Error) -> Self {
+        BUSY
+    }
+}
+impl From<DriveError> for Failure {
+    fn from(e: DriveError) -> Self {
+        if e.code == maktab_protocol::drive::DriveErrorCode::Forbidden {
+            DENIED
+        } else {
+            BUSY
+        }
+    }
+}
+impl From<WireErrorCode> for Failure {
+    fn from(e: WireErrorCode) -> Self {
+        match e {
+            WireErrorCode::Denied | WireErrorCode::Revoked | WireErrorCode::SessionExpired => {
+                DENIED
+            }
+            WireErrorCode::BudgetExceeded => LIMIT,
+            _ => BUSY,
+        }
+    }
+}
+fn uuid() -> Result<Uuid> {
+    let mut bytes = maktab_crypto::random_array::<16>(&OsRandom).map_err(|_| BUSY)?;
+    bytes[6] = bytes[6] & 15 | 64;
+    bytes[8] = bytes[8] & 63 | 128;
+    Ok(Uuid::from_bytes(bytes))
+}
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        write!(&mut s, "{b:02x}").expect("string");
+    }
+    s
+}
+fn reply(status: u16, content: &str, data: Vec<u8>) -> Response {
+    axum::http::Response::builder()
+        .status(status)
+        .header("content-type", content)
+        .header("cache-control", "no-store")
+        .header("referrer-policy", "no-referrer")
+        .header("x-content-type-options", "nosniff")
+        .body(Body::from(data))
+        .expect("fixed headers")
+}
+fn header(mut res: Response, name: &'static str, value: &str) -> Result<Response> {
+    res.headers_mut()
+        .append(name, value.parse().map_err(|_| INVALID)?);
+    Ok(res)
+}
+fn json_reply(status: u16, v: Value) -> Response {
+    reply(status, "application/json", v.to_string().into_bytes())
+}
+fn error(e: Failure) -> Response {
+    json_reply(e.0, json!({"error":e.1}))
+}
+
+struct Store {
+    cfg: Config,
+    connect: Connections,
+    // Only the blocking room workers retain clients. The HTTP registry itself
+    // may be dropped by Tokio and must never own a synchronous connection.
+    idle: Option<Mutex<HashMap<&'static str, Client>>>,
+}
+impl Store {
+    fn client(&self, role: &str) -> Result<Client> {
+        let mut client = (self.connect)(role).ok_or(BUSY)?;
+        let row = client.query_one(db::RUNTIME_ROLE_POSTURE_SQL, &[&role])?;
+        db::RolePosture::from_row(&row)
+            .verify(role)
+            .map_err(|_| BUSY)?;
+        Ok(client)
+    }
+    fn with_client<T>(
+        &self,
+        role: &'static str,
+        f: impl FnOnce(&mut Client) -> Result<T>,
+    ) -> Result<T> {
+        let Some(idle) = &self.idle else {
+            return f(&mut self.client(role)?);
+        };
+        let cached = idle.lock().map_err(|_| BUSY)?.remove(role);
+        let mut conn = match cached {
+            Some(client) if !client.is_closed() => client,
+            _ => self.client(role)?,
+        };
+        let result = f(&mut conn)?;
+        idle.lock().map_err(|_| BUSY)?.insert(role, conn);
+        Ok(result)
+    }
+    fn drive<T>(
+        &self,
+        actor: ActorId,
+        f: impl FnOnce(&mut PgDriveTx<'_>) -> Result<T>,
+    ) -> Result<T> {
+        self.with_client(db::DRIVE_APP_SERVICE_ROLE, |conn| {
+            let verified = verify_runtime_login_role(conn, DriveDbRole::App)?;
+            let mut tx = PgDriveTx::begin_as(conn, &verified, self.cfg.scope, actor)?;
+            let result = f(&mut tx)?;
+            tx.commit()?;
+            Ok(result)
+        })
+    }
+    fn scope(&self, id: Uuid) -> RoomScope {
+        let DriveScope {
+            tenant_id,
+            workspace_id,
+            region,
+        } = self.cfg.scope;
+        RoomScope {
+            tenant_id,
+            workspace_id,
+            region,
+            doc_id: DocumentId(id),
+        }
+    }
+}
+
+struct Guard(Arc<Store>);
+impl RoomPolicyGuard for Guard {
+    fn policy_rev(&self, _: RoomScope) -> u64 {
+        1
+    }
+    fn check_footprint(
+        &self,
+        scope: RoomScope,
+        actor: ActorId,
+        role: DocumentRole,
+        rev: u64,
+        before: &SemanticDoc,
+        after: &SemanticDoc,
+        _: &EffectSet,
+        _: &BTreeSet<EntityId>,
+    ) -> std::result::Result<(), WireErrorCode> {
+        let current = self
+            .0
+            .drive(actor, |tx| {
+                Ok(tx.live_access(scope.doc_id.0, actor, false)?)
+            })
+            .map_err(|_| WireErrorCode::Denied)?;
+        if current.role != Some(role)
+            || !edits(role)
+            || rev != self.policy_rev(scope)
+            || before.metadata != after.metadata
+            || before.private_views != after.private_views
+            || before.lists != after.lists
+        {
+            return Err(WireErrorCode::Protected);
+        }
+        model::validate(after, current.limit)
+    }
+}
+fn edits(role: DocumentRole) -> bool {
+    matches!(role, DocumentRole::Owner | DocumentRole::Editor)
+}
+type Actor = RoomActor<PostgresRoomWalStore, model::Files, Guard>;
+
+struct Peer {
+    head: RequestHead,
+    account: Option<Uuid>,
+    role: DocumentRole,
+    waiting: bool,
+    editor: bool,
+    driver: Option<CollabSocketSession>,
+    seen: Option<u64>,
+    alive: Weak<()>,
+    started: Instant,
+}
+struct Room {
+    actor: Actor,
+    peers: BTreeMap<Uuid, Peer>,
+    renewed: Instant,
+    last: Instant,
+}
+impl Room {
+    fn refresh(&mut self) -> Result<()> {
+        self.last = Instant::now();
+        self.peers.retain(|id, p| {
+            let live = p.alive.strong_count() != 0;
+            if !live {
+                self.actor.disconnect_subscriber(*id);
+            }
+            live
+        });
+        if self.renewed.elapsed() >= Duration::from_secs(5) {
+            self.actor.renew_lease()?;
+            self.renewed = Instant::now();
+        }
+        self.actor.sync_access_from_store()?;
+        if self.actor.room().restore_fenced
+            || self.actor.room().trashed
+            || self.actor.room().is_vault
+        {
+            return Err(DENIED);
+        }
+        Ok(())
+    }
+    fn waiting(&self, role: DocumentRole) -> bool {
+        role == DocumentRole::Editor && self.peers.values().filter(|p| p.editor).count() >= SEATS
+    }
+}
+struct Runtime {
+    store: Arc<Store>,
+    rooms: HashMap<Uuid, Room>,
+    start: Instant,
+}
+impl Runtime {
+    fn room(&mut self, id: Uuid) -> Result<&mut Room> {
+        if let Some(room) = self.rooms.get_mut(&id) {
+            if let Err(e) = room.refresh() {
+                self.rooms.remove(&id);
+                return Err(e);
+            }
+        }
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.rooms.entry(id) {
+            let wal = PostgresRoomWalStore::new(self.store.client(db::COLLAB_SERVICE_ROLE)?);
+            let actor = RoomActor::open(
+                self.store.scope(id),
+                uuid()?,
+                wal,
+                model::Files(self.store.cfg.root.clone()),
+                Guard(self.store.clone()),
+                self.store.cfg.key.clone(),
+                CAPS,
+            )?;
+            slot.insert(Room {
+                actor,
+                peers: BTreeMap::new(),
+                renewed: Instant::now(),
+                last: Instant::now(),
+            });
+        }
+        self.rooms.get_mut(&id).ok_or(BUSY)
+    }
+}
+
+type Job = Box<dyn FnOnce(&mut Runtime) + Send>;
+#[derive(Clone)]
+pub struct RoomRegistry {
+    workers: Arc<Vec<mpsc::Sender<Job>>>,
+    store: Arc<Store>,
+}
+
+pub struct Socket {
+    registry: RoomRegistry,
+    id: Uuid,
+    sid: Uuid,
+    _alive: Arc<()>,
+}
+impl Socket {
+    pub async fn step(&mut self, input: Option<Frame>) -> Vec<Frame> {
+        let (id, sid) = (self.id, self.sid);
+        match self
+            .registry
+            .run(id, move |rt| rt.step(id, sid, input))
+            .await
+        {
+            Ok(frames) => frames,
+            Err(e) => vec![Frame::close(match e.0 {
+                403 => 4003,
+                409 => 4001,
+                400 => 4002,
+                _ => 1011,
+            })],
+        }
+    }
+}
+
+fn route(method: &str, path: &str) -> Option<Uuid> {
+    if matches!(
+        (method, path),
+        ("GET", "/v1/live" | "/v1/live/login" | "/v1/live/callback")
+            | ("POST", "/v1/live" | "/v1/live/logout")
+    ) {
+        return Some(Uuid::nil());
+    }
+    if let Some(secret) = path.strip_prefix("/s/") {
+        if !matches!(method, "GET" | "POST")
+            || secret.len() != 96
+            || !secret
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return None;
+        }
+        return Uuid::parse_str(&secret[..32])
+            .ok()
+            .filter(|id| !id.is_nil());
+    }
+    let (raw, leaf) = path.strip_prefix("/v1/live/")?.split_once('/')?;
+    let id = Uuid::parse_str(raw).ok()?;
+    if id.is_nil() || id.to_string() != raw {
+        return None;
+    }
+    matches!(
+        (method, leaf),
+        ("GET", "room" | "checkpoint" | "projection" | "comments")
+            | (
+                "POST",
+                "comments" | "invite" | "link" | "revoke" | "stop" | "checkpoint"
+            )
+    )
+    .then_some(id)
+}
+pub fn allowed(req: &Request) -> bool {
+    (req.uri().query().is_none() || req.uri().path() == "/v1/live/callback")
+        && route(req.method().as_str(), req.uri().path()).is_some()
+}
+
+impl RoomRegistry {
+    pub fn new(cfg: Config, connect: Connections) -> Self {
+        let store = Arc::new(Store {
+            cfg,
+            connect,
+            idle: None,
+        });
+        let workers = (0..4)
+            .map(|_| {
+                let (tx, mut rx) = mpsc::channel::<Job>(128);
+                let store = store.clone();
+                tokio::task::spawn_blocking(move || {
+                    let mut rt = Runtime {
+                        store: Arc::new(Store {
+                            cfg: store.cfg.clone(),
+                            connect: store.connect.clone(),
+                            idle: Some(Mutex::new(HashMap::new())),
+                        }),
+                        rooms: HashMap::new(),
+                        start: Instant::now(),
+                    };
+                    while let Some(job) = rx.blocking_recv() {
+                        rt.rooms
+                            .retain(|_, r| r.last.elapsed() < Duration::from_secs(15));
+                        job(&mut rt);
+                    }
+                });
+                tx
+            })
+            .collect();
+        Self {
+            store,
+            workers: Arc::new(workers),
+        }
+    }
+    async fn run<T: Send + 'static>(
+        &self,
+        id: Uuid,
+        f: impl FnOnce(&mut Runtime) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (tx, rx) = oneshot::channel();
+        self.workers[id.as_bytes()[0] as usize % self.workers.len()]
+            .try_send(Box::new(move |rt| {
+                let _ = tx.send(f(rt));
+            }))
+            .map_err(|_| BUSY)?;
+        rx.await.map_err(|_| BUSY)?
+    }
+    pub async fn serve(&self, req: Request) -> Response {
+        self.dispatch(req).await.unwrap_or_else(error)
+    }
+
+    async fn dispatch(&self, req: Request) -> Result<Response> {
+        if !allowed(&req) {
+            return Err(DENIED);
+        }
+        let path = req.uri().path();
+        let id = route(req.method().as_str(), path).ok_or(DENIED)?;
+        let post = req.method() == "POST";
+        let mut head = RequestHead::new(
+            if post { Method::Post } else { Method::Get },
+            req.uri().to_string(),
+        );
+        for (k, v) in req.headers() {
+            head = head.with_header(k.as_str(), v.to_str().map_err(|_| DENIED)?);
+        }
+        let site = self.store.cfg.site;
+        site.verify_host(&head).map_err(|_| DENIED)?;
+        if post || req.headers().contains_key("upgrade") {
+            site.verify_origin(&head).map_err(|_| DENIED)?;
+        }
+        if req.headers().contains_key("upgrade") {
+            if !path.ends_with("/room") {
+                return Err(DENIED);
+            }
+            let hs = ws::handshake(&req).ok_or(INVALID)?;
+            let editor = hs.protocol == ws::COLLAB;
+            let alive = Arc::new(());
+            let weak = Arc::downgrade(&alive);
+            let sid = self
+                .run(id, move |rt| rt.join(id, head, editor, weak))
+                .await?;
+            return Ok(ws::upgrade(
+                req,
+                hs,
+                Socket {
+                    registry: self.clone(),
+                    id,
+                    sid,
+                    _alive: alive,
+                },
+            ));
+        }
+        let max = if path == "/v1/live" {
+            50_000_000
+        } else {
+            65536
+        };
+        if post
+            && path != "/v1/live/logout"
+            && head.single_header("content-type").ok().flatten() != Some("application/json")
+        {
+            return Err(INVALID);
+        }
+        let data = axum::body::to_bytes(req.into_body(), max)
+            .await
+            .map_err(|_| LIMIT)?;
+        if id.is_nil() {
+            let store = self.store.clone();
+            return tokio::task::spawn_blocking(move || {
+                if head.path() != "/v1/live" {
+                    return store.oidc(&head);
+                }
+                let account = store.account(&head)?.ok_or(Failure(401, "login"))?;
+                if post {
+                    store.create(account.actor, &data)
+                } else {
+                    Ok(json_reply(200, json!({"subject":account.subject})))
+                }
+            })
+            .await
+            .map_err(|_| BUSY)?;
+        }
+        self.run(id, move |rt| rt.http(id, head, &data)).await
+    }
+}
+
+impl Runtime {
+    fn http(&mut self, id: Uuid, head: RequestHead, data: &[u8]) -> Result<Response> {
+        let body = || {
+            serde_json::from_slice::<Value>(data)
+                .ok()
+                .filter(Value::is_object)
+                .ok_or(INVALID)
+        };
+        let store = &self.store;
+        if let Some(token) = head.path().strip_prefix("/s/") {
+            return if head.method == Method::Get {
+                header(
+                    reply(303, "text/plain", vec![]),
+                    "location",
+                    &format!("{}/#s/{token}", store.cfg.site.origin()),
+                )
+            } else {
+                store.enter(id, token, &body()?)
+            };
+        }
+        let visitor = store.visitor(id, &head)?;
+        let leaf = head.path().rsplit('/').next().ok_or(INVALID)?;
+        if matches!(leaf, "invite" | "link" | "stop" | "revoke") {
+            return store.manage(id, &visitor, leaf, &body()?);
+        }
+        let store = store.clone();
+        let room = self.room(id)?;
+        let actor = &room.actor;
+        let rev = actor.room().head_lsn;
+        if visitor.access.revision != rev {
+            return Err(CHANGED);
+        }
+        let seated = visitor.account.as_ref().is_some_and(|account| {
+            room.peers
+                .values()
+                .any(|peer| peer.editor && peer.account == Some(account.id))
+        });
+        let waiting = !seated && room.waiting(visitor.role);
+        let role = if waiting {
+            DocumentRole::Viewer
+        } else {
+            visitor.role
+        };
+        if leaf == "checkpoint" {
+            if !edits(role) {
+                return Err(DENIED);
+            }
+            let session = visitor.session(actor, uuid()?, PeerId(2))?;
+            if head.method == Method::Post {
+                return Ok(reply(
+                    200,
+                    "application/json",
+                    collab::checkpoint::mobile_recovery_page(actor.wal(), &session, data)?,
+                ));
+            }
+            return model::download(actor, &session);
+        }
+        // An editor resumes at a WAL LSN. A projection must also refresh after a
+        // comment-only change, which doesn't advance the editor's LSN.
+        let rev = if edits(role) {
+            rev
+        } else {
+            visitor.projection_rev()
+        };
+        let doc = actor.project()?;
+        if leaf == "room" {
+            return Ok(json_reply(
+                200,
+                json!({
+                    "role":role, "waiting":waiting, "rev":rev, "app":model::surface(&doc)?,
+                    "policy_rev":actor.room().policy_rev, "actor":visitor.actor
+                }),
+            ));
+        }
+        if head.method == Method::Post {
+            if waiting {
+                return Err(DENIED);
+            }
+            return store.remark(id, &visitor, &body()?, &doc);
+        }
+        let threads = store.threads(id, &visitor.access)?;
+        Ok(json_reply(
+            200,
+            model::projection(&doc, role, rev, threads)?,
+        ))
+    }
+
+    fn join(&mut self, id: Uuid, head: RequestHead, editor: bool, alive: Weak<()>) -> Result<Uuid> {
+        let who = self.store.visitor(id, &head)?;
+        let room = self.room(id)?;
+        let waiting = room.waiting(who.role);
+        if editor && (waiting || !edits(who.role)) {
+            return Err(DENIED);
+        }
+        let sid = uuid()?;
+        room.peers.insert(
+            sid,
+            Peer {
+                head,
+                account: who.account.as_ref().map(|a| a.id),
+                role: who.role,
+                waiting,
+                editor,
+                driver: None,
+                seen: None,
+                alive,
+                started: Instant::now(),
+            },
+        );
+        Ok(sid)
+    }
+
+    fn step(&mut self, id: Uuid, sid: Uuid, input: Option<Frame>) -> Result<Vec<Frame>> {
+        let store = self.store.clone();
+        if !self.rooms.contains_key(&id) {
+            return Err(DENIED);
+        }
+        let mono = self.start.elapsed().as_millis() as u64;
+        let room = self.room(id)?;
+        let peer = room.peers.get(&sid).ok_or(DENIED)?;
+        let who = store.visitor(id, &peer.head)?;
+        if who.account.as_ref().map(|a| a.id) != peer.account
+            || who.role != peer.role
+            || (!peer.editor && room.waiting(who.role) != peer.waiting)
+        {
+            return Err(CHANGED);
+        }
+        let peer = room.peers.get_mut(&sid).ok_or(DENIED)?;
+        if !peer.editor {
+            return peer.projection(sid, &who, input);
+        }
+        let actor = &mut room.actor;
+        if peer.driver.is_none() {
+            let Some(Frame(2, bytes)) = input else {
+                if input.is_some() || peer.started.elapsed() > Duration::from_secs(10) {
+                    return Err(INVALID);
+                }
+                return Ok(Vec::new());
+            };
+            // The browser announces its persistent writer number in HELLO.
+            // Its zero generation asks for the current, just-authorized ACL.
+            let frame = decode_frame(&bytes, Some(DocumentId(id))).map_err(|_| INVALID)?;
+            let FrameBody::Hello(mut hello) = frame.body else {
+                return Err(INVALID);
+            };
+            if frame.header.seq != 1 || !hello.peer.is_valid_writer() {
+                return Err(INVALID);
+            }
+            if hello.generation == 0 {
+                hello.generation = actor.room().acl_generation;
+            }
+            let session = who.session(actor, sid, hello.peer)?;
+            let mut driver = api::upgrade(
+                &*store,
+                &peer.head,
+                store.cfg.site.origin(),
+                true,
+                session,
+                actor.room(),
+                SystemClock.now_ms(),
+            )?;
+            let first = encode_frame(
+                DocumentId(id),
+                frame.header.epoch,
+                1,
+                &FrameBody::Hello(hello),
+            )
+            .map_err(|_| INVALID)?;
+            let frames = api::message(
+                actor,
+                &mut driver,
+                WsMessage::Binary(first),
+                mono,
+                &OsRandom,
+            );
+            peer.driver = Some(driver);
+            return Ok(outbound(frames));
+        }
+        let driver = peer.driver.as_mut().ok_or(DENIED)?;
+        if driver.session().acl_generation != actor.room().acl_generation
+            || driver.session().restore_generation != actor.room().restore_generation
+        {
+            return Err(CHANGED);
+        }
+        let frames = match input {
+            None => driver.on_tick(mono, actor),
+            Some(Frame(2, bytes)) => {
+                api::message(actor, driver, WsMessage::Binary(bytes), mono, &OsRandom)
+            }
+            Some(_) => return Err(INVALID),
+        };
+        if actor
+            .room()
+            .head_lsn
+            .saturating_sub(actor.active_checkpoint_record().at_lsn)
+            >= 200
+        {
+            actor.compact_full(&OsRandom, collab::CompactionConfig::default())?;
+        }
+        Ok(outbound(frames))
+    }
+}
+
+fn outbound(messages: Vec<WsMessage>) -> Vec<Frame> {
+    messages
+        .into_iter()
+        .map(|msg| match msg {
+            WsMessage::Binary(bytes) => Frame(2, bytes),
+            WsMessage::Text(s) => Frame(1, s.into_bytes()),
+            WsMessage::Close => Frame::close(4002),
+        })
+        .collect()
+}
+impl Peer {
+    // A revision notification instructs the browser to refresh /projection.
+    // The socket has no path to a checkpoint, raw update or the editor queue.
+    fn projection(
+        &mut self,
+        sid: Uuid,
+        who: &policy::Visitor,
+        input: Option<Frame>,
+    ) -> Result<Vec<Frame>> {
+        let json_frame = |v: Value| Frame(2, v.to_string().into_bytes());
+        let mut replies = vec![];
+        if let Some(Frame(op, bytes)) = input {
+            if op != 2 || bytes.len() > 4096 {
+                return Err(INVALID);
+            }
+            let msg: Value = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+            match msg["kind"].as_str() {
+                Some("ping") => replies.push(json_frame(json!({"kind":"pong"}))),
+                Some("presence") => {}
+                _ => return Err(INVALID),
+            }
+        }
+        let rev = who.projection_rev();
+        if self.seen != Some(rev) {
+            replies.push(json_frame(
+                json!({"kind":"ready","session":sid,"rev":rev,"waiting":self.waiting}),
+            ));
+            self.seen = Some(rev);
+        }
+        Ok(replies)
+    }
+}

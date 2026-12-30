@@ -67,10 +67,28 @@ pub fn route(method: Method, path: &str) -> Option<Endpoint> {
     }
 }
 
+/// Identity authenticated against the regional session store on upgrade.
+pub trait WebSessions {
+    fn identity(
+        &self,
+        head: &RequestHead,
+    ) -> Option<(maktab_protocol::ActorId, maktab_protocol::TenantId, Uuid)>;
+}
+
+impl WebSessions for SessionManager {
+    fn identity(
+        &self,
+        head: &RequestHead,
+    ) -> Option<(maktab_protocol::ActorId, maktab_protocol::TenantId, Uuid)> {
+        let active = self.authenticate(head).ok()?;
+        Some((active.actor(), active.tenant(), active.session_id()))
+    }
+}
+
 /// The session comes from the regional BFF. The host supplies its configured
 /// origin and the transport's TLS flag, independent of any forwarding headers.
 pub fn upgrade(
-    sessions: &SessionManager,
+    sessions: &impl WebSessions,
     head: &RequestHead,
     expected_origin: &str,
     tls: bool,
@@ -91,12 +109,10 @@ pub fn upgrade(
     {
         return Err(WireErrorCode::Denied);
     }
-    let active = sessions
-        .authenticate(head)
-        .map_err(|_| WireErrorCode::Denied)?;
-    if active.actor() != session.actor_id
-        || active.tenant() != room.scope.tenant_id
-        || session.auth_session != crate::collab::AuthSessionRef::WebSession(active.session_id())
+    let (actor, tenant, id) = sessions.identity(head).ok_or(WireErrorCode::Denied)?;
+    if actor != session.actor_id
+        || tenant != room.scope.tenant_id
+        || session.auth_session != crate::collab::AuthSessionRef::WebSession(id)
     {
         return Err(WireErrorCode::Denied);
     }

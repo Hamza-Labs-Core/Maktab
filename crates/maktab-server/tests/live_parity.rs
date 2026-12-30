@@ -148,6 +148,38 @@ fn start(
     })
 }
 
+fn fixture() -> Value {
+    serde_json::from_str(include_str!("live_parity.json")).unwrap()
+}
+
+fn hello() -> FrameBody {
+    FrameBody::Hello(HelloPayload {
+        codec: Codec::LoroV1,
+        schema: 1,
+        peer: PeerId(31),
+        vector: vec![0],
+        frontier: vec![0],
+        last_lsn: 0,
+        generation: 0,
+        capabilities: 0,
+    })
+}
+
+#[test]
+fn browser_hello_bytes() {
+    let fixture = fixture();
+    let id = DocumentId(serde_json::from_value(fixture["doc"].clone()).unwrap());
+    let bytes = encode_frame(id, 0, 1, &hello()).unwrap();
+    let expected = fixture["hello"].as_str().unwrap();
+    assert_eq!(bytes.len() * 2, expected.len());
+    for (i, byte) in bytes.iter().enumerate() {
+        assert_eq!(
+            *byte,
+            u8::from_str_radix(&expected[2 * i..2 * i + 2], 16).unwrap()
+        );
+    }
+}
+
 #[test]
 fn share_edit_restart_replay_export_and_stop() {
     let Ok(url) = std::env::var("DATABASE_URL") else {
@@ -188,11 +220,13 @@ fn share_edit_restart_replay_export_and_stop() {
         .unwrap();
     let tenant = Uuid::from_u128(1);
     let workspace = Uuid::from_u128(2);
-    owner.batch_execute(&format!("UPDATE sharing_settings SET enabled=true;
+    owner.batch_execute(&format!("BEGIN; UPDATE sharing_settings SET enabled=true;
  INSERT INTO organizations(tenant_id) VALUES ('{tenant}');
  INSERT INTO workspaces(tenant_id,workspace_id,home_region,quota_bytes) VALUES ('{tenant}','{workspace}','eu',1000000000);
  INSERT INTO org_identity_bindings(tenant_id,org_handle,region,environment,identity_mode,enabled) VALUES ('{tenant}','parity','eu','qa','default_hamza_sso',true);
- INSERT INTO drive_items(tenant_id,workspace_id,item_id,kind,name,owner_id,encryption_mode) VALUES ('{tenant}','{workspace}','{}','folder','Root','{}','standard')",Uuid::from_u128(3),Uuid::from_u128(11))).unwrap();
+ INSERT INTO drive_items(tenant_id,workspace_id,item_id,kind,name,owner_id,encryption_mode) VALUES ('{tenant}','{workspace}','{}','folder','Root','{}','standard');
+ INSERT INTO item_ancestors(tenant_id,workspace_id,ancestor_id,descendant_id,depth)
+ SELECT tenant_id,workspace_id,item_id,item_id,0 FROM drive_items WHERE parent_id IS NULL; COMMIT",Uuid::from_u128(3),Uuid::from_u128(11))).unwrap();
     let keys = Arc::new(
         RegionalKeyring::from_root(HomeRegion::Eu, &SecretBytes::from_slice(&[7; 32])).unwrap(),
     );
@@ -254,21 +288,7 @@ fn share_edit_restart_replay_export_and_stop() {
     let connect = |addr| {
         let (status, mut stream) = request(addr, EDITOR, &path("room"), None, "maktab.collab.v1");
         assert_eq!(status, 101);
-        send(
-            &mut stream,
-            doc,
-            1,
-            FrameBody::Hello(HelloPayload {
-                codec: Codec::LoroV1,
-                schema: 1,
-                peer,
-                vector: vec![0],
-                frontier: vec![0],
-                last_lsn: 0,
-                generation: 0,
-                capabilities: 0,
-            }),
-        );
+        send(&mut stream, doc, 1, hello());
         assert!(matches!(
             decode_frame(&read(&mut stream), Some(doc)).unwrap().body,
             FrameBody::Welcome(_)
@@ -355,10 +375,9 @@ fn share_edit_restart_replay_export_and_stop() {
     assert_eq!(ready["kind"], "ready");
     assert_eq!(ready["rev"], 1);
     let projection = parse(http(addr, VIEWER, &path("projection"), None, 200));
-    assert_eq!(
-        projection,
-        json!({"role":"viewer","rev":1,"app":"nosos","threads":[],"nodes":[{"id":target,"parent":null,"after":null,"kind":"paragraph","attrs":{"ref":"p"},"text":""}]})
-    );
+    let mut expected = fixture()["projection"].take();
+    expected["nodes"][0]["id"] = json!(target);
+    assert_eq!(projection, expected);
     let export = parse(http(addr, OWNER, &path("projection"), None, 200));
     assert_eq!(export["nodes"], projection["nodes"]);
     http(addr, OWNER, &path("stop"), Some(json!({"savedRev":0})), 409);

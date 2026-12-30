@@ -63,6 +63,7 @@ impl fmt::Display for Problem {
 }
 
 pub struct Serve {
+    pub live: Option<crate::live::Config>,
     pub site: RegionalSite,
     pub mobile_port: Option<u16>,
     pub port: u16,
@@ -109,6 +110,61 @@ impl Reader<'_> {
                 None
             }
         }
+    }
+
+    fn parsed<T>(
+        &mut self,
+        name: &'static str,
+        parse: impl FnOnce(String) -> Option<T>,
+    ) -> Option<T> {
+        let raw = self.required(name)?;
+        let result = parse(raw);
+        if result.is_none() {
+            self.problem(name, "is invalid");
+        }
+        result
+    }
+    fn live(&mut self, site: RegionalSite) -> Option<crate::live::Config> {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use maktab_crypto::{RegionalKeyring, SecretBytes, SecretString};
+        use maktab_protocol::{auth::ClientId, drive::DriveScope, KeyId, TenantId, WorkspaceId};
+        use std::{path::PathBuf, sync::Arc};
+        let id = |s: String| uuid::Uuid::parse_str(&s).ok().filter(|id| !id.is_nil());
+        let bytes = |s: String| <[u8; 32]>::try_from(STANDARD.decode(s).ok()?).ok();
+        let origin = self.parsed("MAKTAB_LIVE_ORIGIN", |s| (s == site.origin()).then_some(()));
+        let client = self.parsed("MAKTAB_OIDC_CLIENT_ID", |s| ClientId::configured(&s).ok());
+        let secret = self.parsed("MAKTAB_OIDC_CLIENT_SECRET", |s| {
+            (!s.trim().is_empty()).then(|| SecretString::new(s))
+        });
+        let root = self.parsed("MAKTAB_CHECKPOINT_DIR", |s| {
+            let dir = PathBuf::from(s);
+            (dir.is_absolute() && dir.is_dir()).then_some(dir)
+        });
+        let tenant = self.parsed("MAKTAB_LIVE_TENANT", id);
+        let workspace = self.parsed("MAKTAB_LIVE_WORKSPACE", id);
+        let key_id = self.parsed("MAKTAB_LIVE_KEY_ID", id);
+        let dek = self.parsed("MAKTAB_LIVE_KEY", bytes);
+        let keys = self.parsed("MAKTAB_SESSION_KEY", |s| {
+            let root = bytes(s)?;
+            if Some(root) == dek {
+                return None;
+            }
+            RegionalKeyring::from_root(site.region(), &SecretBytes::from_slice(&root)).ok()
+        });
+        origin?;
+        Some(crate::live::Config {
+            site,
+            scope: DriveScope {
+                tenant_id: TenantId(tenant?),
+                workspace_id: WorkspaceId(workspace?),
+                region: site.region(),
+            },
+            key: maktab_server::collab::RoomCipherKey::new(site.region(), KeyId(key_id?), dek?),
+            root: root?,
+            client: client?,
+            secret: secret?,
+            keys: Arc::new(keys?),
+        })
     }
 
     fn logins(&mut self) -> Vec<(Login, Config)> {
@@ -211,12 +267,14 @@ pub fn serve(get: Get<'_>) -> Result<Serve, Vec<Problem>> {
             DEFAULT_PORT
         }
     };
-    if read.optional(SHARING).is_some_and(|value| value != "off") {
-        read.problem(
-            SHARING,
-            "can only be off: sharing is not ready (issues #69, #70 and #84)",
-        );
-    }
+    let sharing = match get(SHARING).as_deref() {
+        None | Some("off") => false,
+        Some("on") => true,
+        _ => {
+            read.problem(SHARING, "must be off or on");
+            false
+        }
+    };
     if read.optional(OWNER_URL).is_some() {
         read.problem(
             OWNER_URL,
@@ -239,9 +297,11 @@ pub fn serve(get: Get<'_>) -> Result<Serve, Vec<Problem>> {
     let site = environment
         .zip(region)
         .and_then(|(environment, region)| RegionalSite::new(environment, region));
+    let live = site.filter(|_| sharing).and_then(|site| read.live(site));
     match site {
         Some(site) if read.problems.is_empty() => Ok(Serve {
             site,
+            live,
             port,
             logins,
             mobile_port,
@@ -319,6 +379,50 @@ mod tests {
         for (_, config) in &settings.logins {
             assert_eq!(config.get_ssl_mode(), SslMode::Require);
         }
+    }
+
+    #[test]
+    fn sharing_needs_a_regional_origin_and_independent_keys() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let mut all = good();
+        all.insert(SHARING, "on".into());
+        let missing = problems(&all);
+        assert_eq!(missing.len(), 9);
+        let dir = tempfile::tempdir().unwrap();
+        all.extend([
+            (
+                "MAKTAB_LIVE_ORIGIN",
+                "https://eu.maktab.qa.hamzalabs.dev".into(),
+            ),
+            ("MAKTAB_OIDC_CLIENT_ID", "live-qa".into()),
+            ("MAKTAB_OIDC_CLIENT_SECRET", SECRET.into()),
+            ("MAKTAB_CHECKPOINT_DIR", dir.path().display().to_string()),
+            ("MAKTAB_LIVE_TENANT", uuid::Uuid::from_u128(1).to_string()),
+            (
+                "MAKTAB_LIVE_WORKSPACE",
+                uuid::Uuid::from_u128(2).to_string(),
+            ),
+            ("MAKTAB_LIVE_KEY_ID", uuid::Uuid::from_u128(3).to_string()),
+            ("MAKTAB_LIVE_KEY", STANDARD.encode([4; 32])),
+            ("MAKTAB_SESSION_KEY", STANDARD.encode([5; 32])),
+        ]);
+        assert!(serve(&|name| all.get(name).cloned())
+            .ok()
+            .unwrap()
+            .live
+            .is_some());
+        all.insert(
+            "MAKTAB_LIVE_ORIGIN",
+            "https://us.maktab.qa.hamzalabs.dev".into(),
+        );
+        all.insert("MAKTAB_SESSION_KEY", STANDARD.encode([4; 32]));
+        assert_eq!(
+            problems(&all),
+            [
+                "MAKTAB_LIVE_ORIGIN is invalid",
+                "MAKTAB_SESSION_KEY is invalid"
+            ]
+        );
     }
 
     #[test]

@@ -11,6 +11,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod database;
 #[cfg(not(target_arch = "wasm32"))]
+mod live;
+#[cfg(not(target_arch = "wasm32"))]
 mod routes;
 #[cfg(not(target_arch = "wasm32"))]
 mod settings;
@@ -98,15 +100,36 @@ mod program {
 
     async fn run(settings: settings::Serve) -> Result<(), String> {
         let stop = stop::signal().map_err(|error| format!("could not start: {error}"))?;
+        let sharing = settings.live.is_some();
+        let live = if let Some(config) = settings.live {
+            let logins = settings.logins.clone();
+            let tls = database::tls()?;
+            Some(crate::live::RoomRegistry::new(
+                config,
+                Arc::new(move |role| {
+                    let (_, cfg) = logins.iter().find(|(login, _)| login.role == role)?;
+                    postgres::Config::from(cfg.clone())
+                        .connect(tls.clone())
+                        .ok()
+                }),
+            ))
+        } else {
+            None
+        };
         let app = routes::router(
             settings.site,
-            database::Readiness::new(settings.logins)?,
+            database::Readiness::new(settings.logins, sharing)?,
+            live,
             settings.mobile_port,
         );
         let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, settings.port))
             .await
             .map_err(|error| format!("could not listen on port {}: {error}", settings.port))?;
-        println!("listening on port {}; sharing is off", settings.port);
+        println!(
+            "listening on port {}; sharing is {}",
+            settings.port,
+            if sharing { "on" } else { "off" }
+        );
 
         let stopping = Arc::new(Notify::new());
         let announce = Arc::clone(&stopping);
