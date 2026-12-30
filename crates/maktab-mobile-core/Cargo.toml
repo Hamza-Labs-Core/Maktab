@@ -52,9 +52,9 @@ zeroize = "1"
 wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "0026e23b2f96b8faabb2be541ce8c16f165714c4", default-features = false }
 wathaeq-render = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "0026e23b2f96b8faabb2be541ce8c16f165714c4", default-features = false }
 # Word documents.
-nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "7143c4c0c5105ef39db35d53ee5dc32db9013cc9", default-features = false }
-nosos-render = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "7143c4c0c5105ef39db35d53ee5dc32db9013cc9", default-features = false }
-nosos-text = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "7143c4c0c5105ef39db35d53ee5dc32db9013cc9", default-features = false }
+nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "d0830a7e5ece1ee29b223e32204fc0933d21ad5b", default-features = false }
+nosos-render = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "d0830a7e5ece1ee29b223e32204fc0933d21ad5b", default-features = false }
+nosos-text = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "d0830a7e5ece1ee29b223e32204fc0933d21ad5b", default-features = false }
 # Spreadsheets.
 jadawel-core = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "b3f46858937fe8ddb0e504177c05ab6c14789995", default-features = false }
 jadawel-render = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "b3f46858937fe8ddb0e504177c05ab6c14789995", default-features = false }
