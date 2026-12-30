@@ -34,6 +34,44 @@ const WRONG={
   nothing:["No document is open.","لا يوجد مستند مفتوح."],
   partial:["Not all of your latest edits could be read. Save the document and choose the file.","تعذّرت قراءة كل تعديلاتك الأخيرة. احفظ المستند ثم اختر الملف."]};
 
+// One tab stop per group. Hidden choices never receive keyboard focus.
+function choices(group,role,changed) {
+  const state=role==="tab"?"aria-selected":"aria-checked";
+  function select(item,focus=false) {
+    for(const child of group.children) {
+      child.tabIndex=child===item?0:-1;
+      child.setAttribute(state,String(child===item));
+    }
+    changed(item);
+    if(focus) item.focus();
+  }
+  group.setAttribute("role",role==="tab"?"tablist":"radiogroup");
+  group.onclick=event=>{
+    const item=event.target.closest("button");
+    if(item && !item.hidden) select(item,true);
+  };
+  group.onkeydown=event=>{
+    const items=[...group.children].filter(child=>!child.hidden), index=items.indexOf(event.target);
+    if(index<0) return;
+    const next=getComputedStyle(group).direction==="rtl"?-1:1;
+    const step={ArrowLeft:-next,ArrowRight:next,...role==="radio" && {ArrowUp:-1,ArrowDown:1}}[event.key];
+    if(!step && event.key!=="Home" && event.key!=="End") return;
+    event.preventDefault();
+    select(event.key==="Home"?items[0]:event.key==="End"?items.at(-1):items[(index+step+items.length)%items.length],true);
+  };
+  return select;
+}
+function icon(path) {
+  const ns="http://www.w3.org/2000/svg", svg=document.createElementNS(ns,"svg"), shape=document.createElementNS(ns,"path");
+  svg.setAttribute("viewBox","0 0 24 24");
+  svg.setAttribute("aria-hidden","true");
+  shape.setAttribute("d",path);
+  svg.append(shape);
+  return svg;
+}
+const historyNotice=()=>tr("Editors can see earlier changes, including deleted text.",
+  "يمكن للمحررين رؤية التغييرات السابقة، بما في ذلك النص المحذوف.");
+
 /** `loro`, `wasm` and `recovery` are the pinned files that are only loaded when they are needed. */
 export function mount({loro,wasm,recovery},launch) {
   const label=()=>tr("Share","مشاركة");
@@ -42,9 +80,37 @@ export function mount({loro,wasm,recovery},launch) {
   panel.setAttribute("aria-label",label());
   status.setAttribute("role","status");
   message.setAttribute("role","alert");
-  head.append(title,status,people,action(tr("Close","إغلاق"),()=>panel.close()));
+  status.setAttribute("aria-live","polite");
+  head.append(title,status,action(tr("Close","إغلاق"),()=>panel.close()));
   const downloads=el("section");
-  side.append(downloads,comments,admin);
+  side.append(downloads);
+  const shareHead=el("div",null,"live-share-head"), presence=el("span",null,"live-presence");
+  shareHead.append(el("span",label()),presence);
+  const tabs=el("div",null,"live-share-tabs"), panes=[];
+  tabs.setAttribute("aria-label",label());
+  const personIcon="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2 M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0";
+  for(const [id,name,path] of [["room",tr("Room","الغرفة")],["people",tr("People","الأشخاص"),personIcon],
+    ["invite",tr("Invite","دعوة"),personIcon+" M20 8v6 M17 11h6"]]) {
+    const tab=el("button",name), pane=el("div",null,"live-pane");
+    tab.type="button";
+    if(path) tab.prepend(icon(path));
+    tab.id="live-tab-"+id;
+    pane.id="live-pane-"+id;
+    tab.setAttribute("role","tab");
+    tab.setAttribute("aria-controls",pane.id);
+    pane.setAttribute("role","tabpanel");
+    pane.setAttribute("aria-labelledby",tab.id);
+    tabs.append(tab);
+    panes.push(pane);
+  }
+  const [roomPane,peoplePane,invitePane]=panes;
+  const selectTab=choices(tabs,"tab",tab=>{
+    for(const pane of panes) pane.hidden=pane.id!==tab.getAttribute("aria-controls");
+  });
+  const details=el("div",null,"live-room-details"), access=el("p"), self=el("p"), stopArea=el("section"), revoke=el("section");
+  details.append(el("h3"),access,el("p",historyNotice(),"live-disclosure"));
+  peoplePane.append(el("h3",tr("In this room","في هذه الغرفة")),self,people,revoke);
+  invitePane.append(admin);
   panel.append(head,message,content,side);
   document.body.append(panel);
   // The application under the panel has shortcuts of its own. Here they mean nothing.
@@ -104,13 +170,15 @@ export function mount({loro,wasm,recovery},launch) {
   function freeze() {
     kept=false;
     shown?.freeze();
-    for(const part of [downloads,comments,admin,people]) part.replaceChildren();
+    side.replaceChildren();
+    for(const part of [downloads,comments,admin,people,revoke,stopArea]) part.replaceChildren();
+    chips.clear();
   }
   function state(value,reason,branch) {
     status.textContent=tr(...STATUS[value]);
     status.dataset.state=value;
     launch.textContent=label()+" · "+status.textContent;
-    if(!session.over) return;
+    if(!session.over) return describeRoom();
     freeze();
     card?.remove();
     if(branch) return recover(branch);
@@ -209,13 +277,26 @@ export function mount({loro,wasm,recovery},launch) {
     say();
     (shown?save:open).focus();
   }
+  function describeRoom() {
+    if(!session.role || session.frozen) return;
+    const role={owner:tr("Owner","المالك"),editor:tr("Editor","محرّر"),commenter:tr("Commenter","معلّق"),viewer:tr("Viewer","مشاهد")}[session.role];
+    reword(details.firstChild,title.textContent);
+    reword(access,role+" · "+status.textContent);
+    reword(self,tr("You","أنت")+" · "+role);
+    // Presence is session-based. Only count this tab once it has synced.
+    const count=session.synced?session.others.size+1:0;
+    presence.dataset.connected=String(count>0);
+    reword(presence,count?tr(count+" active","النشطون "+count):status.textContent);
+  }
   const chips=new Map();
   function present() {
+    if(session.frozen) return;
+    describeRoom();
     const here=session.people();
     for(const id of chips.keys()) if(!here.some(({session})=>session===id)) chips.delete(id);
     arrange(people,here.map(({session:id,actor,anchor})=>{
       // The same one while they move about, or a click on it would be lost.
-      if(!chips.has(id)){ const chip=action(actor.slice(0,6),()=>shown?.show(chips.get(id).anchor)), at=el("span"); chip.className="live-person "+color(id); chip.append(at); chips.set(id,{chip,at}); }
+      if(!chips.has(id)){ const chip=action(actor,()=>shown?.show(chips.get(id).anchor)), at=el("span"); chip.className="live-person "+color(id); chip.append(at); chips.set(id,{chip,at}); }
       const entry=chips.get(id), {chip,at}=entry, words=quote(anchor);
       entry.anchor=anchor;
       chip.title=actor+(words?" · "+words:"");
@@ -327,7 +408,13 @@ export function mount({loro,wasm,recovery},launch) {
     return true;
   }
   function manage() {
-    if(session.role!=="owner" || session.frozen) return admin.replaceChildren();
+    const owner=session.role==="owner" && !session.frozen, invite=tabs.lastChild;
+    if(!owner && invite.getAttribute("aria-selected")==="true") selectTab(tabs.firstChild,invitePane.contains(document.activeElement) || invite===document.activeElement);
+    invite.hidden=!owner;
+    if(!owner) {
+      for(const area of [admin,revoke,stopArea]) area.replaceChildren();
+      return;
+    }
     if(admin.firstChild) return;
     const subject=input(tr("Account ID","معرّف الحساب")), role=el("select"), expiry=input(tr("Access ends","تنتهي الصلاحية"),"datetime-local");
     const password=input(tr("Passcode (optional)","رمز المرور (اختياري)"),"password"), url=input(tr("Link to send","الرابط للإرسال"),"url"), links=el("div");
@@ -337,33 +424,154 @@ export function mount({loro,wasm,recovery},launch) {
     password.autocomplete="new-password";
     const week=new Date(Date.now()+7*864e5);
     expiry.value=new Date(week-week.getTimezoneOffset()*60000).toISOString().slice(0,16);
-    const ask=(leaf,body)=>api("/v1/live/"+session.id+"/"+leaf,body);
+    const room=session;
+    const ask=(leaf,body)=>api("/v1/live/"+room.id+"/"+leaf,body);
+    const field=control=>{
+      const row=el("label",control.getAttribute("aria-label"));
+      row.append(control);
+      return row;
+    };
+    const result=el("div",null,"live-link"), notice=el("p");
+    notice.setAttribute("role","status");
+    const copy=action(tr("Copy link","نسخ الرابط"),run(async()=>{
+      try {
+        await navigator.clipboard.writeText(url.value);
+        notice.textContent=tr("Link copied","نُسخ الرابط");
+      } catch {
+        url.focus();
+        url.select();
+        notice.textContent=tr("Select and copy the link.","حدّد الرابط وانسخه.");
+      }
+    }));
+    url.dir="ltr";
+    const address=el("bdi");
+    address.append(url);
+    result.hidden=true;
+    result.append(notice,address,copy);
     const grant=leaf=>run(async()=>{
       const expires=Date.parse(expiry.value);
       if(!(expires>Date.now())) return expiry.focus();
       if(leaf==="invite" && !subject.value.trim()) return subject.focus();
       const made=await ask(leaf,leaf==="link"?{expires,...password.value && {password:password.value}}:{expires,subject:subject.value.trim(),role:role.value});
+      if(room!==session || room.frozen || room.role!=="owner") return;
       password.value="";
+      result.hidden=false;
+      notice.textContent=made.link?tr("View link created","أُنشئ رابط العرض"):tr("Invite created","أُنشئت الدعوة");
       url.value=made.url;
       url.focus();
       url.select();
       if(made.link) {
         const row=el("p",tr("View link until ","رابط عرض حتى ")+new Date(expires).toLocaleString(document.documentElement.lang));
-        row.append(" ",action(tr("Revoke link","إلغاء الرابط"),run(async()=>{ await ask("revoke",{link:made.link}); row.remove(); if(url.value===made.url) url.value=""; })));
+        row.append(" ",action(tr("Revoke link","إلغاء الرابط"),run(async()=>{ await ask("revoke",{link:made.link}); row.remove(); if(url.value===made.url){url.value="";result.hidden=true;} })));
         links.append(row);
       }
     });
     const stop=action(tr("Save and stop sharing","حفظ وإيقاف المشاركة"),run(async()=>{
       if(session.status!=="saved") throw Error("409");
       const {rev}=session;
-      const end=run(async()=>{ if(session.status!=="saved" || session.rev!==rev) throw Error("409"); await ask("stop",{savedRev:rev}); });
+      const end=run(async()=>{ if(room!==session || room.status!=="saved" || room.rev!==rev) throw Error("409"); await ask("stop",{savedRev:rev}); });
       if(await keep()) await end();
       else say(tr("Check that the file is in your downloads.","تأكّد من وجود الملف في التنزيلات."),action(tr("I have the file. Stop sharing","لديّ الملف. أوقف المشاركة"),end));
     }));
-    admin.append(el("h3",tr("People","الأشخاص")),expiry,subject,role,action(tr("Invite","دعوة"),grant("invite")),
-      action(tr("Revoke access","إلغاء الصلاحية"),run(async()=>{ if(subject.value.trim()) await ask("revoke",{subject:subject.value.trim()}); else subject.focus(); })),
-      password,action(tr("Create view link","إنشاء رابط عرض"),grant("link")),url,links,
-      el("p",tr("A stopped document stays in the Trash for 30 days.","يبقى المستند الموقوف في المهملات ٣٠ يومًا.")),stop);
+    const account=input(tr("Account ID","معرّف الحساب"));
+    revoke.append(field(account),action(tr("Revoke access","إلغاء الصلاحية"),run(async()=>{
+      if(!account.value.trim()) return account.focus();
+      await ask("revoke",{subject:account.value.trim()});
+      account.value="";
+      say(tr("Access revoked","أُلغيت الصلاحية"));
+    })));
+    const send=action(tr("Invite","دعوة"),grant("invite"));
+    send.className="btn btn-primary";
+    admin.append(el("h3",tr("Invite to live room","دعوة إلى الغرفة")),el("p",historyNotice(),"live-disclosure"),
+      field(subject),field(role),field(expiry),send,
+      el("h3",tr("View-only link","رابط للعرض فقط")),field(password),
+      action(tr("Create view link","إنشاء رابط عرض"),grant("link")),result,links);
+    stopArea.append(el("p",tr("A stopped document stays in the Trash for 30 days.","يبقى المستند الموقوف في المهملات ٣٠ يومًا.")),stop);
+  }
+
+  function exportChoices(room,made) {
+    const app=room.app, native=nativeFormats[app], worker=JSON.parse(globalThis.maktabManifest.json).workers[app];
+    const group=el("div",null,"live-formats"), risk=el("p",null,"live-risk");
+    group.setAttribute("aria-label",tr("File format","صيغة الملف"));
+    risk.id="live-risk";
+    risk.setAttribute("aria-live","polite");
+    let format, original=false;
+    const descriptions={
+      json:tr("Maktab document","مستند مكتب"),odt:tr("OpenDocument text","نص مفتوح"),md:tr("Markdown","ماركداون"),
+      txt:tr("Plain text","نص عادي"),ods:tr("OpenDocument sheet","جدول مفتوح"),csv:tr("Comma-separated","قيم بفواصل"),
+      tsv:tr("Tab-separated","قيم بعلامات جدولة"),odp:tr("OpenDocument slides","عرض مفتوح"),
+      drawio:tr("Editable diagram","رسم قابل للتعديل"),svg:tr("Vector image","صورة متجهة"),xfdf:tr("PDF annotations","تعليقات PDF"),
+    };
+    function row(ext) {
+      const item=el("button"), tag=el("bdi",ext.toUpperCase()), description=el("span",descriptions[ext]);
+      tag.dir="ltr";
+      item.type="button";
+      item.value=ext;
+      description.id="live-format-"+ext;
+      item.setAttribute("role","radio");
+      item.setAttribute("aria-label",tag.textContent);
+      item.setAttribute("aria-describedby",description.id);
+      item.append(tag,description,icon("M20 6 9 17 4 12"));
+      group.append(item);
+      return item;
+    }
+    const main=worker && row(native);
+    for(const ext of [...formats[app],"json"]) row(ext);
+    if(main && native==="pdf") main.hidden=true;
+    const caption=el("span"), save=action("",run(()=>{
+      const profile=format!==native?"preserve":original?"preserve-source":"clean-copy";
+      return keep(format,{profile});
+    }));
+    save.className="btn btn-primary live-export";
+    save.setAttribute("aria-describedby",risk.id);
+    save.append(icon("M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3"),caption);
+    const clean=action(tr("Save a copy without history","حفظ نسخة بدون سجلّ"),run(()=>keep(format,{profile:"clean-copy"})));
+    clean.setAttribute("aria-describedby",risk.id);
+    const select=choices(group,"radio",item=>{
+      format=item.value;
+      const name=format.toUpperCase();
+      caption.textContent=tr("Export ","تصدير ")+name;
+      clean.disabled=format==="pdf";
+      risk.textContent=format==="json"?tr("The history-free copy omits comments.","تُحذف التعليقات من النسخة بدون سجلّ."):
+        format===native && original?tr("The original may contain hidden content. Live comments are omitted.","قد يحتوي الأصل على محتوى مخفي. تُحذف التعليقات المباشرة."):
+        app==="wathaeq"?tr("Annotations only. PDF pages are omitted.","التعليقات فقط، بدون صفحات PDF."):
+        format==="csv" || format==="tsv"?tr("Formatting and comments are omitted.","لن يُحفظ التنسيق أو التعليقات."):
+        tr("Rebuilt copies may lose formatting. Comments are omitted.","قد تفقد النسخ المعاد إنشاؤها التنسيق. تُحذف التعليقات.");
+    });
+    const first=()=>group.querySelector("button:not([hidden])");
+    select(first());
+    // The CSV, TSV and SVG writers accept just one sheet or page.
+    const single=[...group.children].filter(item=>["csv","tsv","svg"].includes(item.value));
+    if(single.length) {
+      made.scopeFormats=()=>{
+        const multiple=ctx.view().children.get("").length!==1;
+        for(const item of single) {
+          const focused=item===document.activeElement;
+          item.hidden=multiple;
+          if(multiple && item.value===format) select(first(),focused);
+        }
+      };
+      made.scopeFormats();
+    }
+    downloads.replaceChildren(el("h4",tr("Export a copy","تصدير نسخة")),group,risk,save,clean);
+    if(!main) return;
+    // A PDF has no rebuilt representation. Only an editor with a confirmed
+    // source can select it, even if the role changes during the request.
+    const source=available=>{
+      original=available;
+      main.querySelector("span").textContent=available?tr("Original file","الملف الأصلي"):tr("Rebuilt copy","نسخة معاد إنشاؤها");
+      const focused=main===document.activeElement;
+      main.hidden=native==="pdf" && !available;
+      if(format===native) select(main.hidden?first():main,focused);
+    };
+    made.sourceRole=()=>{
+      if(!edits(room.role)) return source(false);
+      api("/v1/live/"+room.id+"/room").then(info=>{
+        if(room===session && !room.frozen && made===shown && edits(room.role)) source(info.sourceFormat===native);
+      }).catch(()=>{});
+    };
+    source(false);
+    made.sourceRole();
   }
 
   // ---- The session ----
@@ -372,48 +580,23 @@ export function mount({loro,wasm,recovery},launch) {
       shown=null;
       const made=view(ctx);
       shown=made;
-      const output=el("select");
-      output.setAttribute("aria-label",tr("File format","صيغة الملف"));
-      for(const ext of ["json",...formats[ctx.view().app]]) output.append(new Option(ext.toUpperCase(),ext));
       content.replaceChildren(made.root);
       made.role();
       if(session.over){ made.freeze(); downloads.replaceChildren(); return; }
-      const app=ctx.view().app, ext=nativeFormats[app], room=session;
-      const pdf=ext==="pdf", rebuilt=ext.toUpperCase()+tr(" (rebuilt copy)"," (نسخة معاد إنشاؤها)");
-      const option=new Option(rebuilt,ext);
-      const clean=action(tr("Save a copy without history","حفظ نسخة بدون سجلّ"),run(()=>keep(output.value,{profile:"clean-copy"})));
-      output.onchange=()=>{ clean.disabled=output.value==="pdf"; };
-      let profile="clean-copy";
-      // PDF page streams live only in the original. Never offer a rebuilt PDF.
-      if(JSON.parse(globalThis.maktabManifest.json).workers[app]) {
-        if(!pdf) output.append(option);
-        made.sourceRole=()=>{
-          if(!edits(room.role)) {
-            profile="clean-copy";
-            if(pdf) option.remove(); else option.textContent=rebuilt;
-            output.onchange();
-            return;
-          }
-          api("/v1/live/"+room.id+"/room").then(info=>{
-            if(room===session && made===shown && edits(room.role) && info.sourceFormat===ext) {
-              profile="preserve-source";
-              option.textContent=ext.toUpperCase();
-              if(pdf && !option.parentNode) output.append(option);
-            }
-          }).catch(()=>{});
-        };
-        made.sourceRole();
+      if(!side.contains(tabs)) {
+        roomPane.append(details,downloads,stopArea,comments);
+        side.replaceChildren(shareHead,tabs,...panes);
+        selectTab(tabs.firstChild);
       }
-      downloads.replaceChildren(output,
-        action(tr("Download a copy","تنزيل نسخة"),run(()=>keep(output.value,{profile:output.value===ext?profile:"preserve"}))),
-        clean);
-      if(!pdf) downloads.append(el("p",tr("Rebuilt copies may lose formatting.","قد تفقد النسخ المعاد إنشاؤها التنسيق.")));
+      side.dataset.app=session.app;
+      exportChoices(session,made);
       present();
       about();
       discuss();
     },
     patch(patch) {
       shown?.patch(patch);
+      shown?.scopeFormats?.();
       clearTimeout(waiting);
       if(patch.threads) discuss(); else waiting=setTimeout(discuss,300);
     },
@@ -424,6 +607,7 @@ export function mount({loro,wasm,recovery},launch) {
       title.textContent={nosos:"Nosos",jadawel:"Jadawel",shara2e7:"Shara2e7",rosoom:"Rosoom",wathaeq:"Wathaeq"}[session.app];
       say(session.waiting?tr("100 people are editing. You can watch until a place opens.","يحرّر ١٠٠ شخص الآن. يمكنك المشاهدة حتى يتاح مكان."):"");
       if(shown){ shown.role(); shown.sourceRole?.(); discuss(); }
+      describeRoom();
       manage();
     },
     refused({note,status}) {
