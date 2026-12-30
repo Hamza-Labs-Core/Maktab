@@ -334,20 +334,101 @@ test("a reload in a full room defers both a comment and an edit until promotion"
   assert.equal(journal.entries.size,0);
 });
 
-test("a seat opening between the full room response and socket upgrade still promotes the editor",async t=>{
+function delayWrite(journal:MemoryJournal) {
+  const started=Promise.withResolvers<void>(), release=Promise.withResolvers<void>();
+  const add=journal.add.bind(journal);
+  journal.add=async item=>{ started.resolve(); await release.promise; return add(item); };
+  return {started:started.promise,finish:release.resolve};
+}
+
+test("a second wake promotes an editor while the full room reconnect is still saving",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const a=net.join("alice"), b=net.join("bob",{later:()=>{}}); // Drive both retries with wake.
+  await net.settle();
+  net.offline(b);
+  await net.settle(()=>b.status==="offline");
+  const [seat]=await fillSeats(net,99);
+  b.edit((m:any)=>m.edit(at(b,"p1").id,"Already queued"));
+  await b.writing;
+  const write=delayWrite(b.journal);
+  b.edit((m:any)=>m.edit(at(b,"p2").id,"Still saving"));
+  await write.started;
+  net.online(b);
+  const waiting=b.wake();
+  await t.waitFor(()=>assert.ok(b.waiting && !b.model));
+  seat.close();
+  await b.wake();
+  await t.waitFor(()=>assert.ok(b.synced && b.role==="editor"));
+  write.finish();
+  await waiting;
+  await converged(net,a,b);
+  assert.equal(at(b,"p1").text,"Already queued");
+  assert.equal(at(b,"p2").text,"Still saving");
+  assert.equal(net.store.row.rev,2);
+  assert.equal(b.journal.entries.size,0);
+});
+
+test("a reset replays changes saved before the close event into the replacement model",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  const a=net.join("alice",{later:()=>{}});
+  await net.settle();
+  const write=delayWrite(a.journal);
+  a.edit((m:any)=>m.edit(at(a,"p1").id,"Before reset"));
+  await write.started;
+  const server=new Outbound(net.id,undefined,a.inbound.seq);
+  const reset=server.frame("reset",{reason:"reset",current_epoch:1,checkpoint_id:crypto.randomUUID(),floor_lsn:0});
+  await assert.rejects(a.receive(reset),/reset/);
+  // The browser has not delivered the close event yet.
+  write.finish();
+  await a.writing;
+  assert.equal(a.journal.entries.size,1);
+  assert.equal(net.store.row.rev,0);
+  a.socketEnd.close();
+  await a.chain;
+  await a.wake();
+  await converged(net,a);
+  assert.equal(at(a,"p1").text,"Before reset");
+});
+
+test("a journal write completing after a conflict leaves no orphan entry",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  const a=net.join("alice");
+  await net.settle();
+  const write=delayWrite(a.journal);
+  a.edit((m:any)=>m.edit(at(a,"p1").id,"In flight"));
+  await write.started;
+  a.fail("need_base");
+  write.finish();
+  await a.writing;
+  assert.equal(a.status,"conflict");
+  assert.equal(a.journal.entries.size,0);
+  assert.equal(a.outbox.length,0);
+  assert.equal(net.store.row.rev,0);
+});
+
+test("a seat opening during upgrade promotes immediately even when the server closes with 1000",async t=>{
   const net=await open("nosos");
   t.after(()=>net.close());
   net.grant("bob","editor");
   const [seat]=await fillSeats(net,100);
   const b=net.join("bob",{open:(path:string,protocol:string)=>{
     seat.close();
-    return net.open("bob",path,protocol);
+    const socket=net.open("bob",path,protocol), close=socket.close.bind(socket);
+    socket.close=()=>close(1000); // CloseEvent reports the server's code.
+    return socket;
   }});
+  const retry=t.mock.method(b,"retry");
   await net.settle();
   assert.deepEqual([b.role,b.waiting],["editor",false]);
+  assert.equal(retry.mock.callCount(),0);
+  assert.ok(!b.events.some((e:any)=>e.value==="offline"));
 });
 
-test("a waiting editor who really becomes a viewer loses the queued edits",async t=>{
+for(const action of ["invite","revoke"]) test("a waiting editor loses queued edits on "+action,async t=>{
   const net=await open("nosos");
   t.after(()=>net.close());
   net.grant("bob","editor");
@@ -361,10 +442,19 @@ test("a waiting editor who really becomes a viewer loses the queued edits",async
   net.online(b);
   await net.settle(()=>b.waiting && b.synced);
   const clear=t.mock.method(b.journal,"clear");
-  const res=await net.http("alice",b.path+"invite",{subject:"bob",role:"viewer",expires:Date.now()+3600000});
+  assert.equal(b.journal.entries.size,1);
+  const socket=b.socketEnd;
+  const res=await net.http("alice",b.path+action,action==="revoke"?{subject:"bob"}:
+    {subject:"bob",role:"viewer",expires:Date.now()+3600000});
   assert.equal(res.status,200);
   await net.settle();
-  assert.deepEqual([b.role,b.waiting,b.model],["viewer",false,null]);
+  if(action==="revoke") {
+    assert.equal(socket.server.seen.at(-1),4003);
+    assert.equal(b.status,"revoked");
+  } else {
+    assert.deepEqual([b.role,b.waiting,b.model],["viewer",false,null]);
+    assert.deepEqual(b.events.findLast((e:any)=>e.kind==="role" || e.kind==="unsent"),{kind:"unsent",count:1});
+  }
   assert.equal(clear.mock.callCount(),1);
   assert.equal(b.journal.entries.size,0);
   assert.equal(b.outbox.length,0);
