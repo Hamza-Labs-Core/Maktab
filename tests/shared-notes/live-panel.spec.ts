@@ -250,6 +250,10 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await discard.press("Enter");
     const confirm=page.getByRole("dialog",{name:ar?"هل تريد تجاهل هذه التعديلات؟":"Discard these edits?"});
     await confirm.waitFor();
+    assert.ok(await confirm.evaluate(el=>{
+      const box=el.getBoundingClientRect();
+      return Math.abs(box.x+box.width/2-innerWidth/2)<2 && Math.abs(box.y+box.height/2-innerHeight/2)<2;
+    }));
     await page.keyboard.press("Escape");
     await confirm.waitFor({state:"hidden"});
     assert.ok(await discard.evaluate(el=>el===document.activeElement));
@@ -272,6 +276,78 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     assert.equal(room.store.row.rev,0);
     assert.ok(!JSON.stringify([logs,server.problems]).includes(canary));
     await well(owner,page);
+  });
+
+  for(const sealed of [false,true]) await t.test("expired sign-in preserves "+(sealed?"a sealed branch":"unsent edits")+" until retry",async t=>{
+    const {server,share,well}=await setup(t,browser);
+    const {page,id}=await share("nosos",fixture("Loom Yard.docx"));
+    const room=server.rooms.get(id), path=server.origin+"/v1/live/"+id+"/room";
+    const card=page.getByRole("region",{name:"Unsent edits found"}), alert=page.locator(".live-message");
+    const copy="Local draft awaiting sign-in";
+    const counts=()=>page.evaluate(async()=>{
+      const db=await new Promise<IDBDatabase>((resolve,reject)=>{
+        const open=indexedDB.open("maktab-live");
+        open.onsuccess=()=>resolve(open.result);
+        open.onerror=()=>reject(open.error);
+      });
+      const stores=["edits","branches","meta"], tx=db.transaction(stores);
+      const rows=await Promise.all(stores.map(name=>new Promise<number>((resolve,reject)=>{
+        const request=tx.objectStore(name).count();
+        request.onsuccess=()=>resolve(request.result);
+        request.onerror=()=>reject(request.error);
+      })));
+      db.close();
+      return rows;
+    });
+    const deny=async(status:number)=>{
+      await page.route(path,route=>route.fulfill({status,json:{}}),{times:1});
+      await page.reload();
+      await alert.waitFor();
+      assert.equal(await card.count(),0);
+      assert.equal(await fields(page).count(),0);
+    };
+    const draft=async(text:string)=>{
+      await page.evaluate(()=>{ WebSocket.prototype.send=()=>{}; });
+      await fields(page).first().fill(text);
+      await page.locator('output[data-state="local"]').waitFor();
+      if(sealed) {
+        [...room.sockets].find(s=>s.who==="alice").ws.close(4002);
+        await card.waitFor();
+      }
+    };
+
+    await draft(copy);
+    const before=await counts();
+    assert.ok(sealed?before[1]===1 && before[2]===1:before[0]>0);
+    await deny(401);
+    assert.match(await alert.innerText(),/Sign in to recover your edits/);
+    assert.deepEqual(await counts(),before);
+    // A real missing cookie gets 401 from the account endpoint but 403 from the room.
+    await page.context().clearCookies();
+    await page.reload();
+    await alert.waitFor();
+    assert.match(await alert.innerText(),/Sign in to recover your edits/);
+    assert.deepEqual(await counts(),before);
+    await page.context().addCookies([{name:"who",value:"alice",url:server.origin}]);
+    await button(page,"Try again").click();
+    if(sealed) {
+      await card.getByRole("button",{name:"Open recovery copy"}).click();
+      assert.equal(room.store.row.rev,0);
+    } else {
+      await saved(page);
+      assert.equal(server.stored(id).list()[0].text,copy);
+    }
+    assert.equal((await texts(page))[0],copy);
+    if(!sealed) await draft("Another unsent edit");
+    await deny(sealed?403:404);
+    assert.match(await alert.innerText(),sealed?/no access/:/That did not work/);
+    assert.deepEqual(await counts(),[0,0,0]);
+    await deny(401);
+    assert.match(await alert.innerText(),/Sign in, then try again/);
+    await page.addInitScript(()=>{ IDBFactory.prototype.open=()=>{ throw new DOMException("unavailable","SecurityError"); }; });
+    await deny(sealed?403:401);
+    assert.match(await alert.innerText(),sealed?/no access/:/Sign in, then try again/);
+    await well(page);
   });
 
   await t.test("quota failure freezes editing and only a verified file releases the copy",async t=>{

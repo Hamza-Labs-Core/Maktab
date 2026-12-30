@@ -422,6 +422,31 @@ for(const how of ["queued","writing","reset"]) test("conflict isolates pending e
   assert.deepEqual(await journal.listBranches(),[]);
 });
 
+for(const sealed of [false,true]) test("a different editor cannot recover or publish another actor's "+(sealed?"branch":"outbox"),async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const journal=new RecoveryJournal(), a=net.join("alice",{journal,later:()=>{}});
+  await net.settle();
+  net.offline(a);
+  await net.settle(()=>a.status==="offline");
+  a.edit((m:any)=>m.edit(at(a,"p1").id,"Private draft"));
+  await a.writing;
+  if(sealed) await a.sealConflict("need_base");
+  a.stop();
+  const b=net.join("bob",{journal});
+  await net.settle(()=>b.status==="saved" || b.status==="conflict");
+  assert.equal(b.status,"saved");
+  assert.equal(at(b,"p1").text,"First paragraph");
+  assert.equal(net.store.row.rev,0);
+  assert.equal(sealed?journal.branches.size:journal.entries.size,1);
+  net.online(a);
+  const again=net.join("alice",{journal});
+  await net.settle(()=>again.status===(sealed?"conflict":"saved"));
+  if(sealed) again.openBranch();
+  assert.equal(at(again,"p1").text,"Private draft");
+});
+
 test("a failed seal retains the last committed edit and freezes the unsaved copy",async t=>{
   const net=await open("nosos");
   t.after(()=>net.close());
