@@ -258,13 +258,143 @@ test("a link opens a view, can have a passcode, and ends when it is revoked",asy
   assert.equal((await look("projection")).status,403);
 });
 
+async function fillSeats(net:Net,count:number) {
+  for(let i=0;i<count;i++) net.grant("e"+i,"editor");
+  const sockets=Array.from({length:count},(_,i)=>net.open("e"+i,"/v1/live/"+net.id+"/room",PROTOCOL));
+  await net.settle(()=>sockets.every(s=>s.readyState===1));
+  return sockets;
+}
+
+test("a full room pauses offline edits and commits each once when a seat opens",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const a=net.join("alice"), b=net.join("bob");
+  await net.settle();
+  net.offline(b);
+  await net.settle(()=>b.status==="offline");
+  const target=at(b,"p1").id;
+  b.edit((m:any)=>m.edit(target,"First paragraph once"));
+  b.edit((m:any)=>m.edit(target,"First paragraph once, twice"));
+  await b.writing;
+  const queued=await b.journal.list();
+  assert.equal(queued.length,2);
+  const clear=t.mock.method(b.journal,"clear"), frame=t.mock.method(b,"frame");
+  const [seat]=await fillSeats(net,99); // The owner has the other seat.
+  net.online(b);
+  await net.settle(()=>b.waiting && b.synced);
+  assert.equal(clear.mock.callCount(),0);
+  assert.deepEqual([b.role,b.status,b.model],["viewer","local",null]);
+  assert.throws(()=>b.edit(()=>[]),/denied/);
+  a.edit((m:any)=>m.edit(at(a,"p2").id,"Changed while waiting"));
+  await net.settle(()=>b.rev===1);
+  assert.equal(at(b,"p2").text,"Changed while waiting");
+  assert.equal(at(b,"p1").text,"First paragraph");
+  assert.equal(clear.mock.callCount(),0);
+  assert.deepEqual(await b.journal.list(),queued);
+  assert.deepEqual(b.outbox.map(({key}:any)=>key),queued.map(({key}:any)=>key));
+  assert.equal(frame.mock.callCount(),0);
+  assert.ok(!b.events.some((event:any)=>event.kind==="unsent"));
+
+  seat.close();
+  await converged(net,a,b);
+  assert.deepEqual([b.role,b.waiting],["editor",false]);
+  assert.equal(at(a,"p1").text,"First paragraph once, twice");
+  assert.deepEqual(net.store.entries.slice(1).map(e=>e.id),queued.map(({value}:any)=>value.op.op_id));
+  assert.equal(frame.mock.calls.filter(({arguments:args})=>args[0]==="offer").length,2);
+  assert.equal(clear.mock.callCount(),0);
+  assert.equal(b.journal.entries.size,0);
+  assert.equal(b.outbox.length,0);
+});
+
+test("a reload in a full room defers both a comment and an edit until promotion",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const journal=new MemoryJournal(), first=net.join("bob",{journal});
+  await net.settle();
+  net.offline(first);
+  await net.settle(()=>first.status==="offline");
+  const target=at(first,"p1").id;
+  await first.note({kind:"comment",anchor:{target,start:0,end:5},text:"offline"});
+  first.edit((m:any)=>m.edit(target,"First paragraph again"));
+  await first.writing;
+  first.stop();
+  const [seat]=await fillSeats(net,100);
+  net.online(first);
+  const b=net.join("bob",{journal}), post=t.mock.method(b,"post");
+  await net.settle(()=>b.waiting && b.synced);
+  assert.equal(post.mock.callCount(),0);
+  assert.equal(net.store.row.rev,0);
+  seat.close();
+  await net.settle(()=>b.role==="editor" && b.status==="saved");
+  assert.deepEqual(net.store.entries.map(e=>e.kind),["comment","edit"]);
+  assert.equal(b.threads.length,1);
+  assert.equal(at(b,"p1").text,"First paragraph again");
+  assert.equal(journal.entries.size,0);
+});
+
+test("a seat opening between the full room response and socket upgrade still promotes the editor",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const [seat]=await fillSeats(net,100);
+  const b=net.join("bob",{open:(path:string,protocol:string)=>{
+    seat.close();
+    return net.open("bob",path,protocol);
+  }});
+  await net.settle();
+  assert.deepEqual([b.role,b.waiting],["editor",false]);
+});
+
+test("a waiting editor who really becomes a viewer loses the queued edits",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const b=net.join("bob");
+  await net.settle();
+  net.offline(b);
+  await net.settle(()=>b.status==="offline");
+  b.edit((m:any)=>m.edit(at(b,"p1").id,"offline"));
+  await b.writing;
+  await fillSeats(net,100);
+  net.online(b);
+  await net.settle(()=>b.waiting && b.synced);
+  const clear=t.mock.method(b.journal,"clear");
+  const res=await net.http("alice",b.path+"invite",{subject:"bob",role:"viewer",expires:Date.now()+3600000});
+  assert.equal(res.status,200);
+  await net.settle();
+  assert.deepEqual([b.role,b.waiting,b.model],["viewer",false,null]);
+  assert.equal(clear.mock.callCount(),1);
+  assert.equal(b.journal.entries.size,0);
+  assert.equal(b.outbox.length,0);
+  assert.equal(net.store.row.rev,0);
+});
+
+test("revoking access during offline editing clears the journal and outbox",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const b=net.join("bob");
+  await net.settle();
+  net.offline(b);
+  await net.settle(()=>b.status==="offline");
+  b.edit((m:any)=>m.edit(at(b,"p1").id,"offline"));
+  await b.writing;
+  assert.equal(b.journal.entries.size,1);
+  net.grant("bob",null);
+  net.online(b);
+  await net.settle(()=>b.status==="revoked");
+  assert.equal(b.journal.entries.size,0);
+  assert.equal(b.outbox.length,0);
+  assert.equal(net.store.row.rev,0);
+});
+
 test("the hundred and first editor watches, and moves up when a place is free",async t=>{
   const net=await open("jadawel");
   t.after(()=>net.close());
-  for(let i=0;i<100;i++) net.grant("e"+i,"editor");
   net.grant("late","editor");
-  const sockets=Array.from({length:100},(_,i)=>net.open("e"+i,"/v1/live/"+net.id+"/room",PROTOCOL));
-  await net.settle(()=>sockets.every(s=>s.readyState===1));
+  const sockets=await fillSeats(net,100);
   const late=net.join("late"), a=net.join("alice");
   await net.settle();
   assert.deepEqual([late.role,late.waiting,a.role],["viewer",true,"owner"]);
