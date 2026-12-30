@@ -249,6 +249,7 @@
   background: var(--accent-fill);
 }
 .recovery-prompt .btn-primary:hover:not(:disabled) { background: var(--accent-fill-hover); }
+.recovery-confirm { margin: auto; }
 .recovery-confirm h3 { flex-basis: 100%; }
 .recovery-confirm::backdrop { background: rgb(0 0 0 / .5); }
 .recovery-prompt output {

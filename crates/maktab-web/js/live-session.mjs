@@ -61,6 +61,10 @@ export class Session {
       if(edits(info.role)) this.loro??=await this.load();
     } catch { return current() && this.retry(); }
     if(!current()) return;
+    if(this.actor && this.actor!==info.actor) return this.revoke();
+    // A tab can change accounts while signed out. Only replay the returning writer's queue.
+    // Older journal rows predate actor tags and retain their original tab scope.
+    if(!this.actor) this.outbox=this.outbox.filter(item=>item.actor===undefined || item.actor===info.actor);
     const collab=edits(info.role), waiting=info.role==="viewer" && info.waiting===true;
     const wasWaiting=this.waiting;
     let unsent=0;
@@ -401,14 +405,14 @@ export class Session {
       for(const item of await make()) {
         if(this.status==="revoked") return;
         let key;
-        try { key=await this.journal.add(item); }
+        try { key=await this.journal.add({...item,actor:this.actor}); }
         catch {
           if(this.status==="revoked") return;
           this.reason="journal";
           // Do not await a seal here: it must wait for this write and those queued after it.
           this.sealConflict("journal");
         }
-        if(this.status==="revoked") return this.journal.remove(key);
+        if(this.status==="revoked") return key!==undefined?this.journal.remove(key):undefined;
         this.outbox.push({...item,key,fresh:!!model && this.model===model});
       }
       this.unsaved--;

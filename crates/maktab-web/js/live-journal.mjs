@@ -54,6 +54,13 @@ export async function journal(room,secret) {
     return unpack(new Uint8Array(await crypto.subtle.decrypt({name:"AES-GCM",iv,additionalData:data},key,bytes)));
   }
   return {
+    // At the sign-in prompt only check for rows. Leave their contents encrypted.
+    async hasPending() {
+      const tx=db.transaction(["edits","branches"]);
+      const count=store=>done(tx.objectStore(store).index("name").count(name));
+      const [active,sealed]=await Promise.all([count("edits"),count("branches")]);
+      return active+sealed>0;
+    },
     async list() {
       const index=edits("readonly").index("name"), [keys,values]=await Promise.all([done(index.getAllKeys(name)),done(index.getAll(name))]);
       return Promise.all(values.map(async(row,i)=>({key:keys[i],value:await decrypt(row,"edit")})));

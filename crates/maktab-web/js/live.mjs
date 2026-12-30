@@ -311,7 +311,7 @@ export function mount({loro,wasm,recovery},launch) {
     return true;
   }
   function manage() {
-    if(session.role!=="owner" || session.over) return admin.replaceChildren();
+    if(session.role!=="owner" || session.frozen) return admin.replaceChildren();
     if(admin.firstChild) return;
     const subject=input(tr("Account ID","معرّف الحساب")), role=el("select"), expiry=input(tr("Access ends","تنتهي الصلاحية"),"datetime-local");
     const password=input(tr("Passcode (optional)","رمز المرور (اختياري)"),"password"), url=input(tr("Link to send","الرابط للإرسال"),"url"), links=el("div");
@@ -387,9 +387,8 @@ export function mount({loro,wasm,recovery},launch) {
     },
     unsent:({count})=>say(tr(count+" changes were not sent: you can no longer edit this document.","لم يُرسل "+count+" من التغييرات: لم يعد بإمكانك تعديل هذا المستند.")),
   };
-  async function join(id) {
-    let store;
-    try { store=await journal(id,seed(id)); }
+  async function join(id,store) {
+    try { store??=await journal(id,seed(id)); }
     catch { say(tr(...WRONG.journal)); return; }
     shown=last=null;
     session=new Session({id,journal:store,load,request,emit:event=>heard[event.kind](event),
@@ -477,16 +476,25 @@ export function mount({loro,wasm,recovery},launch) {
     title.textContent=label();
     const enter=run(async()=>{
       const id=invited[1];
+      let store, pending=false;
+      try {
+        if(sessionStorage.getItem("maktab-live-"+id)) {
+          store=await journal(id,seed(id));
+          pending=await store.hasPending();
+        }
+      } catch { /* Unavailable storage must not hide the room's access response. */ }
+      const recoverLogin=()=>say(tr("Sign in to recover your edits","سجّل الدخول لاسترداد تعديلاتك"),signin);
+      // The room also returns 403 for anonymous requests. Check for an expired cookie first.
+      if(pending && (await request("/v1/live")).status===401) return recoverLogin();
       try { await api("/v1/live/"+id+"/room"); }
       catch(error) {
-        if(["401","403","404"].includes(error.message) && sessionStorage.getItem("maktab-live-"+id)) {
-          const store=await journal(id,seed(id));
-          await store.clear();
-          if(error.message==="401") return say(tr("Sign in to recover your edits","سجّل الدخول لاسترداد تعديلاتك"),signin);
+        if(error.message==="401" && pending) return recoverLogin();
+        if(store && ["403","404"].includes(error.message)) {
+          try { await store.clear(); } catch { /* Preserve the original access error. */ }
         }
         throw error;
       }
-      await join(id);
+      await join(id,store);
     });
     content.append(action(tr("Try again","إعادة المحاولة"),enter));
     enter();
