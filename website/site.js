@@ -5,7 +5,7 @@
   "web": false,
   "apps": {
     "Nosos": {
-      "tag": "v0.1.73",
+      "tag": "v0.1.74",
       "color": "var(--app-nosos)",
       "btnColor": "var(--btn-nosos)",
       "icon": "img/nosos.svg",
@@ -13,19 +13,19 @@
       "enName": "Nosos",
       "arRole": "المستندات",
       "enRole": "Documents",
-      "checksums": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.73/SHA256SUMS.txt",
+      "checksums": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.74/SHA256SUMS.txt",
       "files": {
         "windows": {
-          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.73/NososSetup-0.1.73-windows-x64.exe",
-          "bytes": 58797488
+          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.74/NososSetup-0.1.74-windows-x64.exe",
+          "bytes": 58811312
         },
         "macos": {
-          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.73/Nosos-0.1.73-macos-arm64.tar.gz",
-          "bytes": 36805643
+          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.74/Nosos-0.1.74-macos-arm64.tar.gz",
+          "bytes": 36793509
         },
         "linux": {
-          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.73/Nosos-0.1.73-linux-x64.tar.gz",
-          "bytes": 41281580
+          "url": "https://github.com/Hamza-Labs-Core/Nosos/releases/download/v0.1.74/Nosos-0.1.74-linux-x64.tar.gz",
+          "bytes": 41289307
         }
       }
     },
