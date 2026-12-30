@@ -430,6 +430,103 @@ pub fn load_verified_with_fallback(
     }
 }
 
+/// Regional service handler for POST /v1/mobile/documents/{id}/recovery, after
+/// DPoP verification and binding the route document to the authenticated session.
+/// Return an error for the entire page on any failed lookup. A missing receipt
+/// means absent only after the old epoch has been fenced.
+pub fn mobile_recovery_page(
+    wal: &dyn super::wal::RoomWalStore,
+    session: &super::admission::AuthenticatedSession,
+    body: &[u8],
+) -> Result<Vec<u8>, WireErrorCode> {
+    use maktab_protocol::collab::{encode_frame, FrameBody, SnapshotPayload};
+    use maktab_protocol::mobile::{
+        RecoveryPage, RecoveryQuery, MAX_MOBILE_CHECKPOINT_BYTES, MAX_RECOVERY_PAGE_BYTES,
+        RECOVERY_PAGE_SIZE,
+    };
+    if body.len() > MAX_RECOVERY_PAGE_BYTES {
+        return Err(WireErrorCode::BudgetExceeded);
+    }
+    let query: RecoveryQuery =
+        serde_json::from_slice(body).map_err(|_| WireErrorCode::InvalidFrame)?;
+    if query.old_epoch == 0
+        || query.old_epoch >= query.epoch
+        || query.operations.len() > RECOVERY_PAGE_SIZE
+    {
+        return Err(WireErrorCode::InvalidFrame);
+    }
+    let scope = session.scope;
+    let room = wal.load_room(scope)?.ok_or(WireErrorCode::Denied)?;
+    let access = wal.check_actor_access(scope, session.actor_id, session.auth_session)?;
+    if !access.allowed {
+        return Err(access.deny_code.unwrap_or(WireErrorCode::Revoked));
+    }
+    super::admission::authorize_session_for_room_at(session, &room, true, Some(access.now_ms))?;
+    let id = if query.checkpoint_id.is_nil() {
+        room.checkpoint_id.ok_or(WireErrorCode::Unavailable)?
+    } else {
+        query.checkpoint_id
+    };
+    if query.epoch != room.epoch
+        || (room.checkpoint_id != Some(id) && room.prev_checkpoint_id != Some(id))
+    {
+        return Err(WireErrorCode::StaleEpoch);
+    }
+    let record = wal
+        .load_checkpoint(scope, id)?
+        .ok_or(WireErrorCode::Unavailable)?;
+    if record.status != CheckpointStatus::Verified
+        || record.epoch != room.epoch
+        || record.at_lsn != query.floor_lsn
+        || record.manifest_digest != room.manifest_digest
+        || record.stamp.codec != room.codec
+        || record.stamp.schema != room.schema
+        || record.stamp.epoch != room.epoch
+        || record.pending_digest.is_some()
+        || record.byte_len > u64::from(MAX_MOBILE_CHECKPOINT_BYTES)
+    {
+        return Err(WireErrorCode::CorruptCheckpoint);
+    }
+    let snapshot = encode_frame(
+        scope.doc_id,
+        room.epoch,
+        1,
+        &FrameBody::Snapshot(SnapshotPayload {
+            checkpoint_id: id,
+            at_lsn: record.at_lsn,
+            stamp: record.stamp,
+            digest: record.digest,
+            size: record.byte_len,
+            manifest: record.manifest_digest,
+            pending_digest: None,
+        }),
+    )
+    .map_err(|_| WireErrorCode::CorruptCheckpoint)?;
+    let mut receipts = Vec::with_capacity(query.operations.len());
+    for op in query.operations {
+        receipts.push(match wal.lookup_receipt(scope, op)? {
+            None => 0,
+            Some(row)
+                if row.actor_id == session.actor_id
+                    && row.epoch == query.old_epoch
+                    && row.lsn > 0 =>
+            {
+                row.lsn
+            }
+            Some(_) => return Err(WireErrorCode::Denied),
+        });
+    }
+    let page = RecoveryPage {
+        snapshot: maktab_crypto::base64url_encode(&snapshot),
+        receipts,
+    };
+    let response = serde_json::to_vec(&page).map_err(|_| WireErrorCode::Unavailable)?;
+    if response.len() > MAX_RECOVERY_PAGE_BYTES {
+        return Err(WireErrorCode::BudgetExceeded);
+    }
+    Ok(response)
+}
+
 /// Authenticated same-region checkpoint streaming download request (keyed by `checkpoint_id`,
 /// NEVER by a bearer URL).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

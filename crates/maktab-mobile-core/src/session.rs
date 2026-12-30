@@ -950,10 +950,12 @@ impl MobileSession {
     #[tracing::instrument(skip_all)]
     pub fn sync_connect(&self, host: String, now_ms: u64) -> Result<Vec<u8>, MobileError> {
         maktab_protocol::mobile::pin_document_host(self.shared.env.region, &host)
-            .map_err(|_| MobileError::Unsupported)?;
+            .map_err(|_| MobileError::PermissionLost)?;
         self.ask(move |core| {
             core.check_sync_account()?;
-            core.store()?.connect(now_ms)
+            let hello = core.store()?.connect(now_ms)?;
+            core.show_saved()?;
+            Ok(hello)
         })
     }
 
@@ -971,6 +973,26 @@ impl MobileSession {
         self.ask(move |core| {
             core.check_sync_account()?;
             core.store()?.tick(now_ms)
+        })
+    }
+
+    /// A completion belongs to one socket, account and document. The host must keep
+    /// the SDK barrier open while the HTTP transport runs.
+    #[tracing::instrument(skip_all)]
+    pub fn sync_apply_checkpoint(
+        &self,
+        host: String,
+        ticket: u64,
+        replies: Vec<Vec<u8>>,
+        bytes: Vec<u8>,
+        now_ms: u64,
+    ) -> Result<(), MobileError> {
+        maktab_protocol::mobile::pin_document_host(self.shared.env.region, &host)
+            .map_err(|_| MobileError::PermissionLost)?;
+        self.ask(move |core| {
+            core.check_sync_account()?;
+            core.store()?.install(ticket, replies, bytes, now_ms)?;
+            core.show_saved()
         })
     }
 
@@ -1358,6 +1380,7 @@ impl Core {
                 }
             }
         }
+        changed |= self.ink != ink;
         self.ink = ink;
         Ok(changed)
     }

@@ -10,6 +10,34 @@ use crate::{HomeRegion, MaktabErrorCode};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// A reset frame lacks the stamp and digest required to verify a checkpoint.
+/// Resolve those and check lost acknowledgements in the authenticated home region.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryQuery {
+    pub old_epoch: u32,
+    pub epoch: u32,
+    pub floor_lsn: u64,
+    /// Nil only when a newer WELCOME initiated recovery.
+    pub checkpoint_id: Uuid,
+    pub operations: alloc::vec::Vec<crate::OperationId>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryPage {
+    /// Base64url-encoded binary SNAPSHOT frame, including the document header.
+    pub snapshot: alloc::string::String,
+    /// Prior-epoch LSN per requested operation, in order. Zero means confirmed absent.
+    /// If receipt lookup is unavailable the whole request must fail.
+    pub receipts: alloc::vec::Vec<u64>,
+}
+
+/// A page of UUIDs fits the gateway's 128 KiB request ceiling.
+pub const RECOVERY_PAGE_SIZE: usize = 2048;
+pub const MAX_RECOVERY_PAGE_BYTES: usize = 128 * 1024;
+pub const MAX_MOBILE_CHECKPOINT_BYTES: u32 = 16 * 1024 * 1024;
+
 /// One mebibyte.
 pub const MIB: u64 = 1024 * 1024;
 /// Whole-process ceiling of the iOS app and the Android process.

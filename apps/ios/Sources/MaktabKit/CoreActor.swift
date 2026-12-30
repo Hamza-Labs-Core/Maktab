@@ -108,6 +108,12 @@ public actor CoreActor {
         return try opened(id).syncTick(nowMs: time)
     }
 
+    func applyCheckpoint(_ id: UInt64, host: String, ticket: UInt64, replies: [Data], bytes: Data) throws {
+        try opened(id).syncApplyCheckpoint(
+            host: host, ticket: ticket, replies: replies, bytes: bytes, nowMs: UInt64(Date().timeIntervalSince1970 * 1000)
+        )
+    }
+
     func disconnect(_ id: UInt64) { try? opened(id).syncDisconnect() }
 
     public func open(_ source: DocumentSource, documentID: String? = nil) throws -> OpenDocument {

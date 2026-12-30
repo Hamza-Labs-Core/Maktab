@@ -53,7 +53,10 @@ public final class SignIn {
         return { request in
             let (bytes, response) = try await session.bytes(for: request, delegate: NoRedirects())
             let path = request.url?.path ?? ""
-            let limit = path.hasSuffix("/content") ? 64 * 1024 * 1024 : 2 * 1024 * 1024
+            let limit: Int
+            if path.hasSuffix("/checkpoint") { limit = 16 * 1024 * 1024 }
+            else if path.hasSuffix("/recovery") { limit = 128 * 1024 }
+            else { limit = path.hasSuffix("/content") ? 64 * 1024 * 1024 : 2 * 1024 * 1024 }
             guard response.expectedContentLength <= Int64(limit) else { throw MobileError.BudgetExceeded }
             var data = Data()
             for try await byte in bytes {
@@ -154,21 +157,75 @@ public final class SignIn {
 
     func sync(_ document: UInt64, item: SharedDocument) async {
         var delay = 1
+        var previous: (UInt32, UInt64)?
         while !Task.isCancelled && signedIn {
             do {
-                try await drive(document, item: item)
-                await core.disconnect(document)
-                return
+                // drive closes the transport before returning. Keep the SDK barrier
+                // intact until installation, including any edits made during the GET.
+                guard let (host, plan) = try await drive(document, item: item) else {
+                    await core.disconnect(document)
+                    return
+                }
+                let cursor = (plan.epoch, plan.revision)
+                if previous.map({ $0 != cursor }) ?? true { delay = 1 }
+                previous = cursor
+                var replies: [Data] = []
+                for query in plan.queries {
+                    replies.append(try await fetch(host: host, path: plan.recoveryPath, body: query, limit: 128 * 1024))
+                }
+                let bytes = try await fetch(host: host, path: plan.checkpointPath, body: nil, limit: Int(plan.limit))
+                try Task.checkCancellation()
+                guard signedIn else { throw MobileError.PermissionLost }
+                try await core.applyCheckpoint(document, host: host, ticket: plan.ticket, replies: replies, bytes: bytes)
             } catch {
-                await core.disconnect(document)
-                if Task.isCancelled { return }
-                try? await Task.sleep(for: .seconds(delay))
-                delay = min(30, delay * 2)
+                switch error {
+                case MobileError.PermissionLost, MobileError.Unsupported, MobileError.BudgetExceeded, MobileError.KeyLocked:
+                    await core.disconnect(document)
+                    return
+                default: break
+                }
             }
+            await core.disconnect(document)
+            if Task.isCancelled { return }
+            try? await Task.sleep(for: .seconds(delay))
+            delay = min(30, delay * 2)
         }
     }
 
-    private func drive(_ document: UInt64, item: SharedDocument) async throws {
+    private func fetch(host: String, path: String, body: Data?, limit: Int) async throws -> Data {
+        let account = try await current()
+        let origin = try regionalOrigin(region: account.home)
+        guard signedIn, origin == "https://" + host, let url = URL(string: origin + path) else {
+            throw MobileError.PermissionLost
+        }
+        let access = try account.session().access
+        var nonce: String?
+        for _ in 0..<2 {
+            try Task.checkCancellation()
+            var request = URLRequest(url: url)
+            request.httpMethod = body == nil ? "GET" : "POST"
+            request.httpBody = body
+            if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+            request.setValue("DPoP " + access, forHTTPHeaderField: "Authorization")
+            let proof = try ProofKey.prove(url.absoluteString, nonce: nonce, access: access, get: body == nil)
+            request.setValue(proof, forHTTPHeaderField: "DPoP")
+            let (data, reply) = try await send(request)
+            guard let response = reply as? HTTPURLResponse, response.url == url else { throw MobileError.PermissionLost }
+            if nonce == nil, [400, 401].contains(response.statusCode),
+               let challenge = response.value(forHTTPHeaderField: "DPoP-Nonce") {
+                nonce = challenge
+                continue
+            }
+            try syncHttpStatus(status: UInt16(clamping: response.statusCode))
+            guard body != nil || response.mimeType == "application/octet-stream" else { throw MobileError.PermissionLost }
+            if body == nil && data.count > limit { throw MobileError.Stale }
+            guard data.count <= limit else { throw MobileError.BudgetExceeded }
+            return data
+        }
+        throw MobileError.PermissionLost
+    }
+
+    private func drive(_ document: UInt64, item: SharedDocument) async throws -> (String, SyncRecovery)? {
         let saved = try await current()
         let url = try regionalOrigin(region: saved.home) + "/v1/mobile/documents/" + item.key + "/sync"
         let access = try saved.session().access
@@ -185,7 +242,14 @@ public final class SignIn {
         socket.maximumMessageSize = 8 * 1024 * 1024
         defer { transport.invalidateAndCancel() }
         socket.resume()
-        try await socket.send(.data(hello))
+        func checkSocket() throws {
+            if let status = (socket.response as? HTTPURLResponse)?.statusCode, status != 101 {
+                try syncHttpStatus(status: UInt16(clamping: status))
+            }
+            if [1008, 4401, 4403].contains(socket.closeCode.rawValue) { throw MobileError.PermissionLost }
+        }
+        do { try await socket.send(.data(hello)) }
+        catch { try checkSocket(); throw error }
         let events = AsyncStream<Data?>.makeStream(bufferingPolicy: .bufferingOldest(8))
         let reader = Task {
             defer { events.continuation.finish() }
@@ -206,12 +270,17 @@ public final class SignIn {
             socket.cancel(with: .normalClosure, reason: nil)
         }
         for await frame in events.stream {
-            guard signedIn, !Task.isCancelled else { return }
+            guard signedIn, !Task.isCancelled else { return nil }
             let step = try await core.step(document, frame: frame)
-            for bytes in step.send { try await socket.send(.data(bytes)) }
-            if step.needsSnapshot || (step.close && !step.retry) { return }
+            if let plan = step.recovery { return (host, plan) }
+            for bytes in step.send {
+                do { try await socket.send(.data(bytes)) }
+                catch { try checkSocket(); throw error }
+            }
+            if step.close && !step.retry { return nil }
             if step.retry { throw MobileError.Stale }
         }
+        try checkSocket()
         throw MobileError.Stale
     }
 
@@ -243,7 +312,12 @@ public final class SignIn {
         let nonce = response.value(forHTTPHeaderField: "DPoP-Nonce")
         let accepted = (200...299).contains(response.statusCode)
         // The core refuses an answer that is too long.
-        guard accepted || (nonceIsAnswer && nonce != nil) else { throw MobileError.Unsupported }
+        guard accepted || (nonceIsAnswer && nonce != nil) else {
+            if request.url.hasSuffix("/auth/native/refresh") {
+                try syncHttpStatus(status: UInt16(clamping: response.statusCode))
+            }
+            throw MobileError.Unsupported
+        }
         return Answer(accepted: accepted, body: accepted ? body : Data(), nonce: nonce)
     }
 }

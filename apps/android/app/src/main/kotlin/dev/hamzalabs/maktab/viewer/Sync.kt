@@ -2,9 +2,11 @@ package dev.hamzalabs.maktab.viewer
 
 import dev.hamzalabs.maktab.auth.SignIn
 import dev.hamzalabs.maktab.core.generated.MobileSession
+import dev.hamzalabs.maktab.core.generated.MobileException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
@@ -20,6 +22,7 @@ private val sockets = OkHttpClient.Builder().followRedirects(false).followSslRed
 internal suspend fun syncDocument(account: SignIn, id: String, session: MobileSession) {
     fun now() = System.currentTimeMillis().toULong()
     var pause = 1000L
+    var lastRecovery: Pair<UInt, ULong>? = null
     while (currentCoroutineContext().isActive) {
         val queue = Channel<ByteArray>(8)
         var socket: WebSocket? = null
@@ -33,23 +36,48 @@ internal suspend fun syncDocument(account: SignIn, id: String, session: MobileSe
                         webSocket.cancel()
                     }
                 }
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { queue.close() }
-                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { queue.close() }
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    val code = response?.code
+                    val denied = code != null && code in 300..499 && code !in listOf(408, 409, 425, 429)
+                    queue.close(if (denied) MobileException.PermissionLost() else null)
+                }
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    queue.close(if (code in listOf(1008, 4401, 4403)) MobileException.PermissionLost() else null)
+                }
             })
             socket = channel
-            if (!channel.send(hello.toByteString())) return
+            if (!channel.send(hello.toByteString())) throw java.io.IOException()
             while (currentCoroutineContext().isActive) {
                 val received = withTimeoutOrNull(500) { queue.receiveCatching() }
+                received?.exceptionOrNull()?.let { throw it }
                 if (received?.isClosed == true) break
                 val frame = received?.getOrNull()
                 val step = if (frame == null) session.syncTick(now()) else session.syncReceive(frame, now())
-                if (frame != null) pause = 1000L
+                val recovery = step.recovery
+                if (recovery != null) {
+                    if (channel.close(1000, null)) socket = null else channel.cancel()
+                    val cursor = recovery.epoch to recovery.revision
+                    if (cursor != lastRecovery) pause = 1000L
+                    lastRecovery = cursor
+                    val (replies, bytes) = account.checkpoint(request.url.host, recovery)
+                    currentCoroutineContext().ensureActive()
+                    session.syncApplyCheckpoint(request.url.host, recovery.ticket, replies, bytes, now())
+                    break
+                }
                 if (step.send.any { !channel.send(it.toByteString()) }) break
-                if (step.needsSnapshot || (step.close && !step.retry)) return
+                if (step.close && !step.retry) return
                 if (step.close || step.retry) break
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
+        } catch (_: MobileException.PermissionLost) {
+            return
+        } catch (_: MobileException.BudgetExceeded) {
+            return
+        } catch (_: MobileException.KeyLocked) {
+            return
+        } catch (_: MobileException.Unsupported) {
+            return
         } catch (_: Exception) {
             // Offline. Session diagnostics and pending changes stay in the core.
         } finally {

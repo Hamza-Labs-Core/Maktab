@@ -26,7 +26,7 @@ pub mod source;
 pub mod text_window;
 pub mod tiles;
 
-pub use collab::{SaveReport, SyncStep};
+pub use collab::{SaveReport, SyncRecovery, SyncStep};
 pub use demo::EngineKind;
 pub use error::{FailureCode, MobileError};
 pub use runtime::{MobileRuntime, RuntimeConfig, ScanSession, TrimLevel};
