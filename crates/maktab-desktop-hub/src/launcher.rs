@@ -1,9 +1,9 @@
 #![deny(unsafe_code)]
-use maktab_desktop::ipc::{PendingStatus, Rejected};
-use maktab_protocol::{AppType, HomeRegion};
-use serde::Deserialize;
+pub use maktab_desktop::ipc::{read_frame, Recent, Scope};
+use maktab_desktop::ipc::{write_frame, PendingStatus, RecentRequest, Rejected};
+use maktab_protocol::AppType;
 use std::{
-    io::{Read, Write},
+    io::Write,
     process::{Command, Stdio},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
@@ -30,27 +30,6 @@ pub fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map_or(u64::MAX, |d| d.as_secs())
 }
-#[derive(Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct Recent {
-    pub doc: Uuid,
-    pub title: String,
-    pub app: AppType,
-}
-/// Read only over the selected app's inherited private output pipe. Local
-/// entries carry opaque host bookmarks. No credentials, file paths or URLs.
-#[derive(Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct Scope {
-    pub handle: Uuid,
-    pub workspace: Uuid,
-    pub region: HomeRegion,
-    pub expires: u64,
-    pub sequence: u64,
-    pub account: String,
-    pub shared: Vec<Recent>,
-    pub local: Vec<Recent>,
-}
 #[derive(Clone, Copy)]
 pub enum Intent {
     Status,
@@ -62,31 +41,11 @@ pub struct Request {
     pub frame: Vec<u8>,
     pub pending: PendingStatus,
 }
-fn label(s: &str) -> bool {
-    !s.trim().is_empty()
-        && s.len() <= 512
-        && !s.chars().any(|c| {
-            c.is_control() || matches!(c,'/'|'\\'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
-        })
+pub trait ScopeRequest {
+    fn request(&self, host: AppType, intent: Intent, now: u64) -> Result<Request, Rejected>;
 }
-impl Scope {
-    pub fn valid(&self, now: u64) -> bool {
-        self.expires > now
-            && self.region != HomeRegion::Ae
-            && !self.handle.is_nil()
-            && !self.workspace.is_nil()
-            && label(&self.account)
-            && self.shared.len() + self.local.len() <= 100
-            && self.shared.iter().chain(&self.local).all(|r| {
-                !r.doc.is_nil()
-                    && label(&r.title)
-                    && r.title
-                        .rsplit_once('.')
-                        .and_then(|(_, ext)| maktab_slint::document_app(ext, None))
-                        .is_none_or(|app| app == r.app)
-            })
-    }
-    pub fn request(&self, host: AppType, intent: Intent, now: u64) -> Result<Request, Rejected> {
+impl ScopeRequest for Scope {
+    fn request(&self, host: AppType, intent: Intent, now: u64) -> Result<Request, Rejected> {
         if !self.valid(now) {
             return Err(Rejected);
         }
@@ -121,27 +80,12 @@ impl Scope {
         })
     }
 }
-fn frame(body: &serde_json::Value) -> Result<Vec<u8>, Rejected> {
-    let bytes = serde_json::to_vec(body).map_err(|_| Rejected)?;
-    if bytes.len() > 65536 {
-        return Err(Rejected);
-    }
-    let mut out = (bytes.len() as u32).to_be_bytes().to_vec();
-    out.extend(bytes);
+fn frame(body: &impl serde::Serialize) -> Result<Vec<u8>, Rejected> {
+    let mut out = Vec::new();
+    write_frame(&mut out, body)?;
     Ok(out)
 }
-pub fn read_frame(mut input: impl Read) -> Result<Vec<u8>, Rejected> {
-    let mut prefix = [0; 4];
-    input.read_exact(&mut prefix).map_err(|_| Rejected)?;
-    let size = u32::from_be_bytes(prefix) as usize;
-    if size > 65536 {
-        return Err(Rejected);
-    }
-    let mut out = vec![0; size + 4];
-    out[..4].copy_from_slice(&prefix);
-    input.read_exact(&mut out[4..]).map_err(|_| Rejected)?;
-    Ok(out)
-}
+
 /// Installer-owned paths only. Never search PATH, the working directory or
 /// caller-provided paths. Sandboxed packages without grants fail closed.
 fn command(app: AppType) -> Command {
@@ -166,8 +110,30 @@ pub fn launch(app: AppType) -> Result<(), Rejected> {
     Ok(())
 }
 fn exchange(app: AppType, mode: &'static str, input: &[u8]) -> Result<Vec<u8>, Rejected> {
+    let limit = std::time::Duration::from_secs(if mode == "--hub-select" { 180 } else { 30 });
+    exchange_with(command(app), app, mode, input, limit)
+}
+
+#[cfg(test)]
+pub fn test_exchange(
+    cmd: Command,
+    app: AppType,
+    mode: &str,
+    input: &[u8],
+    limit: std::time::Duration,
+) -> Result<Vec<u8>, Rejected> {
+    exchange_with(cmd, app, mode, input, limit)
+}
+
+fn exchange_with(
+    mut cmd: Command,
+    app: AppType,
+    mode: &str,
+    input: &[u8],
+    limit: std::time::Duration,
+) -> Result<Vec<u8>, Rejected> {
     let start = Instant::now();
-    let mut child = command(app)
+    let mut child = cmd
         .arg(mode)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -182,8 +148,9 @@ fn exchange(app: AppType, mode: &'static str, input: &[u8]) -> Result<Vec<u8>, R
         drop(writer);
         let _ = tx.send(result.and_then(|()| read_frame(reader)));
     });
-    let limit = std::time::Duration::from_secs(if mode == "--hub-select" { 180 } else { 30 });
-    let result = rx.recv_timeout(limit).unwrap_or(Err(Rejected));
+    let result = rx
+        .recv_timeout(limit.saturating_sub(start.elapsed()))
+        .unwrap_or(Err(Rejected));
     if result.is_err() {
         let _ = child.kill();
     }
@@ -232,9 +199,13 @@ pub fn local(scope: &Scope, app: AppType, index: usize) -> Result<(), Rejected> 
     }
     let id = Uuid::new_v4();
     let expires = scope.expires.min(now().saturating_add(30));
-    let request = frame(
-        &serde_json::json!({"v":1,"request_id":id,"expires":expires,"scope_handle":scope.handle,"bookmark":row.doc}),
-    )?;
+    let request = frame(&RecentRequest {
+        v: 1,
+        request_id: id,
+        expires,
+        scope_handle: scope.handle,
+        bookmark: row.doc,
+    })?;
     let bytes = exchange(app, "--hub-recent", &request)?;
     PendingStatus::new(id, scope.handle, expires)?
         .accepted(scope.handle, now(), &bytes)

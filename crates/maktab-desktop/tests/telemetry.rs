@@ -15,6 +15,8 @@ fn desktop_logs_only_fixed_categories() {
         tracing::info!(name:"hub.request",reference="canary-ref",token="canary-token");
         tracing::info!(name:"hub.recent",bookmark="canary-bookmark",title="canary-title",path="canary-path");
         tracing::info!(name:"ipc.result",request_id="canary-id",accepted=false);
+        #[cfg(any(feature = "cloud", feature = "hub-ipc"))]
+        exercise_receiver();
         parse(&["canary-private-path".into()]).unwrap();
         tracing::info!(name:"credentials.operation",operation="unlock",failure="locked",store="canary-account",token="canary-token");
         tracing::info!(name:"oauth.outcome",failure="canary-code",url="canary-url",verifier="canary-verifier");
@@ -37,4 +39,77 @@ fn desktop_logs_only_fixed_categories() {
         assert!(logs.contains(event));
     }
     assert!(!logs.contains("canary"));
+    assert!(!logs.contains("11111111-1111-1111-1111-111111111111"));
+}
+
+#[cfg(any(feature = "cloud", feature = "hub-ipc"))]
+fn exercise_receiver() {
+    use maktab_desktop::ipc::*;
+    use maktab_protocol::{AppType, HomeRegion};
+    use std::process::ExitCode;
+    use uuid::Uuid;
+    const SECRET: Uuid = Uuid::from_u128(0x11111111111111111111111111111111);
+    struct Host(Router);
+    struct Store;
+    impl ReplayStore for Store {
+        fn reserve(&mut self, _: Uuid, _: u64, _: u64) -> Result<(), Rejected> {
+            Err(Rejected)
+        }
+    }
+    impl HubHost for Host {
+        fn authenticate_parent(&mut self) -> Result<AppType, Rejected> {
+            Ok(AppType::Rosoom)
+        }
+        fn select_scope(&mut self) -> Result<Scope, Rejected> {
+            Ok(Scope {
+                handle: SECRET,
+                workspace: SECRET,
+                region: HomeRegion::Eu,
+                expires: u64::MAX,
+                sequence: 0,
+                account: "canary-account".into(),
+                shared: vec![],
+                local: vec![Recent {
+                    doc: SECRET,
+                    title: "canary-title".into(),
+                    app: AppType::Rosoom,
+                }],
+            })
+        }
+        fn router(&mut self) -> Result<&mut Router, Rejected> {
+            Ok(&mut self.0)
+        }
+        fn accept_request(&mut self, _: Action) -> (Outcome, Option<u32>) {
+            panic!()
+        }
+        fn accept_recent(&mut self, _: Uuid) -> Outcome {
+            panic!()
+        }
+    }
+    let mut host = Host(
+        Router::scoped(AppType::Rosoom, SECRET)
+            .unwrap()
+            .with_replay_store(Store),
+    );
+    assert_eq!(
+        run_child_mode(
+            HubMode::Select,
+            &mut host,
+            std::io::empty(),
+            std::io::sink()
+        ),
+        ExitCode::SUCCESS
+    );
+    let mut frame = Vec::new();
+    write_frame(
+        &mut frame,
+        &serde_json::json!({"bookmark":SECRET,"token":"canary-token","path":"canary-path"}),
+    )
+    .unwrap();
+    for mode in [HubMode::Request, HubMode::Recent] {
+        assert_eq!(
+            run_child_mode(mode, &mut host, frame.as_slice(), std::io::sink()),
+            ExitCode::FAILURE
+        );
+    }
 }

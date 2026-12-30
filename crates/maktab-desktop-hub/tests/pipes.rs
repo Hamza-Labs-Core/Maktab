@@ -1,7 +1,11 @@
 //! A harness-free executable so libtest cannot write banners into the private pipe.
 #![forbid(unsafe_code)]
-use maktab_desktop::ipc::{reply, Outcome, Router};
-use maktab_desktop_hub::launcher::{name, now, read_frame, Intent, Scope, APPS};
+#[path = "../src/launcher.rs"]
+pub mod launcher;
+use launcher::{name, now, Intent, Scope, ScopeRequest, APPS};
+use maktab_desktop::ipc::{
+    reply, run_child_mode, Action, HubHost, HubMode, Outcome, Rejected, ReplayStore, Router,
+};
 use maktab_protocol::AppType;
 use serde_json::{json, Value};
 use std::{
@@ -25,59 +29,106 @@ fn frame(body: &Value) -> Vec<u8> {
     bytes
 }
 
-fn child(app: AppType, mode: &str) -> ExitCode {
-    let output = match mode {
-        SELECT => frame(&json!({"handle":HANDLE,"workspace":BOOK,"region":"eu",
+struct Ledger;
+impl ReplayStore for Ledger {
+    fn reserve(&mut self, id: Uuid, expires: u64, _now: u64) -> Result<(), Rejected> {
+        // Tests run in fresh per-suite directories. Each process reserves
+        // one unique file atomically for the lifetime of that directory.
+        let mut file = std::fs::File::create_new(id.to_string()).map_err(|_| Rejected)?;
+        file.write_all(&expires.to_be_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(|_| Rejected)
+    }
+}
+struct Host {
+    app: AppType,
+    router: Router,
+}
+impl HubHost for Host {
+    fn authenticate_parent(&mut self) -> Result<AppType, Rejected> {
+        Ok(self.app)
+    }
+    fn select_scope(&mut self) -> Result<Scope, Rejected> {
+        let region = match std::env::var("PIPE_CASE").as_deref() {
+            Ok("denied") => return Err(Rejected),
+            Ok("ae") => "ae",
+            _ => "eu",
+        };
+        serde_json::from_value(json!({"handle":HANDLE,"workspace":BOOK,"region":region,
             "expires":now()+60,"sequence":4,"account":"canary-account","shared":[],
-            "local":[{"doc":BOOK,"app":app,"title":"canary-title"}]})),
-        REQUEST | RECENT => {
-            let mut router = Router::scoped(app, HANDLE).unwrap();
-            let Ok(input) = read_frame(io::stdin()) else {
-                return ExitCode::FAILURE;
-            };
-            let Ok((id, _)) = router.accept(&input, now()) else {
-                return ExitCode::FAILURE;
-            };
-            reply(id, Outcome::Accepted, Some(7)).unwrap()
+            "local":[{"doc":BOOK,"app":self.app,"title":"canary-title"}]}))
+        .map_err(|_| Rejected)
+    }
+    fn router(&mut self) -> Result<&mut Router, Rejected> {
+        Ok(&mut self.router)
+    }
+    fn accept_request(&mut self, action: Action) -> (Outcome, Option<u32>) {
+        assert!(matches!(action, Action::Status));
+        (Outcome::Accepted, Some(7))
+    }
+    fn accept_recent(&mut self, bookmark: Uuid) -> Outcome {
+        if bookmark == BOOK {
+            Outcome::Accepted
+        } else {
+            Outcome::Rejected
         }
-        _ => return ExitCode::FAILURE,
+    }
+}
+
+fn child(app: AppType) -> ExitCode {
+    let mode = HubMode::parse(&std::env::args_os().skip(1).collect::<Vec<_>>()).unwrap();
+    let mut host = Host {
+        app,
+        router: Router::scoped(app, HANDLE)
+            .unwrap()
+            .with_replay_store(Ledger),
     };
-    io::stdout().write_all(&output).unwrap();
-    ExitCode::SUCCESS
+    let result = run_child_mode(mode, &mut host, io::stdin().lock(), io::stdout().lock());
+    match std::env::var("PIPE_CASE").as_deref() {
+        Ok("hang") => std::thread::sleep(Duration::from_secs(20)),
+        Ok("exit") => return ExitCode::FAILURE,
+        Ok("trail") => io::stdout().write_all(b"x").unwrap(),
+        _ => {}
+    }
+    result
+}
+
+fn launcher_failures() {
+    let app = AppType::Rosoom;
+    for case in ["denied", "ae"] {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .arg(SELECT)
+            .env("PIPE_APP", name(app))
+            .env("PIPE_CASE", case)
+            .stdin(Stdio::piped())
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty() && output.stderr.is_empty());
+    }
+    for case in ["hang", "exit", "trail"] {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.env("PIPE_APP", name(app))
+            .env("PIPE_CASE", case)
+            .stderr(Stdio::null());
+        let start = Instant::now();
+        let limit = if case == "hang" {
+            Duration::from_millis(500)
+        } else {
+            Duration::from_secs(10)
+        };
+        assert!(launcher::test_exchange(cmd, app, SELECT, &[], limit).is_err());
+        assert!(start.elapsed() < Duration::from_secs(15));
+    }
 }
 
 fn send(dir: &Path, app: AppType, mode: &str, input: &[u8]) -> Option<Vec<u8>> {
-    let mut child = Command::new(std::env::current_exe().unwrap())
-        .arg(mode)
-        .env("PIPE_APP", name(app))
+    let mut cmd = Command::new(std::env::current_exe().unwrap());
+    cmd.env("PIPE_APP", name(app))
+        .env_remove("PIPE_CASE")
         .current_dir(dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut writer = child.stdin.take().unwrap();
-    let data = input.to_vec();
-    let writing = std::thread::spawn(move || {
-        let _ = writer.write_all(&data);
-    });
-    let start = Instant::now();
-    while child.try_wait().unwrap().is_none() {
-        if start.elapsed() > Duration::from_secs(10) {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("child did not exit");
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    writing.join().unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(out.stderr.is_empty());
-    if !out.status.success() {
-        assert!(out.stdout.is_empty());
-        return None;
-    }
-    Some(read_frame(out.stdout.as_slice()).unwrap())
+        .stderr(Stdio::null());
+    launcher::test_exchange(cmd, app, mode, input, Duration::from_secs(10)).ok()
 }
 
 fn suite(app: AppType) {
@@ -154,8 +205,9 @@ fn invalid() {
 fn main() -> ExitCode {
     if let Ok(key) = std::env::var("PIPE_APP") {
         let app = APPS.into_iter().find(|a| name(*a) == key).unwrap();
-        return child(app, &std::env::args().nth(1).unwrap());
+        return child(app);
     }
+    launcher_failures();
     invalid();
     for app in APPS {
         suite(app);

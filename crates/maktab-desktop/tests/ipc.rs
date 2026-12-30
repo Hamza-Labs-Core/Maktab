@@ -1,4 +1,4 @@
-#![cfg(feature = "cloud")]
+#![cfg(any(feature = "cloud", feature = "hub-ipc"))]
 use maktab_desktop::ipc::*;
 use maktab_protocol::{AppType, HomeRegion, WorkspaceId};
 use uuid::Uuid;
@@ -71,6 +71,7 @@ fn only_matching_live_status_can_supply_a_count() {
     }
 }
 
+#[cfg(feature = "cloud")]
 #[test]
 fn protocol_entry_accepts_exactly_one_reference() {
     use maktab_desktop::activation::protocol;
