@@ -199,7 +199,12 @@ fn invalid() {
         assert!(send(RECENT, &frame(&bad)).is_none());
     }
     assert!(send(SELECT, &bytes).is_none());
-    assert!(send(REQUEST, &bytes).is_some());
+    // A legal full-size write can exceed the OS pipe buffer. The launcher
+    // must finish writing, close stdin and read the reply before its deadline.
+    let mut full = 65536u32.to_be_bytes().to_vec();
+    full.extend_from_slice(&bytes[4..]);
+    full.resize(65536 + 4, b' ');
+    assert!(send(REQUEST, &full).is_some());
 }
 
 fn main() -> ExitCode {

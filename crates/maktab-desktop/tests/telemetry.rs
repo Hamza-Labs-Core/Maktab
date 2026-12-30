@@ -11,9 +11,9 @@ fn desktop_logs_only_fixed_categories() {
     tracing::subscriber::with_default(sink, || {
         tracing::info!(name:"hub.dispatch",host="nosos",accepted=true,title="canary-name",url="canary-url",cookie="canary-cookie",otp="canary-otp",passcode="canary-passcode",capability="canary-link",key="canary-vault");
         tracing::info!(name:"audience.frame_source",host="canary-path",source="clean",frame="canary-notes");
-        tracing::info!(name:"hub.select",account="canary-account",handle="canary-handle");
-        tracing::info!(name:"hub.request",reference="canary-ref",token="canary-token");
-        tracing::info!(name:"hub.recent",bookmark="canary-bookmark",title="canary-title",path="canary-path");
+        tracing::info!(name:"hub.select",accepted=false,account="canary-account",handle="canary-handle");
+        tracing::info!(name:"hub.request",accepted=true,reference="canary-ref",token="canary-token");
+        tracing::info!(name:"hub.recent",accepted=true,bookmark="canary-bookmark",title="canary-title",path="canary-path");
         tracing::info!(name:"ipc.result",request_id="canary-id",accepted=false);
         #[cfg(any(feature = "cloud", feature = "hub-ipc"))]
         exercise_receiver();
@@ -29,14 +29,32 @@ fn desktop_logs_only_fixed_categories() {
         logs.contains("activation.route") && logs.contains("unlock") && logs.contains("locked")
     );
     assert!(logs.contains("nosos") && logs.contains("clean"));
-    for event in [
-        "hub.select",
-        "hub.request",
-        "hub.recent",
-        "hub.dispatch",
-        "ipc.result",
+    assert!(logs.contains("hub.dispatch") && logs.contains("ipc.result"));
+    // The synthetic canaries have the opposite outcomes from exercise_receiver.
+    // Each event must retain its own boolean, including a false value.
+    for (event, accepted) in [
+        ("hub.select", false),
+        ("hub.request", true),
+        ("hub.recent", true),
     ] {
-        assert!(logs.contains(event));
+        let marker = format!(r#""event":"{event}""#);
+        let outcome = format!(r#""accepted":{accepted}"#);
+        assert!(logs
+            .lines()
+            .any(|line| line.contains(&marker) && line.contains(&outcome)));
+
+        #[cfg(any(feature = "cloud", feature = "hub-ipc"))]
+        {
+            let outcomes: Vec<_> = logs
+                .lines()
+                .filter(|line| line.contains(&marker))
+                .map(|line| {
+                    let entry: serde_json::Value = serde_json::from_str(line).unwrap();
+                    entry["accepted"].as_bool().expect("boolean IPC outcome")
+                })
+                .collect();
+            assert_eq!(outcomes, [accepted, !accepted], "{event}");
+        }
     }
     assert!(!logs.contains("canary"));
     assert!(!logs.contains("11111111-1111-1111-1111-111111111111"));
