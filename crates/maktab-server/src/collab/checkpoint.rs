@@ -605,3 +605,21 @@ pub fn serve_authenticated_checkpoint_download(
         checkpoint: cp,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use maktab_protocol::mobile::{RecoveryPage, MAX_RECOVERY_PAGE_BYTES};
+
+    #[test]
+    fn recovery_response_budget_includes_json_framing() {
+        let page = RecoveryPage {
+            snapshot: "a".repeat(MAX_RECOVERY_PAGE_BYTES),
+            receipts: vec![],
+        };
+        assert_eq!(
+            encode_recovery_page(&page),
+            Err(WireErrorCode::BudgetExceeded)
+        );
+    }
+}

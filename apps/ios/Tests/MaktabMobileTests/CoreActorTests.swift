@@ -29,6 +29,46 @@ final class CoreActorTests: CoreTestCase {
         }
     }
 
+    func testCheckpointStreamingStopsAtTheAdvertisedSizeAndRetriesOverflow() async throws {
+        func stream(_ bytes: [UInt8]) -> AsyncStream<UInt8> {
+            AsyncStream { continuation in
+                for byte in bytes { continuation.yield(byte) }
+                continuation.finish()
+            }
+        }
+        let exact = try await SignIn.readBody(stream([1, 2]), expected: 2, limit: 2, checkpoint: true)
+        XCTAssertEqual(exact, Data([1, 2]))
+        for expected in [Int64(3), -1] {
+            do {
+                // With a known oversize response the stream need never yield a byte.
+                let bytes = stream(expected == -1 ? [1, 2, 3] : [])
+                _ = try await SignIn.readBody(bytes, expected: expected, limit: 2, checkpoint: true)
+                XCTFail("accepted a checkpoint larger than the plan")
+            } catch MobileError.Stale {}
+        }
+        do {
+            _ = try await SignIn.readBody(stream([1, 2, 3]), expected: -1, limit: 2, checkpoint: false)
+            XCTFail("ignored the ordinary response budget")
+        } catch MobileError.BudgetExceeded {}
+    }
+
+    func testHealthyFramesResetDelayButCannotHideRepeatedStaleCheckpoints() {
+        var backoff = SyncBackoff()
+        for _ in 0..<6 { backoff.retry() }
+        XCTAssertEqual(backoff.pause, 30)
+        backoff.healthy()
+        XCTAssertEqual(backoff.pause, 1)
+        for attempt in 1...5 {
+            backoff.healthy()
+            backoff.recovery(2, 7)
+            XCTAssertEqual(backoff.stalled(), attempt == 5)
+        }
+        backoff.recovery(2, 8)
+        XCTAssertFalse(backoff.stalled())
+        backoff.recovery(3, 8)
+        XCTAssertFalse(backoff.stalled())
+    }
+
     func testOfflineParagraphSurvivesCompactionAndResetAndIsEchoed() async throws {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<5 { root.deleteLastPathComponent() }

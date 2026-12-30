@@ -63,7 +63,9 @@ fn converge(s: &MobileSession, epoch: u32, count: usize) {
         .sync_receive(fixture(&format!("welcome{epoch}")), 101)
         .unwrap();
     assert_eq!(step.send.len(), count * 2);
-    for (idx, pair) in step.send.chunks_exact(2).enumerate() {
+    let (pairs, rem) = step.send.as_chunks::<2>();
+    assert!(rem.is_empty());
+    for (idx, pair) in pairs.iter().enumerate() {
         let mut offer = decode_frame(&pair[0], None).unwrap();
         assert_eq!(offer.header.epoch, epoch);
         let FrameBody::Offer(meta) = &mut offer.body else {
@@ -214,4 +216,115 @@ fn reset_from_welcome_replays_ink_only_once() {
     converge(&s, 2, 1);
     assert_eq!(s.ink_strokes(0).unwrap()[0].id, id);
     assert_eq!(s.ink_strokes(0).unwrap().len(), 1);
+}
+
+fn assert_reset_finished(s: &MobileSession) {
+    s.sync_disconnect().unwrap();
+    let report = s.save_report().unwrap().unwrap();
+    assert_eq!(report.outbox, 0);
+    assert_eq!(report.label_en, "Saved on device");
+    assert!(!report.synced);
+    converge(s, 2, 0);
+}
+
+#[test]
+fn empty_outbox_leaves_recovery_on_disconnect() {
+    let host = Host::new(true);
+    let s = open(&host, EngineKind::Nosos);
+    s.sync_connect(HOME.into(), 1).unwrap();
+    let plan = s
+        .sync_receive(fixture("reset"), 2)
+        .unwrap()
+        .recovery
+        .unwrap();
+    s.sync_apply_checkpoint(
+        HOME.into(),
+        plan.ticket,
+        metadata(serde_json::json!([])),
+        fixture("bytes"),
+        3,
+    )
+    .unwrap();
+    assert_reset_finished(&s);
+}
+
+#[test]
+fn receipt_and_covering_checkpoint_finish_recovery_without_resending() {
+    use maktab_collab::engine::{EngineCapabilities, EngineConfig};
+    use maktab_protocol::collab::{Codec, Cut, Digest, PeerId, COLLAB_SCHEMA_VERSION};
+    use maktab_protocol::mobile::RecoveryPage;
+    let host = Host::new(true);
+    let s = open(&host, EngineKind::Jadawel);
+    let cell = EditTarget::Cell {
+        sheet: 0,
+        row: 200,
+        col: 1,
+    };
+    edit(&s, cell, "17");
+
+    // Simulate an accepted edit whose ACK never reached the phone.
+    s.sync_connect(HOME.into(), 1).unwrap();
+    let mut welcome = decode_frame(&fixture("welcome1"), None).unwrap();
+    let doc = welcome.header.doc_id;
+    let FrameBody::Welcome(w) = &mut welcome.body else {
+        panic!()
+    };
+    w.head_lsn = 0;
+    w.floor_lsn = 0;
+    let sent = s
+        .sync_receive(encode_frame(doc, 1, 1, &welcome.body).unwrap(), 2)
+        .unwrap()
+        .send;
+    let FrameBody::Update(raw) = decode_frame(&sent[1], Some(doc)).unwrap().body else {
+        panic!()
+    };
+    s.sync_disconnect().unwrap();
+    let mut server = maktab_collab::open_engine(
+        EngineConfig {
+            doc_id: doc,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: PeerId(1),
+            manifest: Digest([7; 32]),
+        },
+        EngineCapabilities {
+            loro_enabled: true,
+            yrs_enabled: false,
+        },
+    )
+    .unwrap();
+    assert!(!server.import(&raw).unwrap().pending);
+    let cp = server.checkpoint(Cut::Full).unwrap();
+    let FrameBody::Snapshot(mut snap) =
+        decode_frame(&fixture("snapshot2"), Some(doc)).unwrap().body
+    else {
+        panic!()
+    };
+    snap.stamp = cp.at;
+    snap.stamp.epoch = 2;
+    snap.manifest = cp.manifest;
+    snap.size = cp.snapshot.len() as u64;
+    snap.digest = Digest(maktab_crypto::sha256(&cp.snapshot));
+    let frame = encode_frame(doc, 2, 1, &FrameBody::Snapshot(snap)).unwrap();
+    let page = RecoveryPage {
+        snapshot: maktab_crypto::base64url_encode(&frame),
+        receipts: vec![5],
+    };
+    s.sync_connect(HOME.into(), 3).unwrap();
+    let plan = s
+        .sync_receive(fixture("reset"), 4)
+        .unwrap()
+        .recovery
+        .unwrap();
+    s.sync_apply_checkpoint(
+        HOME.into(),
+        plan.ticket,
+        vec![serde_json::to_vec(&page).unwrap()],
+        cp.snapshot,
+        5,
+    )
+    .unwrap();
+    assert_reset_finished(&s);
+    assert_eq!(s.edit_block(cell).unwrap().text, "17");
 }

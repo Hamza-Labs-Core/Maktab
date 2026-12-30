@@ -2,6 +2,7 @@ package dev.hamzalabs.maktab
 
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import dev.hamzalabs.maktab.auth.checkedHttpStatus
 import dev.hamzalabs.maktab.core.generated.BoundaryCheck
 import dev.hamzalabs.maktab.core.generated.DocumentSource
 import dev.hamzalabs.maktab.core.generated.EditRequest
@@ -19,6 +20,7 @@ import dev.hamzalabs.maktab.core.generated.Viewport
 import dev.hamzalabs.maktab.core.generated.checkTextBoundary
 import dev.hamzalabs.maktab.core.generated.outstandingLeases
 import dev.hamzalabs.maktab.core.generated.pixelAbiVersion
+import dev.hamzalabs.maktab.viewer.SyncBackoff
 import dev.hamzalabs.maktab.viewer.TextInput
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -108,6 +110,31 @@ class CoreTest {
         input.typed(TextFieldValue("مرحبا بكم"))
         input.refused()
         assertEquals("مرحبا بك", input.value.text)
+    }
+
+    @Test
+    fun aMissingHttpStatusIsATransportFailure() {
+        assertThrows(java.io.IOException::class.java) { checkedHttpStatus(-1) }
+        assertEquals(401, checkedHttpStatus(401))
+        assertEquals(200, checkedHttpStatus(200))
+    }
+
+    @Test
+    fun liveFramesResetDelayButCannotHideRepeatedStaleCheckpoints() {
+        val backoff = SyncBackoff()
+        repeat(6) { backoff.retry() }
+        assertEquals(30000L, backoff.pause)
+        backoff.healthy()
+        assertEquals(1000L, backoff.pause)
+        repeat(5) { attempt ->
+            backoff.healthy()
+            backoff.recovery(2u, 7uL)
+            assertEquals(attempt == 4, backoff.stalled())
+        }
+        backoff.recovery(2u, 8uL)
+        assertTrue(!backoff.stalled())
+        backoff.recovery(3u, 8uL)
+        assertTrue(!backoff.stalled())
     }
 
     @Test
