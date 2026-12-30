@@ -250,6 +250,17 @@ impl OfflineStore {
             .map(|(index, entry)| (index as u32, entry.intent.clone()))
             .collect::<Vec<_>>();
         if edits.is_empty() {
+            // Complete an empty or fully acknowledged reset. Isolated operations
+            // still need review, and the SDK retains any shadowed receipt.
+            if branch
+                .unsent_outbox
+                .iter()
+                .all(|entry| branch.reconciled_op_ids.contains_key(&entry.op_id))
+            {
+                client
+                    .reapply_recovered_branch_selection(branch_id, DocumentRole::Editor, Vec::new())
+                    .map_err(|e| journal_fault(&e))?;
+            }
             return Ok(false);
         }
         let head = client

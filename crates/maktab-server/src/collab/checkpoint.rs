@@ -461,29 +461,40 @@ pub fn mobile_recovery_page(
     if !access.allowed {
         return Err(access.deny_code.unwrap_or(WireErrorCode::Revoked));
     }
-    super::admission::authorize_session_for_room_at(session, &room, true, Some(access.now_ms))?;
+    let mut refreshed = session.clone();
+    refreshed.sync_deadline(access.effective_expires_at_ms);
+    super::admission::authorize_session_for_room_at(
+        &refreshed,
+        &room,
+        !query.operations.is_empty(),
+        Some(access.now_ms),
+    )?;
     let id = if query.checkpoint_id.is_nil() {
         room.checkpoint_id.ok_or(WireErrorCode::Unavailable)?
     } else {
         query.checkpoint_id
     };
-    if query.epoch != room.epoch
-        || (room.checkpoint_id != Some(id) && room.prev_checkpoint_id != Some(id))
-    {
+    // The GET serves only the current checkpoint. A racing compaction needs
+    // a fresh descriptor, even when the previous checkpoint is still verified.
+    if query.epoch != room.epoch || room.checkpoint_id != Some(id) {
         return Err(WireErrorCode::StaleEpoch);
     }
     let record = wal
         .load_checkpoint(scope, id)?
         .ok_or(WireErrorCode::Unavailable)?;
+    if record.at_lsn != query.floor_lsn {
+        return Err(WireErrorCode::StaleEpoch);
+    }
+    if record.byte_len > u64::from(MAX_MOBILE_CHECKPOINT_BYTES) {
+        return Err(WireErrorCode::BudgetExceeded);
+    }
     if record.status != CheckpointStatus::Verified
         || record.epoch != room.epoch
-        || record.at_lsn != query.floor_lsn
         || record.manifest_digest != room.manifest_digest
         || record.stamp.codec != room.codec
         || record.stamp.schema != room.schema
         || record.stamp.epoch != room.epoch
         || record.pending_digest.is_some()
-        || record.byte_len > u64::from(MAX_MOBILE_CHECKPOINT_BYTES)
     {
         return Err(WireErrorCode::CorruptCheckpoint);
     }
@@ -520,8 +531,14 @@ pub fn mobile_recovery_page(
         snapshot: maktab_crypto::base64url_encode(&snapshot),
         receipts,
     };
-    let response = serde_json::to_vec(&page).map_err(|_| WireErrorCode::Unavailable)?;
-    if response.len() > MAX_RECOVERY_PAGE_BYTES {
+    encode_recovery_page(&page)
+}
+
+fn encode_recovery_page(
+    page: &maktab_protocol::mobile::RecoveryPage,
+) -> Result<Vec<u8>, WireErrorCode> {
+    let response = serde_json::to_vec(page).map_err(|_| WireErrorCode::Unavailable)?;
+    if response.len() > maktab_protocol::mobile::MAX_RECOVERY_PAGE_BYTES {
         return Err(WireErrorCode::BudgetExceeded);
     }
     Ok(response)

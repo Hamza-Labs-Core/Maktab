@@ -23,6 +23,40 @@ public protocol SignInBrowser: AnyObject {
     func open(_ page: URL, until redirect: URL) async throws -> URL
 }
 
+/// A healthy WELCOME can precede another request for the same checkpoint.
+/// A new cursor or successful installation clears the stall count.
+struct SyncBackoff {
+    private(set) var pause = 1
+    private(set) var installed = false
+    private var cursor: (UInt32, UInt64)?
+    private var stalls = 0
+
+    mutating func healthy() { pause = 1 }
+    mutating func retry() { pause = min(30, pause * 2) }
+
+    mutating func recovery(_ epoch: UInt32, _ revision: UInt64) {
+        let next = (epoch, revision)
+        if cursor.map({ $0 != next }) ?? true {
+            cursor = next
+            installed = false
+            stalls = 0
+            healthy()
+        }
+    }
+
+    mutating func completed() {
+        installed = true
+        stalls = 0
+        healthy()
+    }
+
+    mutating func stalled() -> Bool {
+        stalls += 1
+        pause = max(pause, 1 << (stalls - 1))
+        return stalls >= 5
+    }
+}
+
 /// Sign in with the browser of the system (RFC 8252). The core makes the requests and checks
 /// the answers. This class sends them and lets the Keychain sign the proof.
 @MainActor
@@ -33,38 +67,70 @@ public final class SignIn {
     public private(set) var documents: [SharedDocument] = []
     @ObservationIgnored private var rotation: Task<SavedAccount, Error>?
     @ObservationIgnored private let core: CoreActor
-    @ObservationIgnored private let send: Sender
+    private typealias Transport = @Sendable (URLRequest, Int?) async throws -> (Data, URLResponse)
+    @ObservationIgnored private let send: Transport
 
     public typealias Sender = @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
     /// `send` is only replaced in tests.
     public init(core: CoreActor, send: Sender? = nil) {
         self.core = core
-        self.send = send ?? Self.sender()
+        if let send {
+            self.send = { request, _ in try await send(request) }
+        } else {
+            self.send = Self.sender()
+        }
     }
 
     /// No cookies, no cache and no redirects: the answer comes from the home region or from nobody.
-    private nonisolated static func sender() -> Sender {
+    private nonisolated static func sender() -> Transport {
         let options = URLSessionConfiguration.ephemeral
         options.httpCookieStorage = nil
         options.urlCache = nil
         options.timeoutIntervalForRequest = 15
         let session = URLSession(configuration: options)
-        return { request in
+        return { request, checkpointLimit in
             let (bytes, response) = try await session.bytes(for: request, delegate: NoRedirects())
             let path = request.url?.path ?? ""
+            let checkpoint = path.hasSuffix("/checkpoint")
             let limit: Int
-            if path.hasSuffix("/checkpoint") { limit = 16 * 1024 * 1024 }
-            else if path.hasSuffix("/recovery") { limit = 128 * 1024 }
-            else { limit = path.hasSuffix("/content") ? 64 * 1024 * 1024 : 2 * 1024 * 1024 }
-            guard response.expectedContentLength <= Int64(limit) else { throw MobileError.BudgetExceeded }
-            var data = Data()
-            for try await byte in bytes {
-                guard data.count < limit else { throw MobileError.BudgetExceeded }
-                data.append(byte)
+            if checkpoint {
+                guard let checkpointLimit else { throw MobileError.PermissionLost }
+                limit = min(checkpointLimit, 16 * 1024 * 1024)
+            } else if path.hasSuffix("/recovery") {
+                limit = 128 * 1024
+            } else {
+                limit = path.hasSuffix("/content") ? 64 * 1024 * 1024 : 2 * 1024 * 1024
             }
-            return (data, response)
+            // A nonce challenge or access denial is decided by its headers.
+            // Its error body must not mask that status as a stale checkpoint.
+            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                bytes.task.cancel()
+                return (Data(), response)
+            }
+            do {
+                let data = try await Self.readBody(
+                    bytes, expected: response.expectedContentLength, limit: limit, checkpoint: checkpoint
+                )
+                return (data, response)
+            } catch {
+                bytes.task.cancel()
+                throw error
+            }
         }
+    }
+
+    nonisolated static func readBody<Bytes: AsyncSequence>(
+        _ bytes: Bytes, expected: Int64, limit: Int, checkpoint: Bool
+    ) async throws -> Data where Bytes.Element == UInt8 {
+        let overflow: MobileError = checkpoint ? .Stale : .BudgetExceeded
+        guard expected <= Int64(limit) else { throw overflow }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < limit else { throw overflow }
+            data.append(byte)
+        }
+        return data
     }
 
     public func begin(region: String, organisation: String, browser: any SignInBrowser) async {
@@ -156,19 +222,17 @@ public final class SignIn {
     }
 
     func sync(_ document: UInt64, item: SharedDocument) async {
-        var delay = 1
-        var previous: (UInt32, UInt64)?
+        var backoff = SyncBackoff()
         while !Task.isCancelled && signedIn {
             do {
                 // drive closes the transport before returning. Keep the SDK barrier
                 // intact until installation, including any edits made during the GET.
-                guard let (host, plan) = try await drive(document, item: item) else {
+                guard let (host, plan) = try await drive(document, item: item, backoff: &backoff) else {
                     await core.disconnect(document)
                     return
                 }
-                let cursor = (plan.epoch, plan.revision)
-                if previous.map({ $0 != cursor }) ?? true { delay = 1 }
-                previous = cursor
+                backoff.recovery(plan.epoch, plan.revision)
+                if backoff.installed { throw MobileError.Stale }
                 var replies: [Data] = []
                 for query in plan.queries {
                     replies.append(try await fetch(host: host, path: plan.recoveryPath, body: query, limit: 128 * 1024))
@@ -177,6 +241,12 @@ public final class SignIn {
                 try Task.checkCancellation()
                 guard signedIn else { throw MobileError.PermissionLost }
                 try await core.applyCheckpoint(document, host: host, ticket: plan.ticket, replies: replies, bytes: bytes)
+                backoff.completed()
+            } catch MobileError.Stale {
+                if backoff.stalled() {
+                    await core.disconnect(document)
+                    return
+                }
             } catch {
                 switch error {
                 case MobileError.PermissionLost, MobileError.Unsupported, MobileError.BudgetExceeded, MobileError.KeyLocked:
@@ -187,8 +257,8 @@ public final class SignIn {
             }
             await core.disconnect(document)
             if Task.isCancelled { return }
-            try? await Task.sleep(for: .seconds(delay))
-            delay = min(30, delay * 2)
+            try? await Task.sleep(for: .seconds(backoff.pause))
+            backoff.retry()
         }
     }
 
@@ -209,13 +279,14 @@ public final class SignIn {
             request.setValue("DPoP " + access, forHTTPHeaderField: "Authorization")
             let proof = try ProofKey.prove(url.absoluteString, nonce: nonce, access: access, get: body == nil)
             request.setValue(proof, forHTTPHeaderField: "DPoP")
-            let (data, reply) = try await send(request)
+            let (data, reply) = try await send(request, body == nil ? limit : nil)
             guard let response = reply as? HTTPURLResponse, response.url == url else { throw MobileError.PermissionLost }
             if nonce == nil, [400, 401].contains(response.statusCode),
                let challenge = response.value(forHTTPHeaderField: "DPoP-Nonce") {
                 nonce = challenge
                 continue
             }
+            if response.statusCode == 409 { throw MobileError.Stale }
             try syncHttpStatus(status: UInt16(clamping: response.statusCode))
             guard body != nil || response.mimeType == "application/octet-stream" else { throw MobileError.PermissionLost }
             if body == nil && data.count > limit { throw MobileError.Stale }
@@ -225,7 +296,7 @@ public final class SignIn {
         throw MobileError.PermissionLost
     }
 
-    private func drive(_ document: UInt64, item: SharedDocument) async throws -> (String, SyncRecovery)? {
+    private func drive(_ document: UInt64, item: SharedDocument, backoff: inout SyncBackoff) async throws -> (String, SyncRecovery)? {
         let saved = try await current()
         let url = try regionalOrigin(region: saved.home) + "/v1/mobile/documents/" + item.key + "/sync"
         let access = try saved.session().access
@@ -278,10 +349,11 @@ public final class SignIn {
                 catch { try checkSocket(); throw error }
             }
             if step.close && !step.retry { return nil }
-            if step.retry { throw MobileError.Stale }
+            if step.retry { throw MobileError.Offline }
+            if frame != nil { backoff.healthy() }
         }
         try checkSocket()
-        throw MobileError.Stale
+        throw MobileError.Offline
     }
 
     static func outcome(_ error: any Error) -> SignInState {
@@ -307,7 +379,7 @@ public final class SignIn {
         if let proof { post.setValue(proof, forHTTPHeaderField: "DPoP") }
         if let access { post.setValue("DPoP " + access, forHTTPHeaderField: "Authorization") }
         if let once { post.setValue(once, forHTTPHeaderField: "Idempotency-Key") }
-        let (body, reply) = try await send(post)
+        let (body, reply) = try await send(post, nil)
         guard let response = reply as? HTTPURLResponse else { throw MobileError.Unsupported }
         let nonce = response.value(forHTTPHeaderField: "DPoP-Nonce")
         let accepted = (200...299).contains(response.statusCode)

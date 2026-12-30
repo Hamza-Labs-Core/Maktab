@@ -38,6 +38,12 @@ import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 
+// HttpURLConnection returns -1 when it cannot parse a status line.
+internal fun checkedHttpStatus(status: Int): Int {
+    if (status < 0) throw IOException("missing http status")
+    return status
+}
+
 enum class SignInState { NONE, WORKING, CLOSED, CANCELLED, OFFLINE, DONE }
 
 /**
@@ -150,11 +156,12 @@ class SignIn(private val context: Context, private val scope: CoroutineScope) {
             access?.let { connection.setRequestProperty("Authorization", "DPoP $it") }
             once?.let { connection.setRequestProperty("Idempotency-Key", it) }
             if (!get) connection.outputStream.use { it.write(request.body) }
-            val status = connection.responseCode
+            val status = checkedHttpStatus(connection.responseCode)
             val nonce = connection.getHeaderField("DPoP-Nonce")
             if (status !in 200..299 && nonceIsAnswer && nonce != null && (!sync || status == 401 || status == 400)) {
                 return Answer(status, ByteArray(0), nonce)
             }
+            if (sync && status == 409) throw MobileException.Stale()
             if (sync || request.url.endsWith("/auth/native/refresh")) syncHttpStatus(status.toUShort())
             if (status !in 200..299) throw MobileException.Unsupported()
             if (get && !connection.contentType?.substringBefore(';').equals("application/octet-stream", ignoreCase = true)) {
