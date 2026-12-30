@@ -230,6 +230,11 @@ fn respond(head: &ResponseHead, body: Vec<u8>) -> Response {
 
 #[test]
 fn mobile_gateway_does_not_forward_arbitrary_routes() {
+    let id = "c048c763-31c3-4a92-8d46-4e1872a11da9";
+    assert!(mobile_path(&format!("/v1/live/{id}/checkpoint")));
+    assert!(mobile_path(&format!("/v1/mobile/documents/{id}/recovery")));
+    assert!(!mobile_path(&format!("/v1/live/{id}/room")));
+    assert!(!mobile_path("/v1/live/fake/checkpoint"));
     assert!(mobile_path("/auth/native/refresh"));
     assert!(mobile_path("/v1/sign/trust-list"));
     assert!(mobile_path(

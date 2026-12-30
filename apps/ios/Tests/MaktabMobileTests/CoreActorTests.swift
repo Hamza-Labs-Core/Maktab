@@ -29,6 +29,60 @@ final class CoreActorTests: CoreTestCase {
         }
     }
 
+    func testOfflineParagraphSurvivesCompactionAndResetAndIsEchoed() async throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        let lines = try String(contentsOf: root.appendingPathComponent("tests/fixtures/collab/mobile.txt"), encoding: .utf8)
+        let fields = Dictionary(uniqueKeysWithValues: lines.split(separator: "\n").map { line in
+            let parts = line.split(separator: " ")
+            return (String(parts[0]), String(parts[1]))
+        })
+        func frame(_ name: String) throws -> Data {
+            var value = try XCTUnwrap(fields[name]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+            while !value.count.isMultiple(of: 4) { value += "=" }
+            return try XCTUnwrap(Data(base64Encoded: value))
+        }
+        let id = try await core.open(.sample(engine: .nosos, arabic: false), documentID: "03112334-0000-4000-8000-d28d968f8044").id
+        let blocks = try await core.blocks(id, first: 0, limit: 20)
+        let block = try XCTUnwrap(blocks.first { $0.text.count > 3 })
+        _ = try await core.edit(id, block, TextChange(startUtf16: 0, endUtf16: 0, text: "offline "), ime: false)
+        let host = "me.maktab.hamzalabs.dev"
+        for epoch in 1...2 {
+            _ = try await core.connect(id, host: host)
+            let step = try await core.step(id, frame: frame(epoch == 1 ? "snapshot1" : "reset"))
+            let recovery = try XCTUnwrap(step.recovery)
+            XCTAssertEqual(recovery.epoch, UInt32(epoch))
+            let replies = try recovery.queries.map { _ in
+                try JSONSerialization.data(withJSONObject: ["snapshot": try XCTUnwrap(fields["snapshot2"]), "receipts": [0]])
+            }
+            try await core.applyCheckpoint(id, host: host, ticket: recovery.ticket, replies: replies, bytes: frame("bytes"))
+            await core.disconnect(id)
+            let saved = try await core.saved(id)
+            XCTAssertEqual(saved?.outbox, 1)
+            _ = try await core.connect(id, host: host)
+            let sent = try await core.step(id, frame: frame("welcome\(epoch)")).send
+            XCTAssertEqual(sent.count, 2)
+            XCTAssertEqual(sent[0][27], UInt8(epoch))
+            if epoch == 2 {
+                // Insert lsn and actor into the canonical OFFER map for the committed echo.
+                var echo = sent[0]
+                let at = try XCTUnwrap(echo.range(of: Data("ebytes".utf8))).lowerBound
+                echo.insert(contentsOf: Data("eactorP".utf8) + Data(repeating: 1, count: 16), at: at)
+                echo.insert(contentsOf: [0x63, 108, 115, 110, 8], at: 37)
+                echo[36] += 2
+                var length = UInt32(echo.count - 36).bigEndian
+                withUnsafeBytes(of: &length) { echo.replaceSubrange(32..<36, with: $0) }
+                _ = try await core.step(id, frame: echo)
+                _ = try await core.step(id, frame: sent[1])
+                let done = try await core.saved(id)
+                XCTAssertEqual(done?.synced, true)
+            }
+            let shown = try await core.blocks(id, first: 0, limit: 20)
+            XCTAssertTrue(shown.contains { $0.text == "offline " + block.text })
+            await core.disconnect(id)
+        }
+    }
+
     func testAnArabicEditIsKeptOnTheDevice() async throws {
         let document = try await core.open(.sample(engine: .nosos, arabic: true)).id
         let blocks = try await core.blocks(document, first: 0, limit: 20)

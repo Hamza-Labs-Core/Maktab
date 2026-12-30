@@ -111,6 +111,50 @@ class CoreTest {
     }
 
     @Test
+    fun offlineParagraphSurvivesCompactionAndResetAndIsEchoed() {
+        val fields = java.io.File("../../../tests/fixtures/collab/mobile.txt").readLines()
+            .associate { it.substringBefore(' ') to it.substringAfter(' ') }
+        fun frame(name: String) = java.util.Base64.getUrlDecoder().decode(fields.getValue(name))
+        val id = "03112334-0000-4000-8000-d28d968f8044"
+        val session = runtime.openDocument(DocumentSource.Sample(EngineKind.NOSOS, false), id)
+        val block = session.editBlocks(0u, 20u).first { it.text.length > 3 }
+        session.applyEdit(EditRequest(block.target, session.info().revision, 0u, 0u, "offline ", false))
+        val host = runtime.documentHost()
+        for (epoch in 1..2) {
+            session.syncConnect(host, 1uL)
+            val step = session.syncReceive(frame(if (epoch == 1) "snapshot1" else "reset"), 2uL)
+            val recovery = requireNotNull(step.recovery)
+            assertEquals(epoch.toUInt(), recovery.epoch)
+            val replies = recovery.queries.map {
+                """{"snapshot":"${fields.getValue("snapshot2")}","receipts":[0]}""".toByteArray()
+            }
+            session.syncApplyCheckpoint(host, recovery.ticket, replies, frame("bytes"), 3uL)
+            session.syncDisconnect()
+            assertEquals(1u, session.saveReport()!!.outbox)
+            assertEquals("offline " + block.text, session.editBlock(block.target).text)
+            session.syncConnect(host, 4uL)
+            val sent = session.syncReceive(frame("welcome$epoch"), 5uL).send
+            assertEquals(2, sent.size)
+            assertEquals(epoch, java.nio.ByteBuffer.wrap(sent.first()).getInt(24))
+            if (epoch == 2) {
+                // Turn the client OFFER into the server echo, adding lsn and actor in CBOR key order.
+                val offer = sent.first()
+                val at = String(offer, Charsets.ISO_8859_1).indexOf("ebytes")
+                val echo = offer.copyOfRange(0, 37) + byteArrayOf(0x63, 108, 115, 110, 8) +
+                    offer.copyOfRange(37, at) + "eactorP".toByteArray() + ByteArray(16) { 1 } +
+                    offer.copyOfRange(at, offer.size)
+                echo[36] = (echo[36] + 2).toByte()
+                java.nio.ByteBuffer.wrap(echo).putInt(32, echo.size - 36)
+                session.syncReceive(echo, 6uL)
+                session.syncReceive(sent.last(), 7uL)
+                assertTrue(session.saveReport()!!.synced)
+                assertEquals("offline " + block.text, session.editBlock(block.target).text)
+            }
+            session.syncDisconnect()
+        }
+    }
+
+    @Test
     fun anArabicEditIsKeptOnThePhone() {
         val session = sample(EngineKind.NOSOS, true)
         val block = session.editBlocks(0u, 20u).first { it.text.length > 3 }
