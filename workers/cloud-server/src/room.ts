@@ -8,12 +8,14 @@ import type { Identity, Meta, Role } from "./live.ts";
 
 /** A snapshot in the blob store, and what a client needs to know to trust it. */
 export type Mark = {rev:number,id:string,size:number,digest:string,vector:string,frontier:string};
-export type Row = {rev:number,policy:Meta,checkpoint:Mark};
+export type Source = {format:string,sha256:string,manifest:string};
+export type Row = {rev:number,policy:Meta,checkpoint:Mark,source?:Source};
 export type Entry = {rev:number,id:string,offer:Uint8Array,update:Uint8Array};
 export type Commit = Entry & {subject:string,digest?:string,kind:string,peer:number,counter:number,bytes:number};
 export interface Store {
   read():Promise<Row|null>;
   signedIn(digests:string[]):Promise<Set<string>>;
+  source():Promise<Uint8Array>;
   base(rev:number):Promise<Uint8Array>;
   since(rev:number,limit:number):Promise<Entry[]>;
   find(id:string):Promise<{rev:number,subject:string,update:Uint8Array}|null>;
@@ -58,9 +60,9 @@ export const fault=(error:any)=>{
   console.warn("live.request.failed");
   return respond({error:"unavailable"},503);
 };
-export async function payload(req:Request,max=65536):Promise<any> {
+export async function bounded(req:Request,max:number) {
   const reader=req.body?.getReader();
-  if(!reader || req.headers.get("content-type")!=="application/json") throw Error("body");
+  if(!reader) throw Error("body");
   const chunks:Uint8Array[]=[];
   for(let size=0;;) {
     const {done,value}=await reader.read();
@@ -69,8 +71,13 @@ export async function payload(req:Request,max=65536):Promise<any> {
     if(size>max){ await reader.cancel(); throw Object.assign(Error("size"),{code:"MK413"}); }
     chunks.push(value);
   }
+  return new Blob(chunks);
+}
+export async function payload(req:Request,max=65536):Promise<any> {
+  if(req.headers.get("content-type")!=="application/json") throw Error("body");
+  const body=await bounded(req,max);
   try {
-    const value=JSON.parse(await new Blob(chunks).text());
+    const value=JSON.parse(await body.text());
     if(value && typeof value==="object" && !Array.isArray(value)) return value;
   } catch {}
   throw Error("body");
@@ -83,7 +90,7 @@ async function passcode(value:string,salt:string) {
 const decodeOffer=(bytes:Uint8Array)=>decodeFrame(bytes).body;
 const only=(value:object,...keys:string[])=>Object.keys(value).every(key=>keys.includes(key));
 const uuid=(s:string)=>[s.slice(0,8),s.slice(8,12),s.slice(12,16),s.slice(16,20),s.slice(20)].join("-");
-const ROUTE=/^\/v1\/live\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(room|checkpoint|projection|comments|invite|link|stop|revoke)$/;
+const ROUTE=/^\/v1\/live\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(room|checkpoint|source|projection|comments|invite|link|stop|revoke)$/;
 export const TOKEN=/^\/s\/([0-9a-f]{32})([0-9a-f]{64})$/;
 /** The room that a path is about. */
 export const roomOf=(path:string)=>{ const token=TOKEN.exec(path); return token?uuid(token[1]):ROUTE.exec(path)?.[1]; };
@@ -496,12 +503,24 @@ export class Room {
       // The content routes are those of the Rust policy: a whole copy with its history is for
       // whoever may be in the room, what is on the page now is for all.
       const upgrade=req.headers.has("upgrade") && validateUpgrade(req.headers,origin,[COLLAB,LIVE]);
-      const leaf=action==="checkpoint" || action==="room" && upgrade===COLLAB?"room":action==="room"?"projection":action;
+      const leaf=action==="source" || action==="checkpoint" || action==="room" && upgrade===COLLAB?"room":action==="room"?"projection":action;
       if(!identity || !role || !allows(role,req.method,"/v1/live/"+id+"/"+leaf)) return denied();
+      if(action==="source") {
+        // A link ticket can never authorize access to the original.
+        if(req.method!=="GET" || !who?.sub || identity!==who || !edits(role)) return denied();
+        if(!row.source) return respond({error:"missing"},404);
+        const bytes=await store.source();
+        if(hex(await sha256(bytes))!==row.source.sha256) return respond({error:"integrity"},503);
+        if(!edits(authorize(row.policy,who,Date.now()))) return denied();
+        return new Response(bytes as BodyInit,{headers:{"content-type":"application/octet-stream",
+          "source-format":row.source.format,"source-sha256":row.source.sha256,"manifest-digest":row.source.manifest,
+          "import-profile":"native-review","cache-control":"no-store","x-content-type-options":"nosniff"}});
+      }
       const actor=(await identify(id+("sub" in identity?identity.sub:ticket))).slice(0,12);
       if(action==="room") {
         const place=seat(role,this.peers().filter(({peer})=>peer.mode==="collab").length), waiting=place!==role;
-        if(!req.headers.has("upgrade")) return respond({role:place,waiting,rev:row.rev,app:(await this.load(row)).app,policy_rev:row.policy.rev??0,actor});
+        if(!req.headers.has("upgrade")) return respond({role:place,waiting,rev:row.rev,app:(await this.load(row)).app,
+          ...edits(place) && row.source && {sourceFormat:row.source.format},policy_rev:row.policy.rev??0,actor});
         if(!upgrade || upgrade===COLLAB && !edits(place)) return denied();
         const session=uuid(actor+hex(crypto.getRandomValues(new Uint8Array(10))));
         const {sub,link,expires,digest}=identity;

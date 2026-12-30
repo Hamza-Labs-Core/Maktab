@@ -1560,6 +1560,19 @@ impl EngineSession for RosoomSession {
 
         let opened = match format {
             LocalFormat::Drawio => self.open_drawio(bytes),
+            LocalFormat::Vsdx => rosoom_core::parse(bytes).map(|parsed| {
+                // The native converter asks for raster ink only for shapes it cannot
+                // represent. Keep those diagrams view-only instead of losing a shape.
+                let session = DiagramSession::convert_visio(parsed.pages.iter(), true, |_, _| {
+                    anyhow::bail!("Visio shape requires a raster fallback")
+                });
+                match session {
+                    Ok(s) if parsed.unshown.is_empty() && parsed.external.is_empty() => {
+                        RosoomDoc::Editable(Box::new(s))
+                    }
+                    _ => RosoomDoc::ReadOnly(parsed),
+                }
+            }),
             LocalFormat::MaktabDiagram => {
                 if bytes.is_empty() {
                     DiagramSession::new_blank(DEFAULT_WIDTH, DEFAULT_HEIGHT)
@@ -1636,6 +1649,7 @@ impl EngineSession for RosoomSession {
             LocalFormat::Drawio
                 | LocalFormat::Svg
                 | LocalFormat::MaktabDiagram
+                | LocalFormat::Vsdx
                 | LocalFormat::Odg
                 | LocalFormat::Fodg
         ) {
@@ -1738,7 +1752,9 @@ impl EngineSession for RosoomSession {
             tracing::info!(
                 name: "scene.export",
                 engine = WebEngine::Rosoom.as_str(),
-                action = if format == LocalFormat::Svg {
+                action = if format == LocalFormat::Vsdx {
+                    "export_vsdx"
+                } else if format == LocalFormat::Svg {
                     "export_svg"
                 } else {
                     "export_drawio"
@@ -1766,6 +1782,13 @@ impl EngineSession for RosoomSession {
             return drawing::svg(session).ok_or(WebErrorCode::UnsafeExport);
         }
         let (action, fallback, result) = match format {
+            LocalFormat::Vsdx if !self.left_out && !session.import_simplified() => (
+                "export_vsdx",
+                SceneFallbackReason::None,
+                session.write_vsdx(
+                    (self.format == LocalFormat::Vsdx).then_some(self.original_bytes.as_slice()),
+                ),
+            ),
             LocalFormat::Drawio | LocalFormat::MaktabDiagram => {
                 let fb = if session.import_simplified() {
                     SceneFallbackReason::Simplified
@@ -1850,6 +1873,11 @@ impl EngineSession for RosoomSession {
     }
 
     fn scene_losses(&self, rtl: bool) -> Result<String, WebErrorCode> {
+        if let (LocalFormat::Vsdx, Some(RosoomDoc::Editable(session))) =
+            (self.format, self.doc.as_ref())
+        {
+            return Ok(session.visio_losses(Some(&self.original_bytes), 0, rtl));
+        }
         let loses = match self.doc.as_ref() {
             Some(RosoomDoc::Editable(session)) => {
                 !(session.plain_labels()).is_subset(&self.saved_plain)

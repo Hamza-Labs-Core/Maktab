@@ -3,7 +3,7 @@
 import { cellPlace } from "./live-document.mjs";
 import { Session, edits } from "./live-session.mjs";
 import { journal, seed } from "./live-journal.mjs";
-import { blank, read, formats, exportFile, convertLocal } from "./live-files.mjs";
+import { blank, read, formats, exportFile, convertLocal, nativeSource, nativeFormats, exportNative } from "./live-files.mjs";
 import { action, arrange, cellName, color, el, input, reword, tr, view } from "./live-view.mjs";
 
 const request=(path,body)=>fetch(path,{method:body?"POST":"GET",headers:{"content-type":"application/json"},
@@ -18,6 +18,10 @@ const STATUS={saved:["Saved","تم الحفظ"],local:["Saved on this device","�
   revoked:["No longer shared","لم تعد المشاركة متاحة"],conflict:["Not saved","لم يتم الحفظ"],pending:["Saving…","جارٍ الحفظ…"]};
 const WRONG={
   journal:["Local storage failed. Save a separate copy before closing this tab.","تعذّر الحفظ على هذا الجهاز. احفظ نسخة مستقلة قبل إغلاق علامة التبويب."],
+  loss:["Some changes cannot be preserved. Save a copy without history instead.","يتعذّر الاحتفاظ ببعض التغييرات. احفظ نسخة بدون سجلّ."],
+  unsafe:["The editor refused this export. For a protected PDF, save the notes as XFDF.","رفض المحرّر التصدير. احفظ ملاحظات ملف PDF المحمي بصيغة XFDF."],
+  integrity:["The original file could not be verified.","تعذّر التحقق من الملف الأصلي."],
+  changed:["The copy could not be verified. Nothing was saved.","تعذّر التحقق من النسخة. لم يُحفظ شيء."],
   403:["You have no access to this document.","لا تملك صلاحية الوصول إلى هذا المستند."],
   401:["Sign in, then try again.","سجّل الدخول ثم أعد المحاولة."],
   409:["The document changed meanwhile. Try again.","تغيّر المستند في هذه الأثناء. أعد المحاولة."],
@@ -171,7 +175,7 @@ export function mount({loro,wasm,recovery},launch) {
     }
     const confirmCopy=action(tr("I have the copy","لديّ النسخة"),attempt(()=>finish(true)));
     const save=action(tr("Save a separate copy","حفظ نسخة مستقلة"),attempt(async()=>{
-      const verified=await keep("json",branch);
+      const verified=await keep("json",{branch});
       if(verified) return finish(true);
       report("warning",offered);
       buttons.append(confirmCopy);
@@ -285,28 +289,39 @@ export function mount({loro,wasm,recovery},launch) {
 
   // ---- Who may do what ----
   /** A copy as a file. True if it is known to be there. */
-  async function keep(ext="json",branch) {
-    const current=ctx.view(), suggestedName="shared-"+session.app+"."+ext;
-    let text=current && exportFile(current,session.threads,ext);
+  async function keep(ext="json",{profile="preserve",branch}={}) {
+    const room=session, {rev,role,id}=room, current=ctx.view(), native=nativeFormats[room.app]===ext;
+    const suggestedName="shared-"+room.app+"."+ext;
+    const frontier=()=>native && room.model?.stamp().frontier.join(",");
+    const pinned=frontier();
+    const check=()=>{
+      if(session!==room || room.rev!==rev || room.role!==role || (branch?room.branch!==branch:room.frozen) ||
+        (native && (room.over || pinned!==frontier()))) throw Error("409");
+    };
+    const fileHandle=await window.showSaveFilePicker?.({suggestedName});
+    check();
+    let text=native?await exportNative(current,ext,{profile,source:()=>request("/v1/live/"+id+"/source")}):
+      current && exportFile(current,room.threads,ext,profile);
+    check();
     if(branch) {
       // A pending comment or an update that could not be replayed is absent from the projection.
       const pending=branch.entries.filter(item=>item.note || !item.fresh || !current).map(({note,op})=>note??JSON.parse(new TextDecoder().decode(op.intent)));
       if(pending.length || !text) {
-        const copy=text?JSON.parse(new TextDecoder().decode(text)):{app:session.app};
+        const copy=text?JSON.parse(new TextDecoder().decode(text)):{app:room.app};
         text=new TextEncoder().encode(JSON.stringify({...copy,pending}));
       }
     }
-    if(!window.showSaveFilePicker) {
+    if(!fileHandle) {
       const link=el("a");
       Object.assign(link,{href:URL.createObjectURL(new Blob([text])),download:suggestedName});
       link.click();
       setTimeout(()=>URL.revokeObjectURL(link.href),60000);
       return false;
     }
-    const handle=await window.showSaveFilePicker({suggestedName}), file=await handle.createWritable();
+    const file=await fileHandle.createWritable();
     await file.write(text);
     await file.close();
-    const saved=new Uint8Array(await (await handle.getFile()).arrayBuffer());
+    const saved=new Uint8Array(await (await fileHandle.getFile()).arrayBuffer());
     if(saved.length!==text.length || !saved.every((byte,i)=>text[i]===byte)) throw Error("changed");
     return true;
   }
@@ -360,9 +375,29 @@ export function mount({loro,wasm,recovery},launch) {
       output.setAttribute("aria-label",tr("File format","صيغة الملف"));
       for(const ext of ["json",...formats[ctx.view().app]]) output.append(new Option(ext.toUpperCase(),ext));
       content.replaceChildren(made.root);
-      downloads.replaceChildren(output,action(tr("Download a copy","تنزيل نسخة"),run(()=>keep(output.value))));
       made.role();
       if(session.over){ made.freeze(); downloads.replaceChildren(); return; }
+      const app=ctx.view().app, ext=nativeFormats[app], room=session;
+      // Legacy rooms and readers have only a rebuilt copy. Offer preservation
+      // only after the server confirms this account can access an original.
+      const rebuilt=app==="wathaeq"?tr("PDF (notes on blank pages)","PDF (ملاحظات على صفحات فارغة)"):
+        ext.toUpperCase()+tr(" (rebuilt copy)"," (نسخة معاد إنشاؤها)");
+      const option=new Option(rebuilt,ext);
+      let profile="clean-copy";
+      if(JSON.parse(globalThis.maktabManifest.json).workers[app]) {
+        output.append(option);
+        if(edits(room.role)) api("/v1/live/"+room.id+"/room").then(info=>{
+          if(room===session && edits(room.role) && info.sourceFormat===ext) {
+            profile="preserve";
+            option.textContent=ext.toUpperCase();
+          }
+        }).catch(()=>{});
+      }
+      downloads.replaceChildren(output,
+        action(tr("Download a copy","تنزيل نسخة"),run(()=>keep(output.value,{profile:output.value===ext?profile:"preserve"}))),
+        action(tr("Save a copy without history","حفظ نسخة بدون سجلّ"),run(()=>keep(output.value,{profile:"clean-copy"}))),
+        el("p",tr("Rebuilt copies may lose formatting. Clean PDFs contain only live annotations on blank pages.",
+          "قد تفقد النسخ المعاد إنشاؤها التنسيق. تحتوي ملفات PDF النظيفة على التعليقات المباشرة فقط على صفحات فارغة.")));
       present();
       about();
       discuss();
@@ -412,14 +447,24 @@ export function mount({loro,wasm,recovery},launch) {
     if(!result || partial) throw Error("partial");
     return {bytes:new Uint8Array(result),ending:data.ext};
   }
+  const original=el("input");
+  original.type="checkbox";
   const share=source=>run(async()=>{
+    const review=original.checked;
     const found=await source();
     if(!found) return;
     let made;
+    if(review && found.bytes) {
+      const upload=await nativeSource(found.bytes,found.ending);
+      const res=await fetch("/v1/live",{...upload,credentials:"same-origin",cache:"no-store",redirect:"error"});
+      if(!res.ok) throw Error(String(res.status));
+      return join((await res.json()).id);
+    }
     if(found.nodes) made=found;
     else try { made=await read(found.bytes,found.ending); }
     catch(error){ throw Error(error.message==="budget_exceeded"?"413":"unsupported"); }
-    await join((await api("/v1/live",made)).id);
+    const {threads,...visible}=made;
+    await join((await api("/v1/live",visible)).id);
   });
   function localDownloads(app) {
     downloads.replaceChildren();
@@ -444,16 +489,19 @@ export function mount({loro,wasm,recovery},launch) {
     title.textContent=label();
     localDownloads(app);
     file.type="file";
-    file.accept=".docx,.xlsx,.pptx,.pdf,.csv,.tsv,.txt,.md,.odt,.ods,.odp,.odg,.svg,.drawio,.mktb,.json";
+    file.accept=".docx,.xlsx,.pptx,.vsdx,.pdf,.csv,.tsv,.txt,.md,.odt,.ods,.odp,.odg,.svg,.drawio,.mktb,.json";
     file.onchange=share(async()=>{ const [chosen]=file.files; return chosen && {bytes:new Uint8Array(await chosen.arrayBuffer()),ending:chosen.name.split(".").at(-1).toLowerCase()}; });
     pick.append(file);
-    const start=el("div",null,"live-begin");
+    const start=el("div",null,"live-begin"), review=el("label");
+    original.checked=false;
+    review.append(original,tr("Share the original file with editors, including deleted revisions, speaker notes and properties.",
+      "مشاركة الملف الأصلي مع المحررين، بما فيه المراجعات المحذوفة وملاحظات المتحدث والخصائص."));
     content.replaceChildren(start);
     start.append(
       el("p",tr("The text, cells, shapes and notes of the whole document are shared. Everybody who may edit can also see its history.",
         "تتم مشاركة نصوص المستند كله وخلاياه وأشكاله وملاحظاته. يمكن لكل من يحق له التعديل عرض سجله أيضًا.")),
-      el("p",tr("Speaker notes, comments inside the file and its properties are not shared. Your own file is not changed.",
-        "لا تتم مشاركة ملاحظات المتحدث ولا التعليقات داخل الملف ولا خصائصه. ولا يتغيّر ملفك.")),
+      el("p",tr("Editors can see earlier changes, including deleted text. By default only visible content is uploaded.",
+        "يمكن للمحررين رؤية التغييرات السابقة بما فيها النص المحذوف. افتراضيًا يُرفع المحتوى المرئي فقط.")),review,
       ...globalThis.maktabLocalCopy?[action(tr("Share the open document","مشاركة المستند المفتوح"),share(current))]:[],
       pick,...["nosos","jadawel","shara2e7","rosoom"].includes(app)?[action(tr("Start an empty one","بدء مستند فارغ"),share(async()=>blank(app)))]:[],signin);
   }

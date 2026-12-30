@@ -507,7 +507,12 @@ impl WathaeqSession {
             links,
             can_undo: self.locked_bytes.is_none() && slots.can_undo(),
             can_redo: self.locked_bytes.is_none() && slots.can_redo(),
-            dirty: self.locked_bytes.is_none() && slots.is_dirty(),
+            dirty: self.locked_bytes.is_none()
+                && (slots.is_dirty()
+                    || self
+                        .edit_session
+                        .as_ref()
+                        .is_some_and(EditSession::is_dirty)),
             has_deleted_pages: self.locked_bytes.is_none() && slots.has_deleted_pages(),
             partial_reasons: self.doc_partial_reasons.clone(),
         })
@@ -592,6 +597,13 @@ impl WathaeqSession {
         let before_ids: Vec<u64> = slots.live().iter().map(|s| s.id.semantic_id()).collect();
 
         match edit {
+            PdfEdit::ImportXfdf(data) => {
+                let count = wathaeq_core::marks::exchange::import(session, data.as_bytes())
+                    .map_err(|_| WebErrorCode::UnsafeExport)?;
+                if count > 0 {
+                    slots.apply(edit)?;
+                }
+            }
             PdfEdit::Reorder(order) => {
                 if order.len() != slots.live().len() || order.is_empty() {
                     return Err(WebErrorCode::Conflict);
@@ -1104,7 +1116,12 @@ impl EngineSession for WathaeqSession {
             return wathaeq_core::marks::exchange::export(&marks, false)
                 .map_err(|_| WebErrorCode::UnsafeExport);
         }
-        if !slots.is_dirty() {
+        if !slots.is_dirty()
+            && !self
+                .edit_session
+                .as_ref()
+                .is_some_and(EditSession::is_dirty)
+        {
             let bytes = doc.raw_pdf().data().as_ref().to_vec();
             tracing::info!(
                 name: "pdf.save",

@@ -122,11 +122,12 @@ pub enum LocalFormat {
     Odg,
     Fodg,
     Xfdf,
+    Vsdx,
 }
 
 impl LocalFormat {
     /// Canonical media types shared by local pickers and regional Drive.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Pdf,
         Self::Docx,
         Self::Odt,
@@ -144,6 +145,7 @@ impl LocalFormat {
         Self::Odg,
         Self::Fodg,
         Self::Xfdf,
+        Self::Vsdx,
     ];
 
     pub fn from_extension(extension: &str) -> Option<Self> {
@@ -187,6 +189,7 @@ impl LocalFormat {
             Self::MaktabDiagram => "maktab_diagram",
             Self::Drawio => "drawio",
             Self::PlainText => "plain_text",
+            Self::Vsdx => "vsdx",
             Self::Xfdf => "xfdf",
             Self::Fodg => "fodg",
             Self::Odg => "odg",
@@ -211,6 +214,7 @@ impl LocalFormat {
             Self::MaktabDiagram => "application/vnd.maktab.diagram+json",
             Self::Drawio => "application/vnd.jgraph.mxfile",
             Self::PlainText => "text/plain;charset=utf-8",
+            Self::Vsdx => "application/vnd.ms-visio.drawing.main+xml",
             Self::Xfdf => "application/vnd.adobe.xfdf",
             Self::Fodg => "application/vnd.oasis.opendocument.graphics-flat-xml",
             Self::Odg => "application/vnd.oasis.opendocument.graphics",
@@ -233,6 +237,7 @@ impl LocalFormat {
             Self::MaktabDiagram => "mktb",
             Self::Drawio => "drawio",
             Self::PlainText => "txt",
+            Self::Vsdx => "vsdx",
             Self::Xfdf => "xfdf",
             Self::Fodg => "fodg",
             Self::Odg => "odg",
@@ -247,9 +252,12 @@ impl LocalFormat {
             Self::Docx | Self::Odt | Self::PlainText | Self::Markdown => WebEngine::Nosos,
             Self::Xlsx | Self::Ods | Self::Csv | Self::Tsv => WebEngine::Jadawel,
             Self::Pptx | Self::Odp => WebEngine::Shara2e7,
-            Self::Svg | Self::MaktabDiagram | Self::Drawio | Self::Odg | Self::Fodg => {
-                WebEngine::Rosoom
-            }
+            Self::Svg
+            | Self::MaktabDiagram
+            | Self::Drawio
+            | Self::Odg
+            | Self::Fodg
+            | Self::Vsdx => WebEngine::Rosoom,
         }
     }
 }
@@ -464,6 +472,7 @@ pub fn detect_local_format(
             }
             LocalFormat::Drawio
         }
+        Some("vsdx") if is_zip_magic(prefix) => LocalFormat::Vsdx,
         Some("odg") if is_zip_magic(prefix) => LocalFormat::Odg,
         Some("fodg")
             if is_safe_plain_text_prefix(prefix)

@@ -1,7 +1,7 @@
 // What lasts of a room: rows in Neon, whole copies in R2.
 import { neon } from "@neondatabase/serverless";
 import { bytesOf, hex } from "./room.ts";
-import type { Mark, Row, Store } from "./room.ts";
+import type { Mark, Row, Source, Store } from "./room.ts";
 
 export type Sql=(parts:TemplateStringsArray,...values:any[])=>Promise<any[]>;
 export type Blobs=Pick<R2Bucket,"get"|"put"|"delete"|"list">;
@@ -12,14 +12,20 @@ export const connect=(url:string)=>neon(url) as unknown as Sql;
 export function database(sql:Sql,blobs:Blobs,room:string):Store {
   return {
     async read() {
-      const [row]=await sql`SELECT rev,policy,checkpoint FROM maktab_live.rooms
+      const [row]=await sql`SELECT rev,policy,checkpoint,source_format,source_sha256,manifest_digest,import_profile FROM maktab_live.rooms
         WHERE id=${room} AND purge_after IS NULL AND checkpoint IS NOT NULL`;
-      return row?{rev:Number(row.rev),policy:row.policy,checkpoint:row.checkpoint} as Row:null;
+      return row?{rev:Number(row.rev),policy:row.policy,checkpoint:row.checkpoint,
+        ...row.import_profile==="native-review" && {source:{format:row.source_format,sha256:row.source_sha256,manifest:row.manifest_digest}}} as Row:null;
     },
     async signedIn(digests) {
       const rows=await sql`SELECT digest FROM maktab_live.sessions
         WHERE digest IN (SELECT jsonb_array_elements_text(${JSON.stringify(digests)}::jsonb)) AND expires>now()`;
       return new Set(rows.map(row=>row.digest));
+    },
+    async source() {
+      const found=await blobs.get("source/"+room);
+      if(!found || found.size>25000000) throw Error("missing");
+      return new Uint8Array(await found.arrayBuffer());
     },
     async base(rev) {
       const found=await blobs.get(blob(room,rev));
@@ -66,13 +72,16 @@ export function database(sql:Sql,blobs:Blobs,room:string):Store {
 }
 
 /** Put a new document up. The key is noted first, so a request that breaks off leaves nothing behind. */
-export async function share(sql:Sql,blobs:Blobs,id:string,owner:string,app:string,bytes:number,copy:Uint8Array,mark:Mark) {
+export async function share(sql:Sql,blobs:Blobs,id:string,owner:string,app:string,bytes:number,copy:Uint8Array,mark:Mark,source?:Source & {bytes:Uint8Array}) {
   const policy={owner,grants:{},links:{}};
   await sql`INSERT INTO maktab_live.uploads(id) VALUES(${id})`;
   await blobs.put(blob(id,0),copy);
+  if(source && !await blobs.put("source/"+id,source.bytes,{onlyIf:{etagDoesNotMatch:"*"}})) throw Error("conflict");
   try {
-    const [created]=await sql`INSERT INTO maktab_live.rooms(id,owner,state,policy,bytes,checkpoint)
-      SELECT id,${owner}::text,${JSON.stringify({app})}::jsonb,${JSON.stringify(policy)}::jsonb,${bytes}::bigint,${JSON.stringify(mark)}::jsonb
+    const [created]=await sql`INSERT INTO maktab_live.rooms(id,owner,state,policy,bytes,checkpoint,
+        source_sha256,source_format,manifest_digest,import_profile,source_bytes)
+      SELECT id,${owner}::text,${JSON.stringify({app})}::jsonb,${JSON.stringify(policy)}::jsonb,${bytes}::bigint,${JSON.stringify(mark)}::jsonb,
+        ${source?.sha256??null},${source?.format??null},${source?.manifest??null},${source?"native-review":"visible-only"},${source?.bytes.length??null}::bigint
       FROM maktab_live.uploads WHERE id=${id} AND created_at>now()-interval '1 hour' RETURNING id`;
     if(!created) throw Error("expired");
   } catch(error:any) {
@@ -80,6 +89,7 @@ export async function share(sql:Sql,blobs:Blobs,id:string,owner:string,app:strin
     // outcome the sweeper looks for a committed room first.
     if(error.code==="MK413" || error.code==="MK429") {
       await blobs.delete(blob(id,0));
+      if(source) await blobs.delete("source/"+id);
       await sql`DELETE FROM maktab_live.uploads WHERE id=${id}`;
     }
     throw error;
@@ -93,13 +103,13 @@ export async function sweep(sql:Sql,blobs:Blobs) {
   const abandoned=await sql`SELECT u.id,r.id IS NULL AS orphan FROM maktab_live.uploads u
     LEFT JOIN maktab_live.rooms r ON r.id=u.id WHERE u.created_at<now()-interval '24 hours' LIMIT 100`;
   for(const {id,orphan} of abandoned) {
-    if(orphan) await blobs.delete(blob(id,0));
+    if(orphan) await blobs.delete([blob(id,0),"source/"+id]);
     await sql`DELETE FROM maktab_live.uploads WHERE id=${id}`;
   }
   const due=await sql`SELECT id FROM maktab_live.rooms WHERE purge_after<=now() LIMIT 100`;
   for(const {id} of due) {
     const copies=await blobs.list({prefix:"checkpoint/"+id+"/"});
-    await blobs.delete([blob(id,0),...copies.objects.map(({key})=>key)]);
+    await blobs.delete([blob(id,0),"source/"+id,...copies.objects.map(({key})=>key)]);
     await sql`DELETE FROM maktab_live.rooms WHERE id=${id} AND purge_after<=now()`;
   }
 }

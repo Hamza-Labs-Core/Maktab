@@ -159,7 +159,7 @@ export function stageRelease(build: string, dir = output, engines?: EngineInputs
     // Its glue would look for the WASM beside itself. The panel hands it the pinned path.
     module("loro_wasm.js", readFileSync(join(loro, "loro_wasm.js"), "utf8").replaceAll("loro_wasm_bg.wasm", library), "live-loro-glue");
     const loroPath = module("loro.js", readFileSync(join(loro, "index.js"), "utf8").replace(/^\/\/# sourceMappingURL=.*$/m, ""), "live-loro");
-    for (const name of ["live-wire", "live-document", "live-files", "live-journal", "live-session", "live-view"])
+    for (const name of ["live-wire", "live-document", "live-engine", "live-files", "live-journal", "live-session", "live-view"])
       module(name + ".mjs", readFileSync(join(web, "js", name + ".mjs"), "utf8"));
     const panel = module("live", readFileSync(join(web, "js/live.mjs"), "utf8"), "live-panel");
     const style = emitLazy("live-panel", "css", "text/css; charset=utf-8", minifyCss(readFileSync(join(web, "js/live.css"), "utf8")));

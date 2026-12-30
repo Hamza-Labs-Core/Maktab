@@ -2,9 +2,23 @@ import { DurableObject } from "cloudflare:workers";
 import * as loro from "loro-crdt";
 import { account, auth } from "./auth.ts";
 import { allows } from "./policy.ts";
-import { Room, TOKEN, denied, fault, payload, respond, roomOf } from "./room.ts";
+import { Room, TOKEN, bounded, denied, fault, payload, respond, roomOf } from "./room.ts";
 import { connect, database, share, sweep } from "./store.ts";
 import { LIMITS, Model } from "../../../crates/maktab-web/js/live-document.mjs";
+import { inspectSource } from "../../../crates/maktab-web/js/live-files.mjs";
+
+/** Derive the visible nodes from the package, without trusting a second client payload. */
+async function genesis(req:Request) {
+  if(req.headers.get("content-type")==="application/octet-stream") {
+    if(req.headers.get("import-profile")!=="native-review") throw Error("body");
+    const bytes=new Uint8Array(await (await bounded(req,LIMITS.bytes)).arrayBuffer());
+    const {doc,source}=await inspectSource(bytes,req.headers).catch(()=>{ throw Error("body"); });
+    return {doc,source};
+  }
+  const doc=await payload(req,LIMITS.bytes*2);
+  if((doc.importProfile??"visible-only")!=="visible-only" || doc.source!==undefined) throw Error("body");
+  return {doc,source:undefined};
+}
 
 export interface Env {
   ROOMS:DurableObjectNamespace<DocumentRoom>;
@@ -28,13 +42,13 @@ export default {
         if(!owner) return respond({error:"login"},401);
         // Whoever wants to be invited has to know what to tell the owner.
         if(req.method==="GET") return respond({subject:owner.sub});
-        const {app,nodes,revision}=await payload(req,LIMITS.bytes*2);
+        const {doc:{app,nodes,revision},source}=await genesis(req);
         const id=crypto.randomUUID();
         let model;
         try { model=await Model.create(loro,id,{app,nodes,revision}); } catch { throw Error("body"); }
         if(model.full) throw Object.assign(Error("size"),{code:"MK413"});
         const copy=model.snapshot();
-        await share(connect(env.DATABASE_URL),env.BLOBS,id,owner.sub,app,model.bytes,copy,await Room.mark(model,0,copy));
+        await share(connect(env.DATABASE_URL),env.BLOBS,id,owner.sub,app,model.bytes,copy,await Room.mark(model,0,copy),source);
         console.info("live.create.ok");
         return respond({id},201);
       }

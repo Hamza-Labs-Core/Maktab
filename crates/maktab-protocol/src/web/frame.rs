@@ -264,6 +264,7 @@ impl Command {
     /// Bytes of text it puts in. A long text takes an engine longer.
     pub fn text_bytes(&self) -> usize {
         match self {
+            Self::Pdf(PdfEdit::ImportXfdf(data)) => data.len(),
             Self::Text(edit) | Self::Type(Typed { edit, .. }) => edit.text.len(),
             Self::Span(SpanEdit {
                 change: SpanChange::Replace(text) | SpanChange::More(text),
@@ -868,7 +869,7 @@ pub(crate) fn engine_from(tag: u8) -> Result<WebEngine, WebErrorCode> {
     })
 }
 
-const FORMATS: [LocalFormat; 16] = [
+const FORMATS: [LocalFormat; 17] = [
     LocalFormat::Pdf,
     LocalFormat::Docx,
     LocalFormat::Odt,
@@ -885,6 +886,7 @@ const FORMATS: [LocalFormat; 16] = [
     LocalFormat::Odg,
     LocalFormat::Fodg,
     LocalFormat::Xfdf,
+    LocalFormat::Vsdx,
 ];
 
 pub(crate) fn format_tag_pub(format: LocalFormat) -> u8 {

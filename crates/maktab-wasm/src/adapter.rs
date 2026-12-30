@@ -361,6 +361,7 @@ impl EngineSession for TestAdapter {
                             .map_or(0, |s| u32::from_le_bytes([s.0[0], s.0[1], s.0[2], s.0[3]]));
                         (page, 1)
                     }
+                    PdfEdit::ImportXfdf(_) => return Err(WebErrorCode::Unsupported),
                     PdfEdit::Undo | PdfEdit::Redo => (0, 1),
                 };
                 if doc.rotations.len() >= MAX_ENTRIES && !doc.rotations.contains_key(&page) {
