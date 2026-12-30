@@ -735,14 +735,71 @@ pub(crate) fn span_fields<const SERVER: bool>(attrs: &Attributes<'_>) -> Map<Str
     fields.fields
 }
 
+// Live HTTP and WebSocket outcomes deliberately omit even the usual
+// correlation scope. Only these typed fields on these exact server events pass.
+struct LiveOutcome {
+    http: bool,
+    fields: Map<String, Value>,
+}
+
+impl Visit for LiveOutcome {
+    fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
+
+    fn record_bool(&mut self, field: &Field, value: bool) {
+        if self.http && field.name() == "accepted" {
+            self.fields.insert("accepted".into(), value.into());
+        }
+    }
+
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        if matches!(
+            (self.http, field.name(), value),
+            (true, "status", 100..=599) | (false, "close_code", 1000..=4999)
+        ) {
+            self.fields.insert(field.name().into(), value.into());
+        }
+    }
+}
+
+fn live_fields(event: &Event<'_>) -> Option<Map<String, Value>> {
+    let http = match event.metadata().name() {
+        "live.room.create" | "live.policy.invite" | "live.policy.link" | "live.policy.revoke"
+        | "live.policy.stop" | "live.oidc.login" | "live.oidc.callback" | "live.oidc.logout"
+        | "live.ws.upgrade" => true,
+        "live.ws.close" | "live.ws.protocol_error" => false,
+        _ => return None,
+    };
+    let mut outcome = LiveOutcome {
+        http,
+        fields: Map::new(),
+    };
+    event.record(&mut outcome);
+    Some(outcome.fields)
+}
+
 /// The line of one event that [`is_wanted`]. `scope` has the names and the fields of the spans
 /// it is in, from the outermost one.
 pub(crate) fn event_line<const SERVER: bool>(
     event: &Event<'_>,
     scope: &[(&str, Map<String, Value>)],
 ) -> String {
+    let mut fields = if SERVER {
+        live_fields(event).unwrap_or_else(|| scoped_fields::<SERVER>(event, scope))
+    } else {
+        scoped_fields::<SERVER>(event, scope)
+    };
     let meta = event.metadata();
-    let event_name = meta.name();
+    fields.insert("timestamp_ms".into(), timestamp_ms().into());
+    fields.insert("level".into(), meta.level().as_str().into());
+    fields.insert("event".into(), meta.name().into());
+    Value::Object(fields).to_string()
+}
+
+fn scoped_fields<const SERVER: bool>(
+    event: &Event<'_>,
+    scope: &[(&str, Map<String, Value>)],
+) -> Map<String, Value> {
+    let event_name = event.metadata().name();
     let mut fields = Map::new();
     for (_, parent) in scope.iter().filter(|(name, _)| *name != REQUEST_SPAN) {
         fields.extend(parent.clone());
@@ -887,8 +944,5 @@ pub(crate) fn event_line<const SERVER: bool>(
     if let Some((_, request)) = scope.iter().rev().find(|(name, _)| *name == REQUEST_SPAN) {
         fields.extend(request.clone());
     }
-    fields.insert("timestamp_ms".into(), timestamp_ms().into());
-    fields.insert("level".into(), meta.level().as_str().into());
-    fields.insert("event".into(), event_name.into());
-    Value::Object(fields).to_string()
+    fields
 }

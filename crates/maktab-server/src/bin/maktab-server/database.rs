@@ -31,7 +31,7 @@ const MIGRATE_LOCK: i64 = 0x6d61_6b74_6162;
 
 /// TLS that always checks the certificate, against the machine's trusted roots, and the
 /// host name. `SSL_CERT_FILE` names another set of roots.
-fn tls() -> Result<MakeRustlsConnect, String> {
+pub fn tls() -> Result<MakeRustlsConnect, String> {
     let mut roots = RootCertStore::empty();
     roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
     if roots.is_empty() {
@@ -61,10 +61,11 @@ pub struct Readiness {
 }
 
 impl Readiness {
-    pub fn new(logins: Vec<(Login, Config)>) -> Result<Self, String> {
+    pub fn new(logins: Vec<(Login, Config)>, sharing: bool) -> Result<Self, String> {
         Ok(Self {
             logins: Arc::new(Logins {
                 logins,
+                sharing,
                 tls: tls()?,
             }),
             last: Arc::default(),
@@ -110,6 +111,7 @@ impl LastAnswer {
 }
 
 struct Logins {
+    sharing: bool,
     logins: Vec<(Login, Config)>,
     tls: MakeRustlsConnect,
 }
@@ -123,7 +125,7 @@ impl Logins {
     }
 
     /// Connects as `login`, refuses it if it can do more than it should, and reads the
-    /// sharing switch, which the newest migration created.
+    /// sharing switch. When enabled, verify that the live schema is present too.
     async fn check_login(&self, login: &Login, config: &Config) -> Answer {
         let (mut client, connection) = config
             .connect(self.tls.clone())
@@ -141,19 +143,20 @@ impl Logins {
         if login.role != DRIVE_APP_SERVICE_ROLE {
             return Ok(());
         }
-        let enabled = sharing_enabled(&mut client)
+        let enabled = sharing_enabled(&mut client, self.sharing)
             .await
             .map_err(|error| reason(&error))?;
-        // The program has sharing off. A database that has it on is not one it may serve.
-        if enabled {
-            return Err("sharing_enabled_in_database");
+        match (self.sharing, enabled) {
+            (false, true) => Err("sharing_enabled_in_database"),
+            (true, false) => Err("sharing_disabled_in_database"),
+            _ => Ok(()),
         }
-        Ok(())
     }
 }
 
 async fn sharing_enabled(
     client: &mut tokio_postgres::Client,
+    sharing: bool,
 ) -> Result<bool, tokio_postgres::Error> {
     let tx = client.transaction().await?;
     tx.batch_execute(SET_DRIVE_APP_ROLE_SQL).await?;
@@ -161,8 +164,13 @@ async fn sharing_enabled(
     let row = tx
         .query_one("SELECT enabled FROM public.sharing_settings", &[])
         .await?;
+    let enabled: bool = row.get(0);
+    if sharing && enabled {
+        tx.query("SELECT doc_id FROM public.live_documents LIMIT 0", &[])
+            .await?;
+    }
     tx.commit().await?;
-    Ok(row.get(0))
+    Ok(enabled)
 }
 
 fn reason(error: &tokio_postgres::Error) -> Reason {

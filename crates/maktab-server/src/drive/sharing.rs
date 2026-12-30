@@ -196,6 +196,7 @@ pub(crate) fn revoke_sharing(
         "UPDATE share_links SET revoked_at=now(), generation=generation+1
               WHERE item_id=$1 AND revoked_at IS NULL",
         "DELETE FROM acl_entries WHERE item_id=$1",
+        "UPDATE live_documents SET policy='{}' WHERE doc_id=$1 AND policy<>'{}'",
         "DELETE FROM ownership_transfers WHERE item_id=$1",
         "UPDATE drive_items SET boundary='restricted' WHERE item_id=$1 AND boundary<>'restricted'",
     ] {

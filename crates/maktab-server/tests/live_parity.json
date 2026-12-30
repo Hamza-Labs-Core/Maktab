@@ -1,0 +1,11 @@
+{
+  "doc": "af81117a-bc7c-411e-b777-12f9af801171",
+  "hello": "4d4b010100000024af81117abc7c411eb77712f9af801171000000000000000100000056a86470656572181f65636f646563676c6f726f5f763166736368656d610166766563746f7241006866726f6e746965724100686c6173745f6c736e006a67656e65726174696f6e006c6361706162696c697469657300",
+  "projection": {
+    "rev": 1,
+    "role": "viewer",
+    "app": "nosos",
+    "nodes": [{"attrs":{"ref":"p"},"id":"<target>","parent":null,"kind":"paragraph","text":"","after":null}],
+    "threads": []
+  }
+}

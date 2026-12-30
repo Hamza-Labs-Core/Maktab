@@ -94,8 +94,12 @@ for name in MAKTAB_ENVIRONMENT MAKTAB_REGION MAKTAB_APP_DATABASE_URL \
   MAKTAB_DRIVE_APP_DATABASE_URL MAKTAB_DRIVE_LOCATOR_DATABASE_URL MAKTAB_COLLAB_DATABASE_URL; do
   said "$name is missing"
 done
+once 2 "${site[@]}" --env-file "$logins" -e MAKTAB_SHARING=invalid "$image"
+said "MAKTAB_SHARING must be off or on"
 once 2 "${site[@]}" --env-file "$logins" -e MAKTAB_SHARING=on "$image"
-said "MAKTAB_SHARING can only be off"
+for name in MAKTAB_LIVE_ORIGIN MAKTAB_OIDC_CLIENT_ID MAKTAB_OIDC_CLIENT_SECRET MAKTAB_CHECKPOINT_DIR; do
+  said "$name is missing"
+done
 once 2 "${site[@]}" --env-file "$logins" -e "MAKTAB_OWNER_DATABASE_URL=$owner" "$image"
 said "MAKTAB_OWNER_DATABASE_URL must not be given to the server"
 once 2 "${site[@]}" --env-file "$logins" -e "MAKTAB_APP_DATABASE_URL=$owner" "$image"
@@ -260,6 +264,27 @@ sql "REVOKE pg_read_all_data FROM maktab_login_app" >/dev/null
 fresh
 answers 200 '"ready":true' "$base/readyz"
 passed "sharing switched on in the database, or a login with more rights, is not ready"
+
+# The reverse mismatch also closes the request path, even on a valid host.
+start "${trust[@]}" --tmpfs /checkpoints:uid=65532,mode=0700 -e MAKTAB_SHARING=on \
+  -e MAKTAB_LIVE_ORIGIN=https://eu.maktab.qa.hamzalabs.dev -e MAKTAB_CHECKPOINT_DIR=/checkpoints \
+  -e MAKTAB_OIDC_CLIENT_ID=live-qa -e MAKTAB_OIDC_CLIENT_SECRET=test-oidc-password \
+  -e MAKTAB_LIVE_TENANT=10000000-0000-0000-0000-000000000001 \
+  -e MAKTAB_LIVE_WORKSPACE=10000000-0000-0000-0000-000000000002 \
+  -e MAKTAB_LIVE_KEY_ID=10000000-0000-0000-0000-000000000003 \
+  -e "MAKTAB_LIVE_KEY=$(openssl rand -base64 32)" -e "MAKTAB_SESSION_KEY=$(openssl rand -base64 32)"
+answers 503 sharing_disabled_in_database "$base/readyz"
+answers 503 sharing_disabled_in_database -H "$own_host" "$base/v1/live"
+sql "UPDATE public.sharing_settings SET enabled = true"
+fresh
+answers 200 '"ready":true' "$base/readyz"
+for path in /mcp /v1/agents/a /internal/blob/a /v1/workspaces/x/items /v1/live/unknown; do
+  answers 503 route_closed -H "$own_host" "$base$path"
+done
+answers 403 wrong_region "$base/v1/live"
+sql "UPDATE public.sharing_settings SET enabled = false"
+start "${trust[@]}"
+passed "sharing needs agreement between the regional host and the database"
 
 # --- the database goes away and comes back
 "${compose[@]}" stop db

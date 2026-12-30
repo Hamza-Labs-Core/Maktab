@@ -120,7 +120,7 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
     assert!(ids[regions + 1..].iter().all(|id| {
         [
             "0605_", "0606_", "0607_", "0608_", "0609_", "0610_", "0611_", "0612_", "0613_",
-            "0614_", "0803_", "0804_", "0805_", "0806_", "0807_", "0901_", "0902_",
+            "0614_", "0803_", "0804_", "0805_", "0806_", "0807_", "0901_", "0902_", "0903_",
         ]
         .iter()
         .any(|prefix| id.starts_with(prefix))
@@ -157,6 +157,7 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
             "0807_integrations",
             "0901_history_guard",
             "0902_agent_grants",
+            "0903_regional_live",
         ]
     );
 }

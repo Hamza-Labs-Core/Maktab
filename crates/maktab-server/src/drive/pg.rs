@@ -24,6 +24,7 @@ use postgres::{Client, Row, Transaction};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
+pub mod live;
 mod search;
 mod share;
 mod templates;

@@ -8,7 +8,7 @@ The crate compiles natively and for `wasm32-unknown-unknown`. Regional PostgreSQ
 
 `maktab-server` is also a program (`src/bin/maktab-server`), built as a container image by [`Dockerfile`](Dockerfile).
 
-- `maktab-server serve` answers requests. `GET /livez` says the process runs. `GET /readyz` checks the database. **No other route is open.** The routes the library knows answer `503 route_closed`, any other path `404 not_found`, and a request for another host name `403 wrong_region`. Sign-in, devices, sharing, storage, the blob gateway and connected agents have handlers in the library, but no durable store, key service or outgoing HTTPS client yet, so there is nothing safe to connect them to.
+- `maktab-server serve` exposes `GET /livez` for liveness and `GET /readyz` for database readiness. By default, known service routes return `503 route_closed`, unknown paths return `404 not_found`, and a different regional host returns `403 wrong_region`. The optional loopback mobile gateway and regional live sharing are independent.
 - `maktab-server migrate` applies the migrations that are missing, then creates the four logins below or sets their passwords to the ones in their addresses. Run it by hand. `serve` never does it.
   - Each migration and its record are committed in one transaction, so a run that is cut off leaves both or neither. `0604_share_audit_regions` has a first part of its own, which can run twice. Run `migrate` again to continue. An error names the migration.
   - SIGTERM and SIGINT stop it. It cancels the statement in the database, which undoes the open migration, and ends with exit code 1.
@@ -20,7 +20,7 @@ The crate compiles natively and for `wasm32-unknown-unknown`. Regional PostgreSQ
 | `MAKTAB_ENVIRONMENT` | serve | `production`, `stage` or `qa` |
 | `MAKTAB_REGION` | serve | `eu` or `us`. `me-ksa` is refused: no database in the Kingdom has been checked. |
 | `PORT` | serve | Optional, `8080` |
-| `MAKTAB_SHARING` | serve | Optional. Only `off` is accepted until issues #69, #70 and #84 are done. |
+| `MAKTAB_SHARING` | serve | Optional, defaults to `off`. Set `on` only with the live configuration below. |
 | `MAKTAB_APP_DATABASE_URL` | both | Pooled address, login `maktab_login_app` |
 | `MAKTAB_DRIVE_APP_DATABASE_URL` | both | Pooled address, login `maktab_login_drive_app` |
 | `MAKTAB_DRIVE_LOCATOR_DATABASE_URL` | both | Pooled address, login `maktab_login_drive_locator` |
@@ -29,7 +29,36 @@ The crate compiles natively and for `wasm32-unknown-unknown`. Regional PostgreSQ
 
 A missing or invalid setting stops the program with exit code 2 and its name, never its value. The database connection always uses TLS and always checks the certificate and host name, whatever `sslmode` says; `SSL_CERT_FILE` names other trusted roots.
 
-`/readyz` is not ready when the database is unreachable, not migrated, has sharing switched on, or when a login can do more than its one service role. It checks only when asked and repeats an answer for 5 seconds. A caller that disconnects does not end a check or cause another one. Point a host's regular health check at `/livez`: a regular `/readyz` would keep a database that sleeps when idle awake, and Neon bills that time. Keep `/readyz` off the public address.
+`/readyz` is not ready when the database is unreachable, not migrated, has a different sharing setting from the server, or when a login can do more than its one service role. It checks only when asked and repeats an answer for 5 seconds. A caller that disconnects does not end a check or cause another one. Point a host's regular health check at `/livez`: a regular `/readyz` would keep a database that sleeps when idle awake, and Neon bills that time. Keep `/readyz` off the public address.
+
+### Regional live sharing
+
+Use one regional server and one pre-provisioned tenant and workspace per deployment. Terminate TLS at a trusted proxy, restrict direct access to the listener, preserve Host, Origin and HTTP/1.1 WebSocket upgrade headers, and keep cookies, callback queries and share paths out of logs. Serve the browser application from the same origin. Register `/v1/live/callback` on that origin with the environment's Hamza OIDC issuer.
+
+Run `migrate` first. Provision the enabled default Hamza SSO binding, identities, active organization and workspace members, and a Drive root folder with its depth-zero ancestor record. This server only invites existing workspace members. Set all of the following for `MAKTAB_SHARING=on`.
+
+| Setting | Value |
+|---|---|
+| `MAKTAB_LIVE_ORIGIN` | Exact HTTPS origin for the configured environment and region, without a trailing slash |
+| `MAKTAB_OIDC_CLIENT_ID`, `MAKTAB_OIDC_CLIENT_SECRET` | Registered confidential client for that callback |
+| `MAKTAB_LIVE_TENANT`, `MAKTAB_LIVE_WORKSPACE` | Existing tenant and workspace UUIDs |
+| `MAKTAB_CHECKPOINT_DIR` | Absolute path to an existing private, writable, durable directory supporting hard links |
+| `MAKTAB_LIVE_KEY_ID`, `MAKTAB_LIVE_KEY` | Workspace data key UUID and 32 random bytes in standard base64 |
+| `MAKTAB_SESSION_KEY` | Separate regional root of 32 random bytes in standard base64 for session handles, login state and encrypted comments |
+
+Inject keys from the deployment secret store and retain them with backups. Replacing keys or losing the checkpoint volume can make existing documents unreadable. Keep the volume outside the web root. Back up the volume and database together. The server retains covered WAL rows and moves stopped documents to Drive trash. It does not schedule permanent deletion.
+
+Before enabling sharing, mount a dedicated regional write-once volume at `$MAKTAB_CHECKPOINT_DIR/revocations`. Keep it independent of both database and checkpoint restores. The service needs to list and read existing records and create new ones. Enforce retention and deny overwrites and deletes at the storage layer. The server creates each entry exclusively and syncs it before the database commit. An ordinary writable directory alone provides no protection from external deletion. A missing directory or unreadable record blocks live Drive access.
+
+After a restore, keep traffic closed. Read the surviving entries with `drive::pg::live::LiveLedger` and include them in the regional gateway's revocation reconcile before reopening. An entry absent from `drive_ledger_applied` fences the workspace. Reconcile reapplies revoked grants, limits downgraded roles and clears access to stopped documents. An earlier expiry conservatively removes the restored grant. Reconcile also covers a failed database commit after an entry was persisted.
+
+The database owner controls the second switch with `UPDATE public.sharing_settings SET enabled = true`. Leave it false for ordinary deployments. A mismatch returns 503 with `sharing_disabled_in_database` when the server is on or `sharing_enabled_in_database` when it is off. Check `/readyz` before admitting traffic. To disable, take the deployment out of service, set the database switch false and restart with sharing off.
+
+The allowlist covers `/v1/live`, its login, callback and logout routes, each document's room, checkpoint, projection, comments, invite, link, revoke and stop routes, and `/s/{secret}`. The owner exports the current projection before stopping with its saved revision. Editors use `maktab.collab.v1` and authenticated checkpoints. Viewers, commenters, link readers and waiting editors use `maktab.live.v1` revision notices and fetch only current projections. A configured mobile service still receives native recovery requests and DPoP checkpoint downloads. Other service routes remain closed.
+
+The Worker is independently disabled by default. From `workers/cloud-server`, use `npm run dry-run` and `npm run dry-run -- --env live-staging` to inspect the two binding sets. Neither profile configures a public route.
+
+### Image verification
 
 CI starts the image against a database with a managed provider's limits: [`tests/image/run.sh`](tests/image/run.sh). To try it on Neon, see [`docs/runbooks/neon-trial-branch.md`](../../docs/runbooks/neon-trial-branch.md).
 

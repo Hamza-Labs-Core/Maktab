@@ -18,7 +18,9 @@ use std::sync::Arc;
 
 /// Path prefixes of the routes that exist in the library. One without a slash at its end is a
 /// whole path.
-const CLOSED: [&str; 11] = [
+const CLOSED: [&str; 13] = [
+    "/v1/live",
+    "/v1/live/",
     "/v1/mobile/",
     "/mcp",
     "/v1/agents/",
@@ -35,10 +37,16 @@ const CLOSED: [&str; 11] = [
 struct App {
     site: RegionalSite,
     readiness: Readiness,
+    live: Option<crate::live::RoomRegistry>,
     mobile_port: Option<u16>,
 }
 
-pub fn router(site: RegionalSite, readiness: Readiness, mobile_port: Option<u16>) -> Router {
+pub fn router(
+    site: RegionalSite,
+    readiness: Readiness,
+    live: Option<crate::live::RoomRegistry>,
+    mobile_port: Option<u16>,
+) -> Router {
     Router::new()
         .route("/livez", get(|| async { "ok\n" }))
         .route("/readyz", get(ready))
@@ -46,6 +54,7 @@ pub fn router(site: RegionalSite, readiness: Readiness, mobile_port: Option<u16>
         .with_state(Arc::new(App {
             site,
             readiness,
+            live,
             mobile_port,
         }))
 }
@@ -73,6 +82,20 @@ async fn closed(State(app): State<Arc<App>>, request: axum::extract::Request) ->
         .map(|host| host.to_str().unwrap_or_default())
         .collect();
     let code = refusal(&app.site, uri.path(), &hosts);
+    if let Some(live) = &app.live {
+        let native = app.mobile_port.is_some()
+            && mobile_path(uri.path())
+            && request.headers().contains_key("dpop");
+        if code == DriveErrorCode::RouteClosed && !native && crate::live::allowed(&request) {
+            if let Err(reason) = app.readiness.check().await {
+                return respond(
+                    &ResponseHead::new(503).with_header("cache-control", "no-store"),
+                    reason.as_bytes().to_vec(),
+                );
+            }
+            return live.serve(request).await;
+        }
+    }
     if let Some(port) = app.mobile_port {
         if code == DriveErrorCode::RouteClosed && uri.query().is_none() && mobile_path(uri.path()) {
             let socket = uri.path().ends_with("/sync");
@@ -265,6 +288,12 @@ mod tests {
         let own = [site.host()];
         let wrong: [&[&str]; 3] = [&[], &["us.maktab.qa.hamzalabs.dev"], &[own[0], own[0]]];
         for path in [
+            "/v1/live",
+            "/v1/live/login",
+            "/v1/live/callback",
+            "/v1/live/logout",
+            "/v1/live/c048c763-31c3-4a92-8d46-4e1872a11da9/room",
+            "/v1/live/unknown",
             oidc::START_PATH,
             oidc::CALLBACK_PATH,
             "/auth/session",
