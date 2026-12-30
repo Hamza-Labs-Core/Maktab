@@ -32,6 +32,15 @@ pub(super) struct Account {
     pub subject: String,
 }
 
+pub(super) fn outcome_for(path: &str) -> fn(u16) {
+    match path {
+        "/v1/live/login" => outcome!("live.oidc.login"),
+        "/v1/live/callback" => outcome!("live.oidc.callback"),
+        "/v1/live/logout" => outcome!("live.oidc.logout"),
+        _ => |_| {},
+    }
+}
+
 impl api::WebSessions for Store {
     fn identity(&self, head: &RequestHead) -> Option<(ActorId, TenantId, Uuid)> {
         let a = self.account(head).ok()??;
@@ -322,6 +331,27 @@ impl BackChannel for Https {
         self.fetch(req).ok_or(TransportError::Unreachable)
     }
 }
+fn write_request(io: &mut impl Write, req: &OutboundRequest, host: &str, path: &str) -> Option<()> {
+    write!(
+        io,
+        "{} {path} HTTP/1.0\r\nHost: {host}\r\nConnection: close\r\n",
+        req.method.as_str()
+    )
+    .ok()?;
+    if req.method == Method::Post || !req.body.is_empty() {
+        write!(io, "Content-Length: {}\r\n", req.body.len()).ok()?;
+    }
+    for (k, v) in &req.headers {
+        if k.contains(['\r', '\n']) || v.contains(['\r', '\n']) {
+            return None;
+        }
+        write!(io, "{k}: {v}\r\n").ok()?;
+    }
+    io.write_all(b"\r\n").ok()?;
+    io.write_all(&req.body).ok()?;
+    Some(())
+}
+
 impl Https {
     fn fetch(&self, req: &OutboundRequest) -> Option<OutboundResponse> {
         let host = self.0.as_str().strip_prefix("https://")?;
@@ -349,21 +379,7 @@ impl Https {
         socket.set_read_timeout(Some(limit)).ok()?;
         socket.set_write_timeout(Some(limit)).ok()?;
         let mut io = rustls::StreamOwned::new(tls, socket);
-        write!(
-            io,
-            "{} {path} HTTP/1.0\r\nHost: {host}\r\nConnection: close\r\nContent-Length: {}\r\n",
-            req.method.as_str(),
-            req.body.len()
-        )
-        .ok()?;
-        for (k, v) in &req.headers {
-            if k.contains(['\r', '\n']) || v.contains(['\r', '\n']) {
-                return None;
-            }
-            write!(io, "{k}: {v}\r\n").ok()?;
-        }
-        io.write_all(b"\r\n").ok()?;
-        io.write_all(&req.body).ok()?;
+        write_request(&mut io, req, host, path)?;
         io.flush().ok()?;
         let mut head = Vec::new();
         let mut byte = [0];

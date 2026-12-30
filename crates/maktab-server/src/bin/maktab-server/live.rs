@@ -18,7 +18,11 @@ use maktab_server::{
     },
     db,
     drive::{
-        pg::{live::Access, verify_runtime_login_role, PgDriveTx},
+        acl::{AclAuthority, ShareOrgPolicy},
+        pg::{
+            live::{Access, LiveLedger},
+            verify_runtime_login_role, PgDriveTx,
+        },
         DriveDbRole, DriveError,
     },
     http::{live as api, origin::RegionalSite, Method, RequestHead},
@@ -33,6 +37,14 @@ use std::{
 };
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
+
+// Choose a fixed emitter before moving the request into the handler. The
+// returned function has no access to request headers, URLs, identities or data.
+macro_rules! outcome {
+    ($name:literal) => {
+        |status: u16| tracing::info!(name:$name, accepted = (status < 400), status = u64::from(status))
+    };
+}
 
 #[path = "live_auth.rs"]
 mod auth;
@@ -128,6 +140,8 @@ fn error(e: Failure) -> Response {
 }
 
 struct Store {
+    ledger: Arc<LiveLedger>,
+    authority: Arc<AclAuthority>,
     cfg: Config,
     connect: Connections,
     // Only the blocking room workers retain clients. The HTTP registry itself
@@ -168,6 +182,11 @@ impl Store {
         self.with_client(db::DRIVE_APP_SERVICE_ROLE, |conn| {
             let verified = verify_runtime_login_role(conn, DriveDbRole::App)?;
             let mut tx = PgDriveTx::begin_as(conn, &verified, self.cfg.scope, actor)?;
+            if self.ledger.fence_missing(&mut tx)? {
+                // Commit the workspace fence even though the request is refused.
+                tx.commit()?;
+                return Err(BUSY);
+            }
             let result = f(&mut tx)?;
             tx.commit()?;
             Ok(result)
@@ -379,9 +398,29 @@ pub fn allowed(req: &Request) -> bool {
         && route(req.method().as_str(), req.uri().path()).is_some()
 }
 
+fn http_outcome(req: &Request) -> fn(u16) {
+    if req.headers().contains_key("upgrade") {
+        return outcome!("live.ws.upgrade");
+    }
+    let path = req.uri().path();
+    match (req.method().as_str(), path) {
+        ("POST", "/v1/live") => outcome!("live.room.create"),
+        ("GET", "/v1/live/login" | "/v1/live/callback") | ("POST", "/v1/live/logout") => {
+            auth::outcome_for(path)
+        }
+        ("POST", _) if path.starts_with("/v1/live/") => policy::outcome_for(path),
+        _ => |_| {},
+    }
+}
+
 impl RoomRegistry {
     pub fn new(cfg: Config, connect: Connections) -> Self {
+        let ledger = Arc::new(LiveLedger::new(cfg.scope, cfg.root.join("revocations")));
+        let authority = AclAuthority::new(Arc::new(SystemClock), ShareOrgPolicy::default())
+            .with_revocation_ledger(ledger.clone());
         let store = Arc::new(Store {
+            ledger,
+            authority: Arc::new(authority),
             cfg,
             connect,
             idle: None,
@@ -393,6 +432,8 @@ impl RoomRegistry {
                 tokio::task::spawn_blocking(move || {
                     let mut rt = Runtime {
                         store: Arc::new(Store {
+                            ledger: store.ledger.clone(),
+                            authority: store.authority.clone(),
                             cfg: store.cfg.clone(),
                             connect: store.connect.clone(),
                             idle: Some(Mutex::new(HashMap::new())),
@@ -428,7 +469,10 @@ impl RoomRegistry {
         rx.await.map_err(|_| BUSY)?
     }
     pub async fn serve(&self, req: Request) -> Response {
-        self.dispatch(req).await.unwrap_or_else(error)
+        let record = http_outcome(&req);
+        let response = self.dispatch(req).await.unwrap_or_else(error);
+        record(response.status().as_u16());
+        response
     }
 
     async fn dispatch(&self, req: Request) -> Result<Response> {

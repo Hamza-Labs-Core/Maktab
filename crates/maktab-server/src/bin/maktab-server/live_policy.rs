@@ -5,7 +5,18 @@ use maktab_crypto::{
     share::{hash_passcode, verify_passcode, PasscodeProfile},
     KeyPurpose, SealedBox,
 };
+use maktab_protocol::sharing::ShareRole;
 use maktab_server::http::origin::read_cookie;
+
+pub(super) fn outcome_for(path: &str) -> fn(u16) {
+    match path.rsplit('/').next() {
+        Some("invite") => outcome!("live.policy.invite"),
+        Some("link") => outcome!("live.policy.link"),
+        Some("revoke") => outcome!("live.policy.revoke"),
+        Some("stop") => outcome!("live.policy.stop"),
+        _ => |_| {},
+    }
+}
 
 pub(super) struct Visitor {
     pub account: Option<auth::Account>,
@@ -52,7 +63,7 @@ fn digest(value: &str) -> String {
 fn future(entry: &Value) -> bool {
     entry["expires"]
         .as_u64()
-        .is_some_and(|t| t > SystemClock.now_ms())
+        .is_some_and(|t| t <= 9_007_199_254_740_991 && t > SystemClock.now_ms())
 }
 fn password(body: &Value) -> Result<&str> {
     match body.get("password") {
@@ -154,6 +165,9 @@ impl Store {
         if who.role != DocumentRole::Owner {
             return Err(DENIED);
         }
+        if matches!(leaf, "invite" | "link") && !future(body) {
+            return Err(INVALID);
+        }
         let target = body["subject"]
             .as_str()
             .map(|s| self.resolve(s))
@@ -171,12 +185,12 @@ impl Store {
                     if body["savedRev"].as_u64() != Some(row.revision) {
                         return Err(CHANGED);
                     }
-                    tx.live_stop(id, owner)?;
+                    tx.live_stop(&self.authority, id, owner)?;
                     return Ok(json_reply(200, result));
                 }
                 "revoke" => {
                     if let Some(actor) = target {
-                        tx.live_grant(id, actor, None)?;
+                        tx.live_grant(&self.authority, id, actor, None)?;
                         if let Some(map) = meta["expires"].as_object_mut() {
                             map.remove(&actor.0.to_string());
                         }
@@ -188,22 +202,23 @@ impl Store {
                         return Err(INVALID);
                     }
                 }
-                "invite" if future(body) => {
+                "invite" => {
                     let actor = target.ok_or(INVALID)?;
                     let role = match body["role"].as_str() {
-                        Some("editor") => 3,
-                        Some("commenter") => 2,
-                        Some("viewer") => 1,
+                        Some("editor") => ShareRole::Editor,
+                        Some("commenter") => ShareRole::Commenter,
+                        Some("viewer") => ShareRole::Viewer,
                         _ => return Err(DENIED),
                     };
                     if actor == owner {
                         return Err(DENIED);
                     }
-                    tx.live_grant(id, actor, Some(role))?;
+                    let expires = body["expires"].as_u64().ok_or(INVALID)?;
+                    tx.live_grant(&self.authority, id, actor, Some((role, expires)))?;
                     meta["expires"][actor.0.to_string()] = body["expires"].clone();
                     result = json!({"url":format!("{origin}/#live/{id}")});
                 }
-                "link" if future(body) => {
+                "link" => {
                     let p = password(body)?;
                     let pass = if p.is_empty() {
                         None
@@ -272,12 +287,20 @@ impl Store {
                 return Err(CHANGED);
             }
             let mut meta = policy(&row)?;
+            let notes_rev = meta["notes_rev"].as_u64().unwrap_or(0);
+            let revision = |notes| {
+                if edits(who.role) {
+                    row.revision
+                } else {
+                    row.revision.saturating_add(notes)
+                }
+            };
             let mut threads = self.threads(id, &row)?;
             let list = threads.as_array_mut().ok_or(BUSY)?;
             let actor = &who.actor;
             if let Some(prior) = meta["remarks"].get(op.to_string()) {
                 return if prior.as_str() == Some(actor.as_str()) {
-                    Ok(json_reply(200, json!({"rev":row.revision})))
+                    Ok(json_reply(200, json!({"rev":revision(notes_rev)})))
                 } else {
                     Err(DENIED)
                 };
@@ -290,13 +313,7 @@ impl Store {
                     let start = a["start"].as_u64().unwrap_or(0);
                     let end = a["end"].as_u64().unwrap_or(start);
                     let len = doc.plain_text(target).unwrap_or_default().chars().count() as u64;
-                    let revision = if edits(who.role) {
-                        row.revision
-                    } else {
-                        row.revision
-                            .saturating_add(meta["notes_rev"].as_u64().unwrap_or(0))
-                    };
-                    if a["rev"].as_u64().is_some_and(|r| r != revision)
+                    if a["rev"].as_u64().is_some_and(|r| r != revision(notes_rev))
                         || !doc.nodes.contains_key(&target)
                         || start > end
                         || end > len
@@ -341,7 +358,8 @@ impl Store {
                 _ => return Err(INVALID),
             }
             meta["remarks"][op.to_string()] = json!(actor);
-            meta["notes_rev"] = json!(meta["notes_rev"].as_u64().unwrap_or(0) + 1);
+            let next = notes_rev.checked_add(1).ok_or(LIMIT)?;
+            meta["notes_rev"] = json!(next);
             let data = threads.to_string();
             if data.len() > row.limit {
                 return Err(LIMIT);
@@ -353,7 +371,7 @@ impl Store {
                 .seal(&OsRandom, &[b"comments", id.as_bytes()], data.as_bytes())
                 .map_err(|_| BUSY)?;
             tx.live_save(id, &meta.to_string(), Some(sealed.as_bytes()))?;
-            Ok(json_reply(200, json!({"rev":row.revision})))
+            Ok(json_reply(200, json!({"rev":revision(next)})))
         })
     }
 }

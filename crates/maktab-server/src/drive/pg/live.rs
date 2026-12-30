@@ -1,7 +1,17 @@
 //! Direct grants only. Every live item has a restricted boundary, a single
 //! workspace root parent and no native version. All queries run under Drive RLS.
 use super::{map_pg_err, PgDriveTx};
-use crate::drive::DriveError;
+use crate::drive::{
+    acl::{AclAuthority, AclRevocation, AclSubject},
+    DriveError,
+};
+use maktab_protocol::{
+    drive::{AclEpoch, ItemId},
+    sharing::ShareRole,
+};
+
+mod ledger;
+pub use ledger::LiveLedger;
 use maktab_protocol::{drive::DriveErrorCode, ActorId, DocumentRole};
 use uuid::Uuid;
 
@@ -131,18 +141,35 @@ impl PgDriveTx<'_> {
 
     pub fn live_grant(
         &mut self,
+        authority: &AclAuthority,
         doc: Uuid,
         actor: ActorId,
-        role: Option<i16>,
+        grant: Option<(ShareRole, u64)>,
     ) -> Result<(), DriveError> {
-        if let Some(role) = role {
+        self.live_lock()?;
+        let previous = self
+            .tx
+            .query_opt(
+                "SELECT a.role, a.signer, (d.policy->'expires'->>a.subject_id::text)::bigint
+             FROM acl_entries a LEFT JOIN live_documents d ON d.doc_id=a.item_id
+             WHERE a.item_id=$1 AND a.subject_kind='user' AND a.subject_id=$2",
+                &[&doc, &actor.0],
+            )
+            .map_err(map_pg_err)?;
+        if let Some((role, _)) = grant {
+            if !matches!(
+                role,
+                ShareRole::Viewer | ShareRole::Commenter | ShareRole::Editor
+            ) {
+                return Err(denied());
+            }
             const GRANT_ACCESS: &str = "INSERT INTO acl_entries(tenant_id,workspace_id,item_id,subject_kind,subject_id,role)
                 SELECT tenant_id,workspace_id,$1,'user',$2,$3 FROM workspace_members WHERE principal_id=$2 AND active
                 AND (expires_at IS NULL OR expires_at>now())
-                ON CONFLICT (tenant_id,workspace_id,item_id,subject_kind,subject_id) DO UPDATE SET role=excluded.role";
+                ON CONFLICT (tenant_id,workspace_id,item_id,subject_kind,subject_id) DO UPDATE SET role=excluded.role, signer=false";
             let n = self
                 .tx
-                .execute(GRANT_ACCESS, &[&doc, &actor.0, &role])
+                .execute(GRANT_ACCESS, &[&doc, &actor.0, &role.rank()])
                 .map_err(map_pg_err)?;
             if n != 1 {
                 return Err(denied());
@@ -153,9 +180,40 @@ impl PgDriveTx<'_> {
                 .execute(REVOKE_ACCESS, &[&doc, &actor.0])
                 .map_err(map_pg_err)?;
         }
-        self.tx
-            .execute("UPDATE workspaces SET acl_epoch=acl_epoch+1", &[])
-            .map_err(map_pg_err)?;
+        let epoch = self
+            .tx
+            .query_one(
+                "UPDATE workspaces SET acl_epoch=acl_epoch+1 RETURNING acl_epoch",
+                &[],
+            )
+            .map_err(map_pg_err)?
+            .get(0);
+        if let Some(old) = previous {
+            // A shortened deadline cannot be represented by a role cap. Drop
+            // the old grant on replay instead of restoring a longer lifetime.
+            let kept = if let Some((role, expires)) = grant {
+                let shortened = old
+                    .get::<_, Option<i64>>(2)
+                    .is_some_and(|end| i128::from(end) > i128::from(expires));
+                if !shortened && role.rank() >= old.get::<_, i16>(0) && !old.get::<_, bool>(1) {
+                    return Ok(());
+                }
+                (!shortened).then_some((role, false))
+            } else {
+                None
+            };
+            let scope = self.scope;
+            authority.ledger_revocation(
+                &mut self.scoped(),
+                scope,
+                AclRevocation::Grant {
+                    item_id: ItemId(doc),
+                    subject: AclSubject::User(actor),
+                    kept,
+                },
+                AclEpoch(epoch),
+            )?;
+        }
         Ok(())
     }
 
@@ -174,19 +232,23 @@ impl PgDriveTx<'_> {
         Ok(())
     }
 
-    pub fn live_stop(&mut self, doc: Uuid, actor: ActorId) -> Result<(), DriveError> {
-        self.tx
-            .execute("DELETE FROM acl_entries WHERE item_id=$1", &[&doc])
-            .map_err(map_pg_err)?;
-        self.tx
-            .execute(
-                "UPDATE live_documents SET policy='{}' WHERE doc_id=$1",
-                &[&doc],
+    pub fn live_stop(
+        &mut self,
+        authority: &AclAuthority,
+        doc: Uuid,
+        actor: ActorId,
+    ) -> Result<(), DriveError> {
+        self.live_lock()?;
+        let item_id = ItemId(doc);
+        crate::drive::sharing::revoke_sharing(&mut self.tx, item_id).map_err(map_pg_err)?;
+        let epoch = self
+            .tx
+            .query_one(
+                "UPDATE workspaces SET acl_epoch=acl_epoch+1 RETURNING acl_epoch",
+                &[],
             )
-            .map_err(map_pg_err)?;
-        self.tx
-            .execute("UPDATE workspaces SET acl_epoch=acl_epoch+1", &[])
-            .map_err(map_pg_err)?;
+            .map_err(map_pg_err)?
+            .get(0);
         const TRASH: &str = "UPDATE drive_items SET trashed_at=now(),revision=revision+1 WHERE item_id=$1 AND owner_id=$2";
         let n = self
             .tx
@@ -195,6 +257,12 @@ impl PgDriveTx<'_> {
         if n != 1 {
             return Err(denied());
         }
-        Ok(())
+        let scope = self.scope;
+        authority.ledger_revocation(
+            &mut self.scoped(),
+            scope,
+            AclRevocation::SharingStopped { item_id },
+            AclEpoch(epoch),
+        )
     }
 }

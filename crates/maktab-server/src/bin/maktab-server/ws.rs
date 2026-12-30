@@ -61,10 +61,10 @@ fn accept_digest(key: &str) -> [u8; 20] {
         0x10325476,
         0xc3d2e1f0,
     ];
-    for block in input.chunks_exact(64) {
+    for block in input.as_chunks::<64>().0 {
         let mut words = [0u32; 80];
-        for (slot, bytes) in words.iter_mut().zip(block.chunks_exact(4)) {
-            *slot = u32::from_be_bytes(bytes.try_into().expect("four bytes"));
+        for (slot, bytes) in words.iter_mut().zip(block.as_chunks::<4>().0) {
+            *slot = u32::from_be_bytes(*bytes);
         }
         for i in 16..80 {
             words[i] = (words[i - 3] ^ words[i - 8] ^ words[i - 14] ^ words[i - 16]).rotate_left(1);
@@ -90,8 +90,8 @@ fn accept_digest(key: &str) -> [u8; 20] {
         }
     }
     let mut digest = [0; 20];
-    for (chunk, word) in digest.chunks_exact_mut(4).zip(h) {
-        chunk.copy_from_slice(&word.to_be_bytes());
+    for (chunk, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(h) {
+        *chunk = word.to_be_bytes();
     }
     digest
 }
@@ -120,8 +120,11 @@ impl Frame {
     }
 }
 
+const MAX_FRAGMENTS: usize = 256;
+
 #[derive(Default)]
 struct Decoder {
+    fragments: usize,
     partial: Option<Frame>,
 }
 impl Decoder {
@@ -140,6 +143,14 @@ impl Decoder {
                 || (!control && (op == 0) != self.partial.is_some())
             {
                 return Err(1002);
+            }
+            if !fin {
+                self.fragments += 1;
+                if self.fragments > MAX_FRAGMENTS {
+                    return Err(1009);
+                }
+            } else if !control {
+                self.fragments = 0;
             }
             let len = match second & 127 {
                 126 => {
@@ -199,10 +210,20 @@ impl Decoder {
     }
 }
 
+pub(crate) fn protocol_error(code: u16) {
+    tracing::warn!(name:"live.ws.protocol_error", close_code=u64::from(code));
+}
+
+pub(crate) fn record_close(code: u16) {
+    tracing::info!(name:"live.ws.close", close_code=u64::from(code));
+}
+
 pub fn upgrade(mut req: Request, hs: Handshake, mut socket: crate::live::Socket) -> Response {
     let inbound = hyper::upgrade::on(&mut req);
     tokio::spawn(async move {
-        let Ok(io) = inbound.await else { return };
+        let Ok(io) = inbound.await else {
+            return record_close(1006);
+        };
         let (mut r, mut w) = tokio::io::split(TokioIo::new(io));
         let mut decoder = Decoder::default();
         let mut tick = tokio::time::interval(Duration::from_millis(500));
@@ -216,8 +237,11 @@ pub fn upgrade(mut req: Request, hs: Handshake, mut socket: crate::live::Socket)
                     _=tick.tick()=>None,
                     result=&mut next=>Some(match result{
                         Ok(Ok(frame))=>frame,
-                        Ok(Err(1006))=>return,
-                        Ok(Err(code))=>Frame::close(code),
+                        Ok(Err(1006)) => return record_close(1006),
+                        Ok(Err(code)) => {
+                            protocol_error(code);
+                            Frame::close(code)
+                        },
                         Err(_)=>Frame::close(1000),
                     }),
                 };
@@ -226,15 +250,30 @@ pub fn upgrade(mut req: Request, hs: Handshake, mut socket: crate::live::Socket)
                     Some(frame @ Frame(8, _)) => vec![frame],
                     Some(Frame(9, data)) => vec![Frame(10, data)],
                     Some(Frame(10, _)) => Vec::new(),
-                    data => socket.step(data).await,
+                    data => {
+                        let replies = socket.step(data).await;
+                        if replies
+                            .last()
+                            .is_some_and(|f| f.0 == 8 && f.1 == 4002u16.to_be_bytes())
+                        {
+                            protocol_error(4002);
+                        }
+                        replies
+                    }
                 };
                 for reply in replies {
                     if !matches!(
                         timeout(Duration::from_secs(5), reply.write(&mut w)).await,
                         Ok(Ok(()))
-                    ) || reply.0 == 8
-                    {
-                        return;
+                    ) {
+                        return record_close(1006);
+                    }
+                    if reply.0 == 8 {
+                        let code = match reply.1.as_slice() {
+                            [hi, lo, ..] => u16::from_be_bytes([*hi, *lo]),
+                            _ => 1005,
+                        };
+                        return record_close(code);
                     }
                 }
                 if received {
