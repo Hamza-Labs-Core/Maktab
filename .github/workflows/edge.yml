@@ -25,6 +25,9 @@ env:
   # fixes the new version needs, in all workflows of this repository.
   STABLE_RUST: "1.100.1"
   CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
   RUSTFLAGS: -D warnings
   # wasm-bindgen reads target_features before we strip the generated modules.
   CARGO_PROFILE_WASM_RELEASE_STRIP: none
@@ -62,11 +65,36 @@ jobs:
         with:
           toolchain: ${{ env.STABLE_RUST }}
           targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: cloud-dry-run
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-bin: false
       - name: Build the server policy for Workers
         run: |
           RUSTFLAGS='-D warnings --cfg getrandom_backend="wasm_js"' cargo build -p maktab-server --example cloud_policy --target wasm32-unknown-unknown --profile wasm-release
+      - name: Resolve the wasm-bindgen CLI from the build lockfile
+        id: bindgen
+        run: |
           VERSION="$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock","rb"))["package"] if p["name"] == "wasm-bindgen"))')"
-          cargo install wasm-bindgen-cli --locked --version "=$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        id: bindgen-cache
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-${{ runner.os }}-${{ runner.arch }}-${{ steps.bindgen.outputs.version }}
+      - name: Install the matching wasm-bindgen CLI
+        if: steps.bindgen-cache.outputs.cache-hit != 'true'
+        env:
+          VERSION: ${{ steps.bindgen.outputs.version }}
+        run: cargo install wasm-bindgen-cli --locked --version "=$VERSION"
+      - uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        if: github.ref == 'refs/heads/main' && steps.bindgen-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: ${{ steps.bindgen-cache.outputs.cache-primary-key }}
+      - name: Generate JS glue with the resolved wasm-bindgen version
+        run: |
           wasm-bindgen --target web --remove-name-section --remove-producers-section --out-dir workers/cloud-server/generated target/wasm32-unknown-unknown/wasm-release/examples/cloud_policy.wasm
       - name: Validate the Worker and its Durable Object without publishing
         working-directory: workers/cloud-server
@@ -97,6 +125,10 @@ jobs:
         with:
           toolchain: ${{ env.STABLE_RUST }}
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: drive-gateway-rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Add wasm32 target
         run: rustup target add wasm32-unknown-unknown
       - name: Verify zero vulnerable rsa <0.10 or native tracing-appender in wasm32 SDK graph

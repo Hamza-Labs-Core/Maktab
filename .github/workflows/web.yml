@@ -21,6 +21,9 @@ env:
   # fixes the new version needs, in all workflows of this repository.
   STABLE_RUST: "1.100.1"
   CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
   RUSTFLAGS: -D warnings
   # wasm-bindgen reads target_features before we strip the generated modules.
   CARGO_PROFILE_WASM_RELEASE_STRIP: none
@@ -65,6 +68,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: ${{ env.STABLE_RUST }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: web-wasm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-bin: false
       - name: Add wasm32 target
         run: rustup target add wasm32-unknown-unknown
       - name: Verify zero eager engines or banned crypto in maktab-web dependency graph
@@ -81,10 +89,28 @@ jobs:
         env:
           # The names of the functions stay until wasm-opt has sorted by them. It writes none.
           RUSTFLAGS: ${{ env.LAUNCHER_RUSTFLAGS }} -Csymbol-mangling-version=v0
-      - name: Generate JS glue with the resolved wasm-bindgen version
+      - name: Resolve the wasm-bindgen CLI from the build lockfile
+        id: bindgen
         run: |
           VERSION="$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock","rb"))["package"] if p["name"] == "wasm-bindgen"))')"
-          cargo install wasm-bindgen-cli --locked --version "=$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        id: bindgen-cache
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-${{ runner.os }}-${{ runner.arch }}-${{ steps.bindgen.outputs.version }}
+      - name: Install the matching wasm-bindgen CLI
+        if: steps.bindgen-cache.outputs.cache-hit != 'true'
+        env:
+          VERSION: ${{ steps.bindgen.outputs.version }}
+        run: cargo install wasm-bindgen-cli --locked --version "=$VERSION"
+      - uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        if: github.ref == 'refs/heads/main' && steps.bindgen-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: ${{ steps.bindgen-cache.outputs.cache-primary-key }}
+      - name: Generate JS glue with the resolved wasm-bindgen version
+        run: |
           wasm-bindgen --target web --out-dir target/web-bindgen --out-name maktab-web target/wasm32-unknown-unknown/wasm-release/maktab-web.wasm
       - name: Leave out the classes that nothing uses, and list the size of the rest
         run: |
@@ -282,8 +308,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      CARGO_BUILD_JOBS: 2
-      CARGO_PROFILE_DEV_DEBUG: 0
       SQLX_OFFLINE: "true"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -294,13 +318,41 @@ jobs:
         with:
           toolchain: ${{ env.STABLE_RUST }}
           targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: web-wasm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-bin: false
       - name: Build the local room and browser examples
+        env:
+          CARGO_BUILD_JOBS: 2
         run: |
           cargo build -p maktab-sdk --example shared_room
           RUSTFLAGS="$LAUNCHER_RUSTFLAGS" cargo build -p maktab-web --target wasm32-unknown-unknown --profile wasm-release
           RUSTFLAGS='-D warnings --cfg getrandom_backend="wasm_js"' cargo build -p maktab-sdk --example shared_replica --target wasm32-unknown-unknown --profile wasm-release
+      - name: Resolve the wasm-bindgen CLI from the build lockfile
+        id: bindgen
+        run: |
           VERSION="$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock","rb"))["package"] if p["name"] == "wasm-bindgen"))')"
-          cargo install wasm-bindgen-cli --locked --version "=$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        id: bindgen-cache
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-${{ runner.os }}-${{ runner.arch }}-${{ steps.bindgen.outputs.version }}
+      - name: Install the matching wasm-bindgen CLI
+        if: steps.bindgen-cache.outputs.cache-hit != 'true'
+        env:
+          VERSION: ${{ steps.bindgen.outputs.version }}
+          CARGO_BUILD_JOBS: 2
+        run: cargo install wasm-bindgen-cli --locked --version "=$VERSION"
+      - uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        if: github.ref == 'refs/heads/main' && steps.bindgen-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: ${{ steps.bindgen-cache.outputs.cache-primary-key }}
+      - name: Generate JS glue with the resolved wasm-bindgen version
+        run: |
           wasm-bindgen --target web --remove-name-section --remove-producers-section --out-dir target/shared-notes --out-name shell target/wasm32-unknown-unknown/wasm-release/maktab-web.wasm
           wasm-bindgen --target web --remove-name-section --remove-producers-section --out-dir target/shared-notes --out-name replica target/wasm32-unknown-unknown/wasm-release/examples/shared_replica.wasm
       - name: Install browser test dependencies
@@ -363,6 +415,10 @@ jobs:
         with:
           toolchain: ${{ env.STABLE_RUST }}
           components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: nosos-engine
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Fetch the pinned public document fonts
         run: |
           python3 -B scripts/ci/test_nosos_fonts.py
@@ -385,6 +441,10 @@ jobs:
         with:
           toolchain: ${{ env.STABLE_RUST }}
           components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: wathaeq-engine
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy -p maktab-wasm --features wathaeq --all-targets -- -D warnings
       - name: Test the worker crate with the Wathaeq engine
         run: cargo test -p maktab-wasm --features wathaeq
@@ -399,6 +459,10 @@ jobs:
         with:
           toolchain: ${{ env.STABLE_RUST }}
           components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: jadawel-engine
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Fetch the pinned public document fonts
         run: |
           python3 -B scripts/ci/test_nosos_fonts.py
@@ -429,6 +493,10 @@ jobs:
         with:
           toolchain: ${{ env.STABLE_RUST }}
           components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: rosoom-engine
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy -p maktab-wasm --features rosoom --all-targets -- -D warnings
       - name: Test the worker crate with the Rosoom engine
         run: cargo test -p maktab-wasm --features rosoom
@@ -442,6 +510,10 @@ jobs:
         with:
           toolchain: ${{ env.STABLE_RUST }}
           components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: shara2e7-engine
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy -p maktab-wasm --features shara2e7 --all-targets -- -D warnings
       - name: Test the worker crate with the Shara2e7 engine
         run: cargo test -p maktab-wasm --features shara2e7
