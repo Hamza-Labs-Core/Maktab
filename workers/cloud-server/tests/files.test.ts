@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { deflateRawSync } from "node:zlib";
+import { pack } from "./office.ts";
 import { loro } from "./harness.ts";
 import { blank, letters, read, shift, unzip, xml } from "../../../crates/maktab-web/js/live-files.mjs";
 import { Model } from "../../../crates/maktab-web/js/live-document.mjs";
@@ -45,21 +46,6 @@ test("paragraphs keep their direction and formatting, cells their formulas, shap
   assert.ok(diagram.some((n:any)=>n.ref===line.attrs.from) && diagram.some((n:any)=>n.ref===line.attrs.to));
 });
 
-/** A small Office file, so that a test can say exactly what is in it. */
-function pack(parts:Record<string,string>) {
-  const bodies:Buffer[]=[], index:Buffer[]=[];
-  let at=0;
-  for(const [name,text] of Object.entries(parts)) {
-    const file=Buffer.from(name), data=deflateRawSync(Buffer.from(text)), head=Buffer.alloc(30), entry=Buffer.alloc(46);
-    head.writeUInt32LE(0x04034b50,0); head.writeUInt16LE(8,8); head.writeUInt32LE(data.length,18); head.writeUInt16LE(file.length,26);
-    entry.writeUInt32LE(0x02014b50,0); entry.writeUInt16LE(8,10); entry.writeUInt32LE(data.length,20); entry.writeUInt16LE(file.length,28); entry.writeUInt32LE(at,42);
-    bodies.push(head,file,data); index.push(entry,file);
-    at+=30+file.length+data.length;
-  }
-  const end=Buffer.alloc(22), list=Buffer.concat(index);
-  end.writeUInt32LE(0x06054b50,0); end.writeUInt16LE(Object.keys(parts).length,10); end.writeUInt32LE(list.length,12); end.writeUInt32LE(at,16);
-  return new Uint8Array(Buffer.concat([...bodies,list,end]));
-}
 const word=(body:string,more={})=>pack({"word/document.xml":`<w:document xmlns:w="w"><w:body>${body}</w:body></w:document>`,...more});
 const rels=(...links:[string,string,string][])=>`<Relationships>${links.map(([id,type,target])=>`<Relationship Id="${id}" Type="http://x/${type}" Target="${target}"/>`).join("")}</Relationships>`;
 
@@ -232,4 +218,58 @@ test("native validation rejects renamed files, bad relationships and stale conte
   const nodes=structuredClone(model.list());
   nodes[0].text="another revision";
   await assert.rejects(verifyNative(good,"docx",nodes));
+});
+
+test("PDF export requires a verified original, even with no annotations",async()=>{
+  const {exportNative}=await import("../../../crates/maktab-web/js/live-files.mjs");
+  const {model}=await share(desktop+"agreement-en.pdf");
+  let requested=false;
+  await assert.rejects(exportNative(model,"pdf",{profile:"clean-copy",source:()=>{requested=true;}}),{message:"unsupported"});
+  assert.equal(requested,false);
+  for(const profile of ["preserve","preserve-source"]) {
+    await assert.rejects(exportNative(model,"pdf",{profile}),{message:"unsupported"});
+    await assert.rejects(exportNative(model,"pdf",{profile,source:async()=>new Response(null,{status:404})}),{message:"unsupported"});
+  }
+});
+
+test("inventory and visible content share one inflation budget",async()=>{
+  const {inspectSource,nativeSource}=await import("../../../crates/maktab-web/js/live-files.mjs");
+  const parts={
+    "[Content_Types].xml":'<Types><Default Extension="rels"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+    "_rels/.rels":rels(["r","officeDocument","word/document.xml"]),
+    "word/document.xml":"<document><body><p><r><t>"+"A".repeat(500)+"</t></r></p></body></document>",
+  };
+  const bytes=pack(parts), headers=new Headers((await nativeSource(bytes,"docx")).headers);
+  const size=Object.values(parts).join("").length;
+  await assert.rejects(inspectSource(bytes,headers,size-1),{message:"too_large"});
+  assert.equal((await inspectSource(bytes,headers,size)).doc.nodes[0].text.length,500);
+});
+
+test("a rebuilt Word table with no cells has valid XML before and after text",async()=>{
+  const {emptyWord}=await import("../../../crates/maktab-web/js/live-files.mjs");
+  const table={kind:"table",attrs:{}}, paragraph={kind:"paragraph",attrs:{}};
+  const bytes=emptyWord([table,paragraph,table]);
+  const body=xml(await unzip(bytes).text("word/document.xml")).one("body");
+  assert.equal(body.all("p").length,1);
+  for(const child of body.all("tbl")) {
+    assert.ok(child.one("tblPr") && child.one("tblGrid","gridCol") && child.one("tr","tc","p"));
+  }
+});
+
+test("scene fields have canonical f32 zeros and angles",async()=>{
+  const {sceneFloat,sceneAngle}=await import("../../../crates/maktab-web/js/live-engine.mjs");
+  const value=(bytes:Uint8Array)=>new DataView(bytes.buffer,bytes.byteOffset).getFloat32(0,true);
+  assert.equal(value(sceneFloat(-0)),0);
+  for(const [angle,want] of [[-90,270],[360,0],[-720,0],[725,5],[359.9999999,0],[-0,0]])
+    assert.equal(value(sceneAngle(angle)),want);
+});
+
+test("Visio follows the pages relationship and accepts any relationship prefix",async()=>{
+  const doc=await read(pack({
+    "visio/_rels/document.xml.rels":rels(["pages","pages","drawing/list.xml"]),
+    "visio/drawing/list.xml":'<Pages><Page ID="2"><Rel link:id="p"/></Page></Pages>',
+    "visio/drawing/_rels/list.xml.rels":rels(["p","page","second.xml"]),
+    "visio/drawing/second.xml":'<PageContents><Shapes><Shape ID="1"><Text>Foreground</Text></Shape></Shapes></PageContents>',
+  }),"vsdx");
+  assert.equal(doc.nodes[1].text,"Foreground");
 });

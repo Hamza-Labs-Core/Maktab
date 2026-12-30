@@ -84,6 +84,56 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
   });
   t.after(()=>browser.close());
 
+  await t.test("original sharing refuses non-native and unreadable files before upload",async t=>{
+    const {person,well}=await setup(t,browser);
+    const page=await person("alice");
+    await page.locator("#liveShare").click();
+    await page.getByRole("checkbox",{name:/original file/i}).check();
+    const input=page.locator('dialog input[type="file"]');
+    for(const [name,expected] of [["notes.txt","This kind of file cannot be shared yet."],["bad.docx","This file could not be read."]]) {
+      await input.setInputFiles({name,mimeType:"application/octet-stream",buffer:Buffer.from("text")});
+      await page.locator(".live-message:not(:empty)").waitFor();
+      assert.equal(await page.locator(".live-message").textContent(),expected);
+    }
+    await well(page);
+  });
+
+  await t.test("PDF waits for source confirmation and cannot be downloaded without history",async t=>{
+    const {person,well}=await setup(t,browser);
+    const {nativeSource}=await import("../../crates/maktab-web/js/live-files.mjs");
+    const page=await person("alice","en","wathaeq");
+    await page.locator("#liveShare").click();
+    await page.evaluate(()=>{
+      const g=globalThis as any, manifest=JSON.parse(g.maktabManifest.json);
+      manifest.workers.wathaeq="/unused.js";
+      g.maktabManifest={json:JSON.stringify(manifest)};
+      delete g.showSaveFilePicker;
+      (Window.prototype as any).showSaveFilePicker=undefined;
+    });
+    const file=fixture("agreement-en.pdf"), original=readFileSync(file);
+    const {headers}=await nativeSource(new Uint8Array(original),"pdf");
+    await page.route("**/source",route=>route.fulfill({headers,body:original}));
+    let joined=false;
+    const gate=Promise.withResolvers<void>();
+    await page.route("**/room",async route=>{
+      if(!joined){joined=true;return route.continue();}
+      await gate.promise;
+      await route.fulfill({json:{sourceFormat:"pdf"}});
+    });
+    await page.locator('dialog input[type="file"]').setInputFiles(file);
+    await saved(page);
+    const select=page.getByLabel("File format"), clean=button(page,"Save a copy without history");
+    try { assert.deepEqual(await select.locator("option").allTextContents(),["JSON","XFDF","MD"]); }
+    finally { gate.resolve(); }
+    await select.selectOption("pdf");
+    assert.equal(await clean.isDisabled(),true);
+    const [download]=await Promise.all([page.waitForEvent("download"),button(page,"Download a copy").click()]);
+    assert.deepEqual(readFileSync(await download.path()),original);
+    await select.selectOption("xfdf");
+    assert.equal(await clean.isEnabled(),true);
+    await well(page);
+  });
+
   await t.test("a whole Word document: writing together, formatting, suggestions, offline edits and revocation",{timeout:120000},async t=>{
     const {server,person,share,well}=await setup(t,browser);
     const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));

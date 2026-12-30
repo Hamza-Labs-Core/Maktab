@@ -213,3 +213,18 @@ test("native review seals a separate source, unavailable to readers and link tic
   assert.equal(bad.status,503);
   assert.doesNotMatch(await bad.text(),/deleted revision/);
 });
+
+test("native upload rejects a small ZIP expanding beyond the Worker budget with 413",async()=>{
+  const {pack}=await import("./office.ts");
+  const {createHash}=await import("node:crypto");
+  const {LIMITS}=await import("../../../crates/maktab-web/js/live-document.mjs");
+  // No declared inflated size. The actual stream must still be bounded.
+  const body=pack({"[Content_Types].xml":" ".repeat(LIMITS.bytes+1)});
+  assert.ok(body.length<100000);
+  const f=await fixture();
+  const response=await host.fetch(new Request(origin+"/v1/live",{method:"POST",body,
+    headers:{origin,"x-fixture":"alice","content-type":"application/octet-stream","import-profile":"native-review",
+      "source-format":"docx","source-sha256":createHash("sha256").update(body).digest("hex"),"manifest-digest":"0".repeat(64)}}),f.env);
+  assert.equal(response.status,413);
+  assert.equal(f.blobs.size,0);
+});
