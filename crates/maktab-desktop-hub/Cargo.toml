@@ -12,7 +12,7 @@ all = { level = "deny", priority = -1 }
 
 [dependencies]
 maktab-kit = { version = "=0.9.45", git = "https://github.com/Hamza-Labs-Core/Maktab-Kit", tag = "v0.9.45", default-features = false, features = ["update", "settings"] }
-maktab-desktop = { path = "../maktab-desktop", features = ["cloud"] }
+maktab-desktop = { path = "../maktab-desktop", features = ["hub-ipc"] }
 maktab-sdk = { path = "../maktab-sdk", features = ["cloud"] }
 maktab-slint = { path = "../maktab-slint", features = ["cloud"] }
 maktab-telemetry.workspace = true
@@ -30,3 +30,7 @@ slint-build = "=1.19.1"
 i-slint-backend-testing = "=1.19.1"
 tempfile = "3"
 zeroize = "1"
+
+[[test]]
+name = "pipes"
+harness = false

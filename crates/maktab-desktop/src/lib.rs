@@ -4,7 +4,7 @@ pub mod account;
 pub mod activation;
 #[cfg(feature = "cloud")]
 pub mod credentials;
-#[cfg(feature = "cloud")]
+#[cfg(any(feature = "cloud", feature = "hub-ipc"))]
 pub mod ipc;
 #[cfg(feature = "cloud")]
 pub mod oauth;
