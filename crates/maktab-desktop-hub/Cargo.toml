@@ -30,3 +30,7 @@ slint-build = "=1.19.1"
 i-slint-backend-testing = "=1.19.1"
 tempfile = "3"
 zeroize = "1"
+
+[[test]]
+name = "pipes"
+harness = false

@@ -134,3 +134,14 @@ fn lease_recovery() {
     assert!(lease.release(&mut hub, 20002).is_err());
     host.renew(next, 20003).unwrap();
 }
+
+#[test]
+fn one_pipe_carries_exactly_one_nonempty_utf8_frame() {
+    for bytes in [
+        vec![0, 0, 0, 0],
+        vec![0, 0, 0, 1, 255],
+        vec![0, 0, 0, 2, 123, 125, 10],
+    ] {
+        assert!(read_frame(bytes.as_slice()).is_err());
+    }
+}
