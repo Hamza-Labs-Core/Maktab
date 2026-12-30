@@ -332,6 +332,18 @@ pub fn session_account(access: String, region: String) -> Result<String, MobileE
     Ok(id.to_string())
 }
 
+/// Classify the final response after any DPoP nonce challenge. Never record
+/// the request, the proof, or the response body.
+#[uniffi::export]
+pub fn sync_http_status(status: u16) -> Result<(), MobileError> {
+    tracing::info!(name: "sync.http", status = u64::from(status));
+    match status {
+        200 => Ok(()),
+        408 | 409 | 425 | 429 | 500..=599 => Err(MobileError::Offline),
+        _ => Err(MobileError::PermissionLost),
+    }
+}
+
 #[uniffi::export]
 pub fn regional_origin(region: String) -> Result<String, MobileError> {
     let home = region_from_code(&region).ok_or(MobileError::Unsupported)?;

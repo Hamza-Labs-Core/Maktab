@@ -12,6 +12,8 @@ import androidx.core.net.toUri
 import dev.hamzalabs.maktab.core.generated.MobileException
 import dev.hamzalabs.maktab.core.generated.SignInAttempt
 import dev.hamzalabs.maktab.core.generated.SignInRequest
+import dev.hamzalabs.maktab.core.generated.SyncRecovery
+import dev.hamzalabs.maktab.core.generated.syncHttpStatus
 import dev.hamzalabs.maktab.core.generated.finishProof
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,6 +37,12 @@ import java.security.PrivateKey
 import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
+
+// HttpURLConnection returns -1 when it cannot parse a status line.
+internal fun checkedHttpStatus(status: Int): Int {
+    if (status < 0) throw IOException("missing http status")
+    return status
+}
 
 enum class SignInState { NONE, WORKING, CLOSED, CANCELLED, OFFLINE, DONE }
 
@@ -131,38 +139,52 @@ class SignIn(private val context: Context, private val scope: CoroutineScope) {
 
     private class Answer(val status: Int, val body: ByteArray, val nonce: String?)
 
-    private fun send(request: SignInRequest, proof: String?, nonceIsAnswer: Boolean = false, access: String? = null, once: String? = null, limit: Int = MAX_ANSWER): Answer {
+    private fun send(request: SignInRequest, proof: String?, nonceIsAnswer: Boolean = false, access: String? = null, once: String? = null, limit: Int = MAX_ANSWER, get: Boolean = false, sync: Boolean = false): Answer {
         val connection = URL(request.url).openConnection() as HttpURLConnection
         try {
-            connection.requestMethod = "POST"
+            if (connection.url.protocol != "https") throw MobileException.PermissionLost()
+            connection.requestMethod = if (get) "GET" else "POST"
+            connection.useCaches = false
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 15_000
             connection.readTimeout = 15_000
-            connection.doOutput = true
-            connection.setRequestProperty("Content-Type", "application/json")
+            if (!get) {
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json")
+            }
             proof?.let { connection.setRequestProperty("DPoP", it) }
             access?.let { connection.setRequestProperty("Authorization", "DPoP $it") }
             once?.let { connection.setRequestProperty("Idempotency-Key", it) }
-            connection.outputStream.use { it.write(request.body) }
-            val status = connection.responseCode
+            if (!get) connection.outputStream.use { it.write(request.body) }
+            val status = checkedHttpStatus(connection.responseCode)
             val nonce = connection.getHeaderField("DPoP-Nonce")
-            if (status !in 200..299) {
-                if (nonceIsAnswer && nonce != null) return Answer(status, ByteArray(0), nonce)
-                throw MobileException.Unsupported()
+            if (status !in 200..299 && nonceIsAnswer && nonce != null && (!sync || status == 401 || status == 400)) {
+                return Answer(status, ByteArray(0), nonce)
             }
-            return Answer(status, connection.inputStream.use { it.readNBytesCompat(limit) }, nonce)
+            if (sync && status == 409) throw MobileException.Stale()
+            if (sync || request.url.endsWith("/auth/native/refresh")) syncHttpStatus(status.toUShort())
+            if (status !in 200..299) throw MobileException.Unsupported()
+            if (get && !connection.contentType?.substringBefore(';').equals("application/octet-stream", ignoreCase = true)) {
+                throw MobileException.PermissionLost()
+            }
+            if (get && connection.contentLengthLong > limit) throw MobileException.Stale()
+            if (connection.contentLengthLong > limit) throw MobileException.BudgetExceeded()
+            return Answer(status, connection.inputStream.use { it.readNBytesCompat(limit, get) }, nonce)
         } finally {
             connection.disconnect()
         }
     }
 
-    private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
+    private fun java.io.InputStream.readNBytesCompat(limit: Int, checkpoint: Boolean): ByteArray {
         val out = java.io.ByteArrayOutputStream()
         val buffer = ByteArray(8 * 1024)
         while (true) {
             val count = read(buffer)
             if (count < 0) return out.toByteArray()
-            if (out.size() + count > limit) throw MobileException.BudgetExceeded()
+            if (out.size() + count > limit) {
+                if (checkpoint) throw MobileException.Stale()
+                throw MobileException.BudgetExceeded()
+            }
             out.write(buffer, 0, count)
         }
     }
@@ -234,6 +256,28 @@ class SignIn(private val context: Context, private val scope: CoroutineScope) {
             }
         }
     }
+
+    /** The socket host has already been pinned by syncConnect. Use a fresh proof per page
+     * and per nonce challenge, and never accept a location supplied by a room. */
+    suspend fun checkpoint(host: String, plan: SyncRecovery): Pair<List<ByteArray>, ByteArray> =
+        withContext(Dispatchers.IO) {
+            val origin = regionalOrigin(app.settings.region)
+            if (origin != "https://$host") throw MobileException.PermissionLost()
+            val key = proofKey()
+            suspend fun fetch(path: String, body: ByteArray?, limit: Int): ByteArray {
+                val access = current()
+                if (regionalOrigin(app.settings.region) != origin) throw MobileException.PermissionLost()
+                val request = SignInRequest(origin + path, body ?: byteArrayOf(), true)
+                fun attempt(nonce: String?) = send(
+                    request, prove(key, request, nonce, access, get = body == null),
+                    nonceIsAnswer = nonce == null, access = access, limit = limit, get = body == null, sync = true,
+                )
+                val first = attempt(null)
+                return if (first.status == 200) first.body else attempt(first.nonce).body
+            }
+            val replies = plan.queries.map { fetch(plan.recoveryPath, it, 128 * 1024) }
+            replies to fetch(plan.checkpointPath, null, plan.limit.toInt())
+        }
 
     suspend fun socket(id: String): okhttp3.Request = withContext(Dispatchers.IO) {
         val url = regionalOrigin(app.settings.region) + "/v1/mobile/documents/$id/sync"

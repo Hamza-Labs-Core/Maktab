@@ -7,13 +7,18 @@
 //! for the server come from here as bytes: the host owns the socket, and may open it only to
 //! the host name of the home region.
 
+mod recovery;
+use recovery::Pending;
+pub use recovery::SyncRecovery;
+
 use crate::error::MobileError;
 use crate::text_window::{minimal_change, scalar_boundaries, EditTarget};
 use maktab_collab::engine::EngineCapabilities;
 use maktab_collab::identity::{mint_entity_id, PeerRegistry};
 use maktab_crypto::{random_array, OsRandom};
 use maktab_protocol::collab::{
-    ActionSource, Codec, CollabError, Digest, EntityId, Intent, LocalOrigin, COLLAB_SCHEMA_VERSION,
+    decode_frame, decode_frame_header, ActionSource, Codec, CollabError, Digest, EntityId,
+    FrameBody, FrameKind, Intent, LocalOrigin, WireErrorCode, COLLAB_SCHEMA_VERSION,
 };
 use maktab_protocol::native::Locale;
 use maktab_protocol::{ActorId, DocumentId, DocumentRole, HomeRegion, KeyId};
@@ -53,25 +58,8 @@ pub struct SyncStep {
     pub close: bool,
     /// It may be opened again after a pause.
     pub retry: bool,
-    /// The server has a newer base than this version can fetch. Edits stay on the device.
-    pub needs_snapshot: bool,
-}
-
-impl SyncStep {
-    fn take(&mut self, actions: Vec<ClientAction>) {
-        for action in actions {
-            match action {
-                ClientAction::SendBinary(frame) => self.send.push(frame),
-                ClientAction::FetchSnapshot(_) | ClientAction::EpochResetRequired(_) => {
-                    self.needs_snapshot = true;
-                }
-                ClientAction::CloseSocket { retryable } => {
-                    self.close = true;
-                    self.retry = retryable;
-                }
-            }
-        }
-    }
+    /// Close the transport, fetch and install this checkpoint before disconnecting the SDK.
+    pub recovery: Option<SyncRecovery>,
 }
 
 fn journal_fault(error: &JournalError) -> MobileError {
@@ -130,6 +118,8 @@ struct Node {
 pub(crate) struct OfflineStore {
     /// `None` only while it is being closed.
     client: Option<SyncClient<SqliteJournal>>,
+    pending: Option<Pending>,
+    ticket: u64,
     peers: PeerRegistry,
     scope: JournalScope,
     source: Digest,
@@ -202,12 +192,20 @@ impl OfflineStore {
         .map_err(|e| journal_fault(&e))?;
         let mut store = Self {
             client: Some(client),
+            ticket: 0,
+            pending: None,
             peers,
             scope,
             source,
             writer,
             nodes: BTreeMap::new(),
         };
+        // Finish a reset interrupted between the two atomic journal transactions.
+        // A conflict must not make the whole document impossible to open.
+        // The SDK keeps the branch marked RecoveryRequired until replay commits.
+        if store.resume_replay().is_err() {
+            tracing::warn!(name: "sync.replay_pending", outbox = store.report().outbox);
+        }
         store.refresh()?;
         Ok(store)
     }
@@ -411,6 +409,10 @@ impl OfflineStore {
 
     /// The first frame of a new connection.
     pub(crate) fn connect(&mut self, now_ms: u64) -> Result<Vec<u8>, MobileError> {
+        self.pending = None;
+        if self.resume_replay()? {
+            self.refresh()?;
+        }
         self.client()?
             .begin_connect(now_ms, true)
             .map_err(|e| sync_fault(&e))
@@ -418,30 +420,78 @@ impl OfflineStore {
 
     /// Take a frame of the server, and offer what waits as soon as the connection is live.
     pub(crate) fn receive(&mut self, frame: &[u8], now_ms: u64) -> Result<SyncStep, MobileError> {
-        let client = self.client()?;
-        let mut step = SyncStep::default();
-        step.take(
-            client
-                .on_server_binary(frame, now_ms, true)
-                .map_err(|e| journal_fault(&e))?,
-        );
-        let offers = client.flush_pending_offers().map_err(|e| sync_fault(&e))?;
-        step.send.extend(offers);
+        // No later frame may change the receipt query's ordered outbox prefix.
+        if self.pending.is_some() {
+            return Err(MobileError::Stale);
+        }
+        let header = decode_frame_header(frame).map_err(|_| MobileError::PermissionLost)?;
+        if header.kind == FrameKind::Error {
+            let error = decode_frame(frame, Some(self.scope.doc_id))
+                .map_err(|_| MobileError::PermissionLost)?;
+            if let FrameBody::Error(e) = error.body {
+                if matches!(
+                    e.code,
+                    WireErrorCode::Denied
+                        | WireErrorCode::Protected
+                        | WireErrorCode::RegionMismatch
+                        | WireErrorCode::ForeignClientId
+                        | WireErrorCode::UpgradeRequired
+                        | WireErrorCode::CodecMismatch
+                        | WireErrorCode::InvalidFrame
+                        | WireErrorCode::CorruptCheckpoint
+                ) {
+                    return Err(MobileError::PermissionLost);
+                }
+            }
+        }
+        // Revocation fences the journal. Never erase the encrypted outbox here.
+        let actions = self
+            .client()?
+            .on_server_binary(frame, now_ms, false)
+            .map_err(|e| journal_fault(&e))?;
+        let step = self.step(actions)?;
         self.refresh()?;
         Ok(step)
     }
 
-    /// Call every second while connected.
-    pub(crate) fn tick(&mut self, now_ms: u64) -> Result<SyncStep, MobileError> {
-        let client = self.client()?;
+    fn step(&mut self, actions: Vec<ClientAction>) -> Result<SyncStep, MobileError> {
         let mut step = SyncStep::default();
-        step.take(client.on_timer(now_ms));
-        let offers = client.flush_pending_offers().map_err(|e| sync_fault(&e))?;
-        step.send.extend(offers);
+        for action in actions {
+            match action {
+                ClientAction::SendBinary(frame) => step.send.push(frame),
+                ClientAction::FetchSnapshot(snapshot) => {
+                    step.recovery = Some(self.prepare(Pending::Snapshot(snapshot))?);
+                }
+                ClientAction::EpochResetRequired(reset) => {
+                    let count = self.client()?.outbox().len();
+                    step.recovery = Some(self.prepare(Pending::Reset(reset, count))?);
+                }
+                ClientAction::CloseSocket { retryable: false } => {
+                    return Err(MobileError::PermissionLost)
+                }
+                ClientAction::CloseSocket { retryable: true } => {
+                    step.close = true;
+                    step.retry = true;
+                }
+            }
+        }
+        if !step.close && self.pending.is_none() {
+            step.send.extend(
+                self.client()?
+                    .flush_pending_offers()
+                    .map_err(|e| sync_fault(&e))?,
+            );
+        }
         Ok(step)
     }
 
+    pub(crate) fn tick(&mut self, now_ms: u64) -> Result<SyncStep, MobileError> {
+        let actions = self.client()?.on_timer(now_ms);
+        self.step(actions)
+    }
+
     pub(crate) fn disconnect(&mut self) {
+        self.pending = None;
         if let Some(client) = &mut self.client {
             client.on_disconnect();
         }

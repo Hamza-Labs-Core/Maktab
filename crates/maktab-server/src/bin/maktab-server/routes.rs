@@ -76,8 +76,9 @@ async fn closed(State(app): State<Arc<App>>, request: axum::extract::Request) ->
     if let Some(port) = app.mobile_port {
         if code == DriveErrorCode::RouteClosed && uri.query().is_none() && mobile_path(uri.path()) {
             let socket = uri.path().ends_with("/sync");
-            if (socket && request.method() == axum::http::Method::GET)
-                || (!socket && request.method() == axum::http::Method::POST)
+            let read = socket || uri.path().ends_with("/checkpoint");
+            if (read && request.method() == axum::http::Method::GET)
+                || (!read && request.method() == axum::http::Method::POST)
             {
                 if let Ok(Some(response)) = tokio::time::timeout(
                     std::time::Duration::from_secs(20),
@@ -115,7 +116,8 @@ fn mobile_path(path: &str) -> bool {
     matches!(
         (base, action),
         ("/v1/sign/envelopes", "challenge" | "approve")
-            | ("/v1/mobile/documents", "content" | "sync")
+            | ("/v1/mobile/documents", "content" | "sync" | "recovery")
+            | ("/v1/live", "checkpoint")
     ) && uuid::Uuid::parse_str(id).is_ok_and(|u| !u.is_nil() && u.to_string() == id)
 }
 
@@ -203,9 +205,10 @@ fn refusal(site: &RegionalSite, path: &str, hosts: &[&str]) -> DriveErrorCode {
         });
     if site.verify_host(&head).is_err() {
         DriveErrorCode::WrongRegion
-    } else if CLOSED
-        .iter()
-        .any(|prefix| path == *prefix || prefix.ends_with('/') && path.starts_with(prefix))
+    } else if mobile_path(path)
+        || CLOSED
+            .iter()
+            .any(|prefix| path == *prefix || prefix.ends_with('/') && path.starts_with(prefix))
     {
         DriveErrorCode::RouteClosed
     } else {
@@ -230,6 +233,11 @@ fn respond(head: &ResponseHead, body: Vec<u8>) -> Response {
 
 #[test]
 fn mobile_gateway_does_not_forward_arbitrary_routes() {
+    let id = "c048c763-31c3-4a92-8d46-4e1872a11da9";
+    assert!(mobile_path(&format!("/v1/live/{id}/checkpoint")));
+    assert!(mobile_path(&format!("/v1/mobile/documents/{id}/recovery")));
+    assert!(!mobile_path(&format!("/v1/live/{id}/room")));
+    assert!(!mobile_path("/v1/live/fake/checkpoint"));
     assert!(mobile_path("/auth/native/refresh"));
     assert!(mobile_path("/v1/sign/trust-list"));
     assert!(mobile_path(

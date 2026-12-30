@@ -367,13 +367,14 @@ impl Open {
 }
 
 /// The only names a record can have.
-const FIELDS: [&str; 35] = [
+const FIELDS: [&str; 36] = [
     "badge",
     "boundary",
     "bytes",
     "count",
     "dropped",
     "engine",
+    "epoch",
     "error",
     "evidence_age_bucket",
     "format",

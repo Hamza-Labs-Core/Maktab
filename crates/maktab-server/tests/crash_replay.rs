@@ -178,6 +178,146 @@ fn create_room_world(
     (sc, key, wal, blobs, actor)
 }
 
+fn recovery_page(
+    wal: &InMemoryRoomWalStore,
+    session: &AuthenticatedSession,
+    query: &maktab_protocol::mobile::RecoveryQuery,
+) -> Result<maktab_protocol::mobile::RecoveryPage, WireErrorCode> {
+    let body = serde_json::to_vec(query).unwrap();
+    let reply = maktab_server::collab::checkpoint::mobile_recovery_page(wal, session, &body)?;
+    assert!(reply.len() <= maktab_protocol::mobile::MAX_RECOVERY_PAGE_BYTES);
+    Ok(serde_json::from_slice(&reply).unwrap())
+}
+
+fn recovery_world() -> (
+    InMemoryRoomWalStore,
+    AuthenticatedSession,
+    maktab_protocol::mobile::RecoveryQuery,
+) {
+    let (scope, _, original, _, _) = create_room_world(51);
+    let mut room = original.load_room(scope).unwrap().unwrap();
+    let id = room.checkpoint_id.unwrap();
+    let mut record = original.load_checkpoint(scope, id).unwrap().unwrap();
+    room.epoch = 2;
+    room.prev_checkpoint_id = Some(Uuid::from_u128(88));
+    room.head_lsn = 7;
+    room.floor_lsn = 7;
+    record.epoch = 2;
+    record.stamp.epoch = 2;
+    record.at_lsn = 7;
+    let wal = InMemoryRoomWalStore::new(50_000);
+    wal.create_room(room, record).unwrap();
+    (
+        wal,
+        make_session(scope, 1, 15),
+        maktab_protocol::mobile::RecoveryQuery {
+            old_epoch: 1,
+            epoch: 2,
+            floor_lsn: 7,
+            checkpoint_id: Uuid::nil(),
+            operations: vec![],
+        },
+    )
+}
+
+#[test]
+fn mobile_descriptor_refreshes_deadline_and_only_receipt_queries_require_write() {
+    let (wal, mut session, mut query) = recovery_world();
+    session.expires_at_ms = Some(wal.now_ms());
+    wal.set_auth_session_deadline(session.auth_session, wal.now_ms() + 10_000);
+    assert!(recovery_page(&wal, &session, &query).is_ok());
+    for role in [DocumentRole::Viewer, DocumentRole::Commenter] {
+        session.role = role;
+        assert!(recovery_page(&wal, &session, &query)
+            .unwrap()
+            .receipts
+            .is_empty());
+        query
+            .operations
+            .push(maktab_protocol::OperationId(Uuid::from_u128(3)));
+        assert_eq!(
+            recovery_page(&wal, &session, &query).err(),
+            Some(WireErrorCode::Denied)
+        );
+        query.operations.clear();
+    }
+    wal.set_member_access(session.scope, session.actor_id, true, Some(wal.now_ms()));
+    assert_eq!(
+        recovery_page(&wal, &session, &query).err(),
+        Some(WireErrorCode::Revoked)
+    );
+    wal.set_member_access(session.scope, session.actor_id, true, None);
+    wal.revoke_auth_session(session.auth_session);
+    assert_eq!(
+        recovery_page(&wal, &session, &query).err(),
+        Some(WireErrorCode::Revoked)
+    );
+}
+
+#[test]
+fn mobile_descriptor_must_match_the_current_download() {
+    let (wal, session, mut query) = recovery_world();
+    query.floor_lsn = 6;
+    assert_eq!(
+        recovery_page(&wal, &session, &query).err(),
+        Some(WireErrorCode::StaleEpoch)
+    );
+    query.floor_lsn = 7;
+    query.epoch = 3;
+    assert_eq!(
+        recovery_page(&wal, &session, &query).err(),
+        Some(WireErrorCode::StaleEpoch)
+    );
+    query.epoch = 2;
+    query.checkpoint_id = wal
+        .load_room(session.scope)
+        .unwrap()
+        .unwrap()
+        .prev_checkpoint_id
+        .unwrap();
+    assert_eq!(
+        recovery_page(&wal, &session, &query).err(),
+        Some(WireErrorCode::StaleEpoch)
+    );
+}
+
+#[test]
+fn mobile_recovery_budgets_apply_to_both_page_and_checkpoint() {
+    use maktab_protocol::mobile::{
+        MAX_MOBILE_CHECKPOINT_BYTES, MAX_RECOVERY_PAGE_BYTES, RECOVERY_PAGE_SIZE,
+    };
+    let (wal, session, mut query) = recovery_world();
+    assert_eq!(
+        maktab_server::collab::checkpoint::mobile_recovery_page(
+            &wal,
+            &session,
+            &vec![0; MAX_RECOVERY_PAGE_BYTES + 1]
+        ),
+        Err(WireErrorCode::BudgetExceeded)
+    );
+    query.operations = vec![maktab_protocol::OperationId(Uuid::from_u128(3)); RECOVERY_PAGE_SIZE];
+    assert_eq!(
+        recovery_page(&wal, &session, &query)
+            .unwrap()
+            .receipts
+            .len(),
+        RECOVERY_PAGE_SIZE
+    );
+    query.operations.clear();
+    let room = wal.load_room(session.scope).unwrap().unwrap();
+    let mut record = wal
+        .load_checkpoint(session.scope, room.checkpoint_id.unwrap())
+        .unwrap()
+        .unwrap();
+    record.byte_len = u64::from(MAX_MOBILE_CHECKPOINT_BYTES) + 1;
+    let oversized = InMemoryRoomWalStore::new(wal.now_ms());
+    oversized.create_room(room, record).unwrap();
+    assert_eq!(
+        recovery_page(&oversized, &session, &query).err(),
+        Some(WireErrorCode::BudgetExceeded)
+    );
+}
+
 #[test]
 fn default_compaction_preserves_unarchived_history() {
     assert!(!CompactionConfig::default().prune_covered_hot_rows);
@@ -702,6 +842,25 @@ fn shallow_transition_advances_epoch_and_fence_and_resets_old_sessions_and_prese
     assert!(res.new_fence > old_fence);
     // LSN is never reset or reused across epochs.
     assert_eq!(wal.load_room(sc).unwrap().unwrap().head_lsn, 1);
+
+    // The metadata page reconciles the old ACK only for the actor who wrote it.
+    let query = maktab_protocol::mobile::RecoveryQuery {
+        old_epoch: 1,
+        epoch: 2,
+        floor_lsn: 1,
+        checkpoint_id: res.shallow_checkpoint.checkpoint_id,
+        operations: vec![b1.op_id, maktab_protocol::OperationId(Uuid::from_u128(77))],
+    };
+    let page = recovery_page(&wal, &s1, &query).unwrap();
+    assert_eq!(page.receipts, [1, 0]);
+    let frame = maktab_crypto::base64url_decode(&page.snapshot).unwrap();
+    let decoded = maktab_protocol::collab::decode_frame(&frame, Some(sc.doc_id)).unwrap();
+    assert!(matches!(decoded.body, FrameBody::Snapshot(snapshot)
+        if snapshot.checkpoint_id == query.checkpoint_id && snapshot.at_lsn == 1));
+    assert_eq!(
+        recovery_page(&wal, &s2, &query).err(),
+        Some(WireErrorCode::Denied)
+    );
 
     // Connected old-epoch subscribers receive RESET and are closed.
     let s2_msgs = room.drain_subscriber(s2.session_id);
