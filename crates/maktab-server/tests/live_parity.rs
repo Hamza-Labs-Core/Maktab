@@ -34,7 +34,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpStream},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 
@@ -76,17 +76,14 @@ fn request(
     }
     (status, io)
 }
+#[track_caller]
 fn http(addr: SocketAddr, actor: u8, path: &str, body: Option<Value>, status: u16) -> Vec<u8> {
     let (actual, io) = request(addr, actor, path, body, "");
     let mut bytes = Vec::new();
     io.take(1_048_577).read_to_end(&mut bytes).unwrap();
     assert!(bytes.len() <= 1_048_576);
-    assert_eq!(
-        actual,
-        status,
-        "{path}: {}",
-        String::from_utf8_lossy(&bytes)
-    );
+    // Request paths can contain identifiers and responses can contain session data.
+    assert_eq!(actual, status, "unexpected HTTP status");
     bytes
 }
 fn read(io: &mut BufReader<TcpStream>) -> Vec<u8> {
@@ -131,12 +128,10 @@ fn send(io: &mut BufReader<TcpStream>, id: DocumentId, seq: u32, body: FrameBody
     io.get_mut().write_all(&out).unwrap();
 }
 
-fn start(
-    runtime: &tokio::runtime::Runtime,
-    config: live::Config,
-    db: live::Connections,
-) -> (SocketAddr, tokio::task::JoinHandle<()>) {
-    runtime.block_on(async {
+fn start(config: live::Config, db: live::Connections) -> (SocketAddr, tokio::runtime::Runtime) {
+    // A restart must stop upgraded sockets and room workers as well as the listener.
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let addr = runtime.block_on(async {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let rooms = live::RoomRegistry::new(config, db);
@@ -144,30 +139,65 @@ fn start(
             let rooms = rooms.clone();
             async move { rooms.serve(req).await }
         });
-        (
-            addr,
-            tokio::spawn(async move { axum::serve(listener, router).await.unwrap() }),
-        )
-    })
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        addr
+    });
+    (addr, runtime)
+}
+
+fn drop_database(admin: &mut Client) {
+    // The database owner cannot terminate the service logins. PostgreSQL may
+    // still be processing disconnects after the room workers have returned.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let idle: bool = admin
+            .query_one(
+                "SELECT NOT EXISTS (SELECT FROM pg_catalog.pg_stat_activity
+                 WHERE datname = 'maktab_live_parity')",
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        if idle {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "live database sessions did not drain"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    admin
+        .batch_execute("DROP DATABASE IF EXISTS maktab_live_parity")
+        .unwrap();
 }
 
 // Responses come from TCP. Only the two generated UUID fields and the
 // numeric receipt vary. Check the entire envelope against locally encoded JSON.
 fn response_uuid(bytes: &[u8], prefix: &str) -> Uuid {
-    let (_, tail) = std::str::from_utf8(bytes)
-        .unwrap()
-        .split_once(prefix)
-        .unwrap();
-    let (id, _) = tail.split_once('"').unwrap();
-    assert_eq!(id.len(), 36);
-    Uuid::parse_str(id).unwrap()
+    std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|text| text.split_once(prefix))
+        .and_then(|(_, tail)| tail.split_once('"'))
+        .filter(|(id, _)| id.len() == 36)
+        .and_then(|(id, _)| Uuid::parse_str(id).ok())
+        .expect("missing or invalid response UUID")
+}
+
+#[track_caller]
+fn assert_response(bytes: &[u8], expected: Value) {
+    // Compare the complete message without dumping either side on failure.
+    assert!(
+        bytes == expected.to_string().as_bytes(),
+        "unexpected response body"
+    );
 }
 
 fn ready(reader: &mut BufReader<TcpStream>, rev: u64) {
     let bytes = read(reader);
     let session = response_uuid(&bytes, r#""session":""#);
     let expected = json!({"kind":"ready","session":session,"rev":rev,"waiting":false});
-    assert_eq!(bytes, expected.to_string().into_bytes());
+    assert_response(&bytes, expected);
 }
 
 fn fixture() -> Value {
@@ -270,9 +300,7 @@ fn share_edit_restart_replay_export_and_stop() {
     admin
         .batch_execute("SELECT pg_advisory_lock(5568621401980123456)")
         .unwrap();
-    admin
-        .batch_execute("DROP DATABASE IF EXISTS maktab_live_parity WITH (FORCE)")
-        .unwrap();
+    drop_database(&mut admin);
     admin
         .batch_execute("CREATE DATABASE maktab_live_parity")
         .unwrap();
@@ -340,12 +368,11 @@ fn share_edit_restart_replay_export_and_stop() {
         secret: maktab_crypto::SecretString::new("test"),
         keys,
     };
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let (addr, server) = start(&runtime, config.clone(), db.clone());
+    let (addr, server) = start(config.clone(), db.clone());
     let create = json!({"app":"nosos","nodes":[{"ref":"p","kind":"paragraph","text":"canary"}]});
     let created = http(addr, OWNER, "/v1/live", Some(create), 201);
     let id = response_uuid(&created, r#""id":""#);
-    assert_eq!(created, json!({"id":id}).to_string().into_bytes());
+    assert_response(&created, json!({"id":id}));
     let path = |leaf: &str| format!("/v1/live/{id}/{leaf}");
     for expires in [9_007_199_254_740_992_u64, 1 << 63, u64::MAX] {
         http(
@@ -401,7 +428,10 @@ fn share_edit_restart_replay_export_and_stop() {
     };
     let (mut stream, snap) = connect(addr);
     let snapshot = http(addr, EDITOR, &path("checkpoint"), None, 200);
-    assert_eq!(snap.digest, Digest(maktab_crypto::sha256(&snapshot)));
+    assert!(
+        snap.digest == Digest(maktab_crypto::sha256(&snapshot)),
+        "checkpoint digest mismatch"
+    );
     let mut engine = open_engine(
         EngineConfig {
             doc_id: doc,
@@ -454,20 +484,21 @@ fn share_edit_restart_replay_export_and_stop() {
         matches!(decode_frame(&read(&mut stream),Some(doc)).unwrap().body,FrameBody::Ack(a) if a.lsn==1)
     );
     drop(stream);
-    server.abort();
+    server.shutdown_timeout(Duration::from_secs(10));
     // Simulate the previous writer's lease expiring after a crash.
     owner
         .batch_execute("UPDATE collab_rooms SET lease_until=now()-interval '1 second'")
         .unwrap();
-    let (addr, server) = start(&runtime, config.clone(), db.clone());
+    let (addr, server) = start(config.clone(), db.clone());
     let (mut stream, _) = connect(addr);
     assert!(matches!(
         decode_frame(&read(&mut stream), Some(doc)).unwrap().body,
         FrameBody::Offer(_)
     ));
-    assert_eq!(
-        decode_frame(&read(&mut stream), Some(doc)).unwrap().body,
-        FrameBody::Update(edit.raw)
+    let replay = decode_frame(&read(&mut stream), Some(doc)).unwrap();
+    assert!(
+        replay.body == FrameBody::Update(edit.raw),
+        "unexpected replay update"
     );
     let (status, mut reader) = request(addr, VIEWER, &path("room"), None, "maktab.live.v1");
     assert_eq!(status, 101);
@@ -482,8 +513,9 @@ fn share_edit_restart_replay_export_and_stop() {
             "app":"nosos","rev":rev,"role":role,"nodes":nodes,"threads":threads
         })
     };
-    assert_eq!(view("viewer", 1, &[]), expected);
-    assert_eq!(projection, view("viewer", 1, &[]).to_string().into_bytes());
+    let viewer = view("viewer", 1, &[]);
+    assert!(viewer == expected, "viewer fixture mismatch");
+    assert_response(&projection, viewer);
     drop(reader);
 
     let mut actor = String::new();
@@ -509,15 +541,9 @@ fn share_edit_restart_replay_export_and_stop() {
             )
         };
         let receipt = post();
-        assert_eq!(post(), receipt);
-        let digits = std::str::from_utf8(&receipt)
-            .unwrap()
-            .strip_prefix(r#"{"rev":"#)
-            .unwrap()
-            .strip_suffix('}')
-            .unwrap();
-        rev = digits.parse().unwrap();
-        assert_eq!(rev, n + 2);
+        assert!(post() == receipt, "comment retry changed the receipt");
+        rev = n + 2;
+        assert_response(&receipt, json!({"rev":rev}));
         threads.push(json!({
             "id":op, "n":n, "actor":actor, "text":"note",
             "anchor":{"target":target,"start":0,"end":0},
@@ -525,15 +551,12 @@ fn share_edit_restart_replay_export_and_stop() {
         }));
     }
     let comments = http(addr, COMMENTER, &path("projection"), None, 200);
-    assert_eq!(
-        comments,
-        view("commenter", rev, &threads).to_string().into_bytes()
-    );
+    assert_response(&comments, view("commenter", rev, &threads));
     let (status, mut reader) = request(addr, VIEWER, &path("room"), None, "maktab.live.v1");
     assert_eq!(status, 101);
     ready(&mut reader, rev);
     let export = http(addr, OWNER, &path("projection"), None, 200);
-    assert_eq!(export, view("owner", 1, &threads).to_string().into_bytes());
+    assert_response(&export, view("owner", 1, &threads));
     http(addr, OWNER, &path("stop"), Some(json!({"savedRev":0})), 409);
     http(addr, OWNER, &path("stop"), Some(json!({"savedRev":1})), 200);
     http(addr, EDITOR, &path("room"), None, 403);
@@ -542,7 +565,7 @@ fn share_edit_restart_replay_export_and_stop() {
     reader.read_exact(&mut closed).unwrap();
     assert_eq!(closed, [0x88, 2, 15, 163]);
     drop((stream, reader));
-    server.abort();
+    server.shutdown_timeout(Duration::from_secs(10));
     // A DB restore can lose the stop and its receipt but not the independent ledger.
     owner
         .batch_execute(
@@ -550,16 +573,13 @@ fn share_edit_restart_replay_export_and_stop() {
         UPDATE drive_items SET trashed_at=NULL,purge_after=NULL WHERE trashed_at IS NOT NULL",
         )
         .unwrap();
-    let (addr, server) = start(&runtime, config, db);
+    let (addr, server) = start(config, db);
     http(addr, OWNER, &path("room"), None, 503);
     assert!(owner
         .query_one("SELECT reconcile_pending FROM workspaces", &[])
         .unwrap()
         .get::<_, bool>(0));
-    server.abort();
-    runtime.shutdown_timeout(Duration::from_secs(3));
+    server.shutdown_timeout(Duration::from_secs(10));
     drop(owner);
-    admin
-        .batch_execute("DROP DATABASE maktab_live_parity WITH (FORCE)")
-        .unwrap();
+    drop_database(&mut admin);
 }
