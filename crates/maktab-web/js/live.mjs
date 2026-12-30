@@ -17,6 +17,7 @@ const once=fn=>{ let running; return ()=>running??=fn().catch(error=>{ running=u
 const STATUS={saved:["Saved","تم الحفظ"],local:["Saved on this device","تم الحفظ على هذا الجهاز"],offline:["Offline","غير متصل"],
   revoked:["No longer shared","لم تعد المشاركة متاحة"],conflict:["Not saved","لم يتم الحفظ"],pending:["Saving…","جارٍ الحفظ…"]};
 const WRONG={
+  journal:["Local storage failed. Save a separate copy before closing this tab.","تعذّر الحفظ على هذا الجهاز. احفظ نسخة مستقلة قبل إغلاق علامة التبويب."],
   403:["You have no access to this document.","لا تملك صلاحية الوصول إلى هذا المستند."],
   401:["Sign in, then try again.","سجّل الدخول ثم أعد المحاولة."],
   409:["The document changed meanwhile. Try again.","تغيّر المستند في هذه الأثناء. أعد المحاولة."],
@@ -50,7 +51,7 @@ export function mount({loro,wasm,recovery},launch) {
   const signin=el("a",tr("Sign in","تسجيل الدخول"));
   // In a tab of its own: this one may hold a document that is not saved.
   Object.assign(signin,{href:"/v1/live/login",target:"_blank",rel:"noopener"});
-  let session, shown, last, kept=true, marked=[], waiting;
+  let session, shown, last, kept=true, marked=[], waiting, card;
 
   const say=(words,...more)=>message.replaceChildren(...words?[words]:[],...more.flatMap(part=>[" ",part]));
   const run=fn=>async()=>{
@@ -67,7 +68,7 @@ export function mount({loro,wasm,recovery},launch) {
     get session(){ return session; },
     view:()=>last=session.view??last,
     node:id=>ctx.view()?.get(id),
-    edits:()=>edits(session.role) && !!session.model && !session.over,
+    edits:()=>edits(session.role) && !!session.model && !session.frozen,
     look(anchor){ session.look(anchor); shown?.looked?.(); about(); },
     write(change) {
       try { return session.edit(change); }
@@ -95,16 +96,113 @@ export function mount({loro,wasm,recovery},launch) {
   const load=once(async()=>{ const module=await import(loro); await module.default({module_or_path:wasm}); return module; });
 
   // ---- People and state ----
-  function state(value,reason) {
-    kept=value!=="conflict";
+  function freeze() {
+    kept=false;
+    shown?.freeze();
+    for(const part of [downloads,comments,admin,people]) part.replaceChildren();
+  }
+  function state(value,reason,branch) {
     status.textContent=tr(...STATUS[value]);
     status.dataset.state=value;
     launch.textContent=label()+" · "+status.textContent;
-    if(value==="conflict") say(reason==="budget_exceeded"?tr(...WRONG.budget_exceeded):tr("Your last changes could not be merged. Keep a copy of them.","تعذّر دمج تغييراتك الأخيرة. احتفظ بنسخة منها."),
-      action(tr("Save a copy","حفظ نسخة"),run(async()=>{ await keep(); kept=true; })));
     if(!session.over) return;
-    shown?.freeze();
-    for(const part of [downloads,comments,admin,people]) part.replaceChildren();
+    freeze();
+    card?.remove();
+    if(branch) return recover(branch);
+    kept=true;
+    if(value==="revoked") say();
+    else say(tr(...WRONG[reason]??["Your last changes could not be merged.","تعذّر دمج تغييراتك الأخيرة."]));
+  }
+  function recover(branch) {
+    const owner=session, {branchId,entries,reason}=branch;
+    const region=card=el("section",null,"recovery-prompt");
+    region.setAttribute("role","region");
+    region.setAttribute("aria-labelledby","recovery-heading");
+    const top=el("div",null,"recovery-top"), heading=el("h3",null,"recovery-title-group");
+    heading.id="recovery-heading";
+    const svg=(tag,attrs)=>{
+      const node=document.createElementNS("http://www.w3.org/2000/svg",tag);
+      for(const [key,value] of Object.entries(attrs)) node.setAttribute(key,value);
+      return node;
+    };
+    const lock=svg("svg",{width:15,height:15,viewBox:"0 0 24 24",fill:"none",stroke:"currentColor","stroke-width":1.75,
+      "stroke-linecap":"round","stroke-linejoin":"round","aria-hidden":true});
+    lock.append(svg("rect",{x:5,y:11,width:14,height:10,rx:2}),svg("path",{d:"M8 11V7a4 4 0 0 1 8 0v4"}));
+    heading.append(lock,el("span",tr("Unsent edits found","عُثر على تعديلات لم تُرسل")));
+    top.append(heading);
+    const desc=el("p",tr("Your edits conflict with the shared version. The original will stay unchanged.",
+      "تتعارض تعديلاتك مع النسخة المشتركة. ستبقى النسخة الأصلية دون تغيير."),"recovery-desc");
+    const diff=el("div",null,"recovery-diff"), preview=el("span"), marker=el("span","+","diff-marker");
+    marker.setAttribute("aria-hidden","true");
+    preview.dir="auto";
+    preview.textContent=branch.preview || tr("Unsent changes: ","تغييرات لم تُرسل: ")+entries.length;
+    diff.append(marker,preview);
+    const actions=el("div",null,"recovery-actions"), buttons=el("div",null,"recovery-btns");
+    const meta=el("span",new Date(branch.createdAt).toLocaleString(document.documentElement.lang),"recovery-meta");
+    const result=el("output");
+    result.setAttribute("role","status");
+    result.setAttribute("aria-live","polite");
+    const report=(state,words)=>{ result.dataset.state=state; result.textContent=words; };
+    if(branch.unsealed || reason==="journal") report("error",tr(...WRONG.journal));
+    else if(reason==="budget_exceeded") report("warning",tr(...WRONG.budget_exceeded));
+    else report("warning",branch.due?tr("This copy is over 30 days old. Save it now.","مرّ أكثر من ٣٠ يومًا على هذه النسخة. احفظها الآن."):
+      tr("Save before closing this tab. The recovery key expires when it closes.","احفظ قبل إغلاق علامة التبويب. تنتهي صلاحية مفتاح الاسترداد عند إغلاقها."));
+    const offered=tr("Download offered","التنزيل متاح");
+    let busy=false;
+    const attempt=fn=>async()=>{
+      if(busy || owner.branch!==branch) return;
+      busy=true;
+      try { await fn(); }
+      catch(error) { report("error",error.name==="AbortError"?offered:tr("Could not verify the copy. Try again.","تعذّر التحقق من النسخة. أعد المحاولة.")); }
+      finally { busy=false; }
+    };
+    async function finish(saved) {
+      if(owner.branch!==branch) return;
+      await owner.clearBranch(branchId);
+      kept=true;
+      region.remove();
+      head.querySelector("button").focus();
+      if(saved) {
+        status.dataset.state="saved";
+        status.textContent=tr("Copy saved","تم حفظ النسخة");
+      }
+      owner.dispose();
+      await join(owner.id);
+    }
+    const confirmCopy=action(tr("I have the copy","لديّ النسخة"),attempt(()=>finish(true)));
+    const save=action(tr("Save a separate copy","حفظ نسخة مستقلة"),attempt(async()=>{
+      const verified=await keep("json",branch);
+      if(verified) return finish(true);
+      report("warning",offered);
+      buttons.append(confirmCopy);
+      confirmCopy.focus();
+    }));
+    const open=action(tr("Open recovery copy","فتح نسخة الاسترداد"),attempt(async()=>{
+      owner.openBranch();
+      open.replaceWith(save);
+      save.focus();
+    }));
+    for(const button of [open,save]) button.className="btn btn-primary";
+    const discard=action(tr("Discard","تجاهل"),()=>{
+      if(busy) return;
+      const dialog=el("dialog",null,"recovery-confirm"), question=el("h3",tr("Discard these edits?","هل تريد تجاهل هذه التعديلات؟"));
+      question.id="recovery-question";
+      dialog.setAttribute("aria-labelledby",question.id);
+      dialog.append(question,action(tr("Cancel","إلغاء"),()=>dialog.close()),action(discard.textContent,attempt(async()=>{
+        dialog.close();
+        await finish(false);
+      })));
+      dialog.onclose=()=>{ dialog.remove(); if(discard.isConnected) discard.focus(); };
+      region.append(dialog);
+      dialog.showModal();
+    });
+    if(!shown) content.replaceChildren();
+    buttons.append(discard,shown?save:open);
+    actions.append(meta,buttons);
+    region.append(top,desc,diff,actions,result);
+    content.before(region);
+    say();
+    (shown?save:open).focus();
   }
   const chips=new Map();
   function present() {
@@ -174,7 +272,7 @@ export function mount({loro,wasm,recovery},launch) {
   const heading=el("h3",tr("Comments","التعليقات"));
   function discuss() {
     clearTimeout(waiting);
-    if(session.over) return;
+    if(session.frozen) return;
     const now=session.threads.map(item=>{
       const key=JSON.stringify([item,quote(item.anchor),session.role,!!session.model]);
       if(!entries.has(item.id)) entries.set(item.id,thread(item.id));
@@ -187,8 +285,17 @@ export function mount({loro,wasm,recovery},launch) {
 
   // ---- Who may do what ----
   /** A copy as a file. True if it is known to be there. */
-  async function keep(ext="json") {
-    const text=exportFile(ctx.view(),session.threads,ext), suggestedName="shared-"+ctx.view().app+"."+ext;
+  async function keep(ext="json",branch) {
+    const current=ctx.view(), suggestedName="shared-"+session.app+"."+ext;
+    let text=current && exportFile(current,session.threads,ext);
+    if(branch) {
+      // A pending comment or an update that could not be replayed is absent from the projection.
+      const pending=branch.entries.filter(item=>item.note || !item.fresh || !current).map(({note,op})=>note??JSON.parse(new TextDecoder().decode(op.intent)));
+      if(pending.length || !text) {
+        const copy=text?JSON.parse(new TextDecoder().decode(text)):{app:session.app};
+        text=new TextEncoder().encode(JSON.stringify({...copy,pending}));
+      }
+    }
     if(!window.showSaveFilePicker) {
       const link=el("a");
       Object.assign(link,{href:URL.createObjectURL(new Blob([text])),download:suggestedName});
@@ -255,6 +362,7 @@ export function mount({loro,wasm,recovery},launch) {
       content.replaceChildren(made.root);
       downloads.replaceChildren(output,action(tr("Download a copy","تنزيل نسخة"),run(()=>keep(output.value))));
       made.role();
+      if(session.over){ made.freeze(); downloads.replaceChildren(); return; }
       present();
       about();
       discuss();
@@ -264,7 +372,8 @@ export function mount({loro,wasm,recovery},launch) {
       clearTimeout(waiting);
       if(patch.threads) discuss(); else waiting=setTimeout(discuss,300);
     },
-    status:({value,reason})=>state(value,reason),
+    freeze,
+    status:({value,reason,branch})=>state(value,reason,branch),
     people:present,
     role() {
       title.textContent={nosos:"Nosos",jadawel:"Jadawel",shara2e7:"Shara2e7",rosoom:"Rosoom",wathaeq:"Wathaeq"}[session.app];
@@ -279,8 +388,11 @@ export function mount({loro,wasm,recovery},launch) {
     unsent:({count})=>say(tr(count+" changes were not sent: you can no longer edit this document.","لم يُرسل "+count+" من التغييرات: لم يعد بإمكانك تعديل هذا المستند.")),
   };
   async function join(id) {
-    const kept=await journal(id,seed(id));
-    session=new Session({id,journal:kept,load,request,emit:event=>heard[event.kind](event),
+    let store;
+    try { store=await journal(id,seed(id)); }
+    catch { say(tr(...WRONG.journal)); return; }
+    shown=last=null;
+    session=new Session({id,journal:store,load,request,emit:event=>heard[event.kind](event),
       open:(path,protocol)=>new WebSocket(location.origin.replace(/^http/,"ws")+path,protocol),later:(fn,ms)=>setTimeout(fn,ms)});
     // The id alone opens nothing. It brings this tab back here after a reload.
     history.replaceState(null,"","#live/"+id);
@@ -289,7 +401,7 @@ export function mount({loro,wasm,recovery},launch) {
     await session.start();
   }
   window.addEventListener("online",()=>session?.wake());
-  window.addEventListener("beforeunload",event=>{ if(session?.unsaved && !session.over || !kept) event.preventDefault(); });
+  window.addEventListener("beforeunload",event=>{ if(session?.unsaved && !session.over || !kept){ event.preventDefault(); event.returnValue=true; } });
 
   // ---- The beginning ----
   /** What the application has open, with everything that was typed. */
@@ -363,7 +475,19 @@ export function mount({loro,wasm,recovery},launch) {
   } else if(invited) {
     panel.showModal();
     title.textContent=label();
-    const enter=run(async()=>{ await api("/v1/live/"+invited[1]+"/room"); await join(invited[1]); });
+    const enter=run(async()=>{
+      const id=invited[1];
+      try { await api("/v1/live/"+id+"/room"); }
+      catch(error) {
+        if(["401","403","404"].includes(error.message) && sessionStorage.getItem("maktab-live-"+id)) {
+          const store=await journal(id,seed(id));
+          await store.clear();
+          if(error.message==="401") return say(tr("Sign in to recover your edits","سجّل الدخول لاسترداد تعديلاتك"),signin);
+        }
+        throw error;
+      }
+      await join(id);
+    });
     content.append(action(tr("Try again","إعادة المحاولة"),enter));
     enter();
   } else open();
