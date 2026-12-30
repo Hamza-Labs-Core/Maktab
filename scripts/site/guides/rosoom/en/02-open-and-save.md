@@ -24,15 +24,15 @@ Press <kbd>P</kbd> to pin a file at the top or unpin it. Use **Remove** or <kbd>
 2. If you have unsaved changes, Rosoom asks whether to save them first. The answers are the same as when you [close with unsaved changes](02-open-and-save.md#close-with-unsaved-changes).
 3. Choose the file.
 
-Visio stencils (`.vssx` and `.vssm`) open directly into **All shapes** while keeping your current diagram open. Visio templates (`.vstx` and `.vstm`) open as an untitled new diagram. OpenDocument drawings (`.odg`) and legacy binary Visio files (`.vsd`) open as editable diagrams that save to a new `.drawio` file. Rosoom never runs embedded macros and displays a notice whenever unexecuted macros or omitted parts are present.
+Visio stencils (`.vssx` and `.vssm`) open directly into **All shapes** while keeping your current diagram open. Visio templates (`.vstx` and `.vstm`) and OpenDocument templates (`.otg`) open as an untitled new diagram. Legacy binary Visio files (`.vsd`) open as editable diagrams that save to a new `.drawio` file. Rosoom never runs embedded macros and displays a notice whenever unexecuted macros or omitted parts are present.
 
 If Rosoom cannot read the file, your diagram stays as it was. A message says: “Could not open ‘name’. The current diagram is unchanged.” A file larger than 80 MB is not opened.
 
 ## Save
 
-Press <kbd>Ctrl+S</kbd>, or choose **File** > **Save**. Rosoom writes the whole diagram, with all its pages, to the open `.drawio` or `.vsdx` file. It writes the new version beside the file, checks it, and only then puts it in place of the old one.
+Press <kbd>Ctrl+S</kbd>, or choose **File** > **Save**. Rosoom writes the whole diagram, with all its pages, to the open file, in the format of that file: `.drawio`, `.vsdx`, `.odg`, `.fodg`, `.svg`, `.mmd` or `.dot`. It writes the new version beside the file, checks it, and only then puts it in place of the old one.
 
-A new diagram, a diagram started from a `.vstx` or `.vstm` template, or an imported `.odg` or `.vsd` drawing does not overwrite its source file: pressing <kbd>Ctrl+S</kbd> opens the **Save as · .drawio** dialog instead.
+A new diagram, a diagram started from a `.vstx`, `.vstm` or `.otg` template, or an imported `.vsd` drawing does not overwrite its source file: pressing <kbd>Ctrl+S</kbd> opens the **Save as** dialog instead. The same goes for an OpenDocument, Mermaid or Graphviz file with parts that Rosoom does not show.
 
 Rosoom asks before it saves in two cases:
 
@@ -50,10 +50,32 @@ If the computer stops during a save, Rosoom tells you the next time you open the
 ## Save as
 
 1. Press <kbd>Ctrl+Shift+S</kbd> or <kbd>F12</kbd>, or choose **File** > **Save as**.
-2. The **Save as · .drawio** dialog shows a path that ends in `diagram.drawio`. Its file name is selected, so you can type another one at once. Keep it if no file has that name.
-3. Choose **Save**.
+2. The dialog shows a path that ends in `diagram.drawio`. Its file name is selected, so you can type another one at once. Keep it if no file has that name.
+3. To save in another format, choose it below the path, or type its ending. A line tells you what the format does not keep.
+4. Choose **Save**.
+
+To have `.odg` suggested instead of `.drawio`, choose it in [Settings](08-settings-and-themes.md#format-of-new-diagrams).
 
 **Save as** never replaces a file. Rosoom does not save inside its own program folder.
+
+### Open formats
+
+Any program can read and write these formats. Rosoom opens them, saves them in place, and offers them in **Save as** and **Export**.
+
+- **OpenDocument** (`.odg`, `.fodg` and the template `.otg`): the drawing format of LibreOffice Draw and other office programs. The file keeps everything in your diagram for Rosoom. If you change it in another program, Rosoom shows what that program saved. A `.fodg` is the same drawing as plain text.
+- **Editable SVG** (`.svg`): **Save as** writes a picture of the current page with the whole diagram inside. Browsers show the picture, and Rosoom and draw.io open the diagram.
+- **Mermaid** (`.mmd`): text for shapes, groups, labels, colors and connections. It does not say where the shapes are, so they are arranged anew when you open the file. Flowcharts can be saved in place. Sequence and class diagrams open for editing and are saved under a new name.
+- **Graphviz** (`.dot` or `.gv`): the same as text, and also where the shapes are.
+
+The first time you save an `.odg` from another program, or a Mermaid or Graphviz text, in its own file, Rosoom asks once. The file is written anew: comments in the text, and parts that only the other program knows, are not kept.
+
+### Convert files from the terminal
+
+Give the app a file and the name of a new one. The ending of the new name is the format:
+
+`rosoom plan.odg plan.mmd`
+
+No window opens, and an existing file is never replaced. The new file can end in `.drawio`, `.odg`, `.otg`, `.fodg`, `.svg`, `.mmd` or `.dot`.
 
 ### What can be lost
 
@@ -63,8 +85,8 @@ When you correct words, their formatting stays. In a table inside a label, edit 
 
 ## Export a copy
 
-1. Choose **Export** on the toolbar, or run **Export a copy (.drawio / .vsdx / .svg / .png / .gif)** from the command field.
-2. Type a fresh path or choose PNG, SVG, GIF, JPEG or WebP. The extension chooses the format. A .drawio copy keeps the whole document and has the same limits as saving.
+1. Choose **Export** on the toolbar, or run **Export a copy (.drawio / .odg / .vsdx / .svg / .png / .mmd / .dot)** from the command field.
+2. Type a fresh path or choose PNG, SVG, GIF, JPEG or WebP. The extension chooses the format. A .drawio or OpenDocument copy keeps the whole document and has the same limits as saving. The choices below are only for pictures.
 3. Choose **Current page**, **Selection only** or **All pages**. Selecting all pages adds a number such as -001 to each filename. Existing files stay untouched. Use **Next layer** and toggle the named layer to include or exclude it on the current page. Other pages use their visible layers.
 4. Enter a scale percentage and a border in pixels. At 200%, a 100-pixel drawing with an 8-pixel border becomes 216 pixels wide. The PNG presets switch to PNG and set the longest side before padding to the original size, 3840 or 7680 pixels. Raster images can be up to 8192 pixels on each side.
 5. Choose **Auto**, **Light** or **Dark** for the artwork. Use **Page** for the page background, **Solid** for opaque paper or **Transparent** to see through the picture. JPEG and GIF always use opaque paper. SVG keeps Arabic lettering as outlines, so the reader needs no matching font. Connectors with flow animation keep CSS dash motion in SVG (pausing when the viewer prefers reduced motion) and export as a looping animated GIF. Pages with numbered steps export one GIF frame per step.
@@ -158,9 +180,11 @@ Rosoom imports standard export files offline on your computer without sending an
 - **Lucidchart** (`.lucid` packages and standard JSON or GraphML exports): pages, flowchart shapes, sticky notes, containers and connected lines with waypoints and labels.
 - **Miro** (board `.json`, `.rtb` backups and Miro `.svg` exports with board metadata): frames, sticky notes, cards, shapes, text and connectors.
 
+Mermaid and Graphviz files open in the same way. See [Open formats](02-open-and-save.md#open-formats).
+
 To bring a diagram in:
 
-1. Press <kbd>Ctrl+O</kbd>, drag the file onto the window, or press <kbd>Ctrl+K</kbd> and choose **Import from Lucidchart, Gliffy, Miro, GraphML or Excalidraw**.
+1. Press <kbd>Ctrl+O</kbd>, drag the file onto the window, or press <kbd>Ctrl+K</kbd> and choose **Import from Lucidchart, Gliffy, Miro, GraphML, Excalidraw or Graphviz**.
 2. Edit the imported shapes, labels and connectors as usual. If the source file contained vendor-specific widgets such as web embeds, hosted videos or external smart tables, Rosoom lists the omitted items honestly in the status bar.
 3. Press <kbd>Ctrl+S</kbd> or <kbd>Ctrl+Shift+S</kbd> to save your diagram as a standard `.drawio` file that opens in both Rosoom and draw.io. Your original export file on disk is never overwritten.
 

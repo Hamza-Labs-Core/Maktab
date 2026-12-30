@@ -1,8 +1,21 @@
 # Open a document
 
-Nosos opens Word documents (`.doc`, `.docx`, `.docm`), Word templates (`.dotx`, `.dotm`), Rich Text Format (`.rtf`) and OpenDocument text (`.odt`).
+Nosos opens these files:
+
+- OpenDocument text (`.odt`), the same in one XML file (`.fodt`) and OpenDocument templates (`.ott`);
+- Word documents (`.docx`, `.docm`, `.doc`) and Word templates (`.dotx`, `.dotm`);
+- Markdown (`.md`, `.markdown`);
+- plain text (`.txt`) and Rich Text Format (`.rtf`).
 
 Opening a template makes an untitled document. Press <kbd>Ctrl+S</kbd> to choose a new name. Nosos does not run macros. In RTF files it reads Unicode and legacy Arabic text, including Windows-1256.
+
+## Open a Markdown file
+
+Press <kbd>Ctrl+O</kbd> and choose the `.md` file. Headings, lists, tasks, quotes, code, tables, links and lines across the page appear as formatted text. An Arabic paragraph runs from right to left on its own.
+
+- Pictures inside the file are shown. For a picture that is a separate file or a web address, you see its text. Nosos does not fetch anything.
+- HTML and the block of settings at the top of some files stay as plain text, and are saved as they were.
+- <kbd>Ctrl+S</kbd> saves Markdown again. See [What each format keeps](04-save-and-save-as.md#what-each-format-keeps).
 
 ## Start from a template
 
@@ -60,7 +73,7 @@ A network drive or a sleeping disk can take a minute to answer. Until then a lin
 
 A line in the window names the file and gives the reason:
 
-- **The file is damaged or is not a Word or OpenDocument file.** The file is not changed. Open it in the program that made it, or check that it has the right extension.
+- **The file is damaged, or is not in a format that Nosos opens.** The file is not changed. Open it in the program that made it, or check that it has the right extension.
 - **The file is too large or too complex to open.** Nosos reads files up to 64 MB. Split the file and try again.
 
 If you typed the path and it is wrong, or the file cannot be read, the **Open a document** box stays open and says so. Check the path and that you are allowed to open the file.

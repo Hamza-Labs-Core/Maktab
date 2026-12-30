@@ -333,13 +333,37 @@ Press <kbd>Ctrl+Shift+K</kbd>, choose **Get Data** and press <kbd>Enter</kbd>. T
 - For an XLSX or ODS workbook, append a vertical bar and the sheet name, as in C:\Sales\April.xlsx|Orders. You can also specify an Excel table name. Leave the name off to use the first visible sheet.
 - Enter a folder path to combine up to 256 supported files in filename order. Jadawel matches columns by heading even if their order changes. Keep unrelated files and the destination workbook outside that folder.
 
+### Repeat a data transformation
+
+For a table in this workbook, type `table:Items` using the table’s name. For JSON, choose a single UTF-8 file up to 8 MiB containing an array of objects. Use the same keys in every object and plain strings, numbers, booleans or nulls as values. Jadawel orders the columns by key.
+
+To run steps on every refresh, add two vertical bars after the path or table name and type a JSON array. If you selected a sheet or table in another workbook, put that name between the bars. This example cleans city names and sorts by sales.
+
+- `table:Items||[{"TrimClean":{"column":"City"}},{"SortRows":{"column":"Sales","descending":true}}]`
+
+Combine up to 64 steps. Use the headings as they appear after the previous step.
+
+- `{"FilterRows":{"column":"Sales","op":"Greater","value":"10"}}` keeps sales above 10. Other comparisons are `Less`, `Equal`, `NotEqual` and `Contains`.
+- `{"SelectColumns":{"columns":["City","Sales"]}}` keeps these columns in this order.
+- `{"RenameColumn":{"column":"City","new":"Town"}}` changes a heading.
+- `{"SplitColumn":{"column":"Code","delimiter":"-","new":"Part"}}` moves text after the first dash to an adjacent column.
+- `{"ChangeType":{"column":"Sales","to":"Number"}}` reads numbers with a decimal point. Other types are `Text` and `Boolean`.
+- `{"GroupByAggregate":{"key":"City","column":"Sales","op":"Sum","new":"Total"}}` totals sales for each city. You can also choose `Count`, `Average`, `Min` or `Max`.
+- `{"RemoveDuplicates":{"columns":["City","Sales"]}}` keeps the first row for each pair.
+
+### Record and replay sheet actions
+
+Choose **Record sheet actions** in the command field. Enter values, clear cells, apply bold or italic, or sort rows from the filter menu on this sheet. Formulas and other commands are skipped. Choose **Save recording**, review the steps and give the recording a new name. **Cancel recording** discards the recording and keeps your edits.
+
+Choose **Inspect and run recording** to see saved names, values and cell addresses. Enter a name to replay it on the same addresses. Sorting moves entire rows. Press <kbd>Ctrl+Z</kbd> once to undo the replay. A recording holds up to 128 actions and the recordings on a sheet share a 24 KiB limit. Save as XLSX to retain the recordings and their values. They never run on open.
+
 ### Review and refresh
 
 Press <kbd>Ctrl+Shift+K</kbd> and choose **Queries & Connections**. Use <kbd>Page Up</kbd> and <kbd>Page Down</kbd> to review each path, destination, row count and status. Cached means the saved data is on screen. Opening this list or a workbook does not read the sources. Excel provider connections and linked workbooks appear for reference.
 
 Enter a source number and press <kbd>Enter</kbd> to replace its imported values. To update every numbered source together, choose **Refresh All**, review the paths and press <kbd>Enter</kbd>. Press <kbd>Esc</kbd> to cancel. Only refresh paths you trust. If a file is missing or headings no longer match, the batch leaves your data unchanged. Press <kbd>Ctrl+Z</kbd> to undo a successful refresh.
 
-Save as XLSX to keep the source paths. CSV and TSV imports also include an Excel text connection. Refresh folders and workbook imports in Jadawel. Check the paths before sharing a workbook.
+Save as XLSX to keep the source paths. CSV and TSV imports without transforms also include an Excel text connection. Refresh transformed data in Jadawel. Refresh folders and workbook imports in Jadawel. Check the paths before sharing a workbook.
 
 ## Summarize records by field
 
