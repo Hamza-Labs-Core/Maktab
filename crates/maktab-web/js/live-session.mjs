@@ -19,7 +19,7 @@ export class Session {
   constructor({id,journal,load,request,open,emit,later=setTimeout}) {
     Object.assign(this,{id,journal,load,request,open,emit,later,path:"/v1/live/"+id+"/",status:"pending",reason:null,
       role:null,waiting:false,app:null,actor:null,rev:-1,head:0,model:null,outline:null,notes:[],outbox:[],unsaved:0,
-      others:new Map(),socket:null,synced:false,lost:false,over:false,attempt:0,turn:0,at:null,
+      others:new Map(),socket:null,synced:false,lost:false,frozen:false,over:false,attempt:0,turn:0,at:null,
       chain:Promise.resolve(),writing:Promise.resolve(),gate:null,holds:new Set()});
   }
   get view(){ return this.model?.outline??this.outline; }
@@ -45,11 +45,12 @@ export class Session {
   // ---- Connection ----
   async start() {
     try { for(const {key,value} of await this.journal.list()) this.outbox.push({...value,key,fresh:false}); }
-    catch { return this.fail("journal"); }
+    catch { return this.sealConflict("journal"); }
     return this.connect();
   }
   async connect() {
-    const turn=++this.turn, current=()=>!this.over && turn===this.turn;
+    if(this.frozen) return;
+    const turn=++this.turn, current=()=>!this.frozen && turn===this.turn;
     let info;
     try {
       const res=await this.request(this.path+"room");
@@ -60,10 +61,27 @@ export class Session {
       if(edits(info.role)) this.loro??=await this.load();
     } catch { return current() && this.retry(); }
     if(!current()) return;
+    if(this.actor && this.actor!==info.actor) return this.revoke();
+    // A tab can change accounts while signed out. Only replay the returning writer's queue.
+    // Older journal rows predate actor tags and retain their original tab scope.
+    if(!this.actor) this.outbox=this.outbox.filter(item=>item.actor===undefined || item.actor===info.actor);
     const collab=edits(info.role), waiting=info.role==="viewer" && info.waiting===true;
     const wasWaiting=this.waiting;
     let unsent=0;
     Object.assign(this,{role:info.role,waiting,app:info.app,actor:info.actor,policy:info.policy_rev});
+    if(!waiting && info.role!=="viewer" && this.journal.listBranches) {
+      // Recheck rights before exposing a local copy. A projection must never open a writer's history.
+      let branches;
+      try { branches=await this.journal.listBranches(); }
+      catch { if(current()) return this.sealConflict("journal"); return; }
+      if(!current()) return;
+      const branch=branches.find(b=>b.actor===this.actor && (collab || !b.snapshotBytes && !b.entries.some(item=>item.op)));
+      if(branch) {
+        this.stopTransport();
+        this.emit({kind:"role"});
+        return this.presentBranch(branch);
+      }
+    }
     if(collab) {
       // A projection's revision says nothing about the new model's checkpoint.
       if(!this.model) this.rev=-1;
@@ -81,7 +99,7 @@ export class Session {
         unsent=this.outbox.filter(item=>item.op).length;
         console.debug("live.outbox.discard",{reason:"downgrade",queued:this.outbox.length});
         this.outbox=[];
-        await this.journal.clear().catch(()=>{});
+        await this.journal.clear({activeOnly:true}).catch(()=>{});
         if(!current()) return;
       }
     }
@@ -92,6 +110,7 @@ export class Session {
     this.inbound=new Inbound(this.id);
     this.outbound=new Outbound(this.id);
     if(collab) socket.onopen=()=>{
+      if(socket!==this.socket) return;
       const peer=this.model?.peer??writer(), stamp=this.model?.stamp();
       this.peer=peer;
       this.frame("hello",{codec:CODEC,schema:SCHEMA_VERSION,peer,vector:stamp?.vector??new Uint8Array(1),frontier:stamp?.frontier??new Uint8Array(1),
@@ -102,8 +121,11 @@ export class Session {
         if(socket===this.socket) await (collab?this.receive(new Uint8Array(data)):this.read(JSON.parse(decoder.decode(data))));
       }).catch(()=>{ if(socket===this.socket) socket.close(); });
     };
-    // After the messages before it: the last one may say why.
-    socket.onclose=({code})=>{ this.chain=this.chain.then(()=>this.closed(socket,code)); };
+    // Revocation takes effect even while the message chain is waiting for a seal.
+    socket.onclose=({code})=>{
+      if(code===4003 && (socket===this.socket || this.status==="conflict")) return this.revoke();
+      this.chain=this.chain.then(()=>this.closed(socket,code));
+    };
   }
   closed(socket,code) {
     if(socket!==this.socket) return;
@@ -114,7 +136,7 @@ export class Session {
     this.emit({kind:"people"});
     if(this.over) return;
     if(code===4003) return this.revoke();
-    if(code===4002) return this.fail(this.reason??"refused");
+    if(code===4002) return this.sealConflict(this.reason??"refused");
     if(code===4001) return void this.connect();
     this.retry();
   }
@@ -122,29 +144,98 @@ export class Session {
     this.lost=true;
     this.tell();
     const turn=this.turn;
-    this.later(()=>{ if(turn===this.turn && !this.over) this.connect(); },Math.min(30000,500*2**this.attempt++)+Math.random()*300);
+    this.later(()=>{ if(turn===this.turn && !this.frozen) this.connect(); },Math.min(30000,500*2**this.attempt++)+Math.random()*300);
   }
   /** The browser is online again: do not wait for the next try. */
-  wake(){ if(!this.over && !this.socket && this.lost){ this.attempt=0; return this.connect(); } }
-  stop() {
+  wake(){ if(!this.frozen && !this.socket && this.lost){ this.attempt=0; return this.connect(); } }
+  stopTransport() {
+    this.frozen=true;
+    this.synced=false;
+    this.turn++;
+    const socket=this.socket;
+    this.socket=null;
+    socket?.close(1000);
+  }
+  dispose() {
+    this.stopTransport();
     this.over=true;
-    this.socket?.close(1000);
   }
-  end(status) {
-    this.status=status;
-    this.stop();
-    this.journal.clear().catch(()=>{});
-    this.emit({kind:"status",value:status,reason:this.reason});
-  }
+  stop(){ this.dispose(); }
   revoke(){
     console.debug("live.outbox.discard",{reason:"revoked",queued:this.outbox.length});
-    Object.assign(this,{model:null,outline:null,notes:[],outbox:[]});
-    this.end("revoked");
+    this.dispose();
+    Object.assign(this,{status:"revoked",model:null,outline:null,notes:[],outbox:[],branch:null});
+    this.journal.clear().catch(()=>{});
+    this.emit({kind:"status",value:"revoked"});
   }
-  /** Something cannot be merged or kept. The text stays on the screen, so it can be copied. */
-  fail(reason){ this.reason=reason; this.end("conflict"); }
-  tell() {
+  /** Freeze the transport now, but let every edit already accepted reach the journal. */
+  async sealConflict(reason) {
+    if(this.frozen) return;
+    this.status="conflict";
+    this.reason=reason;
+    this.stopTransport();
+    this.emit({kind:"freeze"});
+    await this.writing;
     if(this.over) return;
+    if(!this.outbox.length && !this.unsaved) return this.presentBranch(null);
+    const branch={branchId:crypto.randomUUID(),reason:this.reason,createdAt:Date.now(),actor:this.actor,
+      baseRev:this.rev,checkpointRev:this.checkpointRev,baseDigest:this.baseDigest,entries:this.outbox};
+    try {
+      branch.preview=this.preview();
+      if(this.model) branch.snapshotBytes=this.model.snapshot();
+      else if(this.outline) branch.projection={revision:this.outline.revision,patch:this.outline.whole(),threads:this.notes};
+      await this.journal.sealBranch(branch);
+      if(this.over) return;
+      this.outbox=[];
+    } catch {
+      // Even if the disk is full, the previous rows are intact and this tab can export the copy.
+      branch.unsealed=true;
+    }
+    if(!this.over) this.presentBranch(branch);
+  }
+  /** Include the surrounding words when one insertion spans several operations. */
+  preview() {
+    for(const {op,note} of this.outbox) {
+      if(note?.text) return note.text.slice(0,180);
+      if(!op) continue;
+      const intent=JSON.parse(decoder.decode(op.intent));
+      for(const change of intent.intents??[intent]) {
+        const text=change.text || change.value;
+        if(typeof text!=="string" || !text) continue;
+        const line=change.target && this.view?.get(change.target)?.text;
+        if(!line || line.length>180) return text.slice(0,180);
+        return line;
+      }
+    }
+  }
+  presentBranch(branch) {
+    this.over=true;
+    this.status="conflict";
+    this.branch=branch;
+    this.reason=branch?.reason??this.reason;
+    this.emit({kind:"status",value:this.status,reason:this.reason,branch});
+  }
+  /** The recovery view is read-only. Never feed its updates back to the live room. */
+  openBranch() {
+    const {snapshotBytes,projection}=this.branch;
+    if(snapshotBytes) {
+      const copy=new Model(this.loro,{id:this.id,peer:writer(),bytes:snapshotBytes});
+      this.outline=copy.outline;
+      this.notes=copy.threads();
+    } else if(projection) {
+      this.outline=new Outline(this.app,projection.revision);
+      this.outline.apply(projection.patch);
+      this.notes=projection.threads;
+    }
+    if(this.view) this.emit({kind:"view"});
+  }
+  async clearBranch(branchId) {
+    if(!this.branch || this.branch.branchId!==branchId) throw Error("changed");
+    await this.journal.deleteBranch(branchId,this.branch.unsealed?this.branch.entries:[]);
+    this.branch=null;
+  }
+  tell() {
+    if(this.frozen) return;
     const status=!this.synced?(this.lost?"offline":"pending"):this.unsaved?"pending":this.outbox.length?"local":"saved";
     if(status===this.status) return;
     this.status=status;
@@ -177,17 +268,22 @@ export class Session {
   async receive(bytes) {
     this.quiet=false;
     const frame=await this.inbound.next(bytes);
-    if(!frame) return;
+    if(!frame || this.frozen) return;
     const {kind,body}=frame;
     // Right before something is changed: it can close again while anything else is waited for.
     while(this.gate) await this.gate;
+    if(this.frozen) return;
     if(kind==="welcome"){ this.head=body.head_lsn; this.session=body.session; this.beat(body.heartbeat_ms); this.arrive(); }
     else if(kind==="snapshot") {
       const res=await this.request(this.path+"checkpoint");
+      if([401,403,404].includes(res.status)) return this.revoke();
       if(!res.ok) throw Error("unavailable");
       const copy=new Uint8Array(await res.arrayBuffer());
       if(copy.length!==body.size || !same(await sha256(copy),body.digest)) throw Error("changed");
       while(this.gate) await this.gate;
+      if(this.frozen) return;
+      this.baseDigest=body.digest;
+      this.checkpointRev=body.at_lsn;
       if(this.model) this.show(this.model.take(copy));
       else { this.replaceModel(new Model(this.loro,{id:this.id,peer:this.peer,bytes:copy})); this.emit({kind:"view"}); }
       this.rev=Math.max(this.rev,body.at_lsn);
@@ -202,8 +298,20 @@ export class Session {
       this.arrive();
     } else if(kind==="ack"){ this.rev=Math.max(this.rev,body.lsn); await this.confirm(body.op_id); }
     else if(kind==="presence") this.meet(body.session,body.focus?JSON.parse(decoder.decode(body.selection)):null);
-    else if(kind==="error"){ if(!body.retryable) this.fail(body.code); }
-    else if(kind==="reset"){ this.replaceModel(null); throw Error("reset"); }
+    else if(kind==="error"){ if(!body.retryable) return this.sealConflict(body.code); }
+    else if(kind==="reset"){
+      if(this.outbox.length || this.unsaved) {
+        await this.sealConflict("reset");
+        if(this.branch?.snapshotBytes) {
+          this.outline=this.model.outline;
+          this.notes=this.model.threads();
+          this.replaceModel(null);
+        }
+        return;
+      }
+      this.replaceModel(null);
+      throw Error("reset");
+    }
   }
   async read(message) {
     this.quiet=false;
@@ -221,9 +329,11 @@ export class Session {
       this.head=rev;
       if(!this.outline || rev!==this.rev) {
         const res=await this.request(this.path+"projection");
+        if([401,403,404].includes(res.status)) return this.revoke();
         if(!res.ok) throw Error("unavailable");
         const now=await res.json();
         while(this.gate) await this.gate;
+        if(this.frozen) return;
         this.outline=new Outline(now.app,now.revision);
         this.outline.apply({upserts:now.nodes,removed:[]});
         Object.assign(this,{rev:now.rev,notes:now.threads});
@@ -233,7 +343,7 @@ export class Session {
       this.arrive();
     } else if(kind==="patch") {
       while(this.gate) await this.gate;
-      if(rev<=this.rev) return;
+      if(this.frozen || rev<=this.rev) return;
       if(!this.outline || rev!==this.rev+1) throw Error("gap");
       this.outline.apply(message);
       const news=new Map(message.threads.map(thread=>[thread.id,thread]));
@@ -257,7 +367,7 @@ export class Session {
   // ---- What goes out ----
   /** Change the document. It shows at once, is kept on this device, and then goes to the room. */
   edit(change) {
-    if(this.over || !this.model) throw Error("denied");
+    if(this.frozen || !this.model) throw Error("denied");
     const ops=change(this.model);
     if(!ops.length) return ops;
     const {peer}=this.model;
@@ -272,7 +382,7 @@ export class Session {
   }
   /** Say something about the document: a comment, a reply, or that a thread is settled. */
   async note({anchor,...note}) {
-    if(this.over || !this.view || this.role==="viewer") throw Error("denied");
+    if(this.frozen || !this.view || this.role==="viewer") throw Error("denied");
     const place=anchor && (this.model?this.model.pin(anchor):{target:anchor.target,start:anchor.start,end:anchor.end,rev:this.rev});
     return this.keep(async()=>[{note:{id:crypto.randomUUID(),...note,...place && {anchor:place}}}]);
   }
@@ -286,24 +396,32 @@ export class Session {
   }
   /** First on this device, then to the room. What cannot be kept is never sent. */
   keep(make) {
+    if(this.frozen) throw Error("denied");
     const model=this.model;
     this.unsaved++;
     this.tell();
     return this.writing=this.writing.then(async()=>{
-      if(this.over) return;
+      if(this.status==="revoked") return;
       for(const item of await make()) {
-        const key=await this.journal.add(item);
-        // A terminal status can clear the journal while this write is still in flight.
-        if(this.status==="revoked" || this.status==="conflict") return this.journal.remove(key);
+        if(this.status==="revoked") return;
+        let key;
+        try { key=await this.journal.add({...item,actor:this.actor}); }
+        catch {
+          if(this.status==="revoked") return;
+          this.reason="journal";
+          // Do not await a seal here: it must wait for this write and those queued after it.
+          this.sealConflict("journal");
+        }
+        if(this.status==="revoked") return key!==undefined?this.journal.remove(key):undefined;
         this.outbox.push({...item,key,fresh:!!model && this.model===model});
       }
       this.unsaved--;
       this.flush();
       this.tell();
-    }).catch(()=>{ if(!this.over) this.fail("journal"); });
+    }).catch(()=>{ if(!this.frozen) this.sealConflict("journal"); });
   }
   flush() {
-    if(!this.synced || this.over || this.waiting) return;
+    if(!this.synced || this.frozen || this.waiting) return;
     if(this.gate) return void this.gate.then(()=>this.flush());
     try {
       for(const item of this.outbox) {
@@ -320,18 +438,20 @@ export class Session {
         this.frame("update",update);
         item.sent=true;
       }
-    } catch { this.fail("need_base"); }
+    } catch { this.sealConflict("need_base"); }
   }
   async post(item) {
     item.sent=true;
     let status=0;
     try { status=(await this.request(this.path+"comments",item.note)).status; } catch {}
-    if(this.over) return;
+    if([401,403,404].includes(status)) return this.revoke();
+    if(this.frozen) return;
     if(status>=400 && status<500 && status!==429) this.emit({kind:"refused",note:item.note,status});
     else if(status!==200) { item.sent=false; this.later(()=>this.flush(),2000); return; }
     await this.confirm(item.note.id);
   }
   async confirm(id) {
+    if(this.frozen) return;
     const item=this.outbox.find(({op,note})=>(op?.op_id??note.id)===id);
     if(!item) return;
     this.outbox.splice(this.outbox.indexOf(item),1);

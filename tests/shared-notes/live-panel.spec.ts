@@ -152,6 +152,231 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(...all);
   });
 
+  await t.test("a v2 journal survives upgrade, including old encrypted unsent edits",async t=>{
+    const {person,well}=await setup(t,browser);
+    const page=await person("alice");
+    await page.locator("#liveShare").click();
+    await button(page,"Start an empty one").waitFor();
+    const result=await page.evaluate(async()=>{
+      const path=performance.getEntriesByType("resource").find(e=>e.name.includes("/live-journal."))!.name;
+      const {seed,journal}=await import(path);
+      const room=crypto.randomUUID(), secret=seed(room), encoder=new TextEncoder(), additionalData=encoder.encode(room);
+      const key=await crypto.subtle.importKey("raw",secret,"AES-GCM",false,["encrypt"]);
+      const digest=await crypto.subtle.digest("SHA-256",new Uint8Array([...secret,...additionalData]));
+      const name=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");
+      const head=encoder.encode(JSON.stringify({note:{text:"old draft"}})), plain=new Uint8Array(4+head.length);
+      new DataView(plain.buffer).setUint32(0,head.length);
+      plain.set(head,4);
+      const iv=crypto.getRandomValues(new Uint8Array(12)), bytes=await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData},key,plain);
+      await new Promise<void>((resolve,reject)=>{
+        const opening=indexedDB.open("maktab-live",2);
+        opening.onupgradeneeded=()=>opening.result.createObjectStore("edits",{autoIncrement:true}).createIndex("name","name");
+        opening.onerror=()=>reject(opening.error);
+        opening.onsuccess=()=>{
+          const tx=opening.result.transaction("edits","readwrite");
+          tx.objectStore("edits").add({name,iv,bytes,at:1});
+          tx.oncomplete=()=>{ opening.result.close(); resolve(); };
+          tx.onabort=()=>reject(tx.error);
+        };
+      });
+      const upgraded=await journal(room,secret);
+      return (await upgraded.list()).map((row:any)=>row.value.note.text);
+    });
+    assert.deepEqual(result,["old draft"]);
+    await well(page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("encrypted recovery and honest save in "+lang,{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser);
+    const {page:owner,id}=await share("nosos",fixture("Loom Yard.docx"));
+    server.grant(id,"bob","editor");
+    const page=await person("bob",lang,"nosos","#live/"+id), logs:string[]=[];
+    page.on("console",m=>logs.push(m.text()));
+    await saved(page);
+    const ar=lang==="ar", canary="UNSENT-3791-private.docx", room=server.rooms.get(id);
+    const card=page.getByRole("region",{name:ar?"عُثر على تعديلات لم تُرسل":"Unsent edits found"});
+    assert.equal(await card.count(),0);
+    // Hold the offer until the room refuses this connection.
+    await page.evaluate(()=>{ WebSocket.prototype.send=()=>{}; });
+    await fields(page).first().fill(canary);
+    await page.locator('output[data-state="local"]').waitFor();
+    const raw=()=>page.evaluate(async()=>{
+      const db=await new Promise<IDBDatabase>((resolve,reject)=>{
+        const open=indexedDB.open("maktab-live");
+        open.onsuccess=()=>resolve(open.result);
+        open.onerror=()=>reject(open.error);
+      });
+      const stores=Array.from(db.objectStoreNames);
+      const rows=await Promise.all(stores.map(store=>new Promise<any[]>((resolve,reject)=>{
+        const request=db.transaction(store).objectStore(store).getAll();
+        request.onsuccess=()=>resolve(request.result);
+        request.onerror=()=>reject(request.error);
+      })));
+      db.close();
+      return {version:db.version,stores,branches:rows[stores.indexOf("branches")]?.length,
+        iv:rows.flat().filter(r=>r.bytes).map(r=>Array.from(r.iv)),
+        contents:JSON.stringify([rows,localStorage,sessionStorage],(_,v)=>v instanceof ArrayBuffer?new TextDecoder().decode(v):v)};
+    });
+    const before=await raw();
+    assert.ok(!before.contents.includes(canary));
+    [...room.sockets].find(s=>s.who==="bob").ws.close(4002);
+    await card.waitFor();
+    assert.equal(await page.locator("dialog.live-panel > section[role=region] + .live-content").count(),1);
+    assert.equal(await fields(page).first().getAttribute("readonly"),"");
+    const after=await raw();
+    assert.equal(after.version,3);
+    assert.deepEqual(after.stores,["branches","edits","meta"]);
+    assert.equal(after.branches,1);
+    assert.equal(after.iv[0].length,12);
+    assert.notDeepEqual(after.iv[0],before.iv[0]);
+    assert.equal((await kept(page)).length,0);
+    assert.ok(!after.contents.includes(canary));
+    assert.equal(room.store.row.rev,0);
+    await page.reload();
+    await card.waitFor();
+    await page.setViewportSize({width:640,height:400});
+    await page.evaluate(light=>{ document.documentElement.dataset.theme=light?"light":"dark"; },ar);
+    if(engine===chromium) await page.emulateMedia({forcedColors:"active",reducedMotion:"reduce"});
+    assert.equal(await card.evaluate(el=>getComputedStyle(el).direction),ar?"rtl":"ltr");
+    assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await card.getByRole("button",{name:ar?"فتح نسخة الاسترداد":"Open recovery copy"}).press("Enter");
+    assert.equal((await texts(page))[0],canary);
+    const save=card.getByRole("button",{name:ar?"حفظ نسخة مستقلة":"Save a separate copy"});
+    await page.evaluate(()=>{ (window as any).showSaveFilePicker=async()=>{throw new DOMException("cancel","AbortError");}; });
+    await save.click();
+    await card.getByRole("status").filter({hasText:ar?"التنزيل متاح":"Download offered"}).waitFor();
+    assert.equal((await raw()).branches,1);
+    const discard=card.getByRole("button",{name:ar?"تجاهل":"Discard",exact:true});
+    await discard.press("Enter");
+    const confirm=page.getByRole("dialog",{name:ar?"هل تريد تجاهل هذه التعديلات؟":"Discard these edits?"});
+    await confirm.waitFor();
+    assert.ok(await confirm.evaluate(el=>{
+      const box=el.getBoundingClientRect();
+      return Math.abs(box.x+box.width/2-innerWidth/2)<2 && Math.abs(box.y+box.height/2-innerHeight/2)<2;
+    }));
+    await page.keyboard.press("Escape");
+    await confirm.waitFor({state:"hidden"});
+    assert.ok(await discard.evaluate(el=>el===document.activeElement));
+    assert.equal((await raw()).branches,1);
+    if(ar) {
+      await discard.press("Enter");
+      await confirm.getByRole("button",{name:"تجاهل",exact:true}).click();
+    } else {
+      await page.evaluate(()=>{ (window as any).showSaveFilePicker=undefined; });
+      const downloading=page.waitForEvent("download");
+      await save.click();
+      const stream=await (await downloading).createReadStream(), chunks=[];
+      for await(const chunk of stream) chunks.push(chunk);
+      assert.equal(JSON.parse(Buffer.concat(chunks).toString()).nodes[0].text,canary);
+      assert.equal((await raw()).branches,1);
+      await card.getByRole("button",{name:"I have the copy"}).click();
+    }
+    await card.waitFor({state:"detached"});
+    assert.equal((await raw()).branches,0);
+    assert.equal(room.store.row.rev,0);
+    assert.ok(!JSON.stringify([logs,server.problems]).includes(canary));
+    await well(owner,page);
+  });
+
+  for(const sealed of [false,true]) await t.test("expired sign-in preserves "+(sealed?"a sealed branch":"unsent edits")+" until retry",async t=>{
+    const {server,share,well}=await setup(t,browser);
+    const {page,id}=await share("nosos",fixture("Loom Yard.docx"));
+    const room=server.rooms.get(id), path=server.origin+"/v1/live/"+id+"/room";
+    const card=page.getByRole("region",{name:"Unsent edits found"}), alert=page.locator(".live-message");
+    const copy="Local draft awaiting sign-in";
+    const counts=()=>page.evaluate(async()=>{
+      const db=await new Promise<IDBDatabase>((resolve,reject)=>{
+        const open=indexedDB.open("maktab-live");
+        open.onsuccess=()=>resolve(open.result);
+        open.onerror=()=>reject(open.error);
+      });
+      const stores=["edits","branches","meta"], tx=db.transaction(stores);
+      const rows=await Promise.all(stores.map(name=>new Promise<number>((resolve,reject)=>{
+        const request=tx.objectStore(name).count();
+        request.onsuccess=()=>resolve(request.result);
+        request.onerror=()=>reject(request.error);
+      })));
+      db.close();
+      return rows;
+    });
+    const deny=async(status:number)=>{
+      await page.route(path,route=>route.fulfill({status,json:{}}),{times:1});
+      await page.reload();
+      await alert.waitFor();
+      assert.equal(await card.count(),0);
+      assert.equal(await fields(page).count(),0);
+    };
+    const draft=async(text:string)=>{
+      await page.evaluate(()=>{ WebSocket.prototype.send=()=>{}; });
+      await fields(page).first().fill(text);
+      await page.locator('output[data-state="local"]').waitFor();
+      if(sealed) {
+        [...room.sockets].find(s=>s.who==="alice").ws.close(4002);
+        await card.waitFor();
+      }
+    };
+
+    await draft(copy);
+    const before=await counts();
+    assert.ok(sealed?before[1]===1 && before[2]===1:before[0]>0);
+    await deny(401);
+    assert.match(await alert.innerText(),/Sign in to recover your edits/);
+    assert.deepEqual(await counts(),before);
+    // A real missing cookie gets 401 from the account endpoint but 403 from the room.
+    await page.context().clearCookies();
+    await page.reload();
+    await alert.waitFor();
+    assert.match(await alert.innerText(),/Sign in to recover your edits/);
+    assert.deepEqual(await counts(),before);
+    await page.context().addCookies([{name:"who",value:"alice",url:server.origin}]);
+    await button(page,"Try again").click();
+    if(sealed) {
+      await card.getByRole("button",{name:"Open recovery copy"}).click();
+      assert.equal(room.store.row.rev,0);
+    } else {
+      await saved(page);
+      assert.equal(server.stored(id).list()[0].text,copy);
+    }
+    assert.equal((await texts(page))[0],copy);
+    if(!sealed) await draft("Another unsent edit");
+    await deny(sealed?403:404);
+    assert.match(await alert.innerText(),sealed?/no access/:/That did not work/);
+    assert.deepEqual(await counts(),[0,0,0]);
+    await deny(401);
+    assert.match(await alert.innerText(),/Sign in, then try again/);
+    await page.addInitScript(()=>{ IDBFactory.prototype.open=()=>{ throw new DOMException("unavailable","SecurityError"); }; });
+    await deny(sealed?403:401);
+    assert.match(await alert.innerText(),sealed?/no access/:/Sign in, then try again/);
+    await well(page);
+  });
+
+  await t.test("quota failure freezes editing and only a verified file releases the copy",async t=>{
+    const {server,share,well}=await setup(t,browser);
+    const {page,id}=await share("nosos",fixture("Loom Yard.docx"));
+    await page.evaluate(()=>{
+      const add=IDBObjectStore.prototype.add;
+      IDBObjectStore.prototype.add=function(...args){
+        if(this.name==="edits") throw new DOMException("full","QuotaExceededError");
+        return add.apply(this,args);
+      };
+    });
+    await fields(page).first().fill("Kept in the copy");
+    const card=page.getByRole("region",{name:"Unsent edits found"});
+    await card.locator('output[data-state="error"]').waitFor();
+    assert.equal(await fields(page).first().getAttribute("readonly"),"");
+    await page.evaluate(()=>{
+      let bytes:Uint8Array;
+      (window as any).showSaveFilePicker=async()=>({
+        createWritable:async()=>({write:async(data:Uint8Array)=>{bytes=data;},close:async()=>{}}),
+        getFile:async()=>({arrayBuffer:async()=>bytes.buffer}),
+      });
+    });
+    await card.getByRole("button",{name:"Save a separate copy"}).click();
+    await card.waitFor({state:"detached"});
+    assert.equal(server.rooms.get(id).store.row.rev,0);
+    await well(page);
+  });
+
   await t.test("the unsent changes alert survives an offline editor's downgrade",async t=>{
     const {server,person,share,well}=await setup(t,browser);
     const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));

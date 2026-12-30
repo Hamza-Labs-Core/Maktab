@@ -168,3 +168,116 @@
   .live-panel[open] { grid-template: auto auto minmax(0, 3fr) minmax(0, 2fr) / minmax(0, 1fr); }
   .live-panel > aside { border-inline-start: 0; border-block-start: 1px solid var(--border-card); }
 }
+
+/* Only a sealed or unsaved local copy adds a row to the panel. */
+.live-panel[open]:has(> .recovery-prompt) {
+  grid-template: auto auto minmax(0, auto) minmax(0, 1fr) / minmax(0, 1fr);
+}
+.recovery-prompt, .recovery-confirm {
+  max-inline-size: min(36.25rem, 100%);
+  padding: 16px 18px;
+  background: var(--bg-popover);
+  color: var(--ink-primary);
+  font-family: var(--font-ui);
+  border: 1px solid var(--border-card);
+  border-radius: calc(2 * var(--radius));
+  box-shadow: var(--shadow-popover);
+  overflow: auto;
+}
+.recovery-prompt {
+  grid-column: 1 / -1;
+  inline-size: 100%;
+  justify-self: center;
+  margin-block: 12px 28px;
+}
+.recovery-top, .recovery-actions, .recovery-btns, .recovery-confirm[open] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.recovery-top { margin-block-end: 10px; }
+.live-panel .recovery-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: 500 14px/1.5 var(--font-ui);
+  color: var(--ink-primary);
+}
+.recovery-title-group svg { flex-shrink: 0; color: var(--ink-secondary); }
+.live-panel .recovery-prompt .recovery-desc {
+  font-size: 13px;
+  font-weight: 300;
+  line-height: 1.5;
+  color: var(--ink-body);
+  margin-block-end: 12px;
+}
+.recovery-diff {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-card);
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-primary);
+  margin-block-end: 14px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.diff-marker, .recovery-meta { font: 11px/1.5 var(--font-mono); color: var(--ink-secondary); }
+.diff-marker { flex-shrink: 0; color: var(--accent-fill); }
+.recovery-btns { justify-content: flex-end; gap: 8px; }
+.recovery-prompt .btn {
+  block-size: auto;
+  max-inline-size: 100%;
+  white-space: normal;
+  padding: 6px 14px;
+  border-radius: 8px;
+  font-weight: 400;
+  color: var(--ink-primary);
+  border-color: var(--border-control);
+}
+.recovery-prompt .btn-primary {
+  padding-inline: 16px;
+  font-weight: 500;
+  color: var(--on-accent);
+  border-color: var(--accent-fill);
+  background: var(--accent-fill);
+}
+.recovery-prompt .btn-primary:hover:not(:disabled) { background: var(--accent-fill-hover); }
+.recovery-confirm { margin: auto; }
+.recovery-confirm h3 { flex-basis: 100%; }
+.recovery-confirm::backdrop { background: rgb(0 0 0 / .5); }
+.recovery-prompt output {
+  display: block;
+  margin-block-start: 12px;
+  padding-inline-start: 8px;
+  border-inline-start: 3px solid var(--status-warn-ink);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-body);
+}
+.recovery-prompt output[data-state="error"] { border-color: var(--status-err-ink); color: var(--status-err-ink); }
+@media (prefers-reduced-motion: reduce) {
+  .recovery-prompt .btn { transition: none; }
+  .recovery-prompt .btn:active:not(:disabled) { transform: none; }
+}
+@media (forced-colors: active) {
+  .recovery-prompt, .recovery-confirm, .recovery-diff {
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+    box-shadow: none;
+  }
+  .recovery-prompt .btn { background: ButtonFace; color: ButtonText; border-color: ButtonText; }
+  .recovery-prompt .btn-primary, .recovery-prompt .btn:hover:not(:disabled) {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+  .recovery-prompt :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+}
