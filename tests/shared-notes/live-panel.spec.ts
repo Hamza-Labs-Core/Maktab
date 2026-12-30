@@ -70,6 +70,14 @@ async function setup(t:any,browser:Browser) {
 }
 const button=(page:Page,name:string)=>page.locator("dialog").getByRole("button",{name,exact:true});
 
+const tab=(page:Page,name:string)=>page.locator("aside").getByRole("tab",{name,exact:true});
+const radio=(page:Page,name:string)=>page.getByRole("radiogroup").getByRole("radio",{name,exact:true});
+const formats=(page:Page)=>page.getByRole("radiogroup").getByRole("radio").evaluateAll(items=>items.map(item=>item.getAttribute("aria-label")));
+const allowDownloads=(page:Page)=>page.evaluate(()=>{
+  delete (window as any).showSaveFilePicker;
+  (Window.prototype as any).showSaveFilePicker=undefined;
+});
+
 for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
   const browser=await engine.launch();
   await t.test("the original package is opt-in and clean export is explicit",async t=>{
@@ -83,6 +91,123 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(page);
   });
   t.after(()=>browser.close());
+
+  for(const lang of ["en","ar"]) await t.test("share sidebar keyboard, contrast and zoom in "+lang,async t=>{
+    const {person,well}=await setup(t,browser);
+    const page=await person("alice",lang);
+    const ar=lang==="ar", names=ar?["الغرفة","الأشخاص","دعوة"]:["Room","People","Invite"];
+    await page.locator("#liveShare").click();
+    await page.locator('dialog input[type="file"]').setInputFiles(fixture("Loom Yard.docx"));
+    await saved(page);
+    const side=page.locator(".live-panel > aside"), tabs=side.getByRole("tablist");
+    assert.equal(await tabs.count(),1);
+    assert.equal(await page.locator("dialog > header output").getAttribute("aria-live"),"polite");
+    assert.equal(await tabs.getByRole("tab").count(),3);
+    const chosen=async(index:number)=>{
+      const active=tab(page,names[index]);
+      assert.equal(await active.getAttribute("aria-selected"),"true");
+      assert.equal(await tabs.locator('[tabindex="0"]').count(),1);
+      assert.ok(await active.evaluate(el=>el===document.activeElement && el.tabIndex===0 &&
+        document.getElementById(el.getAttribute("aria-controls")!)?.getAttribute("aria-labelledby")===el.id));
+      assert.equal(await side.getByRole("tabpanel",{name:names[index]}).count(),1);
+    };
+    await tab(page,names[0]).focus();
+    await chosen(0);
+    await side.getByRole("tabpanel").getByText(ar?"يمكن للمحررين رؤية التغييرات السابقة، بما في ذلك النص المحذوف.":
+      "Editors can see earlier changes, including deleted text.",{exact:true}).waitFor();
+    for(const [key,index] of [[ar?"ArrowLeft":"ArrowRight",1],["End",2],[ar?"ArrowRight":"ArrowLeft",1],
+      ["Home",0],[ar?"ArrowRight":"ArrowLeft",2]] as const) {
+      await page.keyboard.press(key);
+      await chosen(index);
+    }
+    for(const index of [1,2,0]) {
+      await tab(page,names[index]).click();
+      await chosen(index);
+    }
+    const group=side.getByRole("radiogroup");
+    await radio(page,"ODT").focus();
+    for(const [key,format] of [["ArrowDown","MD"],["End","JSON"],["Home","ODT"],[ar?"ArrowLeft":"ArrowRight","MD"],["ArrowUp","ODT"]]) {
+      await page.keyboard.press(key);
+      assert.equal(await group.locator('[aria-checked="true"]').count(),1);
+      assert.equal(await group.locator('[tabindex="0"]').count(),1);
+      assert.ok(await radio(page,format).evaluate(el=>el===document.activeElement && el.tabIndex===0 && el.getAttribute("aria-checked")==="true"));
+    }
+    const primary=button(page,ar?"تصدير ODT":"Export ODT");
+    for(const theme of ["light","dark"]) {
+      await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;},theme);
+      for(const control of [primary,tab(page,names[0]),radio(page,"ODT")]) {
+        const ratio=await control.evaluate(el=>{
+          const luminance=(css:string)=>css.match(/\d+/g)!.slice(0,3).reduce((total,n,i)=>{
+            const v=Number(n)/255;
+            return total+[.2126,.7152,.0722][i]*(v<=.04045?v/12.92:((v+.055)/1.055)**2.4);
+          },.05);
+          const style=getComputedStyle(el), a=luminance(style.color), b=luminance(style.backgroundColor);
+          return Math.max(a,b)/Math.min(a,b);
+        });
+        assert.ok(ratio>=4.5,theme+" contrast "+ratio);
+      }
+    }
+    // A 1280x800 viewport at 200% zoom has 640x400 CSS pixels.
+    await page.setViewportSize({width:640,height:400});
+    if(engine===chromium) await page.emulateMedia({forcedColors:"active"});
+    for(const name of names) {
+      await tab(page,name).click();
+      assert.ok(await side.evaluate(el=>el.scrollWidth<=el.clientWidth && el.clientHeight>0));
+      assert.ok(await side.getByRole("tabpanel").evaluate(el=>el.scrollWidth<=el.clientWidth));
+    }
+    await tab(page,names[0]).click();
+    await radio(page,"JSON").focus();
+    await page.keyboard.press("ArrowUp");
+    if(engine===chromium) {
+      assert.ok(await page.evaluate(()=>matchMedia("(forced-colors: active)").matches));
+      for(const selector of ['[aria-selected="true"]','[aria-checked="true"]'])
+        assert.ok(await side.locator(selector).first().evaluate(el=>getComputedStyle(el).borderStyle==="solid" && parseFloat(getComputedStyle(el).borderWidth)>=2));
+    }
+    await well(page);
+  });
+
+  await t.test("each app offers only its own formats and a verified original downloads unchanged",{timeout:60000},async t=>{
+    const {person,well}=await setup(t,browser);
+    const {nativeSource}=await import("../../crates/maktab-web/js/live-files.mjs");
+    for(const [app,file,expected] of [
+      ["nosos","Loom Yard.docx","DOCX ODT MD TXT JSON"],
+      ["jadawel","sales-en-light.xlsx","XLSX ODS CSV TSV JSON"],
+      ["shara2e7","Tideline.pptx","PPTX ODP JSON"],
+      ["rosoom","Contract_approval.drawio","VSDX DRAWIO SVG JSON"],
+      ["wathaeq","agreement-en.pdf","XFDF MD JSON"]
+    ]) {
+      const page=await person("alice","en",app);
+      await page.locator("#liveShare").click();
+      await allowDownloads(page);
+      // The panel fixture has no compiled engines. An unchanged verified original needs no worker call.
+      await page.evaluate(app=>{
+        const g=globalThis as any, manifest=JSON.parse(g.maktabManifest.json);
+        manifest.workers[app]="/unused.js";
+        g.maktabManifest={json:JSON.stringify(manifest)};
+      },app);
+      const original=readFileSync(fixture(file));
+      if(app==="nosos") {
+        const {headers}=await nativeSource(new Uint8Array(original),"docx");
+        await page.route("**/source",route=>route.fulfill({headers,body:original}));
+        await page.route("**/room",async route=>{
+          const response=await route.fetch();
+          await route.fulfill({json:{...await response.json(),sourceFormat:"docx"}});
+        });
+      }
+      await page.locator('dialog input[type="file"]').setInputFiles(fixture(file));
+      await saved(page);
+      assert.deepEqual(await formats(page),expected.split(" "),app);
+      if(app==="nosos") {
+        await radio(page,"DOCX").click();
+        await page.locator("aside").getByText("Original file",{exact:true}).waitFor();
+        const [download]=await Promise.all([page.waitForEvent("download"),button(page,"Export DOCX").click()]);
+        assert.deepEqual(readFileSync(await download.path()),original);
+      } else if(app!=="wathaeq") {
+        await page.locator("aside").getByText(/Rebuilt copies may lose formatting/).waitFor();
+      }
+      await well(page);
+    }
+  });
 
   await t.test("original sharing refuses non-native and unreadable files before upload",async t=>{
     const {person,well}=await setup(t,browser);
@@ -122,14 +247,14 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     });
     await page.locator('dialog input[type="file"]').setInputFiles(file);
     await saved(page);
-    const select=page.getByLabel("File format"), clean=button(page,"Save a copy without history");
-    try { assert.deepEqual(await select.locator("option").allTextContents(),["JSON","XFDF","MD"]); }
+    const clean=button(page,"Save a copy without history");
+    try { assert.deepEqual(await formats(page),["XFDF","MD","JSON"]); }
     finally { gate.resolve(); }
-    await select.selectOption("pdf");
+    await radio(page,"PDF").click();
     assert.equal(await clean.isDisabled(),true);
-    const [download]=await Promise.all([page.waitForEvent("download"),button(page,"Download a copy").click()]);
+    const [download]=await Promise.all([page.waitForEvent("download"),button(page,"Export PDF").click()]);
     assert.deepEqual(readFileSync(await download.path()),original);
-    await select.selectOption("xfdf");
+    await radio(page,"XFDF").click();
     assert.equal(await clean.isEnabled(),true);
     await well(page);
   });
@@ -176,6 +301,14 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       throw Error("dave: "+await dave.locator("dialog").innerText(),{cause:error});
     });
     assert.equal(await button(dave,"Accept").count(),0);
+    await allowDownloads(alice);
+    await radio(alice,"JSON").click();
+    for(const [label,includesThread] of [["Export JSON",true],["Save a copy without history",false]] as const) {
+      const [download]=await Promise.all([alice.waitForEvent("download"),button(alice,label).click()]);
+      const copy=JSON.parse(readFileSync(await download.path(),"utf8"));
+      assert.equal(JSON.stringify(copy.threads).includes("Shorter?"),includesThread);
+      assert.ok(copy.nodes.length>5);
+    }
     await button(alice,"Accept").click();
     now=await same(server,id,all);
     assert.equal(now[3],"فقرة قصيرة 🙂");
@@ -200,7 +333,8 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     assert.equal(now[0],"Meanwhile "+first[0]+" دون اتصال");
 
     // Access that is taken away ends at once, and what is on the screen stays readable.
-    await alice.getByLabel("Account ID").fill("bob");
+    await tab(alice,"People").click();
+    await alice.getByRole("tabpanel").getByLabel("Account ID").fill("bob");
     await button(alice,"Revoke access").click();
     await bob.locator('output[data-state="revoked"]').waitFor();
     assert.equal(await fields(bob).first().getAttribute("readonly"),"");
@@ -282,6 +416,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     [...room.sockets].find(s=>s.who==="bob").ws.close(4002);
     await card.waitFor();
     assert.equal(await page.locator("dialog.live-panel > section[role=region] + .live-content").count(),1);
+    assert.equal(await page.locator("aside").getByRole("tablist").count(),0);
     assert.equal(await fields(page).first().getAttribute("readonly"),"");
     const after=await raw();
     assert.equal(after.version,3);
@@ -519,7 +654,11 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       await field.fill(value);
       await field.press("Enter");
     };
+    await radio(alice,"CSV").click();
     await button(bob,"إضافة ورقة").click();
+    await radio(alice,"CSV").waitFor({state:"hidden"});
+    assert.equal(await radio(alice,"TSV").count(),0);
+    assert.equal(await radio(alice,"ODS").getAttribute("aria-checked"),"true");
     await Promise.all([put(alice,"H40","=SUM(A1:A3)"),put(bob,"B2","مرحبا")]);
     await put(alice,"H41","7");
     await Promise.all([saved(alice),saved(bob)]);
@@ -527,7 +666,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     assert.equal(sheets[0].attrs["c:39:7"],"=SUM(A1:A3)");
     assert.equal(sheets[0].attrs["c:40:7"],"7");
     assert.equal(sheets.at(-1).attrs["c:1:1"],"مرحبا");
-    await bob.getByRole("tab").first().click();
+    await bob.locator(".live-content").getByRole("tab").first().click();
     await bob.locator('td[data-cell="39,7"]').filter({hasText:"=SUM(A1:A3)"}).waitFor();
     await bob.locator('td[data-cell="41,7"].live-here').waitFor();
     // Typing on the grid starts a cell, and Delete empties it.
@@ -561,7 +700,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     {
       const {alice,bob,id,find}=await pair("shara2e7","Tideline-light.pptx");
       const slides=server.stored(id).list().filter((n:any)=>n.kind==="slide");
-      assert.equal(await bob.getByRole("tab").count(),slides.length);
+      assert.equal(await bob.locator(".live-content").getByRole("tab").count(),slides.length);
       await button(alice,"Add text").click();
       await alice.keyboard.type("New shape");
       const box=bob.locator(".live-shape").filter({hasText:"New shape"});
@@ -576,7 +715,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       await alice.keyboard.press("Tab");
       await bob.waitForFunction(id=>parseFloat((document.querySelector(`[data-id="${id}"]`) as HTMLElement).style.width)>25,name);
       await button(alice,"Add slide").click();
-      await bob.waitForFunction(count=>document.querySelectorAll('[role="tab"]').length===count,slides.length+1);
+      await bob.waitForFunction(count=>document.querySelectorAll('.live-content [role="tab"]').length===count,slides.length+1);
       await well(alice,bob);
     }
     {
@@ -635,6 +774,8 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       for(const [i,letter] of [...words].entries()){ if(i && i<4) await between(); await bob.keyboard.type(letter); }
     };
     const press=async(target:any,between:()=>Promise<unknown>)=>{
+      // Raw mouse events do not scroll the Room pane like locator.click().
+      await target.scrollIntoViewIfNeeded();
       const box=(await target.boundingBox())!;
       await bob.mouse.move(box.x+box.width/2,box.y+box.height/2);
       await bob.mouse.down();
@@ -667,7 +808,12 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await bob.locator("article.live-settled").waitFor();
 
     // A click on somebody goes to where they are, also if they moved while the mouse was down.
+    await tab(bob,"People").click();
     const chip=bob.locator(".live-person");
+    await chip.waitFor();
+    await bob.locator("aside").getByText("2 active",{exact:true}).waitFor();
+    assert.equal(await tab(bob,"Invite").count(),0);
+    assert.equal(await button(bob,"Revoke access").count(),0);
     await press(chip,async()=>{
       const before=await chip.textContent();
       await fields(alice).nth(3).evaluate((area:HTMLTextAreaElement)=>{ area.focus(); area.setSelectionRange(0,area.value.length); });
@@ -746,10 +892,22 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     const stranger=await person("eve","en","nosos","#live/"+id);
     await stranger.getByRole("alert").getByText("Your account ID").waitFor();
     assert.equal(await stranger.locator("[role=alert] code").textContent(),"eve");
+    await tab(alice,"Invite").click();
+    const invite=alice.getByRole("tabpanel");
+    await invite.getByLabel("Account ID").fill("eve");
+    await invite.getByLabel("Access",{exact:true}).selectOption("commenter");
+    await button(alice,"Invite").click();
+    await invite.getByText("Invite created",{exact:true}).waitFor();
+    assert.equal(server.rooms.get(id).store.row.policy.grants.eve.role,"commenter");
+    await alice.evaluate(()=>Object.defineProperty(navigator,"clipboard",{value:{writeText:async(text:string)=>{(window as any).copied=text;}}}));
+    await button(alice,"Copy link").click();
+    assert.equal(await alice.evaluate(()=>(window as any).copied),server.origin+"/#live/"+id);
     await alice.getByPlaceholder("Passcode (optional)").fill("sesame");
     await button(alice,"Create view link").click();
-    await alice.waitForFunction(()=>(document.querySelector('dialog input[type="url"]') as HTMLInputElement).value);
+    await invite.getByText('View link created',{exact:true}).waitFor();
     const link=new URL(await alice.locator('dialog input[type="url"]').inputValue());
+    await button(alice,"Copy link").click();
+    await alice.waitForFunction(url=>(window as any).copied===url,link.href);
     const guest=await person("","en","nosos","#s/"+link.pathname.slice(3));
     await guest.getByPlaceholder("Passcode, if").fill("wrong");
     assert.doesNotMatch(guest.url(),/#s/);
@@ -763,6 +921,9 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     assert.equal(await alice.evaluate(()=>performance.getEntriesByType("resource").some(({name})=>/live-loro/.test(name))),true);
     // Without a file picker the owner says that the file is there.
     await alice.evaluate(()=>{ delete (window as any).showSaveFilePicker; (Window.prototype as any).showSaveFilePicker=undefined; });
+    assert.equal(await tab(guest,"Invite").count(),0);
+    assert.equal(await button(guest,"Save and stop sharing").count(),0);
+    await tab(alice,"Room").click();
     const saving=alice.waitForEvent("download");
     await button(alice,"Save and stop sharing").click();
     const copy=await (await saving).createReadStream(), parts=[];
