@@ -24,6 +24,14 @@ export class Session {
   }
   get view(){ return this.model?.outline??this.outline; }
   get threads(){ return this.model?this.model.threads():this.notes; }
+  /** A queued edit is fresh only in the model that already contains it. */
+  replaceModel(model) {
+    this.model=model;
+    // A pending journal write can call flush before the socket finishes closing.
+    this.synced=false;
+    this.rev=-1;
+    for(const item of this.outbox) item.fresh=false;
+  }
   /** Who else is here, and where they are now. */
   people() {
     const out=[];
@@ -52,17 +60,33 @@ export class Session {
       if(edits(info.role)) this.loro??=await this.load();
     } catch { return current() && this.retry(); }
     if(!current()) return;
-    Object.assign(this,{role:info.role,waiting:info.waiting,app:info.app,actor:info.actor,policy:info.policy_rev});
-    const collab=edits(info.role);
-    if(collab) this.outline=null;
-    else if(this.model || this.outbox.some(item=>item.op)) {
-      // Whoever may only read keeps no history on this device, and has nothing to send.
-      const count=this.outbox.filter(item=>item.op).length;
-      Object.assign(this,{model:null,rev:-1,outbox:[]});
-      await this.journal.clear().catch(()=>{});
-      if(count) this.emit({kind:"unsent",count});
+    const collab=edits(info.role), waiting=info.role==="viewer" && info.waiting===true;
+    const wasWaiting=this.waiting;
+    let unsent=0;
+    Object.assign(this,{role:info.role,waiting,app:info.app,actor:info.actor,policy:info.policy_rev});
+    if(collab) {
+      // A projection's revision says nothing about the new model's checkpoint.
+      if(!this.model) this.rev=-1;
+      this.outline=null;
+      if(wasWaiting) console.debug("live.outbox.resume",{queued:this.outbox.length});
+    } else {
+      // Watch the projection only. Finish saving edits made just before the role changed.
+      const hadModel=!!this.model;
+      if(hadModel) this.replaceModel(null);
+      await this.writing;
+      if(!current()) return;
+      if(waiting) {
+        console.debug("live.outbox.pause",{queued:this.outbox.length});
+      } else if(hadModel || this.outbox.some(item=>item.op || info.role==="viewer")) {
+        unsent=this.outbox.filter(item=>item.op).length;
+        console.debug("live.outbox.discard",{reason:"downgrade",queued:this.outbox.length});
+        this.outbox=[];
+        await this.journal.clear().catch(()=>{});
+        if(!current()) return;
+      }
     }
     this.emit({kind:"role"});
+    if(unsent) this.emit({kind:"unsent",count:unsent});
     const socket=this.socket=this.open(this.path+"room",collab?COLLAB:LIVE);
     socket.binaryType="arraybuffer";
     this.inbound=new Inbound(this.id);
@@ -112,7 +136,11 @@ export class Session {
     this.journal.clear().catch(()=>{});
     this.emit({kind:"status",value:status,reason:this.reason});
   }
-  revoke(){ Object.assign(this,{model:null,outline:null,notes:[]}); this.end("revoked"); }
+  revoke(){
+    console.debug("live.outbox.discard",{reason:"revoked",queued:this.outbox.length});
+    Object.assign(this,{model:null,outline:null,notes:[],outbox:[]});
+    this.end("revoked");
+  }
   /** Something cannot be merged or kept. The text stays on the screen, so it can be copied. */
   fail(reason){ this.reason=reason; this.end("conflict"); }
   tell() {
@@ -161,7 +189,7 @@ export class Session {
       if(copy.length!==body.size || !same(await sha256(copy),body.digest)) throw Error("changed");
       while(this.gate) await this.gate;
       if(this.model) this.show(this.model.take(copy));
-      else { this.model=new Model(this.loro,{id:this.id,peer:this.peer,bytes:copy}); this.emit({kind:"view"}); }
+      else { this.replaceModel(new Model(this.loro,{id:this.id,peer:this.peer,bytes:copy})); this.emit({kind:"view"}); }
       this.rev=Math.max(this.rev,body.at_lsn);
       this.arrive();
     } else if(kind==="offer") {
@@ -175,12 +203,20 @@ export class Session {
     } else if(kind==="ack"){ this.rev=Math.max(this.rev,body.lsn); await this.confirm(body.op_id); }
     else if(kind==="presence") this.meet(body.session,body.focus?JSON.parse(decoder.decode(body.selection)):null);
     else if(kind==="error"){ if(!body.retryable) this.fail(body.code); }
-    else if(kind==="reset"){ Object.assign(this,{model:null,rev:-1}); throw Error("reset"); }
+    else if(kind==="reset"){ this.replaceModel(null); throw Error("reset"); }
   }
   async read(message) {
     this.quiet=false;
     const {kind,rev}=message;
     if(kind==="ready") {
+      // A seat or grant may have changed between the room request and the upgrade.
+      if(message.waiting!==undefined && message.waiting!==this.waiting) {
+        // The server may answer with a normal close. Start the role change immediately.
+        const socket=this.socket;
+        console.debug("live.seat.recheck",{waiting:this.waiting});
+        socket.close(1000);
+        return this.closed(socket,4001);
+      }
       this.session=message.session;
       this.head=rev;
       if(!this.outline || rev!==this.rev) {
@@ -250,22 +286,32 @@ export class Session {
   }
   /** First on this device, then to the room. What cannot be kept is never sent. */
   keep(make) {
+    const model=this.model;
     this.unsaved++;
     this.tell();
     return this.writing=this.writing.then(async()=>{
       if(this.over) return;
-      for(const item of await make()) this.outbox.push({...item,key:await this.journal.add(item),fresh:true});
+      for(const item of await make()) {
+        const key=await this.journal.add(item);
+        // A terminal status can clear the journal while this write is still in flight.
+        if(this.status==="revoked" || this.status==="conflict") return this.journal.remove(key);
+        this.outbox.push({...item,key,fresh:!!model && this.model===model});
+      }
       this.unsaved--;
       this.flush();
       this.tell();
     }).catch(()=>{ if(!this.over) this.fail("journal"); });
   }
   flush() {
-    if(!this.synced || this.over) return;
+    if(!this.synced || this.over || this.waiting) return;
     if(this.gate) return void this.gate.then(()=>this.flush());
     try {
       for(const item of this.outbox) {
-        if(item.op && !item.fresh){ item.fresh=true; this.show(this.model.take(item.op.update)); }
+        if(item.op && !item.fresh){
+          const patch=this.model.take(item.op.update);
+          item.fresh=true;
+          this.show(patch);
+        }
         if(item.sent) continue;
         // A comment waits until the words it is about have arrived.
         if(item.note){ if(item===this.outbox[0]) this.post(item); return; }

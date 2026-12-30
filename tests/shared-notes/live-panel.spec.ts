@@ -152,6 +152,26 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(...all);
   });
 
+  await t.test("the unsent changes alert survives an offline editor's downgrade",async t=>{
+    const {server,person,share,well}=await setup(t,browser);
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    server.grant(id,"bob","editor");
+    const bob=await person("bob","en","nosos","#live/"+id);
+    await same(server,id,[alice,bob]);
+    server.offline("bob");
+    await bob.locator('output[data-state="offline"]').waitFor();
+    await fields(bob).first().focus();
+    await bob.keyboard.type("x");
+    await t.waitFor(async()=>assert.equal((await kept(bob)).length,1));
+    server.grant(id,"bob","viewer");
+    server.online("bob");
+    await bob.evaluate(()=>window.dispatchEvent(new Event("online")));
+    await saved(bob);
+    assert.equal(await fields(bob).first().getAttribute("readonly"),"");
+    assert.match(await bob.getByRole("alert").innerText(),/you can no longer edit this document/);
+    await well(alice,bob);
+  });
+
   await t.test("no key is lost while somebody else writes in the same paragraph",{timeout:90000},async t=>{
     const {server,person,share,well}=await setup(t,browser);
     const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));

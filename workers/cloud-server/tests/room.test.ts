@@ -258,13 +258,233 @@ test("a link opens a view, can have a passcode, and ends when it is revoked",asy
   assert.equal((await look("projection")).status,403);
 });
 
+async function fillSeats(net:Net,count:number) {
+  for(let i=0;i<count;i++) net.grant("e"+i,"editor");
+  const sockets=Array.from({length:count},(_,i)=>net.open("e"+i,"/v1/live/"+net.id+"/room",PROTOCOL));
+  await net.settle(()=>sockets.every(s=>s.readyState===1));
+  return sockets;
+}
+
+test("a full room pauses offline edits and commits each once when a seat opens",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const a=net.join("alice"), b=net.join("bob");
+  await net.settle();
+  net.offline(b);
+  await net.settle(()=>b.status==="offline");
+  const target=at(b,"p1").id;
+  b.edit((m:any)=>m.edit(target,"First paragraph once"));
+  b.edit((m:any)=>m.edit(target,"First paragraph once, twice"));
+  await b.writing;
+  const queued=await b.journal.list();
+  assert.equal(queued.length,2);
+  const clear=t.mock.method(b.journal,"clear"), frame=t.mock.method(b,"frame");
+  const [seat]=await fillSeats(net,99); // The owner has the other seat.
+  net.online(b);
+  await net.settle(()=>b.waiting && b.synced);
+  assert.equal(clear.mock.callCount(),0);
+  assert.deepEqual([b.role,b.status,b.model],["viewer","local",null]);
+  assert.throws(()=>b.edit(()=>[]),/denied/);
+  a.edit((m:any)=>m.edit(at(a,"p2").id,"Changed while waiting"));
+  await net.settle(()=>b.rev===1);
+  assert.equal(at(b,"p2").text,"Changed while waiting");
+  assert.equal(at(b,"p1").text,"First paragraph");
+  assert.equal(clear.mock.callCount(),0);
+  assert.deepEqual(await b.journal.list(),queued);
+  assert.deepEqual(b.outbox.map(({key}:any)=>key),queued.map(({key}:any)=>key));
+  assert.equal(frame.mock.callCount(),0);
+  assert.ok(!b.events.some((event:any)=>event.kind==="unsent"));
+
+  seat.close();
+  await converged(net,a,b);
+  assert.deepEqual([b.role,b.waiting],["editor",false]);
+  assert.equal(at(a,"p1").text,"First paragraph once, twice");
+  assert.deepEqual(net.store.entries.slice(1).map(e=>e.id),queued.map(({value}:any)=>value.op.op_id));
+  assert.equal(frame.mock.calls.filter(({arguments:args})=>args[0]==="offer").length,2);
+  assert.equal(clear.mock.callCount(),0);
+  assert.equal(b.journal.entries.size,0);
+  assert.equal(b.outbox.length,0);
+});
+
+test("a reload in a full room defers both a comment and an edit until promotion",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const journal=new MemoryJournal(), first=net.join("bob",{journal});
+  await net.settle();
+  net.offline(first);
+  await net.settle(()=>first.status==="offline");
+  const target=at(first,"p1").id;
+  await first.note({kind:"comment",anchor:{target,start:0,end:5},text:"offline"});
+  first.edit((m:any)=>m.edit(target,"First paragraph again"));
+  await first.writing;
+  first.stop();
+  const [seat]=await fillSeats(net,100);
+  net.online(first);
+  const b=net.join("bob",{journal}), post=t.mock.method(b,"post");
+  await net.settle(()=>b.waiting && b.synced);
+  assert.equal(post.mock.callCount(),0);
+  assert.equal(net.store.row.rev,0);
+  seat.close();
+  await net.settle(()=>b.role==="editor" && b.status==="saved");
+  assert.deepEqual(net.store.entries.map(e=>e.kind),["comment","edit"]);
+  assert.equal(b.threads.length,1);
+  assert.equal(at(b,"p1").text,"First paragraph again");
+  assert.equal(journal.entries.size,0);
+});
+
+function delayWrite(journal:MemoryJournal) {
+  const started=Promise.withResolvers<void>(), release=Promise.withResolvers<void>();
+  const add=journal.add.bind(journal);
+  journal.add=async item=>{ started.resolve(); await release.promise; return add(item); };
+  return {started:started.promise,finish:release.resolve};
+}
+
+test("a second wake promotes an editor while the full room reconnect is still saving",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const a=net.join("alice"), b=net.join("bob",{later:()=>{}}); // Drive both retries with wake.
+  await net.settle();
+  net.offline(b);
+  await net.settle(()=>b.status==="offline");
+  const [seat]=await fillSeats(net,99);
+  b.edit((m:any)=>m.edit(at(b,"p1").id,"Already queued"));
+  await b.writing;
+  const write=delayWrite(b.journal);
+  b.edit((m:any)=>m.edit(at(b,"p2").id,"Still saving"));
+  await write.started;
+  net.online(b);
+  const waiting=b.wake();
+  await t.waitFor(()=>assert.ok(b.waiting && !b.model));
+  seat.close();
+  await b.wake();
+  await t.waitFor(()=>assert.ok(b.synced && b.role==="editor"));
+  write.finish();
+  await waiting;
+  await converged(net,a,b);
+  assert.equal(at(b,"p1").text,"Already queued");
+  assert.equal(at(b,"p2").text,"Still saving");
+  assert.equal(net.store.row.rev,2);
+  assert.equal(b.journal.entries.size,0);
+});
+
+test("a reset replays changes saved before the close event into the replacement model",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  const a=net.join("alice",{later:()=>{}});
+  await net.settle();
+  const write=delayWrite(a.journal);
+  a.edit((m:any)=>m.edit(at(a,"p1").id,"Before reset"));
+  await write.started;
+  const server=new Outbound(net.id,undefined,a.inbound.seq);
+  const reset=server.frame("reset",{reason:"reset",current_epoch:1,checkpoint_id:crypto.randomUUID(),floor_lsn:0});
+  await assert.rejects(a.receive(reset),/reset/);
+  // The browser has not delivered the close event yet.
+  write.finish();
+  await a.writing;
+  assert.equal(a.journal.entries.size,1);
+  assert.equal(net.store.row.rev,0);
+  a.socketEnd.close();
+  await a.chain;
+  await a.wake();
+  await converged(net,a);
+  assert.equal(at(a,"p1").text,"Before reset");
+});
+
+test("a journal write completing after a conflict leaves no orphan entry",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  const a=net.join("alice");
+  await net.settle();
+  const write=delayWrite(a.journal);
+  a.edit((m:any)=>m.edit(at(a,"p1").id,"In flight"));
+  await write.started;
+  a.fail("need_base");
+  write.finish();
+  await a.writing;
+  assert.equal(a.status,"conflict");
+  assert.equal(a.journal.entries.size,0);
+  assert.equal(a.outbox.length,0);
+  assert.equal(net.store.row.rev,0);
+});
+
+test("a seat opening during upgrade promotes immediately even when the server closes with 1000",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const [seat]=await fillSeats(net,100);
+  const b=net.join("bob",{open:(path:string,protocol:string)=>{
+    seat.close();
+    const socket=net.open("bob",path,protocol), close=socket.close.bind(socket);
+    socket.close=()=>close(1000); // CloseEvent reports the server's code.
+    return socket;
+  }});
+  const retry=t.mock.method(b,"retry");
+  await net.settle();
+  assert.deepEqual([b.role,b.waiting],["editor",false]);
+  assert.equal(retry.mock.callCount(),0);
+  assert.ok(!b.events.some((e:any)=>e.value==="offline"));
+});
+
+for(const action of ["invite","revoke"]) test("a waiting editor loses queued edits on "+action,async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const b=net.join("bob");
+  await net.settle();
+  net.offline(b);
+  await net.settle(()=>b.status==="offline");
+  b.edit((m:any)=>m.edit(at(b,"p1").id,"offline"));
+  await b.writing;
+  await fillSeats(net,100);
+  net.online(b);
+  await net.settle(()=>b.waiting && b.synced);
+  const clear=t.mock.method(b.journal,"clear");
+  assert.equal(b.journal.entries.size,1);
+  const socket=b.socketEnd;
+  const res=await net.http("alice",b.path+action,action==="revoke"?{subject:"bob"}:
+    {subject:"bob",role:"viewer",expires:Date.now()+3600000});
+  assert.equal(res.status,200);
+  await net.settle();
+  if(action==="revoke") {
+    assert.equal(socket.server.seen.at(-1),4003);
+    assert.equal(b.status,"revoked");
+  } else {
+    assert.deepEqual([b.role,b.waiting,b.model],["viewer",false,null]);
+    assert.deepEqual(b.events.findLast((e:any)=>e.kind==="role" || e.kind==="unsent"),{kind:"unsent",count:1});
+  }
+  assert.equal(clear.mock.callCount(),1);
+  assert.equal(b.journal.entries.size,0);
+  assert.equal(b.outbox.length,0);
+  assert.equal(net.store.row.rev,0);
+});
+
+test("revoking access during offline editing clears the journal and outbox",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const b=net.join("bob");
+  await net.settle();
+  net.offline(b);
+  await net.settle(()=>b.status==="offline");
+  b.edit((m:any)=>m.edit(at(b,"p1").id,"offline"));
+  await b.writing;
+  assert.equal(b.journal.entries.size,1);
+  net.grant("bob",null);
+  net.online(b);
+  await net.settle(()=>b.status==="revoked");
+  assert.equal(b.journal.entries.size,0);
+  assert.equal(b.outbox.length,0);
+  assert.equal(net.store.row.rev,0);
+});
+
 test("the hundred and first editor watches, and moves up when a place is free",async t=>{
   const net=await open("jadawel");
   t.after(()=>net.close());
-  for(let i=0;i<100;i++) net.grant("e"+i,"editor");
   net.grant("late","editor");
-  const sockets=Array.from({length:100},(_,i)=>net.open("e"+i,"/v1/live/"+net.id+"/room",PROTOCOL));
-  await net.settle(()=>sockets.every(s=>s.readyState===1));
+  const sockets=await fillSeats(net,100);
   const late=net.join("late"), a=net.join("alice");
   await net.settle();
   assert.deepEqual([late.role,late.waiting,a.role],["viewer",true,"owner"]);
