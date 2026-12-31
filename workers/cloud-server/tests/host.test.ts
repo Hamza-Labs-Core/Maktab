@@ -14,7 +14,8 @@ const imports=new Map([
   ["cloudflare:workers","export class DurableObject { constructor(ctx,env){Object.assign(this,{ctx,env})} }"],
   ["loro-crdt","export const {LoroDoc,Cursor,VersionVector,encodeFrontiers,decodeFrontiers}=globalThis.loro"],
   ["@neondatabase/serverless","export const neon=()=>globalThis.sql"],
-  ["./auth.ts","export const account=async req=>req.headers.get('x-fixture')?{sub:req.headers.get('x-fixture'),digest:'session'}:null;export const auth=()=>{throw Error()}"],
+  ["./auth.ts",`export const account=async req=>req.headers.get('x-fixture')?{sub:req.headers.get('x-fixture'),digest:'session',mfa:req.headers.has('x-mfa')}:null;
+    export const organization=async(env,sub)=>globalThis.org;export const auth=()=>{throw Error()}`],
   ["./policy.ts","export const allows=globalThis.allows"],
 ]);
 const hooks=registerHooks({resolve(specifier,ctx,next) {

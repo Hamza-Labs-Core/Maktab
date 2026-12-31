@@ -11,7 +11,7 @@ export const origin="https://example.test";
 /** What a room asks of its database and blob store. */
 export class MemoryStore {
   row:any; entries:any[]=[]; blobs=new Map<number,Uint8Array>(); signedOut=new Set<string>(); fail=""; trash=false;
-  mentions:{subject:string,thread:string,comment:string,seen:boolean}[]=[];
+  versionRows:any[]=[]; events:any[]=[]; mentions:{subject:string,thread:string,comment:string,seen:boolean}[]=[];
   /** Runs right before the next commit: what somebody else does to the database meanwhile. */
   race:(()=>void)|null=null;
   envelopes=new Map<string,{generation:string,material:string,branches:Map<string,Uint8Array>}>();
@@ -49,6 +49,7 @@ export class MemoryStore {
     if(entry.subject!==owner && !(grant?.expires>Date.now() && (grant.role==="editor" || grant.role==="commenter" && entry.kind!=="edit" && !entry.editorOnly)))
       throw Object.assign(Error("permission"),{code:"MK401"});
     this.entries.push(structuredClone(entry));
+    if(entry.restoredFrom!==undefined) this.versionRows.push({rev:entry.rev,kind:"restore",subject:entry.subject,restoredFrom:entry.restoredFrom,at:Date.now()});
     const mentions=(entry.mentions??[]).filter((sub:string)=>sub!==entry.subject && (sub===owner || grants[sub]?.expires>Date.now()));
     for(const subject of mentions) this.mentions.push({subject,thread:entry.thread,comment:entry.id,seen:false});
     Object.assign(this.row,{rev:entry.rev,bytes:entry.bytes});
@@ -66,8 +67,21 @@ export class MemoryStore {
     .map(({thread,comment,at})=>({thread,comment,at})); }
   async seen(subject:string,comment:string){ for(const m of this.mentions) if(m.subject===subject && m.comment===comment) m.seen=true; }
   async checkpoint(mark:any,bytes:Uint8Array){ this.trip("checkpoint"); this.blobs.set(mark.rev,bytes); this.row.checkpoint=mark; }
-  async policy(policy:any,rev:number){
+  async versions(limit:number,before=Infinity){ this.trip("versions"); return structuredClone(this.versionRows.filter(v=>v.rev<before).sort((a,b)=>b.rev-a.rev).slice(0,limit)); }
+  async keepVersion({rev,label,subject}:any){
+    this.trip("version");
+    const prior=this.versionRows.find(v=>v.rev===rev);
+    if(prior){ if(label) Object.assign(prior,{label,subject,kind:prior.kind==="restore"?"restore":"named"}); }
+    else this.versionRows.push({rev,kind:label?"named":"auto",...label && {label,subject},at:Date.now()});
+  }
+  async later(rev:number){
+    const first=new Map<number,number>();
+    for(const {peer,counter} of this.entries.filter(e=>e.rev>rev)) first.set(peer,Math.min(counter,first.get(peer)??Infinity));
+    return [...first].map(([peer,counter])=>({peer,counter}));
+  }
+  async policy(policy:any,rev:number,event?:any){
     if(rev!==this.row.rev) return false;
+    this.events.push(event);
     for(const sub of this.envelopes.keys()) if(policy.stopped || sub!==policy.owner &&
       (policy.grants[sub]?.role!=="editor" || this.row.policy.grants[sub]?.expires<=Date.now())) this.envelopes.delete(sub);
     this.row.policy=structuredClone(policy);
@@ -109,10 +123,12 @@ class ClientEnd {
 // `permits` and `route` of crates/maktab-server/src/http/live.rs. CI builds the real one.
 export const allows=(role:string,method:string,path:string)=>{
   const leaf=path.split("/")[4];
-  if(method==="GET") return leaf==="projection" || leaf==="comments" || leaf==="mentions" && role!=="link" || ["room","conflicts"].includes(leaf) && ["owner","editor"].includes(role);
+  if(method==="GET") return leaf==="projection" || leaf==="comments" || leaf==="mentions" && role!=="link" || ["room","conflicts"].includes(leaf) && ["owner","editor"].includes(role)
+    || leaf==="versions" && role!=="link" || leaf==="people" && !["viewer","link"].includes(role) || leaf==="access" && role==="owner";
   if(leaf==="comments") return role!=="viewer" && role!=="link";
   if(leaf==="mentions") return role!=="link";
-  return ["invite","link","stop","revoke"].includes(leaf) && role==="owner";
+  if(["versions","restore","settle"].includes(leaf)) return ["owner","editor"].includes(role);
+  return ["invite","link","stop","revoke","access"].includes(leaf) && role==="owner";
 };
 
 export class Net {

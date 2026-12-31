@@ -7,6 +7,10 @@ use std::{
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
+
+#[path = "desktop/folder.rs"]
+mod folder;
+
 fn scope() -> Scope {
     Scope {
         environment: "prod".into(),

@@ -33,13 +33,16 @@ test("the check knows every column, however the schema writes them",() => {
   for(const [,column,table] of stdout.matchAll(/^  \('column','(\w+)','(\w+)',/gm)) (columns[table]??=[]).push(column);
   assert.deepEqual(columns,{
     settings:["singleton","documents","file_bytes","trash_days"],
-    sessions:["digest","subject","expires"],
+    organizations:["id","handle","issuer","client_id","domains","admins","enabled"],
+    sessions:["digest","subject","expires","tenant","mfa"],
+    audit_events:["tenant","seq","prev","time_ms","actor","event","target","outcome","policy","op","hash"],
     owners:["subject","active"],
     uploads:["id","created_at"],
     rooms:["id","owner","rev","state","policy","bytes","purge_after",
       "checkpoint","import_profile","source_format","source_sha256","manifest_digest","source_bytes"],
     changes:["room","rev","id","subject","event","committed_at","peer","counter","offer","data"],
     mentions:["room","comment","thread","subject","created_at","seen_at"],
+    versions:["room","rev","kind","label","subject","restored_from","created_at"],
     recovery_envelopes:["room","subject","generation","material"],
     recovery_branches:["room","subject","generation","branch","ciphertext"],
   });

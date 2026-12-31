@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { chromium, firefox, webkit } from "playwright";
 import type { Browser, Page } from "playwright";
 import { host, release } from "./live-host.ts";
+import { follow } from "../../crates/maktab-web/js/live-audit.mjs";
 
 const engines=[chromium,firefox,webkit].filter(engine=>!process.env.MAKTAB_BROWSER || engine.name()===process.env.MAKTAB_BROWSER);
 const fixture=(name:string)=>"tests/web/fixtures/desktop/"+name;
@@ -951,6 +952,290 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     const id=/#live\/(.*)/.exec(alice.url())![1];
     assert.ok((await same(server,id,[alice])).length>5);
     await well(alice);
+  });
+
+  await t.test("versions are named, looked at and brought back, by who may",{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser);
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    server.grant(id,"vera","viewer");
+    const before=await same(server,id,[alice]);
+    const history=alice.getByRole("dialog",{name:"Version history",exact:true});
+    const write=async(text:string)=>{ await fields(alice).first().fill(text); await same(server,id,[alice]); };
+    await write("The second draft");
+    await button(alice,"Version history").click();
+    await history.getByLabel("Name this version").fill("Second draft");
+    await history.getByRole("button",{name:"Save",exact:true}).click();
+    await history.getByRole("button",{name:/^Second draft/}).waitFor();
+    assert.equal(await history.locator(".version-row").count(),2);
+    // Escape closes the window over the panel, and not the panel.
+    await alice.keyboard.press("Escape");
+    await history.waitFor({state:"detached"});
+    assert.ok(await button(alice,"Version history").evaluate(el=>el===document.activeElement));
+    await write("The third draft");
+    await alice.keyboard.press("Escape");
+    await alice.locator("#liveShare").click();
+    await button(alice,"Version history").click();
+    await history.getByRole("button",{name:/^Second draft/}).click();
+    await history.locator(".code-added").getByText("The second draft",{exact:true}).waitFor();
+    assert.equal(await history.locator(".code-added").count(),1);
+    await history.getByRole("button",{name:"Side by side",exact:true}).click();
+    await history.getByRole("group",{name:"Now",exact:true}).getByText("The third draft",{exact:true}).waitFor();
+    // Only to look changed nothing.
+    assert.equal((await texts(alice))[0],"The third draft");
+    await history.getByRole("button",{name:/^Original/}).click();
+    await history.getByRole("button",{name:"Restore",exact:true}).click();
+    await alice.getByRole("status").getByText("Version restored",{exact:true}).waitFor();
+    assert.deepEqual(await same(server,id,[alice]),before);
+    await button(alice,"Version history").click();
+    await history.getByRole("button",{name:/^Restored/}).waitFor();
+    await history.getByRole("button",{name:/^Auto-save/}).click();
+    await history.locator(".code-added").getByText("The third draft",{exact:true}).waitFor();
+    await alice.keyboard.press("Escape");
+    // A reader sees versions when the owner lets them, and has no way to bring one back.
+    const vera=await person("vera","ar","nosos","#live/"+id);
+    await saved(vera);
+    assert.equal(await button(vera,"سجل الإصدارات").count(),0);
+    await button(alice,"Manage access").click();
+    await alice.getByRole("checkbox",{name:"Viewers can see earlier versions"}).check();
+    await alice.waitForFunction(()=>!document.querySelector(".juice-toast"));
+    await vera.reload();
+    await vera.locator("#liveShare").waitFor();
+    await button(vera,"سجل الإصدارات").click();
+    await vera.getByRole("button",{name:/^مستعادة/}).click();
+    await vera.locator(".code-block").waitFor();
+    assert.equal(await vera.getByRole("button",{name:"استعادة",exact:true}).count(),0);
+    assert.equal(await vera.getByLabel("اسم هذا الإصدار").count(),0);
+    await well(alice,vera);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("somebody is called by name, and gets there, in "+lang,{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    server.grant(id,"bob","editor"); server.grant(id,"carol","commenter"); server.grant(id,"vera","viewer");
+    const [bob,carol]=[await person("bob",lang,"nosos","#live/"+id),await person("carol",lang,"nosos","#live/"+id)];
+    await saved(bob); await saved(carol);
+    await fields(carol).nth(1).focus();
+    const comment=carol.getByPlaceholder(ar?"علّق على التحديد":"Comment on the selection"), names=carol.getByRole("listbox",{name:ar?"الأشخاص":"People"});
+    await comment.click();
+    await carol.keyboard.type("me@example ");
+    assert.equal(await names.count(),0);
+    await carol.keyboard.type("@");
+    await names.waitFor();
+    // Everybody but Carol. Those who are here come first.
+    assert.equal(await names.getByRole("option").count(),3);
+    // All of them can be seen, with the field they belong to.
+    assert.deepEqual(await names.evaluate(menu=>[...menu.children,document.activeElement!].map(node=>{
+      const {left,right,top,bottom}=node.getBoundingClientRect(), hit=document.elementFromPoint((left+right)/2,(top+bottom)/2); return !!hit && node.contains(hit); })),[true,true,true,true]);
+    const chosen=()=>names.locator('[aria-selected="true"] bdi').textContent();
+    const first=await chosen();
+    await carol.keyboard.press("ArrowDown");
+    assert.notEqual(await chosen(),first);
+    await carol.keyboard.press("ArrowUp");
+    assert.equal(await comment.getAttribute("aria-activedescendant"),await names.locator('[aria-selected="true"]').getAttribute("id"));
+    await carol.keyboard.press("Escape");
+    assert.equal(await names.count(),0);
+    assert.ok(await comment.evaluate(el=>el===document.activeElement));
+    const role=names.getByRole("option").filter({hasText:ar?"محرّر":"Editor"});
+    await carol.keyboard.type(ar?"محر":"edi");
+    await role.waitFor();
+    assert.equal(await names.getByRole("option").count(),1);
+    const handle=(await role.locator("bdi").textContent())!;
+    // The first Enter takes the name. Only the next one sends.
+    await carol.keyboard.press("Enter");
+    assert.equal(await comment.inputValue(),"me@example @"+handle+" ");
+    await carol.keyboard.type(ar?"راجع هذا":"please check");
+    await carol.keyboard.press("Enter");
+    await carol.locator("article .mention-chip").getByText("@"+handle,{exact:true}).waitFor();
+    const calls=button(bob,ar?"إشارات غير مقروءة (1)":"Unread mentions (1)");
+    await calls.waitFor();
+    assert.equal(await bob.locator(".badge-red").textContent(),"1");
+    assert.equal(await alice.locator(".badge-red").isVisible(),false);
+    await tab(bob,ar?"الأشخاص":"People").click();
+    await calls.click();
+    await bob.locator(".inbox-open").click();
+    await bob.waitForFunction(()=>document.activeElement?.tagName==="ARTICLE");
+    await button(bob,ar?"إشارات غير مقروءة":"Unread mentions").waitFor();
+    // Read is read, also after a reload.
+    await bob.reload();
+    await saved(bob);
+    await button(bob,ar?"إشارات غير مقروءة":"Unread mentions").click();
+    await bob.getByText(ar?"لا إشارات غير مقروءة":"No unread mentions",{exact:true}).waitFor();
+    await well(alice,bob,carol);
+  });
+
+  await t.test("the owner sees everybody with access, and a change counts at once",{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser);
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    await button(alice,"Manage access").click();
+    const access=alice.getByRole("dialog",{name:"Share this document",exact:true}), {policy}=server.rooms.get(id).store.row;
+    await access.getByLabel("Account ID").fill("bob");
+    await access.getByLabel("Role",{exact:true}).selectOption("editor");
+    await access.getByRole("button",{name:"Invite",exact:true}).click();
+    const row=access.getByRole("listitem").filter({hasText:"bob"});
+    await row.waitFor();
+    const bob=await person("bob","en","nosos","#live/"+id);
+    await saved(bob);
+    assert.equal(await button(bob,"Manage access").count(),0);
+    await bob.locator("aside").getByText("Editor · Saved",{exact:true}).waitFor();
+    await row.getByRole("combobox").selectOption("viewer");
+    await bob.locator("aside").getByText("Viewer · Saved",{exact:true}).waitFor();
+    assert.equal(await fields(bob).first().getAttribute("readonly")!==null,true);
+    await access.getByLabel("Link access",{exact:true}).selectOption("commenter");
+    await access.getByRole("button",{name:"Create link",exact:true}).click();
+    const link=access.getByLabel("Link",{exact:true});
+    await link.waitFor();
+    const secret=new URL(await link.inputValue()).pathname.slice(3);
+    // Without an account it is only for reading, and says how to do more.
+    const guest=await person("","en","nosos","#s/"+secret);
+    await button(guest,"Open the shared document").click();
+    await saved(guest);
+    await guest.getByRole("alert").getByText("To comment, sign in and open the link again.").waitFor();
+    assert.equal(await guest.getByPlaceholder("Comment on the selection").count(),0);
+    const carol=await person("carol","en","nosos","#s/"+secret);
+    await button(carol,"Open the shared document").click();
+    await saved(carol);
+    await carol.getByPlaceholder("Comment on the selection").waitFor();
+    await access.getByRole("button",{name:"Revoke link",exact:true}).click();
+    for(const page of [guest,carol]) await page.locator('output[data-state="revoked"]').waitFor();
+    await row.getByRole("button",{name:"Revoke access",exact:true}).click();
+    await bob.locator('output[data-state="revoked"]').waitFor();
+    await row.waitFor({state:"detached"});
+    assert.equal(await access.getByRole("listitem").count(),1);
+    assert.deepEqual(Object.keys(server.rooms.get(id).store.row.policy.grants),[]);
+    assert.equal(policy.owner,"alice");
+    await well(alice,bob,carol,guest);
+  });
+
+  await t.test("two formulas for one cell: keep one, take the other, or leave it",{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser);
+    const {page:alice,id}=await share("jadawel",fixture("sales-en-light.xlsx"));
+    server.grant(id,"bob","editor"); server.grant(id,"vera","viewer");
+    const [bob,vera]=[await person("bob","en","jadawel","#live/"+id),await person("vera","en","jadawel","#live/"+id)];
+    await saved(bob); await saved(vera);
+    const cell=(page:Page,at:string)=>page.locator('[data-cell="'+at+'"]');
+    const put=async(page:Page,at:string,text:string)=>{ await cell(page,at).click(); await page.keyboard.type(text); await page.keyboard.press("Enter"); };
+    /** Bob writes a cell without a connection, and Alice the same one a moment later. */
+    const clash=async(at:string,his:string,hers:string)=>{
+      server.offline("bob");
+      await bob.locator('output[data-state="offline"]').waitFor();
+      await put(bob,at,his);
+      await alice.waitForTimeout(5);
+      await put(alice,at,hers);
+      await saved(alice);
+      server.online("bob");
+      await saved(bob);
+      await cell(alice,at).and(alice.locator(".sheet-cell-conflict")).waitFor();
+      await cell(alice,at).click();
+    };
+    const card=(page:Page)=>page.getByRole("region",{name:/^Cell .* changed$/});
+    await clash("2,8","=1+1","=2+2");
+    await alice.getByRole("region",{name:"Cell I3 changed"}).getByText("Two people edited the same formula.").waitFor();
+    assert.deepEqual((await card(alice).locator(".formula-pill").allTextContents()).sort(),["=1+1","=2+2"]);
+    // Who may not edit is not told, and not shown what is not there any more.
+    await cell(vera,"2,8").click();
+    assert.equal(await vera.locator(".sheet-cell-conflict").count(),0);
+    assert.equal(await card(vera).count(),0);
+    const shown=async(page:Page,at:string)=>page.locator('[data-cell="'+at+'"]').textContent();
+    const current=await shown(alice,"2,8");
+    await card(alice).getByRole("button",{name:"Keep current",exact:true}).click();
+    // It is settled for everybody.
+    for(const page of [alice,bob]) await page.waitForFunction(()=>!document.querySelector(".sheet-cell-conflict"));
+    assert.equal(await shown(bob,"2,8"),current);
+
+    await clash("3,8","=3+3","=4+4");
+    const now=await shown(alice,"3,8"), other=now==="=3+3"?"=4+4":"=3+3";
+    await card(alice).getByRole("button",{name:"Restore other formula",exact:true}).click();
+    await cell(bob,"3,8").getByText(other,{exact:true}).waitFor();
+    await alice.locator(".juice-toast").getByRole("button",{name:"Undo",exact:true}).click();
+    await cell(bob,"3,8").getByText(now!,{exact:true}).waitFor();
+    for(const page of [alice,bob]) await page.waitForFunction(()=>!document.querySelector(".sheet-cell-conflict"));
+
+    await clash("4,8","12","13");
+    await cell(bob,"4,8").and(bob.locator(".sheet-cell-conflict")).waitFor();
+    await card(alice).getByRole("button",{name:"Dismiss",exact:true}).click();
+    await alice.waitForFunction(()=>!document.querySelector(".sheet-cell-conflict"));
+    // That was only for Alice. Bob can still decide.
+    await cell(bob,"4,8").click();
+    await card(bob).getByText("Two people edited the same value.").waitFor();
+    await well(alice,bob,vera);
+  });
+
+  await t.test("an admin's browser checks the audit log itself",{timeout:60000},async t=>{
+    const {server,person,well}=await setup(t,browser);
+    const tenant="11111111-1111-4111-8111-111111111111", nil="00000000-0000-0000-0000-000000000000", records:any[]=[];
+    for(let i=0;i<7;i++) records.push(await follow({region:"edge",tenant},records.at(-1),{time_ms:1800000000000+i*1000,actor:i%2?nil:"22222222-2222-4222-8222-222222222222",
+      event:i%2?"login_denied":"login",target:nil,outcome:i%2?"denied":"success",policy:1,op:crypto.randomUUID()}));
+    const log=(after:number,all=records)=>({region:"edge",tenant,head:{seq:7,hash:records[6].hash},records:all.slice(after,after+3)});
+    const about={handle:"acme",admin:true,mfa:true,issuer:"https://login.acme.test/tenant",clientId:"acme-client"};
+    server.companies.set("alice",{about,log});
+    const spoiled=structuredClone(records);
+    spoiled[4].outcome="denied";
+    server.companies.set("bob",{about,log:after=>log(after,spoiled)});
+    server.companies.set("carol",{about:{handle:"acme",admin:false},log});
+    server.companies.set("dave",{about:{...about,mfa:false},log});
+    const open=async(who:string,lang="en")=>{
+      const page=await person(who,lang);
+      await page.locator("#liveShare").click();
+      await button(page,lang==="ar"?"بدء مستند فارغ":"Start an empty one").click();
+      await saved(page);
+      return page;
+    };
+    const alice=await open("alice"), company=alice.getByRole("dialog",{name:"acme",exact:true});
+    await button(alice,"Audit log").click();
+    await company.getByText("Verified",{exact:true}).waitFor();
+    assert.equal(await company.getByRole("row").count(),8);
+    for(const [name,test] of [["CSV",(text:string)=>text.split("\r\n").length===9],["JSON",(text:string)=>JSON.parse(text).records.length===7]] as const) {
+      const saving=alice.waitForEvent("download");
+      await company.getByRole("button",{name,exact:true}).click();
+      const file=await saving, parts:Buffer[]=[];
+      for await(const part of await file.createReadStream()) parts.push(part as Buffer);
+      assert.equal(file.suggestedFilename(),"audit-acme."+name.toLowerCase());
+      assert.ok(test(Buffer.concat(parts).toString()),name);
+    }
+    const bob=await open("bob","ar");
+    await button(bob,"سجل التدقيق").click();
+    await bob.getByText("رُصد تلاعب عند التسلسل 5",{exact:true}).waitFor();
+    assert.equal(await bob.locator(".audit-broken").count(),3);
+    const carol=await open("carol"), dave=await open("dave");
+    assert.equal(await button(carol,"Audit log").count(),0);
+    await button(dave,"Audit log").click();
+    await dave.getByText("Sign in with a second factor to read the audit log.").waitFor();
+    assert.equal(await dave.getByRole("table").count(),0);
+    await well(alice,bob,carol,dave);
+  });
+
+  for(const [lang,theme] of [["en","light"],["ar","dark"]]) await t.test("the tools fit a small window and can be read, in "+lang+" and "+theme,{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {id}=await share("nosos",fixture("Loom Yard.docx"));
+    const page=await person("alice",lang,"nosos","#live/"+id);
+    await page.evaluate(theme=>{ document.documentElement.dataset.theme=theme; },theme);
+    await saved(page);
+    await page.setViewportSize({width:640,height:400});
+    const visible=await page.evaluate(()=>{ const box=document.querySelector(".live-panel > header")!; return box.scrollWidth<=box.clientWidth; });
+    assert.ok(visible);
+    for(const name of ar?["سجل الإصدارات","إدارة الوصول"]:["Version history","Manage access"]) {
+      await button(page,name).click();
+      const open=page.locator("dialog.juice");
+      await open.locator(name===(ar?"إدارة الوصول":"Manage access")?".access-row":".version-row").first().waitFor();
+      await page.waitForTimeout(700);
+      const seen=await open.evaluate(box=>{
+        const light=(css:string)=>{ const c=document.createElement("canvas").getContext("2d",{willReadFrequently:true})!; c.fillStyle=css; c.fillRect(0,0,1,1);
+          return [...c.getImageData(0,0,1,1).data].slice(0,3).map(v=>{ v/=255; return v<=.03928?v/12.92:((v+.055)/1.055)**2.4; }).reduce((n,v,i)=>n+v*[.2126,.7152,.0722][i],0); };
+        const ratio=(node:Element)=>{ let back=node; while(getComputedStyle(back).backgroundColor==="rgba(0, 0, 0, 0)") back=back.parentElement!;
+          const [a,b]=[light(getComputedStyle(node).color),light(getComputedStyle(back).backgroundColor)].sort((x,y)=>y-x); return (a+.05)/(b+.05); };
+        const rect=box.getBoundingClientRect();
+        return {wide:box.scrollWidth<=box.clientWidth,inside:rect.left>=0 && rect.right<=innerWidth+.5 && rect.top>=0 && rect.bottom<=innerHeight+.5,
+          font:getComputedStyle(box).fontFamily,end:Math.abs(document.documentElement.dir==="rtl"?rect.left:innerWidth-rect.right)<1,
+          low:[...box.querySelectorAll(".juice-title, .version-row bdi, .access-person, .btn-black, .btn-outline, .btn-restore")].map(node=>[node.className,ratio(node)]).filter(([,n])=>(n as number)<4.4)};
+      });
+      assert.deepEqual([seen.wide,seen.inside,seen.low],[true,true,[]],name);
+      assert.match(seen.font,/^"?Inter/);
+      if(name===(ar?"سجل الإصدارات":"Version history")) assert.ok(seen.end);
+      await page.keyboard.press("Escape");
+      await open.waitFor({state:"detached"});
+    }
+    assert.equal(server.rooms.size,1);
+    await well(page);
   });
 
   await t.test("a link with a passcode, and the end of sharing",{timeout:60000},async t=>{

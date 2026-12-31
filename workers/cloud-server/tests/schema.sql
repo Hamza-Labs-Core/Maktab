@@ -3,7 +3,7 @@ UPDATE maktab_live.settings SET documents=1, file_bytes=10;
 INSERT INTO maktab_live.rooms(id,owner,state,policy,bytes)
   VALUES(gen_random_uuid(),'test','{}','{"owner":"test"}',10);
 DO $$
-DECLARE who text; kind text; allowed boolean;
+DECLARE who text; kind text; allowed boolean; attempt text;
 BEGIN
     BEGIN
         INSERT INTO maktab_live.rooms(id,owner,state,policy,bytes)
@@ -69,6 +69,48 @@ BEGIN
           SELECT id,'00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000002','reads' FROM maktab_live.rooms;
         RAISE EXCEPTION 'a mention was recorded twice';
     EXCEPTION WHEN unique_violation THEN NULL; END;
+    -- A version has a name when somebody named it, comes from before itself, and is there once.
+    INSERT INTO maktab_live.versions(room,rev,kind,label,subject) SELECT id,3,'named','Before review','test' FROM maktab_live.rooms;
+    FOR attempt IN VALUES
+        ($q$ SELECT id,4,'named',NULL::text,NULL::bigint FROM maktab_live.rooms $q$),
+        ($q$ SELECT id,4,'other',NULL,NULL FROM maktab_live.rooms $q$),
+        ($q$ SELECT id,4,'named','',NULL FROM maktab_live.rooms $q$),
+        ($q$ SELECT id,4,'restore',NULL,4 FROM maktab_live.rooms $q$),
+        ($q$ SELECT id,3,'auto',NULL,NULL FROM maktab_live.rooms $q$) LOOP
+        BEGIN
+            EXECUTE 'INSERT INTO maktab_live.versions(room,rev,kind,label,restored_from)' || attempt;
+            RAISE EXCEPTION 'a wrong version was kept: %',attempt;
+        EXCEPTION WHEN check_violation OR unique_violation THEN NULL; END;
+    END LOOP;
+    -- The audit log only grows, and only at its end.
+    INSERT INTO maktab_live.organizations(id,handle,issuer,client_id)
+      VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','example','https://login.example.test/tenant','client');
+    FOR n IN 1..2 LOOP
+        INSERT INTO maktab_live.audit_events(tenant,seq,prev,time_ms,actor,event,target,outcome,policy,op,hash)
+          SELECT id,n,decode(repeat('0'||(n-1),32),'hex'),1,id,'login',id,'success',1,gen_random_uuid(),decode(repeat('0'||n,32),'hex')
+          FROM maktab_live.organizations;
+    END LOOP;
+    FOR attempt IN VALUES
+        ('UPDATE maktab_live.audit_events SET outcome=''denied'' WHERE seq=1'),
+        ('DELETE FROM maktab_live.audit_events WHERE seq=2'),
+        -- A gap, and a record that does not follow the last one.
+        ('INSERT INTO maktab_live.audit_events SELECT tenant,4,hash,time_ms,actor,event,target,outcome,policy,op,hash FROM maktab_live.audit_events WHERE seq=2'),
+        ('INSERT INTO maktab_live.audit_events SELECT tenant,3,prev,time_ms,actor,event,target,outcome,policy,op,hash FROM maktab_live.audit_events WHERE seq=2') LOOP
+        BEGIN
+            EXECUTE attempt;
+            RAISE EXCEPTION 'the audit log was changed: %',attempt;
+        EXCEPTION WHEN check_violation THEN NULL; END;
+    END LOOP;
+    BEGIN
+        DELETE FROM maktab_live.organizations;
+        RAISE EXCEPTION 'an organization took its audit log along';
+    EXCEPTION WHEN foreign_key_violation OR restrict_violation THEN NULL; END;
+    FOREACH attempt IN ARRAY ARRAY['http://login.example.test','https://login.example.test/?a=1','https://user@example.test'] LOOP
+        BEGIN
+            INSERT INTO maktab_live.organizations(handle,issuer,client_id) VALUES('other',attempt,'client');
+            RAISE EXCEPTION 'took the issuer %',attempt;
+        EXCEPTION WHEN check_violation THEN NULL; END;
+    END LOOP;
     UPDATE maktab_live.rooms SET checkpoint='{"rev":1}';
     UPDATE maktab_live.rooms SET purge_after=now();
     IF NOT EXISTS (SELECT 1 FROM maktab_live.rooms WHERE purge_after=statement_timestamp()+interval '720 hours')
@@ -81,6 +123,9 @@ BEGIN
     END IF;
     IF EXISTS (SELECT 1 FROM maktab_live.mentions) THEN
         RAISE EXCEPTION 'mentions outlived their room';
+    END IF;
+    IF EXISTS (SELECT 1 FROM maktab_live.versions) THEN
+        RAISE EXCEPTION 'versions outlived their room';
     END IF;
 END $$;
 ROLLBACK;
