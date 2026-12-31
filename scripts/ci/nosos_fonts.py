@@ -6,7 +6,10 @@ The commit is written in one place, crates/maktab-wasm/Cargo.toml. Web and nativ
 with one set of fonts, so anything but one full commit for all Nosos crates stops the build.
 """
 from pathlib import Path
+import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
 import tomllib
@@ -33,10 +36,23 @@ def pinned(manifest: str) -> str:
     return commits.pop()
 
 
+def remove(folder: Path) -> None:
+    """Remove a folder with a Git repository. Windows does not delete the files that Git made read-only."""
+    def retry(func, path, _error) -> None:
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
+
+    # Python 3.12 has a new name for the handler, and warns about the old one.
+    shutil.rmtree(folder, **{"onexc" if sys.version_info >= (3, 12) else "onerror": retry})
+
+
 def fetch(source: str, commit: str, folder: Path) -> None:
     def git(*command: str) -> str:
         return subprocess.run(["git", "-C", folder, *command], check=True, text=True, stdout=subprocess.PIPE).stdout.strip()
 
+    # The build cache keeps target/, and with it the fonts of an earlier run.
+    if folder.exists():
+        remove(folder)
     folder.mkdir(parents=True)
     git("init", "--quiet")
     git("sparse-checkout", "set", "nosos-text/fonts")
