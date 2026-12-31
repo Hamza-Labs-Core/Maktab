@@ -162,6 +162,13 @@ class Layout(unittest.TestCase):
                        lambda text: text.replace('x="838200"', 'x="424242"', 1).replace('rot="2700000"', 'rot="424242"'))
         self.assertEqual(check_layout(moved, LAYOUT), ['slide 1: Title moved', 'slide 1: Turned is turned'])
 
+    def test_a_size_that_is_no_number_is_refused_without_a_word_of_it(self):
+        for old, new in (('cx="12192000"', 'cx="SECRET"'), ('cy="6858000"', 'cy="SECRET"')):
+            data = edited(presentation(LAYOUT), 'ppt/presentation.xml', lambda text: text.replace(old, new, 1))
+            with self.assertRaises(Unreadable) as caught:
+                check_layout(data, LAYOUT)
+            self.assertNotIn('SECRET', str(caught.exception))
+
     def test_a_whole_turn_is_none(self):
         for turn in ('24300000', '-18900000', '2700001', '2699999'):
             same = edited(presentation(LAYOUT), 'ppt/slides/slide1.xml', lambda text: text.replace('rot="2700000"', f'rot="{turn}"'))

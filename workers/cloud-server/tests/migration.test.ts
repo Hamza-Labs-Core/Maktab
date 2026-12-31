@@ -27,6 +27,23 @@ test("the check before a deploy asks for every object of the schema, and only re
   assert.doesNotMatch(questions,/INSERT|UPDATE|DELETE|CREATE|ALTER|DROP/);
   assert.match(questions,/^WITH[^;]*;\s*$/);
 });
+test("the check knows every column, however the schema writes them",() => {
+  const {stdout}=run("--check-sql");
+  const columns:Record<string,string[]>={};
+  for(const [,column,table] of stdout.matchAll(/^  \('column','(\w+)','(\w+)',/gm)) (columns[table]??=[]).push(column);
+  assert.deepEqual(columns,{
+    settings:["singleton","documents","file_bytes","trash_days"],
+    sessions:["digest","subject","expires"],
+    owners:["subject","active"],
+    uploads:["id","created_at"],
+    rooms:["id","owner","rev","state","policy","bytes","purge_after",
+      "checkpoint","import_profile","source_format","source_sha256","manifest_digest","source_bytes"],
+    changes:["room","rev","id","subject","event","committed_at","peer","counter","offer","data"],
+    mentions:["room","comment","thread","subject","created_at","seen_at"],
+    recovery_envelopes:["room","subject","generation","material"],
+    recovery_branches:["room","subject","generation","branch","ciphertext"],
+  });
+});
 test("a database that lacks something fails the check, and one that cannot be asked does too",() => {
   const good=run("--check",[]);
   assert.deepEqual([good.status,good.stderr],[0,""]);

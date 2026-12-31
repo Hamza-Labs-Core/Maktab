@@ -97,9 +97,10 @@ def book(value='1', caches='<pivotCaches><pivotCache cacheId="3" r:id="rId2"/></
         pivot: f'<pivotTableDefinition xmlns="{S}" name="P" cacheId="3"><location ref="A3:B9"/><pivotFields count="2"><pivotField axis="axisRow"/>'
                '<pivotField dataField="1"/></pivotFields><rowFields count="1"><field x="0"/></rowFields><colFields count="1"><field x="-2"/></colFields>'
                '<pageFields count="1"><pageField fld="1"/></pageFields><dataFields count="1"><dataField fld="1"/></dataFields></pivotTableDefinition>',
-        cache: f'<pivotCacheDefinition xmlns="{S}"><cacheSource type="worksheet"><worksheetSource ref="A1:B9" sheet="Data"/></cacheSource>'
+        cache: f'<pivotCacheDefinition xmlns="{S}" xmlns:r="{OD}" r:id="rId1"><cacheSource type="worksheet"><worksheetSource ref="A1:B9" sheet="Data"/></cacheSource>'
                '<cacheFields count="2"><cacheField name="City"/><cacheField name="Sum"/></cacheFields></pivotCacheDefinition>',
-        'xl/pivotCache/pivotCacheRecords1.xml': f'<pivotCacheRecords xmlns="{S}" count="0"/>',
+        'xl/pivotCache/_rels/pivotCacheDefinition1.xml.rels': rels(('rId1', 'pivotCacheRecords', 'pivotCacheRecords1.xml')),
+        'xl/pivotCache/pivotCacheRecords1.xml': f'<pivotCacheRecords xmlns="{S}" count="2"><r><x v="0"/><n v="5"/></r><r><x v="1"/><n v="7"/></r></pivotCacheRecords>',
     }
 
 
@@ -209,6 +210,49 @@ class WhatAnEditMustKeep(unittest.TestCase):
         # Another id or another way to write the target is the same link.
         after[links] = rels(('rId8', 'pivotTable', '/xl/pivotTables/pivotTable1.xml'), ('rId9', 'comments', '../worksheets/sheet1.xml'))
         self.assertEqual(kinds(book(), after, [SHEET, links]), [])
+
+    def test_the_records_of_an_edited_cache_stay(self):
+        records = 'xl/pivotCache/pivotCacheRecords1.xml'
+        for old, new in (('<r><x v="0"/><n v="5"/></r><r><x v="1"/><n v="7"/></r>', ''), ('<r><x v="1"/><n v="7"/></r>', ''),
+                         ('<n v="7"/>', '<n v="8"/>'), ('count="2"', 'count="0"')):
+            after = book()
+            after[records] = after[records].replace(old, new)
+            self.assertNotEqual(after[records], book()[records], 'the test changed nothing')
+            self.assertEqual(kinds(book(), after, [records]), ['pivot'], old)
+
+    def test_an_id_counts_as_the_cache_it_leads_to(self):
+        cache = 'xl/pivotCache/pivotCacheDefinition1.xml'
+        for part, links, old, new in ((BOOK, 'xl/_rels/workbook.xml.rels', 'rId2', 'rId7'),
+                                      (cache, 'xl/pivotCache/_rels/pivotCacheDefinition1.xml.rels', 'rId1', 'rId7')):
+            after = book()
+            after[links] = after[links].replace(f'Id="{old}"', f'Id="{new}"')
+            self.assertNotEqual(after[links], book()[links], 'the test changed nothing')
+            # The part still says the old id, whoever was allowed to change what.
+            self.assertEqual(kinds(book(), after, [links]), ['pivot'], links)
+            self.assertEqual(kinds(book(), after, [part, links]), ['pivot'], links)
+            self.assertIn('pivot', kinds(book(), after), links)
+            # Both say the new one.
+            after[part] = after[part].replace(f'r:id="{old}"', f'r:id="{new}"')
+            self.assertEqual(kinds(book(), after, [part, links]), [], links)
+
+    def test_an_id_that_leads_to_another_cache_is_a_loss(self):
+        before, links = book(), 'xl/_rels/workbook.xml.rels'
+        other = 'xl/pivotCache/pivotCacheDefinition2.xml'
+        before[other] = before['xl/pivotCache/pivotCacheDefinition1.xml'].replace(' r:id="rId1"', '')
+        before[links] = before[links].replace('</Relationships>', f'<Relationship Id="rId3" Type="{OD}/pivotCacheDefinition" '
+                                              'Target="pivotCache/pivotCacheDefinition2.xml"/></Relationships>')
+        before[BOOK] = before[BOOK].replace('</pivotCaches>', '<pivotCache cacheId="4" r:id="rId3"/></pivotCaches>')
+        self.assertEqual(kinds(before, before), [])
+        after = dict(before)
+        after[links] = before[links].replace('"rId2"', '"x"').replace('"rId3"', '"rId2"').replace('"x"', '"rId3"')
+        self.assertEqual(kinds(before, after, [links]), ['pivot'])
+        self.assertEqual(kinds(before, after, [BOOK, links]), ['pivot'])
+
+    def test_relationships_that_are_gone_take_the_pivot_table_along(self):
+        for links in ('xl/worksheets/_rels/sheet1.xml.rels', 'xl/_rels/workbook.xml.rels'):
+            after = book()
+            del after[links]
+            self.assertEqual(kinds(book(), after), ['part', 'pivot'], links)
 
     def test_links_and_types(self):
         after = deck()
