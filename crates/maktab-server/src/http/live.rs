@@ -19,6 +19,11 @@ pub enum Endpoint {
     Comments,
     /// The comments that name this account.
     Mentions,
+    /// Earlier versions, for reading. Whether a viewer may is the owner's choice, which the
+    /// host asks for as well.
+    Versions,
+    /// Who may be here, for whoever may call them in a comment.
+    People,
     Manage,
     Changes,
 }
@@ -35,8 +40,10 @@ impl Access {
         match endpoint {
             Endpoint::Projection | Endpoint::Share => true,
             Endpoint::Room | Endpoint::Changes => matches!(self, Self::Account(Owner | Editor)),
-            Endpoint::Comments => matches!(self, Self::Account(Owner | Editor | Commenter)),
-            Endpoint::Mentions => matches!(self, Self::Account(_)),
+            Endpoint::Comments | Endpoint::People => {
+                matches!(self, Self::Account(Owner | Editor | Commenter))
+            }
+            Endpoint::Mentions | Endpoint::Versions => matches!(self, Self::Account(_)),
             Endpoint::Manage => matches!(self, Self::Account(Owner)),
         }
     }
@@ -66,8 +73,12 @@ pub fn route(method: Method, path: &str) -> Option<Endpoint> {
         (Method::Get | Method::Post, "mentions") => Some(Endpoint::Mentions),
         (Method::Get, "projection" | "comments") => Some(Endpoint::Projection),
         (Method::Post, "comments") => Some(Endpoint::Comments),
-        (Method::Post, "changes") => Some(Endpoint::Changes),
-        (Method::Post, "invite" | "link" | "stop" | "revoke") => Some(Endpoint::Manage),
+        (Method::Get, "versions") => Some(Endpoint::Versions),
+        (Method::Get, "people") => Some(Endpoint::People),
+        // To name a version, to bring one back and to settle a conflict are changes.
+        (Method::Post, "changes" | "versions" | "restore" | "settle") => Some(Endpoint::Changes),
+        (Method::Get, "access") => Some(Endpoint::Manage),
+        (Method::Post, "invite" | "link" | "stop" | "revoke" | "access") => Some(Endpoint::Manage),
         _ => None,
     }
 }

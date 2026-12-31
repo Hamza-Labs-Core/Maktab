@@ -6,6 +6,7 @@
 pub mod adapters;
 pub mod diff;
 pub mod engine;
+pub mod history;
 pub mod identity;
 pub mod preservation;
 pub mod semantic;

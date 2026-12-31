@@ -375,3 +375,59 @@ fn private_controller_stops_follow_before_presentation_or_edit() {
         assert!(adapter.anchor(1).is_none());
     }
 }
+
+#[cfg(feature = "pilot")]
+#[test]
+fn the_folder_host_waits_longer_after_failures_and_gives_the_lease_back() {
+    use maktab_desktop::pilot::rollout::FolderHost;
+    use maktab_sdk::mirror::folder::{Folder, Page, Phase, Remote, RemoteError, Stored, Upload};
+    use std::{cell::Cell, io::Write, rc::Rc, time::Duration};
+    struct Away(Rc<Cell<bool>>);
+    impl Remote for Away {
+        fn changes(&mut self, _: Option<&str>) -> Result<Page, RemoteError> {
+            if self.0.get() {
+                return Err(RemoteError::Offline);
+            }
+            Ok(Page {
+                changes: Vec::new(),
+                cursor: "0".into(),
+                more: false,
+            })
+        }
+        fn download(&mut self, _: ItemId, _: u64, _: &mut dyn Write) -> Result<(), RemoteError> {
+            Err(RemoteError::Failed)
+        }
+        fn upload(
+            &mut self,
+            _: &Upload<'_>,
+            _: &mut dyn FnMut() -> bool,
+        ) -> Result<Stored, RemoteError> {
+            Err(RemoteError::Failed)
+        }
+        fn remove(&mut self, _: OperationId, _: ItemId, _: u64) -> Result<(), RemoteError> {
+            Err(RemoteError::Failed)
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Drive");
+    std::fs::create_dir(&root).unwrap();
+    let away = Rc::new(Cell::new(true));
+    let folder = Folder::new(root, "conflict copy");
+    let mut host = FolderHost::new(open(&dir.path().join("mirror")), folder, Away(away.clone()));
+    let mut waits = Vec::new();
+    for _ in 0..7 {
+        let report = host.run(&|| 1, &|| false).unwrap();
+        assert_eq!(report.stopped, Some(RemoteError::Offline));
+        waits.push(host.wait().as_secs());
+    }
+    assert_eq!(waits, [60, 120, 240, 480, 900, 900, 900]);
+    assert_eq!(host.status(1).unwrap().phase, Phase::Offline);
+    away.set(false);
+    assert_eq!(host.run(&|| 1, &|| false).unwrap().stopped, None);
+    assert_eq!(host.wait(), Duration::from_secs(30));
+    assert_eq!(host.status(1).unwrap().phase, Phase::UpToDate);
+    host.pause("", 1).unwrap();
+    assert_eq!(host.status(1).unwrap().phase, Phase::Paused);
+    host.resume("", 1).unwrap();
+    assert_eq!(host.status(1).unwrap().phase, Phase::UpToDate);
+}

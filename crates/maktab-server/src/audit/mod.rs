@@ -4,6 +4,7 @@
 //! Records are allowlisted tuples of opaque identifiers and codes. There is no free-text
 //! field, so file content and identity secrets cannot enter the evidence.
 
+pub mod api;
 pub mod chain;
 pub mod checkpoint;
 #[cfg(not(target_arch = "wasm32"))]

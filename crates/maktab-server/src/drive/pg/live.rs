@@ -6,13 +6,16 @@ use crate::drive::{
     DriveError,
 };
 use maktab_protocol::{
+    audit::{AuditEventCode, AuditOutcome},
     drive::{AclEpoch, ItemId},
     sharing::ShareRole,
 };
 
 mod ledger;
+use crate::clock::{Clock, SystemClock};
 pub use ledger::LiveLedger;
 use maktab_protocol::{drive::DriveErrorCode, ActorId, DocumentRole};
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 pub struct Access {
@@ -25,6 +28,50 @@ pub struct Access {
 
 fn denied() -> DriveError {
     DriveErrorCode::Forbidden.into()
+}
+
+fn role_of(rank: Option<i32>) -> Option<DocumentRole> {
+    match rank {
+        Some(4) => Some(DocumentRole::Owner),
+        Some(3) => Some(DocumentRole::Editor),
+        Some(2) => Some(DocumentRole::Commenter),
+        Some(1) => Some(DocumentRole::Viewer),
+        _ => None,
+    }
+}
+
+/// What a policy gives somebody at `now_ms`: the highest role of what they were given by name
+/// and of every link they came with, and the last moment that any of it counts. As
+/// `live_rank` in `0904_live_history.sql`, which decides about access.
+pub fn granted(policy: &Value, actor: ActorId, now_ms: u64) -> Option<(ShareRole, u64)> {
+    let key = actor.0.to_string();
+    let read = |grant: &Value| {
+        let role = match grant["rank"].as_i64()? {
+            3 => ShareRole::Editor,
+            2 => ShareRole::Commenter,
+            1 => ShareRole::Viewer,
+            _ => return None,
+        };
+        let expires = grant["expires"].as_u64().filter(|end| *end > now_ms)?;
+        Some((role, expires))
+    };
+    let links = policy["joined"][&key].as_array().into_iter().flatten();
+    std::iter::once(&policy["direct"][&key])
+        .chain(links.filter_map(|link| Some(&policy["links"][link.as_str()?])))
+        .filter_map(read)
+        .reduce(|a, b| {
+            let role = if a.0.rank() >= b.0.rank() { a.0 } else { b.0 };
+            (role, a.1.max(b.1))
+        })
+}
+
+/// What the audit log calls a document: a part of the hash of its id, as in the live service.
+/// Whoever has the id can find it there, nobody else learns it.
+pub fn audit_name(doc: Uuid) -> Uuid {
+    let hash = maktab_crypto::sha256(doc.to_string().as_bytes());
+    let mut name = [0; 16];
+    name.copy_from_slice(&hash[..16]);
+    Uuid::from_bytes(name)
 }
 
 impl PgDriveTx<'_> {
@@ -107,8 +154,7 @@ impl PgDriveTx<'_> {
         }
         const ACCESS: &str = "SELECT d.policy::text,d.notes,r.head_lsn,s.file_bytes,
             CASE WHEN m.active AND (m.expires_at IS NULL OR m.expires_at>clock_timestamp()) THEN
-                CASE WHEN i.owner_id=$2 THEN 4 WHEN (d.policy->'expires'->>($2::uuid)::text)::bigint >
-                extract(epoch FROM clock_timestamp())*1000 THEN a.role END END
+                CASE WHEN i.owner_id=$2 THEN 4 ELSE live_rank(d.policy,$2,a.role::integer) END END
             FROM live_documents d JOIN drive_items i ON i.item_id=d.doc_id
             JOIN drive_items root ON root.item_id=i.parent_id AND root.parent_id IS NULL
             JOIN collab_rooms r ON r.doc_id=d.doc_id
@@ -123,15 +169,8 @@ impl PgDriveTx<'_> {
             .query_opt(ACCESS, &[&doc, &actor.0])
             .map_err(map_pg_err)?
             .ok_or_else(denied)?;
-        let role = match row.get::<_, Option<i32>>(4) {
-            Some(4) => Some(DocumentRole::Owner),
-            Some(3) => Some(DocumentRole::Editor),
-            Some(2) => Some(DocumentRole::Commenter),
-            Some(1) => Some(DocumentRole::Viewer),
-            _ => None,
-        };
         Ok(Access {
-            role,
+            role: role_of(row.get(4)),
             policy: row.get(0),
             notes: row.get(1),
             revision: row.get::<_, i64>(2) as u64,
@@ -162,6 +201,81 @@ impl PgDriveTx<'_> {
             UNION SELECT subject_id FROM acl_entries WHERE item_id=$1 AND subject_kind='user'";
         let rows = self.tx.query(PEOPLE, &[&doc]).map_err(map_pg_err)?;
         Ok(rows.iter().map(|row| row.get(0)).collect())
+    }
+
+    /// The owner and everybody who may read a live document now, with their role.
+    pub fn live_roles(&mut self, doc: Uuid) -> Result<Vec<(ActorId, DocumentRole)>, DriveError> {
+        const ROLES: &str = "SELECT i.owner_id,4 FROM drive_items i WHERE i.item_id=$1
+            UNION ALL SELECT a.subject_id,live_rank(d.policy,a.subject_id,a.role::integer)
+            FROM acl_entries a JOIN live_documents d ON d.doc_id=a.item_id
+            JOIN workspace_members m ON m.principal_id=a.subject_id AND m.active
+                AND (m.expires_at IS NULL OR m.expires_at>clock_timestamp())
+            WHERE a.item_id=$1 AND a.subject_kind='user'";
+        let rows = self.tx.query(ROLES, &[&doc]).map_err(map_pg_err)?;
+        Ok(rows
+            .iter()
+            .filter_map(|row| Some((ActorId(row.get(0)), role_of(row.get(1))?)))
+            .collect())
+    }
+
+    /// Whether somebody is an active member of this workspace, as every grant asks for.
+    pub fn live_member(&mut self, actor: ActorId) -> Result<bool, DriveError> {
+        const MEMBER: &str = "SELECT 1 FROM workspace_members WHERE principal_id=$1 AND active
+            AND (expires_at IS NULL OR expires_at>now())";
+        let row = self.tx.query_opt(MEMBER, &[&actor.0]).map_err(map_pg_err)?;
+        Ok(row.is_some())
+    }
+
+    /// Change what somebody has been given, by name or with a link, and bring the Drive
+    /// permission in line with what is left of it. The caller saves the policy in the same
+    /// transaction.
+    pub fn live_regrant(
+        &mut self,
+        authority: &AclAuthority,
+        doc: Uuid,
+        actor: ActorId,
+        policy: &mut Value,
+        change: impl FnOnce(&mut Value),
+    ) -> Result<(), DriveError> {
+        self.live_lock()?;
+        let key = actor.0.to_string();
+        let now = SystemClock.now_ms();
+        if policy["direct"].get(&key).is_none() && policy["joined"].get(&key).is_none() {
+            // Given before links could be the reason: the row is what was given by name.
+            let held = self
+                .tx
+                .query_opt(
+                    "SELECT role FROM acl_entries
+                     WHERE item_id=$1 AND subject_kind='user' AND subject_id=$2",
+                    &[&doc, &actor.0],
+                )
+                .map_err(map_pg_err)?;
+            let expires = policy["expires"].get(&key).and_then(Value::as_u64);
+            if let (Some(held), Some(expires)) = (held, expires) {
+                policy["direct"][&key] = json!({"rank":held.get::<_, i16>(0),"expires":expires});
+            }
+        }
+        let before = granted(policy, actor, now);
+        change(policy);
+        let left = if self.live_member(actor)? {
+            granted(policy, actor, now)
+        } else {
+            None
+        };
+        if let Some((_, expires)) = left {
+            policy["expires"][&key] = json!(expires);
+        } else {
+            for part in ["direct", "joined", "expires"] {
+                if let Some(map) = policy[part].as_object_mut() {
+                    map.remove(&key);
+                }
+            }
+        }
+        // Every new grant ends the open sockets, so one that changes nothing is not written.
+        if left.is_none() || left != before {
+            self.live_grant(authority, doc, actor, left)?;
+        }
+        Ok(())
     }
 
     pub fn live_grant(
@@ -252,6 +366,61 @@ impl PgDriveTx<'_> {
             .execute(
                 "UPDATE live_documents SET policy=($2::text)::jsonb,notes=$3 WHERE doc_id=$1",
                 &[&doc, &policy, &notes],
+            )
+            .map_err(map_pg_err)?;
+        Ok(())
+    }
+
+    /// The sealed history of a document, if it has any yet.
+    pub fn live_history(&mut self, doc: Uuid) -> Result<Option<Vec<u8>>, DriveError> {
+        let row = self
+            .tx
+            .query_opt(
+                "SELECT history FROM live_documents WHERE doc_id=$1",
+                &[&doc],
+            )
+            .map_err(map_pg_err)?
+            .ok_or_else(denied)?;
+        Ok(row.get(0))
+    }
+
+    /// Take the lock that every change of a policy or a history is made under.
+    pub fn live_hold(&mut self) -> Result<(), DriveError> {
+        self.live_lock()
+    }
+
+    pub fn live_keep_history(&mut self, doc: Uuid, sealed: &[u8]) -> Result<(), DriveError> {
+        self.tx
+            .execute(
+                "UPDATE live_documents SET history=$2 WHERE doc_id=$1",
+                &[&doc, &sealed],
+            )
+            .map_err(map_pg_err)?;
+        Ok(())
+    }
+
+    /// Append a record to the audit chain of the tenant, in the transaction of what it is
+    /// about. The last statement of it, for the end of the chain is held until the commit.
+    pub fn live_audit(
+        &mut self,
+        actor: ActorId,
+        event: AuditEventCode,
+        target: Option<Uuid>,
+        outcome: AuditOutcome,
+        op: Uuid,
+    ) -> Result<(), DriveError> {
+        let target = target.map_or_else(Uuid::nil, audit_name);
+        self.tx
+            .query_one(
+                "SELECT o_seq FROM audit_append($1,$2,$3,$4,$5,1,$6)",
+                &[
+                    &self.scope.tenant_id.0,
+                    &actor.0,
+                    &event.as_str(),
+                    &target,
+                    &outcome.as_str(),
+                    &op,
+                ],
             )
             .map_err(map_pg_err)?;
         Ok(())

@@ -48,3 +48,40 @@ fn lost_formulas_are_for_editors_and_mentions_for_accounts() {
     assert!(!Access::Link.permits(conflicts));
     assert!(!Access::Link.permits(at(Method::Get, "mentions").unwrap()));
 }
+
+#[test]
+fn who_reads_versions_restores_them_and_sees_access() {
+    use DocumentRole::{Commenter, Editor, Owner, Viewer};
+    let doc = "/v1/live/af81117a-bc7c-411e-b777-12f9af801171";
+    let at = |method, leaf: &str| route(method, &format!("{doc}/{leaf}"));
+    let rules: [(Method, &str, &[DocumentRole]); 7] = [
+        // Whether viewers may is a setting of the document, which the room asks for.
+        (
+            Method::Get,
+            "versions",
+            &[Owner, Editor, Commenter, Viewer][..],
+        ),
+        (Method::Post, "versions", &[Owner, Editor]),
+        (Method::Post, "restore", &[Owner, Editor]),
+        (Method::Post, "settle", &[Owner, Editor]),
+        (Method::Get, "people", &[Owner, Editor, Commenter]),
+        (Method::Get, "access", &[Owner]),
+        (Method::Post, "access", &[Owner]),
+    ];
+    for (method, leaf, roles) in rules {
+        let endpoint = at(method, leaf).unwrap();
+        for role in [Owner, Editor, Commenter, Viewer] {
+            let allowed = Access::Account(role).permits(endpoint);
+            assert_eq!(allowed, roles.contains(&role), "{leaf} {role:?}");
+        }
+        assert!(!Access::Link.permits(endpoint), "{leaf}");
+    }
+    for (method, leaf) in [
+        (Method::Get, "restore"),
+        (Method::Get, "settle"),
+        (Method::Post, "people"),
+        (Method::Get, "versions/1"),
+    ] {
+        assert_eq!(at(method, leaf), None, "{leaf}");
+    }
+}

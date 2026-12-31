@@ -224,7 +224,7 @@ function text(ctx) {
 const ROWS=60, COLS=20;
 export const cellName=(row,col)=>letters(col)+(row+1);
 function sheet(ctx) {
-  const root=el("div",null,"live-doc"), tabs=el("div",null,"live-tabs"), tools=el("div",null,"live-tools"), grid=el("table",null,"live-grid");
+  const root=el("div",null,"live-doc live-sheet"), tabs=el("div",null,"live-tabs"), tools=el("div",null,"live-tools"), grid=el("table",null,"live-grid");
   tabs.setAttribute("role","tablist");
   grid.setAttribute("role","grid");
   grid.tabIndex=0;

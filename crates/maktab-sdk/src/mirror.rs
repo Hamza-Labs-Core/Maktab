@@ -13,6 +13,8 @@ use std::{path::Path, time::Duration};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+pub mod folder;
+
 #[derive(Serialize)]
 pub struct Scope {
     pub environment: String,
@@ -185,7 +187,10 @@ impl Mirror {
                     [cipher.seal(b"mirror-v1", b"")?],
                 )?;
             }
-            1 => {
+            // Version 2 has the tables of a folder that is followed too. Only
+            // [`folder::Folder`] makes them, with the first thing it notes, so that a file
+            // with only shared documents can still be opened by an app of version 1.
+            1 | 2 => {
                 let seal: Vec<u8> = tx
                     .query_row("SELECT seal FROM header WHERE id=1", [], |r| r.get(0))
                     .map_err(|_| Error::Recovery)?;

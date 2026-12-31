@@ -13,6 +13,11 @@ use maktab_protocol::{
     ActorId, DocumentId, DocumentRole, TenantId,
 };
 use maktab_server::{
+    audit::api::{LIVE_PATH as AUDIT_LIVE, PATH as AUDIT},
+    auth::{
+        ledger::Startup, ledger_files::FileIdentityLedger, pg_restore::PgIdentityRestore,
+        store::StoreError,
+    },
     clock::{Clock, SystemClock},
     collab::{
         self, AuthSessionRef, AuthenticatedSession, CollabSocketSession, PostgresRoomWalStore,
@@ -50,8 +55,12 @@ macro_rules! outcome {
 
 #[path = "live_auth.rs"]
 mod auth;
+#[path = "live_history.rs"]
+mod history;
 #[path = "live_model.rs"]
 mod model;
+#[path = "live_organization.rs"]
+mod organization;
 #[path = "live_policy.rs"]
 mod policy;
 
@@ -60,6 +69,7 @@ const CAPS: EngineCapabilities = EngineCapabilities {
     yrs_enabled: false,
 };
 const SEATS: usize = 100;
+const ORGANIZATION: &str = "/v1/live/organization";
 #[derive(Clone)]
 pub struct Config {
     pub site: RegionalSite,
@@ -71,6 +81,10 @@ pub struct Config {
     pub keys: Arc<RegionalKeyring>,
     /// Seals what goes into the outbox of the workspace.
     pub outbox: Arc<WorkspaceBlobKeys>,
+    /// Accounts of the service itself that may set how the organization signs in.
+    pub operators: Vec<String>,
+    /// For the sign-in of the organization, if it has a provider of its own.
+    pub organization_secret: Option<SecretString>,
 }
 pub type Connections = Arc<dyn Fn(&str) -> Option<Client> + Send + Sync>;
 
@@ -94,6 +108,11 @@ impl From<DriveError> for Failure {
         } else {
             BUSY
         }
+    }
+}
+impl From<StoreError> for Failure {
+    fn from(_: StoreError) -> Self {
+        BUSY
     }
 }
 impl From<WireErrorCode> for Failure {
@@ -145,6 +164,10 @@ fn error(e: Failure) -> Response {
 
 struct Store {
     ledger: Arc<LiveLedger>,
+    /// Remembers outside the database how the sign-in of the organization moved.
+    identity: Arc<FileIdentityLedger>,
+    /// Whether the database has been brought up to that ledger since the server started.
+    reconciled: Arc<Mutex<bool>>,
     authority: Arc<AclAuthority>,
     cfg: Config,
     connect: Connections,
@@ -153,7 +176,37 @@ struct Store {
     idle: Option<Mutex<HashMap<&'static str, Client>>>,
 }
 impl Store {
+    /// Make again what the ledger has and the database lacks, and open a database that was
+    /// restored. That is done once, as the server starts. If it fails, for the ledger or the
+    /// database is not there, nobody gets in and the next request tries again.
+    fn reconcile(&self) -> Result<()> {
+        let mut done = self.reconciled.lock().map_err(|_| BUSY)?;
+        if *done {
+            return Ok(());
+        }
+        let run = || -> Result<()> {
+            let client = (self.connect)(db::IDENTITY_RESTORE_SERVICE_ROLE).ok_or(BUSY)?;
+            let region = self.cfg.scope.region;
+            let ledger = self.identity.clone();
+            let (restore, startup) =
+                PgIdentityRestore::open(region, client, ledger, SystemClock.now())?;
+            if startup == Startup::Fenced {
+                restore.reconcile(SystemClock.now())?;
+            }
+            Ok(())
+        };
+        let result = run();
+        *done = result.is_ok();
+        if *done {
+            tracing::info!(name:"live.organization.reconciled", accepted = true);
+        } else {
+            tracing::warn!(name:"live.organization.reconciled", accepted = false);
+        }
+        result
+    }
+    /// The only way to the database for everything that answers a request.
     fn client(&self, role: &str) -> Result<Client> {
+        self.reconcile()?;
         let mut client = (self.connect)(role).ok_or(BUSY)?;
         let row = client.query_one(db::RUNTIME_ROLE_POSTURE_SQL, &[&role])?;
         db::RolePosture::from_row(&row)
@@ -253,17 +306,24 @@ type Actor = RoomActor<PostgresRoomWalStore, model::Files, Guard>;
 struct Peer {
     head: RequestHead,
     account: Option<Uuid>,
+    person: Option<ActorId>,
+    /// What the others see of them.
+    name: String,
     role: DocumentRole,
     waiting: bool,
     editor: bool,
     driver: Option<CollabSocketSession>,
     seen: Option<u64>,
+    /// The number of the policy they know, and whether it lets them see earlier versions.
+    told: Option<(u64, bool)>,
+    notices: Vec<Value>,
     alive: Weak<()>,
     started: Instant,
 }
 struct Room {
     actor: Actor,
     peers: BTreeMap<Uuid, Peer>,
+    review: history::Review,
     renewed: Instant,
     last: Instant,
 }
@@ -321,6 +381,7 @@ impl Runtime {
             slot.insert(Room {
                 actor,
                 peers: BTreeMap::new(),
+                review: history::Review::default(),
                 renewed: Instant::now(),
                 last: Instant::now(),
             });
@@ -364,8 +425,10 @@ impl Socket {
 fn route(method: &str, path: &str) -> Option<Uuid> {
     if matches!(
         (method, path),
-        ("GET", "/v1/live" | "/v1/live/login" | "/v1/live/callback")
-            | ("POST", "/v1/live" | "/v1/live/logout")
+        (
+            "GET",
+            "/v1/live" | "/v1/live/login" | "/v1/live/callback" | ORGANIZATION | AUDIT | AUDIT_LIVE
+        ) | ("POST", "/v1/live" | "/v1/live/logout" | ORGANIZATION)
     ) {
         return Some(Uuid::nil());
     }
@@ -389,17 +452,59 @@ fn route(method: &str, path: &str) -> Option<Uuid> {
     }
     matches!(
         (method, leaf),
-        ("GET", "room" | "checkpoint" | "projection" | "comments")
-            | (
-                "POST",
-                "comments" | "invite" | "link" | "revoke" | "stop" | "checkpoint"
-            )
+        (
+            "GET",
+            "room"
+                | "checkpoint"
+                | "projection"
+                | "comments"
+                | "versions"
+                | "conflicts"
+                | "people"
+                | "access"
+                | "mentions"
+        ) | (
+            "POST",
+            "comments"
+                | "invite"
+                | "link"
+                | "revoke"
+                | "stop"
+                | "checkpoint"
+                | "versions"
+                | "restore"
+                | "settle"
+                | "access"
+                | "mentions"
+        )
     )
     .then_some(id)
 }
+/// Whether a path takes this query. What a value has to look like is for whoever reads it.
+fn answers(path: &str, query: &str) -> bool {
+    let keys: &[&str] = match path {
+        // What the provider adds to the way back is up to it.
+        "/v1/live/callback" => return true,
+        "/v1/live/login" => &["org"],
+        ORGANIZATION => &["handle"],
+        AUDIT | AUDIT_LIVE => &["after"],
+        _ => match path.rsplit('/').next() {
+            Some("versions") => &["rev", "before"],
+            Some("mentions") => &["cursor"],
+            _ => &[],
+        },
+    };
+    // One question at a time.
+    query.len() <= 256
+        && query
+            .split_once('=')
+            .is_some_and(|(key, value)| keys.contains(&key) && !value.contains(['&', '=']))
+}
 pub fn allowed(req: &Request) -> bool {
-    (req.uri().query().is_none() || req.uri().path() == "/v1/live/callback")
-        && route(req.method().as_str(), req.uri().path()).is_some()
+    let (uri, get) = (req.uri(), req.method() == "GET");
+    uri.query()
+        .is_none_or(|query| get && answers(uri.path(), query))
+        && route(req.method().as_str(), uri.path()).is_some()
 }
 
 fn http_outcome(req: &Request) -> fn(u16) {
@@ -422,13 +527,22 @@ impl RoomRegistry {
         let ledger = Arc::new(LiveLedger::new(cfg.scope, cfg.root.join("revocations")));
         let authority = AclAuthority::new(Arc::new(SystemClock), ShareOrgPolicy::default())
             .with_revocation_ledger(ledger.clone());
+        let DriveScope {
+            tenant_id, region, ..
+        } = cfg.scope;
+        let entries = cfg.root.join("identity-revocations");
         let store = Arc::new(Store {
             ledger,
+            identity: Arc::new(FileIdentityLedger::new(region, tenant_id, entries)),
+            reconciled: Arc::default(),
             authority: Arc::new(authority),
             cfg,
             connect,
             idle: None,
         });
+        // Not with the first request: a restore should be over before anybody comes.
+        let starting = store.clone();
+        tokio::task::spawn_blocking(move || starting.reconcile());
         let workers = (0..4)
             .map(|_| {
                 let (tx, mut rx) = mpsc::channel::<Job>(128);
@@ -437,6 +551,8 @@ impl RoomRegistry {
                     let mut rt = Runtime {
                         store: Arc::new(Store {
                             ledger: store.ledger.clone(),
+                            identity: store.identity.clone(),
+                            reconciled: store.reconciled.clone(),
                             authority: store.authority.clone(),
                             cfg: store.cfg.clone(),
                             connect: store.connect.clone(),
@@ -537,8 +653,12 @@ impl RoomRegistry {
         if id.is_nil() {
             let store = self.store.clone();
             return tokio::task::spawn_blocking(move || {
-                if head.path() != "/v1/live" {
-                    return store.oidc(&head);
+                match head.path() {
+                    "/v1/live" => {}
+                    ORGANIZATION if post => return store.configure(&head, &data),
+                    ORGANIZATION => return store.settings(&head),
+                    AUDIT | AUDIT_LIVE => return store.audit(&head),
+                    _ => return store.oidc(&head),
                 }
                 let account = store.account(&head)?.ok_or(Failure(401, "login"))?;
                 if post {
@@ -571,13 +691,21 @@ impl Runtime {
                     &format!("{}/#s/{token}", store.cfg.site.origin()),
                 )
             } else {
-                store.enter(id, token, &body()?)
+                store.enter(id, token, &head, &body()?)
             };
         }
-        let visitor = store.visitor(id, &head)?;
+        let mut visitor = store.visitor(id, &head)?;
         let leaf = head.path().rsplit('/').next().ok_or(INVALID)?;
-        if matches!(leaf, "invite" | "link" | "stop" | "revoke") {
-            return store.manage(id, &visitor, leaf, &body()?);
+        let post = head.method == Method::Post;
+        if matches!(leaf, "invite" | "link" | "stop" | "revoke" | "access") {
+            if visitor.role != DocumentRole::Owner {
+                return Err(DENIED);
+            }
+            return if post {
+                store.manage(id, &visitor, leaf, &body()?)
+            } else {
+                store.given(id, &visitor)
+            };
         }
         let store = store.clone();
         let room = self.room(id)?;
@@ -597,12 +725,28 @@ impl Runtime {
         } else {
             visitor.role
         };
+        visitor.role = role;
+        if matches!(
+            leaf,
+            "versions" | "restore" | "settle" | "conflicts" | "people" | "mentions"
+        ) {
+            let access = match visitor.account {
+                Some(_) => api::Access::Account(role),
+                None => api::Access::Link,
+            };
+            let endpoint = api::route(head.method, head.path()).ok_or(DENIED)?;
+            if !access.permits(endpoint) {
+                return Err(DENIED);
+            }
+            let body = post.then(body).transpose()?;
+            return room.past(&store, id, &visitor, leaf, &head, body);
+        }
         if leaf == "checkpoint" {
             if !edits(role) {
                 return Err(DENIED);
             }
             let session = visitor.session(actor, uuid()?, PeerId(2))?;
-            if head.method == Method::Post {
+            if post {
                 return Ok(reply(
                     200,
                     "application/json",
@@ -624,15 +768,22 @@ impl Runtime {
                 200,
                 json!({
                     "role":role, "waiting":waiting, "rev":rev, "app":model::surface(&doc)?,
-                    "policy_rev":actor.room().policy_rev, "actor":visitor.actor
+                    // An offer names the policy of the log. The others learn of the owner's.
+                    "policy_rev":if edits(role) { actor.room().policy_rev } else { visitor.policy_rev },
+                    "actor":visitor.actor, "history":visitor.history,
+                    "account":visitor.account.is_some()
                 }),
             ));
         }
-        if head.method == Method::Post {
+        if post {
             if waiting {
                 return Err(DENIED);
             }
-            return store.remark(id, &visitor, &body()?, &doc);
+            let (response, named) = store.remark(id, &visitor, &body()?, &doc)?;
+            if let Some(mention) = named {
+                room.announce(&mention);
+            }
+            return Ok(response);
         }
         let threads = store.threads(id, &visitor.access)?;
         Ok(json_reply(
@@ -642,11 +793,18 @@ impl Runtime {
     }
 
     fn join(&mut self, id: Uuid, head: RequestHead, editor: bool, alive: Weak<()>) -> Result<Uuid> {
-        let who = self.store.visitor(id, &head)?;
+        let store = self.store.clone();
+        let who = store.visitor(id, &head)?;
         let room = self.room(id)?;
         let waiting = room.waiting(who.role);
         if editor && (waiting || !edits(who.role)) {
             return Err(DENIED);
+        }
+        if editor && room.peers.values().all(|peer| !peer.editor) {
+            // Nobody was writing. What there is now is what a new round of work begins with.
+            if room.milestone(&store, id).is_err() {
+                tracing::warn!(name:"live.version.failed", accepted = false);
+            }
         }
         let sid = uuid()?;
         room.peers.insert(
@@ -654,11 +812,15 @@ impl Runtime {
             Peer {
                 head,
                 account: who.account.as_ref().map(|a| a.id),
+                person: who.account.as_ref().map(|a| a.actor),
+                name: who.actor,
                 role: who.role,
                 waiting,
                 editor,
                 driver: None,
                 seen: None,
+                told: None,
+                notices: Vec::new(),
                 alive,
                 started: Instant::now(),
             },
@@ -752,8 +914,21 @@ impl Runtime {
             >= 200
         {
             actor.compact_full(&OsRandom, collab::CompactionConfig::default())?;
+            if room.milestone(&store, id).is_err() {
+                tracing::warn!(name:"live.version.failed", accepted = false);
+            }
         }
-        Ok(outbound(frames))
+        // A change is in the log by now. That a notice about it has to wait does not undo it.
+        if room.compare(&store, id).is_err() {
+            tracing::warn!(name:"live.cell.review_failed", accepted = false);
+        }
+        let mut frames = outbound(frames);
+        // Nothing comes after the end.
+        if frames.iter().all(|Frame(op, _)| *op != 8) {
+            let peer = room.peers.get_mut(&sid).ok_or(DENIED)?;
+            frames.extend(peer.beside(&who));
+        }
+        Ok(frames)
     }
 }
 
@@ -768,6 +943,20 @@ fn outbound(messages: Vec<WsMessage>) -> Vec<Frame> {
         .collect()
 }
 impl Peer {
+    /// What an editor hears besides the frames of the document, for comments are kept beside
+    /// it: that there are new ones, which are then asked for, and what waits for this person.
+    /// It is text, so nobody takes it for a frame.
+    fn beside(&mut self, who: &policy::Visitor) -> Vec<Frame> {
+        let rev = who.notes_rev();
+        let news = self.seen.unwrap_or(0) != rev;
+        self.seen = Some(rev);
+        news.then(|| json!({"kind":"comments","rev":rev}))
+            .into_iter()
+            .chain(self.notices.drain(..))
+            .map(|notice| Frame(1, notice.to_string().into_bytes()))
+            .collect()
+    }
+
     // A revision notification instructs the browser to refresh /projection.
     // The socket has no path to a checkpoint, raw update or the editor queue.
     fn projection(
@@ -796,6 +985,15 @@ impl Peer {
             ));
             self.seen = Some(rev);
         }
+        let policy = (who.policy_rev, who.history);
+        // Whoever has just come has read it with the room.
+        if self.told.is_some_and(|told| told != policy) {
+            replies.push(json_frame(
+                json!({"kind":"policy","policy_rev":policy.0,"history":policy.1}),
+            ));
+        }
+        self.told = Some(policy);
+        replies.extend(self.notices.drain(..).map(json_frame));
         Ok(replies)
     }
 }
@@ -803,6 +1001,63 @@ impl Peer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_query_is_one_question_that_the_path_answers() {
+        const DOC: &str = "/v1/live/af81117a-bc7c-411e-b777-12f9af801171";
+        let get = |method: &str, path: &str| {
+            let req = axum::http::Request::builder().uri(path).method(method);
+            allowed(&req.body(Body::empty()).unwrap())
+        };
+        for path in [
+            "/v1/live/login?org=example",
+            "/v1/live/callback?code=a&state=b&iss=https%3A%2F%2Fa.example",
+            "/v1/live/organization?handle=example",
+            "/v1/audit",
+            "/v1/audit?after=500",
+            "/v1/live/audit?after=500",
+        ] {
+            assert!(get("GET", path), "{path}");
+            assert!(!get("DELETE", path), "{path}");
+        }
+        assert!(get("POST", "/v1/live/organization"));
+        assert!(!get("POST", "/v1/live/organization?handle=example"));
+        assert!(!get("POST", "/v1/audit"));
+        for (leaf, right) in [
+            ("versions", true),
+            ("versions?rev=1", true),
+            ("versions?before=1", true),
+            ("versions?rev=1&before=2", false),
+            ("versions?rev=1=2", false),
+            ("versions?rev", false),
+            ("versions?", false),
+            ("versions?after=1", false),
+            (
+                "mentions?cursor=1_af81117a-bc7c-411e-b777-12f9af801171",
+                true,
+            ),
+            ("mentions?rev=1", false),
+            ("people", true),
+            ("people?rev=1", false),
+            ("conflicts", true),
+            ("access", true),
+            ("room?rev=1", false),
+            ("restore", false),
+            ("settle", false),
+            ("unknown", false),
+        ] {
+            assert_eq!(get("GET", &format!("{DOC}/{leaf}")), right, "{leaf}");
+        }
+        for leaf in ["versions", "restore", "settle", "access", "mentions"] {
+            assert!(get("POST", &format!("{DOC}/{leaf}")), "{leaf}");
+            assert!(!get("POST", &format!("{DOC}/{leaf}?rev=1")), "{leaf}");
+        }
+        for leaf in ["people", "conflicts"] {
+            assert!(!get("POST", &format!("{DOC}/{leaf}")), "{leaf}");
+        }
+        let long = format!("/v1/live/login?org={}", "a".repeat(260));
+        assert!(!get("GET", &long));
+    }
 
     #[test]
     fn regional_outcomes_are_redacted_by_the_server_subscriber() {
@@ -818,6 +1073,12 @@ mod tests {
             ("POST", "/revoke", "live.policy.revoke", 403),
             ("POST", "/stop", "live.policy.stop", 409),
             ("POST", "/comments", "live.comment", 200),
+            ("POST", "/access", "live.policy.access", 200),
+            ("POST", "/versions", "live.version.named", 200),
+            ("POST", "/restore", "live.version.restored", 409),
+            ("POST", "/settle", "live.cell.settled", 409),
+            ("POST", "/mentions", "live.mention.seen", 200),
+            ("POST", "/organization", "live.organization.saved", 422),
             ("GET", "/login", "live.oidc.login", 302),
             ("GET", "/callback?code=canary", "live.oidc.callback", 403),
             ("POST", "/logout", "live.oidc.logout", 204),
@@ -828,7 +1089,17 @@ mod tests {
             for (method, leaf, _, status) in cases {
                 let doc = if matches!(
                     leaf,
-                    "/invite" | "/link" | "/revoke" | "/stop" | "/comments" | "/room"
+                    "/invite"
+                        | "/link"
+                        | "/revoke"
+                        | "/stop"
+                        | "/comments"
+                        | "/access"
+                        | "/versions"
+                        | "/restore"
+                        | "/settle"
+                        | "/mentions"
+                        | "/room"
                 ) {
                     "/af81117a-bc7c-411e-b777-12f9af801171"
                 } else {
@@ -854,6 +1125,10 @@ mod tests {
                 close_code=4003_u64, "canary");
             tracing::info!(name:"live.mention.queued", accepted=true, recipient="canary",
                 comment="canary", "canary");
+            tracing::warn!(name:"live.organization.reapplied", accepted=true, issuer="canary",
+                entry="canary", "canary");
+            tracing::warn!(name:"live.organization.reconciled", accepted=false, path="canary",
+                reason="canary", "canary");
             tracing::info!(name:"live.other", accepted=true, status=200_u64, close_code=1000_u64);
         });
         let mut output = String::new();
@@ -865,7 +1140,7 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(logs.len(), cases.len() + 5);
+        assert_eq!(logs.len(), cases.len() + 7);
         for (_, _, name, status) in cases {
             assert!(
                 logs.iter().any(|v| v["event"] == name
@@ -886,9 +1161,18 @@ mod tests {
         assert!(logs
             .iter()
             .all(|v| v["event"] != "live.policy.link" || v.get("close_code").is_none()));
-        assert!(logs.iter().any(|v| v["event"] == "live.mention.queued"
-            && v["accepted"] == true
-            && v.as_object().unwrap().len() == 4));
+        for (event, accepted) in [
+            ("live.mention.queued", true),
+            ("live.organization.reapplied", true),
+            ("live.organization.reconciled", false),
+        ] {
+            assert!(
+                logs.iter().any(|v| v["event"] == event
+                    && v["accepted"] == accepted
+                    && v.as_object().unwrap().len() == 4),
+                "{event}"
+            );
+        }
         assert!(logs
             .iter()
             .any(|v| v["event"] == "live.other" && v.as_object().unwrap().len() == 3));

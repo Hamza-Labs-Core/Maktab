@@ -31,7 +31,7 @@ function lacks() {
   for (const [,table,columns] of plain.matchAll(/ALTER TABLE maktab_live\.(\w+)([^;]*);/g))
     for (const [,column] of columns.matchAll(/ADD COLUMN IF NOT EXISTS (\w+)/g)) add("column",column,table);
   for (const [,index,table] of plain.matchAll(/CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (\w+) ON maktab_live\.(\w+)/g)) add("index",index,table);
-  for (const [,name,body] of plain.matchAll(/CREATE OR REPLACE FUNCTION maktab_live\.(\w+)\(\)[^$]*\$\$([\s\S]*?)\$\$/g)) add("function",name,undefined,body);
+  for (const [,name,body] of plain.matchAll(/CREATE OR REPLACE FUNCTION maktab_live\.(\w+)\([^)]*\)[^$]*\$\$([\s\S]*?)\$\$/g)) add("function",name,undefined,body);
   for (const [,trigger,table] of plain.matchAll(/CREATE OR REPLACE TRIGGER (\w+)[^;]*? ON maktab_live\.(\w+)/g)) add("trigger",trigger,table);
   const text = value => value===undefined?"NULL::text":"'"+value.replaceAll("'","''")+"'";
   return `WITH needed(kind,name,place,body) AS (VALUES

@@ -4,10 +4,14 @@
 pub mod csrf;
 pub mod discovery;
 pub mod ledger;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod ledger_files;
 pub mod native;
 pub mod oidc;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pg_restore;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod provider;
 pub mod session;
 pub mod store;
 pub mod transactions;

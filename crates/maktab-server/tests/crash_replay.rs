@@ -4187,6 +4187,25 @@ fn lease_fencing_single_variable_owner_expiry_and_fence_isolation() {
             .unwrap_err();
         assert_eq!(err, WireErrorCode::LeaseLost, "stale fence alone must fail");
     }
+
+    // Case 4: Two changes together, the second one not on top of the first -> NEITHER is written!
+    {
+        let (sc, key, wal, _blobs, room) = create_room_world(164);
+        let lease = room.lease();
+        let inputs: Vec<_> = [4, 5]
+            .map(|seq| make_commit_input(sc, lease.owner, lease.writer_fence, seq))
+            .into();
+        let first = inputs[0].clone();
+        let err = wal
+            .commit_changes_atomic(inputs, &key, &OsRandom)
+            .unwrap_err();
+        assert_eq!(err, WireErrorCode::NeedBase);
+        assert_eq!(wal.load_room(sc).unwrap().unwrap().head_lsn, 0);
+        assert_eq!(wal.lookup_receipt(sc, first.op_id).unwrap(), None);
+        // Nothing of the first one is left that would refuse it now.
+        let done = wal.commit_change_atomic(first, &key, &OsRandom).unwrap();
+        assert_eq!(done.lsn, 1);
+    }
 }
 
 #[test]

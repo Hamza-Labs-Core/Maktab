@@ -9,11 +9,11 @@ The crate compiles natively and for `wasm32-unknown-unknown`. Regional PostgreSQ
 `maktab-server` is also a program (`src/bin/maktab-server`), built as a container image by [`Dockerfile`](Dockerfile).
 
 - `maktab-server serve` exposes `GET /livez` for liveness and `GET /readyz` for database readiness. By default, known service routes return `503 route_closed`, unknown paths return `404 not_found`, and a different regional host returns `403 wrong_region`. The optional loopback mobile gateway and regional live sharing are independent.
-- `maktab-server migrate` applies the migrations that are missing, then creates the four logins below or sets their passwords to the ones in their addresses. Run it by hand. `serve` never does it.
+- `maktab-server migrate` applies the migrations that are missing, then creates the logins below or sets their passwords to the ones in their addresses. Run it by hand. `serve` never does it.
   - Each migration and its record are committed in one transaction, so a run that is cut off leaves both or neither. `0604_share_audit_regions` has a first part of its own, which can run twice. Run `migrate` again to continue. An error names the migration.
   - SIGTERM and SIGINT stop it. It cancels the statement in the database, which undoes the open migration, and ends with exit code 1.
   - Only one runs at a time. A second one, or `scripts/db/migrate.sh`, stops with "another migration is running".
-  - The owner's address and the four login addresses must name the same server: the same host, apart from `-pooler` at the end of its first part. That is Neon's rule for names. A provider that names its pooler differently needs a change here first.
+  - The owner's address and the login addresses must name the same server: the same host, apart from `-pooler` at the end of its first part. That is Neon's rule for names. A provider that names its pooler differently needs a change here first.
 
 | Setting | Used by | Value |
 |---|---|---|
@@ -25,6 +25,8 @@ The crate compiles natively and for `wasm32-unknown-unknown`. Regional PostgreSQ
 | `MAKTAB_DRIVE_APP_DATABASE_URL` | both | Pooled address, login `maktab_login_drive_app` |
 | `MAKTAB_DRIVE_LOCATOR_DATABASE_URL` | both | Pooled address, login `maktab_login_drive_locator` |
 | `MAKTAB_COLLAB_DATABASE_URL` | both | Pooled address, login `maktab_login_collab` |
+| `MAKTAB_AUDIT_SIGNER_DATABASE_URL` | both | Optional. Pooled address, login `maktab_login_audit_signer`. Without it `GET /v1/audit` answers 503. |
+| `MAKTAB_IDENTITY_RESTORE_DATABASE_URL` | both | Required with `MAKTAB_SHARING=on`, otherwise unused. Pooled address, login `maktab_login_identity_restore`. Give it to `migrate` too, which creates the login. |
 | `MAKTAB_OWNER_DATABASE_URL` | migrate only | Direct address, database owner. `serve` refuses to start when it is set. |
 
 A missing or invalid setting stops the program with exit code 2 and its name, never its value. The database connection always uses TLS and always checks the certificate and host name, whatever `sslmode` says; `SSL_CERT_FILE` names other trusted roots.
@@ -44,17 +46,44 @@ Run `migrate` first. Provision the enabled default Hamza SSO binding, identities
 | `MAKTAB_LIVE_TENANT`, `MAKTAB_LIVE_WORKSPACE` | Existing tenant and workspace UUIDs |
 | `MAKTAB_CHECKPOINT_DIR` | Absolute path to an existing private, writable, durable directory supporting hard links |
 | `MAKTAB_LIVE_KEY_ID`, `MAKTAB_LIVE_KEY` | Workspace data key UUID and 32 random bytes in standard base64 |
-| `MAKTAB_SESSION_KEY` | Separate regional root of 32 random bytes in standard base64 for session handles, login state and encrypted comments |
+| `MAKTAB_SESSION_KEY` | Separate regional root of 32 random bytes in standard base64 for session handles, login state, encrypted comments and the history of versions, mentions and conflicts |
+| `MAKTAB_LIVE_OPERATORS` | Optional. JSON array of the Hamza account IDs that run this deployment and may set the organization's own sign-in |
+| `MAKTAB_ORGANIZATION_SECRET` | Optional. The client secret for the organization's own sign-in. Required before that is switched on |
 
 Inject keys from the deployment secret store and retain them with backups. Replacing keys or losing the checkpoint volume can make existing documents unreadable. Keep the volume outside the web root. Back up the volume and database together. The server retains covered WAL rows and moves stopped documents to Drive trash. It does not schedule permanent deletion.
 
 Before enabling sharing, mount a dedicated regional write-once volume at `$MAKTAB_CHECKPOINT_DIR/revocations`. Keep it independent of both database and checkpoint restores. The service needs to list and read existing records and create new ones. Enforce retention and deny overwrites and deletes at the storage layer. The server creates each entry exclusively and syncs it before the database commit. An ordinary writable directory alone provides no protection from external deletion. A missing directory or unreadable record blocks live Drive access.
 
+Mount a second volume of the same kind at `$MAKTAB_CHECKPOINT_DIR/identity-revocations`. It holds one record for every change that moves the organization's sign-in to another provider, switches it on or switches it off. The directory must exist, also when it is empty: while it is missing or a record cannot be read, nobody can sign in and all live routes that need an account answer 503. Keep every record, because the server compares the newest one with the database.
+
 After a restore, keep traffic closed. Read the surviving entries with `drive::pg::live::LiveLedger` and include them in the regional gateway's revocation reconcile before reopening. An entry absent from `drive_ledger_applied` fences the workspace. Reconcile reapplies revoked grants, limits downgraded roles and clears access to stopped documents. An earlier expiry conservatively removes the restored grant. Reconcile also covers a failed database commit after an entry was persisted.
+
+The identity tables are reconciled by the server itself, from the second volume, as it starts. It makes the changes again that the database lacks. If the database is fenced, by hand or because it noticed the restore, the server then signs everybody out and lifts the fence. Until that has worked nobody gets in: all live routes that need the database answer 503, and each new request tries again. So a missing volume, an unreadable record or a refused `maktab_login_identity_restore` keeps the server closed. The log says `live.organization.reconciled` with `accepted` true or false. A fence that is set while the server runs closes it until it is restarted.
+
+If a running server finds an unfenced database behind the ledger, it moves the sign-in on to the newest recorded version, which ends every session of an older one. The restored settings of the sign-in then count for nothing: only operators get in until one of them has saved them again. The same happens when a change of the sign-in failed after it was recorded. See the [restore runbook](../../docs/runbooks/r2-blob-gateway-dr-restore.md#the-organizations-own-sign-in).
 
 The database owner controls the second switch with `UPDATE public.sharing_settings SET enabled = true`. Leave it false for ordinary deployments. A mismatch returns 503 with `sharing_disabled_in_database` when the server is on or `sharing_enabled_in_database` when it is off. Check `/readyz` before admitting traffic. To disable, take the deployment out of service, set the database switch false and restart with sharing off.
 
-The allowlist covers `/v1/live`, its login, callback and logout routes, each document's room, checkpoint, projection, comments, invite, link, revoke and stop routes, and `/s/{secret}`. The owner exports the current projection before stopping with its saved revision. Editors use `maktab.collab.v1` and authenticated checkpoints. Viewers, commenters, link readers and waiting editors use `maktab.live.v1` revision notices and fetch only current projections. A configured mobile service still receives native recovery requests and DPoP checkpoint downloads. Other service routes remain closed.
+The allowlist covers `/v1/live`, its login, callback, logout and organization routes, `/v1/audit` (also as `/v1/live/audit`), `/s/{secret}`, and for each document its room, checkpoint, projection, comments, versions, restore, conflicts, settle, people, mentions, access, invite, link, revoke and stop routes. A query is accepted only where a route has one, and only one key at a time: `org`, `handle`, `after`, `rev`, `before` or `cursor`. With sharing off all of them answer 503. The owner exports the current projection before stopping with its saved revision. Editors use `maktab.collab.v1` and authenticated checkpoints. Viewers, commenters, link readers and waiting editors use `maktab.live.v1` revision notices and fetch only current projections. A configured mobile service still receives native recovery requests and DPoP checkpoint downloads. Other service routes remain closed.
+
+The routes answer as those of the Worker, whose [README](../../workers/cloud-server/README.md) describes them: a version is a revision of the log, restoring and settling are refused when the document moved on, and what a link gives is kept apart from what the owner gave by name. Migration `0904_live_history` adds what they need. `/readyz` reports `database_not_migrated` until it is applied. Grants from before it keep working. Names of versions, unread mentions and open conflicts are sealed with a key derived from `MAKTAB_SESSION_KEY`.
+
+Restoring a version that takes several changes writes all of them in one transaction or none. The restore is noted in the history before the document is written, so if the server stops in between, the next request that restores or lists versions puts the list right from the receipt in the log. Comments are not part of the log here. Editors therefore also get text messages next to the binary frames of `maktab.collab.v1`: `comments` when there are new ones to fetch, `mention` when one names them, and `conflicts` when somebody has settled one.
+
+#### The organization's own sign-in
+
+A deployment has one organization. Its members can sign in with an OpenID provider of their own instead of Hamza SSO:
+
+1. Register the callback of the live origin at the provider, with authorization code and PKCE, and set `MAKTAB_ORGANIZATION_SECRET`.
+2. Provision an identity for each member with the provider's issuer and `sub`, and their organization and workspace membership. No account is created by signing in.
+3. An operator signs in with a second factor and enters issuer, client ID and mail domains in the panel, or sends them to `POST /v1/live/organization`. The server asks the issuer for its discovery document first.
+4. Switch it on in the same form. That ends all earlier sessions. From then on only accounts of that provider and the operators get in, a share link leads only members to a document, and a link without an account opens nothing.
+
+The issuer must be `https`, without a slash at its end, and must not lead to a private network address. Tokens may be signed with RS256 or ES256. Administrators of the organization (`owner` or `admin` in `org_members`) can change the client ID and the domains. The issuer and the switch are for operators. Who is a member or an administrator comes from the directory and is only shown in the form.
+
+#### The audit log
+
+Sign-ins, refused sign-ins, changes of access, revocations, changes of the sign-in and readings of the log are appended to the chain of the tenant, in the transaction of the change itself where the same role makes both. The setting of the organization's sign-in and its record are saved by the same database function, so there is never one without the other. If the record cannot be written, the answer is 503 and nothing has changed. A document appears as a part of the hash of its ID, as on the Worker. `GET /v1/audit?after=<seq>` gives the log to an administrator who signed in with a second factor, and records that it was read.
 
 The Worker is independently disabled by default. From `workers/cloud-server`, use `npm run dry-run` and `npm run dry-run -- --env live-staging` to inspect the two binding sets. Neither profile configures a public route.
 

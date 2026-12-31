@@ -6,12 +6,16 @@ use maktab_crypto::{
     KeyPurpose, SealedBox,
 };
 use maktab_protocol::{
+    audit::{AuditEventCode, AuditOutcome},
     comments::handles,
     drive::{ItemId, Revision},
     sharing::ShareRole,
 };
 use maktab_server::{
-    drive::comments::{Discussions, Reference},
+    drive::{
+        comments::{Discussions, Reference},
+        pg::live::granted,
+    },
     http::origin::read_cookie,
 };
 
@@ -21,21 +25,38 @@ pub(super) fn outcome_for(path: &str) -> fn(u16) {
         Some("link") => outcome!("live.policy.link"),
         Some("revoke") => outcome!("live.policy.revoke"),
         Some("stop") => outcome!("live.policy.stop"),
+        Some("access") => outcome!("live.policy.access"),
         Some("comments") => outcome!("live.comment"),
+        Some("mentions") => outcome!("live.mention.seen"),
+        Some("versions") => outcome!("live.version.named"),
+        Some("restore") => outcome!("live.version.restored"),
+        Some("settle") => outcome!("live.cell.settled"),
+        Some("organization") => outcome!("live.organization.saved"),
         _ => |_| {},
     }
 }
 
+/// Somebody at the door of a document. Whoever only has a link has no account here, also when
+/// their browser is signed in as somebody who was given nothing.
 pub(super) struct Visitor {
     pub account: Option<auth::Account>,
     pub role: DocumentRole,
     pub actor: String,
     pub access: Access,
+    pub policy_rev: u64,
     notes_rev: u64,
+    /// Whether they may see earlier versions. That is more than what the page says now: for
+    /// readers with an account it is the owner's choice, and a link never does.
+    pub history: bool,
 }
 impl Visitor {
     pub(super) fn projection_rev(&self) -> u64 {
         self.access.revision.saturating_add(self.notes_rev)
+    }
+
+    /// Goes up with every comment, reply and decision about one.
+    pub(super) fn notes_rev(&self) -> u64 {
+        self.notes_rev
     }
 
     pub fn session(
@@ -65,8 +86,54 @@ impl Visitor {
         })
     }
 }
-fn digest(value: &str) -> String {
+pub(super) fn digest(value: &str) -> String {
     hex(&sha256(value.as_bytes()))
+}
+/// What others see of somebody in one document. It is another name in every document.
+pub(super) fn handle(id: Uuid, subject: &str) -> String {
+    digest(&format!("{id}{subject}"))[..12].to_owned()
+}
+/// Only the keys that a request may have.
+pub(super) fn only(body: &Value, keys: &[&str]) -> Result<()> {
+    let known = |key: &String| keys.contains(&key.as_str());
+    match body.as_object() {
+        Some(map) if map.keys().all(known) => Ok(()),
+        _ => Err(INVALID),
+    }
+}
+fn rank_of(role: Option<&str>) -> Option<ShareRole> {
+    match role {
+        Some("editor") => Some(ShareRole::Editor),
+        Some("commenter") => Some(ShareRole::Commenter),
+        Some("viewer") => Some(ShareRole::Viewer),
+        _ => None,
+    }
+}
+fn link_role(link: &Value) -> ShareRole {
+    link["rank"]
+        .as_i64()
+        .and_then(|rank| ShareRole::from_rank(i16::try_from(rank).ok()?))
+        .unwrap_or(ShareRole::Viewer)
+}
+/// Every change of a policy has a number, so whoever is in the room hears of it.
+fn next(meta: &mut Value) -> Result<()> {
+    let rev = meta["rev"].as_u64().unwrap_or(0);
+    meta["rev"] = json!(rev.checked_add(1).ok_or(LIMIT)?);
+    Ok(())
+}
+/// The accounts that came with a link.
+fn joined(meta: &Value, link: &str) -> Vec<ActorId> {
+    let came = |links: &Value| {
+        let mut links = links.as_array().into_iter().flatten();
+        links.any(|key| key.as_str() == Some(link))
+    };
+    meta["joined"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, links)| came(links))
+        .filter_map(|(actor, _)| Uuid::parse_str(actor).ok().map(ActorId))
+        .collect()
 }
 fn future(entry: &Value) -> bool {
     entry["expires"]
@@ -93,32 +160,54 @@ impl Store {
         let actor = account.as_ref().map_or(ActorId(Uuid::nil()), |a| a.actor);
         let access = self.drive(actor, |tx| Ok(tx.live_access(id, actor, false)?))?;
         let meta = policy(&access)?;
+        let account = account.filter(|_| access.role.is_some());
         let (role, subject) = if let (Some(role), Some(user)) = (access.role, &account) {
             (role, user.subject.as_str())
         } else {
             let token = ticket.ok_or(DENIED)?;
             let entry = &meta["tickets"][digest(token)];
             let link = entry["link"].as_str().ok_or(DENIED)?;
-            if !future(entry) || !future(&meta["links"][link]) {
+            // A ticket from before the organization had a sign-in of its own is no way in.
+            if !future(entry) || !future(&meta["links"][link]) || self.closed()? {
                 return Err(DENIED);
             }
             (DocumentRole::Viewer, token)
         };
-        let actor = digest(&format!("{id}{subject}"))[..12].to_owned();
         Ok(Visitor {
             role,
-            actor,
+            actor: handle(id, subject),
+            history: account.is_some() && (edits(role) || meta["history"] == true),
             account,
             access,
+            policy_rev: meta["rev"].as_u64().unwrap_or(0),
             notes_rev: meta["notes_rev"].as_u64().unwrap_or(0),
         })
     }
 
-    pub(super) fn enter(&self, id: Uuid, token: &str, body: &Value) -> Result<Response> {
-        self.app(|_| Ok(()))?;
+    /// Open a share link: with its passcode if it has one. A link that lets people comment or
+    /// edit is an invitation for whoever is signed in, next to what they have already. Anybody
+    /// else gets a ticket to read, unless the organization signs in with its own provider: then
+    /// a link only leads its own accounts to a document.
+    pub(super) fn enter(
+        &self,
+        id: Uuid,
+        token: &str,
+        head: &RequestHead,
+        body: &Value,
+    ) -> Result<Response> {
+        let closed = self.closed()?;
+        let known = match self.account(head) {
+            // A session that is not one is no reason to refuse what anybody may do.
+            Err(Failure(403, _)) => None,
+            other => other?,
+        };
+        if closed && known.is_none() {
+            return Err(DENIED);
+        }
         let key = digest(token);
-        self.drive(ActorId(Uuid::nil()), |tx| {
-            let row = tx.live_access(id, ActorId(Uuid::nil()), true)?;
+        let actor = known.map_or(ActorId(Uuid::nil()), |account| account.actor);
+        self.drive(actor, |tx| {
+            let row = tx.live_access(id, actor, true)?;
             let mut meta = policy(&row)?;
             let link = &mut meta["links"][&key];
             if !future(link) {
@@ -146,6 +235,34 @@ impl Store {
                 link["failed"] = json!(0);
             }
             let expires = link["expires"].as_u64().ok_or(DENIED)?.min(now + 3600000);
+            let offered = link_role(link);
+            let member = !actor.0.is_nil() && tx.live_member(actor)?;
+            if closed && !member {
+                return Err(DENIED);
+            }
+            let invited = member && (closed || offered != ShareRole::Viewer);
+            let came = invited && row.role != Some(DocumentRole::Owner);
+            let who = actor.0.to_string();
+            let new = came && !joined(&meta, &key).contains(&actor);
+            if new {
+                tx.live_regrant(&self.authority, id, actor, &mut meta, |meta| {
+                    let mut links = meta["joined"][&who].as_array().cloned().unwrap_or_default();
+                    links
+                        .retain(|link| link.as_str().is_some_and(|k| meta["links"][k].is_object()));
+                    links.push(json!(key));
+                    meta["joined"][&who] = json!(links);
+                })?;
+                next(&mut meta)?;
+                if closed {
+                    tx.live_save(id, &meta.to_string(), row.notes.as_deref())?;
+                }
+            }
+            if closed {
+                if new {
+                    self.record(tx, actor, AuditEventCode::AclChange, id)?;
+                }
+                return Ok(json_reply(200, json!({"id":id})));
+            }
             let token = uuid()?.to_string();
             if let Some(tickets) = meta["tickets"].as_object_mut() {
                 tickets.retain(|_, v| future(v));
@@ -158,8 +275,27 @@ impl Store {
             let cookie = format!(
                 "__Host-live_{id}={token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=3600"
             );
-            header(json_reply(200, json!({"id":id})), "set-cookie", &cookie)
+            if new {
+                self.record(tx, actor, AuditEventCode::AclChange, id)?;
+            }
+            let mut reply = json!({"id":id});
+            if offered != ShareRole::Viewer && !member {
+                // To write takes an account. The page says so.
+                reply["offered"] = json!(offered.as_str());
+            }
+            header(json_reply(200, reply), "set-cookie", &cookie)
         })
+    }
+
+    /// The last thing in a transaction: the end of the audit chain is held until it is over.
+    fn record(
+        &self,
+        tx: &mut PgDriveTx<'_>,
+        actor: ActorId,
+        event: AuditEventCode,
+        id: Uuid,
+    ) -> Result<()> {
+        Ok(tx.live_audit(actor, event, Some(id), AuditOutcome::Success, uuid()?)?)
     }
 
     pub(super) fn manage(
@@ -176,10 +312,10 @@ impl Store {
         if matches!(leaf, "invite" | "link") && !future(body) {
             return Err(INVALID);
         }
-        let target = body["subject"]
-            .as_str()
-            .map(|s| self.resolve(s))
-            .transpose()?;
+        let targets = match body["subject"].as_str() {
+            Some(subject) => self.resolve(subject, leaf == "revoke")?,
+            None => Vec::new(),
+        };
         let origin = self.cfg.site.origin();
         self.drive(owner, |tx| {
             let row = tx.live_access(id, owner, true)?;
@@ -194,40 +330,62 @@ impl Store {
                         return Err(CHANGED);
                     }
                     tx.live_stop(&self.authority, id, owner)?;
+                    self.record(tx, owner, AuditEventCode::Revocation, id)?;
                     return Ok(json_reply(200, result));
                 }
                 "revoke" => {
-                    if let Some(actor) = target {
-                        tx.live_grant(&self.authority, id, actor, None)?;
-                        if let Some(map) = meta["expires"].as_object_mut() {
-                            map.remove(&actor.0.to_string());
+                    if targets.is_empty() && !body["link"].is_string() {
+                        return Err(INVALID);
+                    }
+                    for actor in targets {
+                        let key = actor.0.to_string();
+                        tx.live_regrant(&self.authority, id, actor, &mut meta, |meta| {
+                            for part in ["direct", "joined"] {
+                                if let Some(map) = meta[part].as_object_mut() {
+                                    map.remove(&key);
+                                }
+                            }
+                        })?;
+                    }
+                    if let Some(key) = body["link"].as_str() {
+                        // Whoever came with it keeps what they have from the owner or from
+                        // another link.
+                        for actor in joined(&meta, key) {
+                            let who = actor.0.to_string();
+                            tx.live_regrant(&self.authority, id, actor, &mut meta, |meta| {
+                                if let Some(links) = meta["joined"][&who].as_array_mut() {
+                                    links.retain(|link| link.as_str() != Some(key));
+                                }
+                            })?;
                         }
-                    } else if let Some(key) = body["link"].as_str() {
                         if let Some(map) = meta["links"].as_object_mut() {
                             map.remove(key);
                         }
-                    } else {
-                        return Err(INVALID);
                     }
                 }
+                "access" => {
+                    only(body, &["history"])?;
+                    meta["history"] = json!(body["history"].as_bool().ok_or(INVALID)?);
+                }
                 "invite" => {
-                    let actor = target.ok_or(INVALID)?;
-                    let role = match body["role"].as_str() {
-                        Some("editor") => ShareRole::Editor,
-                        Some("commenter") => ShareRole::Commenter,
-                        Some("viewer") => ShareRole::Viewer,
-                        _ => return Err(DENIED),
-                    };
-                    if actor == owner {
+                    let actor = *targets.first().ok_or(INVALID)?;
+                    let role = rank_of(body["role"].as_str()).ok_or(DENIED)?;
+                    if actor == owner || !tx.live_member(actor)? {
                         return Err(DENIED);
                     }
-                    let expires = body["expires"].as_u64().ok_or(INVALID)?;
-                    tx.live_grant(&self.authority, id, actor, Some((role, expires)))?;
-                    meta["expires"][actor.0.to_string()] = body["expires"].clone();
+                    let grant = json!({"rank":role.rank(),"expires":body["expires"]});
+                    let key = actor.0.to_string();
+                    tx.live_regrant(&self.authority, id, actor, &mut meta, |meta| {
+                        meta["direct"][&key] = grant;
+                    })?;
                     result = json!({"url":format!("{origin}/#live/{id}")});
                 }
                 "link" => {
                     let p = password(body)?;
+                    let role = match body.get("role") {
+                        None => ShareRole::Viewer,
+                        Some(role) => rank_of(role.as_str()).ok_or(DENIED)?,
+                    };
                     let pass = if p.is_empty() {
                         None
                     } else {
@@ -242,14 +400,69 @@ impl Store {
                         hex(&OsRandom.generate(32).map_err(|_| BUSY)?)
                     );
                     let key = digest(&token);
-                    meta["links"][&key] = json!({"expires":body["expires"],"pass":pass});
+                    meta["links"][&key] =
+                        json!({"expires":body["expires"],"pass":pass,"rank":role.rank()});
                     result = json!({"url":format!("{origin}/s/{token}"),"link":key});
                 }
                 _ => return Err(DENIED),
             }
+            next(&mut meta)?;
             tx.live_save(id, &meta.to_string(), row.notes.as_deref())?;
+            let event = if leaf == "revoke" {
+                AuditEventCode::Revocation
+            } else {
+                AuditEventCode::AclChange
+            };
+            self.record(tx, owner, event, id)?;
             Ok(json_reply(200, result))
         })
+    }
+
+    /// Everything that the owner has given away. A link is its hash: the secret is not kept.
+    /// With somebody it says that their role comes from it, and goes when it goes.
+    pub(super) fn given(&self, id: Uuid, who: &Visitor) -> Result<Response> {
+        let owner = who.account.as_ref().ok_or(DENIED)?.actor;
+        let now = SystemClock.now_ms();
+        let meta = policy(&who.access)?;
+        let roles = self.drive(owner, |tx| Ok(tx.live_roles(id)?))?;
+        let names = self.subjects(&roles.iter().map(|(actor, _)| actor.0).collect::<Vec<_>>())?;
+        let mut people = Vec::new();
+        for (actor, role) in roles {
+            let (Some(subject), false) = (names.get(&actor), role == DocumentRole::Owner) else {
+                continue;
+            };
+            let key = actor.0.to_string();
+            let expires = granted(&meta, actor, now)
+                .map(|(_, expires)| expires)
+                .or_else(|| meta["expires"][&key].as_u64());
+            let mut person = json!({"subject":subject,"role":role,"expires":expires});
+            let same =
+                |grant: &Value| future(grant) && json!(link_role(grant).as_str()) == json!(role);
+            if !same(&meta["direct"][&key]) {
+                let mut links = meta["joined"][&key].as_array().into_iter().flatten();
+                if let Some(link) =
+                    links.find(|link| link.as_str().is_some_and(|k| same(&meta["links"][k])))
+                {
+                    person["link"] = link.clone();
+                }
+            }
+            people.push(person);
+        }
+        let links: Vec<Value> = meta["links"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(_, link)| future(link))
+            .map(|(key, link)| {
+                json!({"link":key,"role":link_role(link).as_str(),"expires":link["expires"],
+                    "pass":link["pass"].is_string()})
+            })
+            .collect();
+        let history = meta["history"] == true;
+        Ok(json_reply(
+            200,
+            json!({"history":history,"people":people,"links":links}),
+        ))
     }
 
     pub(super) fn threads(&self, id: Uuid, row: &Access) -> Result<Value> {
@@ -279,25 +492,16 @@ impl Store {
             return Ok(Vec::new());
         }
         let people = self.drive(author, |tx| Ok(tx.live_people(id)?))?;
-        let rows = self.app(|tx| {
-            Ok(tx.query(
-                "SELECT id,sub FROM identities WHERE iss=$1 AND id=ANY($2)",
-                &[&self.cfg.site.environment().issuer_url(), &people],
-            )?)
-        })?;
-        let mut found: Vec<ActorId> = rows
-            .iter()
-            .filter(|row| {
-                // By the account id, or by the name that the panel shows for somebody.
-                let subject: &str = row.get(1);
-                names.contains(&subject)
-                    || names.contains(&&digest(&format!("{id}{subject}"))[..12])
-            })
-            .map(|row| ActorId(row.get(0)))
-            .filter(|person| *person != author)
-            .collect();
-        found.sort_unstable();
-        Ok(found)
+        // By the account id, or by the name that the panel shows for somebody.
+        let called = |subject: &str| {
+            names.contains(&subject) || names.contains(&handle(id, subject).as_str())
+        };
+        Ok(self
+            .subjects(&people)?
+            .into_iter()
+            .filter(|(person, subject)| *person != author && called(subject))
+            .map(|(person, _)| person)
+            .collect())
     }
 
     pub(super) fn remark(
@@ -306,7 +510,7 @@ impl Store {
         who: &Visitor,
         body: &Value,
         doc: &SemanticDoc,
-    ) -> Result<Response> {
+    ) -> Result<(Response, Option<history::Mention>)> {
         let user = who.account.as_ref().ok_or(DENIED)?.actor;
         if who.role == DocumentRole::Viewer {
             return Err(DENIED);
@@ -320,6 +524,7 @@ impl Store {
         };
         let named = self.named(id, user, body)?;
         let mut queued = 0;
+        let mut called = None;
         let response = self.drive(user, |tx| {
             let row = tx.live_access(id, user, true)?;
             if row.role != Some(who.role) {
@@ -354,7 +559,11 @@ impl Store {
                         serde_json::from_value(a["target"].clone()).map_err(|_| INVALID)?;
                     let start = a["start"].as_u64().unwrap_or(0);
                     let end = a["end"].as_u64().unwrap_or(start);
-                    let len = doc.plain_text(target).unwrap_or_default().chars().count() as u64;
+                    // On a sheet the place is the number of a cell, and not one in a text.
+                    let len = match model::surface(doc)? {
+                        Surface::Jadawel => u64::from(u32::MAX),
+                        _ => doc.plain_text(target).unwrap_or_default().chars().count() as u64,
+                    };
                     if a["rev"].as_u64().is_some_and(|r| r != revision(notes_rev))
                         || !doc.nodes.contains_key(&target)
                         || start > end
@@ -427,12 +636,21 @@ impl Store {
                 recipient: None,
             };
             queued = Discussions::live_mentions(tx, &self.cfg.outbox, &OsRandom, place, &named)?;
+            let mut to = Vec::new();
+            for person in &named {
+                if tx.live_reader(id, *person)? == Some(true) {
+                    to.push(*person);
+                }
+            }
+            if !to.is_empty() {
+                called = Some(self.call(tx, id, to, thread, op)?);
+            }
             Ok(json_reply(200, json!({"rev":revision(next)})))
         })?;
         if queued > 0 {
             tracing::info!(name:"live.mention.queued", accepted = true);
         }
-        Ok(response)
+        Ok((response, called))
     }
 }
 

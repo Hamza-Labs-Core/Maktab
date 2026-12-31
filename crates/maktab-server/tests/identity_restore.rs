@@ -32,6 +32,7 @@ use maktab_server::auth::ledger::{
     ObjectLockedIdentityLedger, IDENTITY_KINDS,
 };
 use maktab_server::auth::ledger::{IdentityRecorder, Startup, CHECKPOINT_MARGIN_SECS};
+use maktab_server::auth::ledger_files::FileIdentityLedger;
 use maktab_server::auth::native::revocation::DEVICES_PATH_PREFIX;
 use maktab_server::auth::pg_restore::{PgIdentityRestore, PgIdentityRevocations, RefreshRotation};
 use maktab_server::auth::session::SessionError;
@@ -416,8 +417,9 @@ const SPENT: [u8; 32] = [0x44; 32];
 const LIVE: [u8; 32] = [0x45; 32];
 
 /// The identity tables a restore takes back, and the restore state with them.
-const RESTORED: [&str; 13] = [
+const RESTORED: [&str; 14] = [
     "org_identity_bindings",
+    "organization_logins",
     "identities",
     "org_members",
     "login_tx",
@@ -522,6 +524,12 @@ impl IdentityDb {
             "INSERT INTO org_identity_bindings \
                  (tenant_id, org_handle, region, environment, identity_mode, binding_ver, enabled) \
              VALUES ($1, 'restore-test', 'eu', 'qa', 'default_hamza_sso', 1, true)",
+            &[&T],
+        )
+        .unwrap();
+        su.execute(
+            "INSERT INTO organization_logins (tenant_id, issuer, client_id, enabled, binding_ver) \
+             VALUES ($1, 'https://old.example', 'app', true, 1)",
             &[&T],
         )
         .unwrap();
@@ -674,6 +682,46 @@ fn family_revoked(client: &mut Client) -> bool {
     )
 }
 
+/// Set the provider of the seeded organization, from the one it has in the backup.
+fn set_provider(
+    tx: &mut Transaction<'_>,
+    issuer: &str,
+    enabled: bool,
+    entry: Uuid,
+) -> IdentityRevocation {
+    // The record of it in the audit log is of this region.
+    tx.batch_execute("SET LOCAL maktab.region = 'eu'").unwrap();
+    let version: Option<i64> = tx
+        .query_one(
+            "SELECT organization_login_set($1, 'app', '[]', $2, \
+                 '[\"https://old.example\", \"app\", [], true]', $3, $4)",
+            &[&issuer, &enabled, &entry, &A],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(version, Some(2));
+    IdentityRevocation::Binding {
+        tenant: TenantId(T),
+        binding_ver: 2,
+        enabled: true,
+    }
+}
+
+/// The session of the backup is one of an older binding than there is now, and so is the
+/// provider unless it was saved with this one. Nothing takes either of them any more.
+fn provider_moved(client: &mut Client, saved: &str) -> bool {
+    flag(
+        client,
+        &format!(
+            "SELECT b.binding_ver = 2 AND b.enabled \
+                AND NOT EXISTS (SELECT 1 FROM web_sessions s \
+                    WHERE (s.tenant_id, s.binding_ver) = (b.tenant_id, b.binding_ver)) \
+                AND (o.binding_ver < b.binding_ver OR {saved}) \
+             FROM org_identity_bindings b JOIN organization_logins o USING (tenant_id)"
+        ),
+    )
+}
+
 const IDENTITY_OPS: &[IdentityOp] = &[
     IdentityOp {
         name: "sign-out",
@@ -792,6 +840,16 @@ const IDENTITY_OPS: &[IdentityOp] = &[
             }
         },
         holds: |client| flag(client, "SELECT NOT enabled FROM org_identity_bindings"),
+    },
+    IdentityOp {
+        name: "organization provider changed",
+        run: |tx, entry| set_provider(tx, "https://new.example", true, entry),
+        holds: |client| provider_moved(client, "o.issuer = 'https://new.example'"),
+    },
+    IdentityOp {
+        name: "organization provider turned off",
+        run: |tx, entry| set_provider(tx, "https://old.example", false, entry),
+        holds: |client| provider_moved(client, "NOT o.enabled"),
     },
     IdentityOp {
         name: "native sign-out",
@@ -1044,6 +1102,20 @@ fn a_revocation_without_its_ledger_entry_is_refused() {
         "SELECT auth_end_membership('00000000-0000-0000-0000-0000001d0001', \
              '00000000-0000-0000-0000-0000001d00a1', 'suspended', NULL)",
     );
+    // Another provider, and none: both end the sessions of the one before.
+    for (issuer, enabled) in [
+        ("https://new.example", true),
+        ("https://old.example", false),
+    ] {
+        refused(
+            &mut app,
+            &format!(
+                "SET LOCAL maktab.region = 'eu'; \
+                 SELECT organization_login_set('{issuer}', 'app', '[]', {enabled}, \
+                     '[\"https://old.example\", \"app\", [], true]', NULL, '{A}')"
+            ),
+        );
+    }
     // The functions of 0401/0402 without an entry are gone.
     refused(
         &mut app,
@@ -1064,6 +1136,7 @@ fn a_revocation_without_its_ledger_entry_is_refused() {
     );
     refused(&mut app, "UPDATE org_members SET status = 'removed'");
     refused(&mut app, "UPDATE org_identity_bindings SET enabled = false");
+    refused(&mut app, "UPDATE organization_logins SET enabled = false");
     refused(
         &mut app,
         "UPDATE auth_restore_state SET reconcile_pending = false",
@@ -1251,6 +1324,61 @@ fn the_reconcile_reads_the_ledger_from_its_checkpoint() {
     let done = restore.reconcile(now()).unwrap();
     assert_eq!(done.redone, 2);
     assert!((op.holds)(&mut db.superuser()));
+}
+
+/// The ledger of a deployment that keeps it in files of its own, without a database.
+#[test]
+fn binding_changes_are_kept_in_files_that_are_written_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("identity-revocations");
+    let open = || FileIdentityLedger::new(HomeRegion::Eu, TenantId(T), root.clone());
+    let moved = |version: u64, tenant: Uuid| IdentityLedgerEntry {
+        entry_id: fresh(),
+        region: HomeRegion::Eu,
+        revoked_at: UnixTime(40 + version),
+        revocation: IdentityRevocation::Binding {
+            tenant: TenantId(tenant),
+            binding_ver: version,
+            enabled: true,
+        },
+    };
+    // A mount that is missing is not an empty ledger, and may still come.
+    let late = open();
+    assert!(late.newest().is_err() && late.read_all().is_err());
+    assert!(late.append_locked(&moved(2, T)).is_err());
+    std::fs::create_dir(&root).unwrap();
+    assert_eq!(late.newest(), Ok(0));
+
+    let entries = [moved(2, T), moved(3, T)];
+    for entry in &entries {
+        late.append_locked(entry).unwrap();
+        assert!(late.append_locked(entry).is_err(), "an entry is final");
+        assert!(open().append_locked(entry).is_err(), "an entry is final");
+    }
+    for ledger in [&late, &open()] {
+        assert_eq!(ledger.newest(), Ok(3));
+        assert_eq!(ledger.read_all().unwrap(), entries);
+        let lacks = ledger.moves_after(2).unwrap();
+        assert_eq!(lacks.len(), 1);
+        assert_eq!((lacks[0].entry, lacks[0].version), (entries[1].entry_id, 3));
+        assert!(ledger.moves_after(3).unwrap().is_empty());
+    }
+    // Neither another organization's nor another kind of entry has a place here.
+    assert!(late.append_locked(&moved(4, A)).is_err());
+    let session = IdentityLedgerEntry {
+        revocation: IdentityRevocation::Session {
+            tenant: TenantId(T),
+            handle_mac: Mac32::from_bytes(HANDLE),
+        },
+        ..moved(4, T)
+    };
+    assert!(late.append_locked(&session).is_err());
+    assert_eq!(open().read_all().unwrap(), entries);
+    let other = FileIdentityLedger::new(HomeRegion::Eu, TenantId(A), root.clone());
+    assert!(other.newest().is_err());
+    // A record that cannot be read may be the one that matters.
+    std::fs::write(root.join(fresh().to_string()), b"{").unwrap();
+    assert!(open().newest().is_err());
 }
 
 #[test]
@@ -1517,6 +1645,13 @@ const IDENTITY_SQL_WRITES: &[(&str, Why)] = &[
     (
         "0803_collab_log.sql::collab_touch_web_session",
         No("renews web_sessions.idle_until on active collab socket input without ending a session, capped at absolute_until and gated by auth_restore_pending()"),
+    ),
+    (
+        "0904_live_history.sql::organization_login_set",
+        Rows(&[
+            "organization provider changed",
+            "organization provider turned off",
+        ]),
     ),
 ];
 

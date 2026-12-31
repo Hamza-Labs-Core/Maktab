@@ -14,8 +14,8 @@ pub mod wal;
 
 pub use admission::{
     admit_offer_pair, authorize_session_for_room, authorize_session_for_room_at,
-    validate_uploaded_checkpoint, AdmissionOutcome, AuthSessionRef, AuthenticatedSession,
-    RoomPolicyGuard, TestRoomPolicyGuard,
+    prepare_offer_pair, validate_uploaded_checkpoint, AdmissionOutcome, AuthSessionRef,
+    AuthenticatedSession, PreparedOffer, RoomPolicyGuard, TestRoomPolicyGuard,
 };
 pub use checkpoint::{
     checkpoint_blob_handle, load_and_verify_checkpoint, load_verified_with_fallback,
@@ -42,7 +42,7 @@ pub use genesis::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use pg::PostgresGenesisStore;
 pub use room::{
-    InMemoryOutboxConsumer, OutboxConsumer, RoomActor, RoomOutbound, SubscriberState,
+    CellConflict, InMemoryOutboxConsumer, OutboxConsumer, RoomActor, RoomOutbound, SubscriberState,
     ACCESS_RECHECK_INTERVAL_MS, DEFAULT_REPLAY_PAGE_BYTES, DEFAULT_REPLAY_PAGE_LIMIT,
     DEFAULT_ROOM_MAX_OUTBOUND_BYTES, DEFAULT_SUBSCRIBER_MAX_BYTES, DEFAULT_SUBSCRIBER_QUEUE_CAP,
     SESSION_TOUCH_THROTTLE_MS,

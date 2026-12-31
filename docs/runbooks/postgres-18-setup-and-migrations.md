@@ -60,7 +60,7 @@ Each service role receives its **own dedicated** `LOGIN NOINHERIT NOSUPERUSER NO
 | Runtime Login | Service Role | Typical Endpoint |
 |---|---|---|
 | `maktab_login_app` | `maktab_app` | Pooled (PgBouncer tx) |
-| `maktab_login_identity_restore` | `maktab_identity_restore` | Direct |
+| `maktab_login_identity_restore` | `maktab_identity_restore` | Direct for restore work by hand. `maktab-server` with sharing uses it at every start, on the pooled address |
 | `maktab_login_collab` | `maktab_collab` | Pooled (PgBouncer tx) |
 | `maktab_login_drive_app` | `maktab_drive_app` | Pooled (PgBouncer tx) |
 | `maktab_login_drive_purge` | `maktab_drive_purge` | Pooled (PgBouncer tx) |

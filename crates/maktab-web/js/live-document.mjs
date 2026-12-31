@@ -23,7 +23,7 @@ export const cellPlace=n=>[Math.floor(n/2**14),n%2**14];
 function* cellWrites({id,lamport,ops}) {
   const start=parseInt(id);
   for(const {container:cid,counter,content:{type,key,value}} of ops) if(typeof key==="string" && key.startsWith("attr:") && CELL.test(key.slice(5)))
-    yield {name:cid+" "+key,cid,key,value:type==="insert"?value:undefined,lamport:lamport+counter-start};
+    yield {name:cid+" "+key,cid,key,counter,value:type==="insert"?value:undefined,lamport:lamport+counter-start};
 }
 /** What each application may hold: where a kind stands, and what it carries. */
 export const KINDS={
@@ -44,7 +44,9 @@ export const KINDS={
 const STYLES=Object.fromEntries(["font","size","bold","italic","underline","lang","bidi","rtl","cs","csFont","szCs","bCs","iCs","style"]
   .map(key=>[key,{expand:"after"}]).concat([["link",{expand:"none"}],["revision",{expand:"none"}]]));
 const MARKS={bold:/^true$/,italic:/^true$/,underline:/^true$/,link:/^(https?:\/\/|mailto:)[^\s]{1,2000}$/};
-const TREE="cid:root-nodes:Tree", THREADS="cid:root-review_threads:Map", TEXT=/^cid:root-text:([0-9a-f-]{36}):Text$/;
+const TREE="cid:root-nodes:Tree", THREADS="cid:root-review_threads:Map", SETTLED="cid:root-settled_cells:Map", TEXT=/^cid:root-text:([0-9a-f-]{36}):Text$/;
+// What is about the document, and not on its pages: an earlier version does not bring it back.
+const KEPT=[THREADS,SETTLED,"cid:root-doc_meta:Map"];
 const WRITABLE=/^cid:(root-nodes:Tree|root-texts_registry:Map|root-text:[0-9a-f-]{36}:Text|\d+@\d+:Map)$/;
 
 const encoder=new TextEncoder();
@@ -138,6 +140,9 @@ export class Outline {
     }
   }
 }
+
+/** What nodes look like, whatever order their attributes were written in. */
+const looks=nodes=>JSON.stringify(nodes.map(({attrs,...node})=>[Object.entries(node).sort(),Object.entries(attrs).sort()]));
 
 export class Model {
   constructor(loro,{id,peer,bytes,doc=new loro.LoroDoc()}) {
@@ -250,11 +255,12 @@ export class Model {
   changes() {
     const placed=new Set();
     const attrs=new Map(), texts=new Set(), gone=[];
-    let threads=false, metadata=false;
+    let threads=false, metadata=false, settled=false;
     for(const {target:cid,diff:{diff,updated}} of this.events.splice(0)) {
       if(cid===TREE) {
         for(const item of diff) item.action==="delete"?gone.push(item.target):placed.add(item.target);
       } else if(cid===THREADS) threads=true;
+      else if(cid===SETTLED) settled=true;
       else if(TEXT.test(cid)) texts.add(TEXT.exec(cid)[1]);
       else if(/^cid:\d+@\d+:Map$/.test(cid)) attrs.set(cid.slice(4,-4),{...attrs.get(cid.slice(4,-4)),...updated});
       else if(cid==="cid:root-doc_meta:Map") metadata=true;
@@ -313,7 +319,7 @@ export class Model {
     for(const id of texts) if(this.places.has(id) && !removed.includes(id)) Object.assign(patch(id),this.words(id));
     const moved=new Map(upserts.map(u=>[u.id,u]));
     for(const [id,entry] of patches) moved.has(id)?Object.assign(moved.get(id),entry):upserts.push(entry);
-    return {upserts,removed,threads,metadata,texts};
+    return {upserts,removed,threads,metadata,texts,settled};
   }
   look(node) {
     const attrs={};
@@ -389,7 +395,7 @@ export class Model {
       this.filled.set(id,(this.filled.get(id)??0)+cells);
     }
     this.outline.apply({upserts,removed:changes.removed});
-    return {upserts,removed:changes.removed,threads:changes.threads};
+    return {upserts,removed:changes.removed,threads:changes.threads,...changes.settled && {settled:true}};
   }
   /** An update that the room has accepted already. */
   take(update) {
@@ -461,6 +467,27 @@ export class Model {
     }
     this.asked={key,same,writes};
     return writes;
+  }
+  /** For each of these cells, the operation that what stands there came with, also when that
+      emptied it. A formula that was changed and changed back came with the last change. */
+  wrote(cells) {
+    const wanted=new Map(), found=new Map(), names=[];
+    for(const {target,cell} of cells) {
+      const {data}=this.tree.getNodeByID(this.places.get(target)), peer=data.getLastEditor("attr:"+cell);
+      names.push(data.id+" attr:"+cell);
+      if(peer===undefined) continue;
+      if(!wanted.has(peer)) wanted.set(peer,new Set());
+      wanted.get(peer).add(names.at(-1));
+    }
+    // Somebody's last write of a cell is what stands there if they are the last who wrote it.
+    for(const [peer,left] of wanted) for(let end=this.doc.oplogVersion().get(peer);end>0 && left.size;) {
+      const counter=Math.max(0,end-1024), last=new Map();
+      for(const change of this.doc.exportJsonInIdSpan({peer,counter,length:end-counter})) for(const write of cellWrites(change))
+        if(left.has(write.name)) last.set(write.name,Math.max(write.counter,last.get(write.name)??0));
+      for(const [name,counter] of last){ left.delete(name); found.set(name,{peer:Number(peer),counter}); }
+      end=counter;
+    }
+    return names.map(name=>found.get(name)??null);
   }
   /** Whether it has cells, which several people can write at once. */
   get grid(){ return Object.values(KINDS[this.app]).some(rule=>rule.cells); }
@@ -651,6 +678,40 @@ export class Model {
     let count=0;
     for(const c of [...text].slice(then)){ if(units<=0) break; units-=c.length; count++; }
     return count;
+  }
+
+  // ---- Earlier versions ----
+  /** The place in the history before each of `later`: a writer, and the number of their first
+      operation that is not to be there. */
+  past(later) {
+    const seen=this.doc.oplogVersion().toJSON();
+    for(const {peer,counter} of later) if(counter<(seen.get(String(peer))??0)) counter>0?seen.set(String(peer),counter):seen.delete(String(peer));
+    return this.doc.vvToFrontiers(new this.loro.VersionVector(seen));
+  }
+  /** What was on the page at such a place. This copy stays where it is. */
+  at(frontiers) {
+    const then=new Model(this.loro,{id:this.id,peer:GENESIS_PEER,doc:this.doc.forkAt(frontiers)});
+    return then.outline.whole().upserts;
+  }
+  /** Make the page look as it did, with new operations. Comments stay, and so does the history. */
+  back(frontiers) {
+    // The same words can come from other operations. Then there is nothing to bring back.
+    if(looks(this.at(frontiers))===looks(this.outline.whole().upserts)) return null;
+    const before=this.doc.oplogVersion();
+    this.doc.applyDiff(this.doc.diff(this.doc.frontiers(),frontiers,false).filter(([cid])=>!KEPT.includes(cid)));
+    this.doc.commit();
+    const patch=this.accept(this.changes());
+    return {patch,update:this.doc.export({mode:"update",from:before})};
+  }
+  /** That somebody looked at a conflict and kept the cell as it is, only so that everybody hears.
+      With a `value`, that is what stands in the cell now. */
+  settle(id,{target,cell,value}) {
+    const before=this.doc.oplogVersion();
+    const upserts=value===undefined?[]:this.set(target,{[cell]:value}).flatMap(op=>op.changes.upserts);
+    this.doc.getMap("settled_cells").set(target+" "+cell,id);
+    this.doc.commit();
+    this.changes();
+    return {patch:{upserts,removed:[]},update:this.doc.export({mode:"update",from:before})};
   }
 
   /** Comments are written by the room alone, in the name of whoever is signed in. */

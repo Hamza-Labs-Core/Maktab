@@ -14,7 +14,9 @@ const imports=new Map([
   ["cloudflare:workers","export class DurableObject { constructor(ctx,env){Object.assign(this,{ctx,env})} }"],
   ["loro-crdt","export const {LoroDoc,Cursor,VersionVector,encodeFrontiers,decodeFrontiers}=globalThis.loro"],
   ["@neondatabase/serverless","export const neon=()=>globalThis.sql"],
-  ["./auth.ts","export const account=async req=>req.headers.get('x-fixture')?{sub:req.headers.get('x-fixture'),digest:'session'}:null;export const auth=()=>{throw Error()}"],
+  ["./auth.ts",`export const account=async req=>req.headers.get('x-fixture')?{sub:req.headers.get('x-fixture'),digest:'session',mfa:req.headers.has('x-mfa')}:null;
+    export const organization=async(env,sub)=>globalThis.org;export const auth=()=>{throw Error()};
+    export const HANDLE=/^$/, discover=auth, secretOf=auth`],
   ["./policy.ts","export const allows=globalThis.allows"],
 ]);
 const hooks=registerHooks({resolve(specifier,ctx,next) {
@@ -268,7 +270,7 @@ test("a comment and whom it names go to the database in one statement, and readi
   assert.equal(writes.length,1);
   assert.match(writes[0][0],/INSERT INTO maktab_live\.changes.*INSERT INTO maktab_live\.mentions/);
   // The policy under the lock decides, not the one that the room had read.
-  assert.match(writes[0][0],/RETURNING rev,policy.*m\.subject=written\.policy->>'owner'.*written\.policy->'grants'->m\.subject->>'expires'/);
+  assert.match(writes[0][0],/RETURNING rev,policy.*maktab_live\.role_of\(written\.policy,m\.subject,clock_timestamp\(\)\) IS NOT NULL/);
   assert.equal(writes[0][0].split("?").length,writes[0][1].length+1);
   assert.ok(writes[0][1].includes('["vera"]'));
   assert.ok(!JSON.stringify(writes[0][1]).includes("stranger"));

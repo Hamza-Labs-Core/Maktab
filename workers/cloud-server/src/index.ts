@@ -1,6 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import * as loro from "loro-crdt";
-import { account, auth } from "./auth.ts";
+import { append, page } from "./audit.ts";
+import { account, auth, organization } from "./auth.ts";
+import { configure, settings } from "./organization.ts";
 import { allows } from "./policy.ts";
 import { Room, TOKEN, bounded, denied, fault, payload, respond, roomOf } from "./room.ts";
 import { connect, database, share, sweep } from "./store.ts";
@@ -31,7 +33,26 @@ export interface Env {
   LIVE_ENABLED:string;
   OIDC_CLIENT_ID:string;
   OIDC_CLIENT_SECRET:string;
+  /** JSON, from the name of an organization to its client secret. */
+  OIDC_ORG_SECRETS?:string;
+  /** JSON, the account IDs of those who run this service. They add organizations. */
+  LIVE_OPERATORS?:string;
   ORIGIN:string;
+}
+
+/** The audit log of somebody's organization, for its admins. */
+async function audit(req:Request,env:Env,url:URL) {
+  const who=await account(req,env);
+  if(!who) return respond({error:"login"},401);
+  const org=await organization(env,who.sub);
+  if(!org) return respond({error:"missing"},404);
+  const after=url.searchParams.get("after")??"0";
+  if(!/^\d{1,15}$/.test(after)) return respond({error:"invalid"},400);
+  const sql=connect(env.DATABASE_URL), admin=org.admins.includes(who.sub), allowed=admin && who.mfa;
+  // Reading it is an event of its own, and so is being refused.
+  await append(sql,org.id,{event:"audit_read",outcome:allowed?"success":"denied",actor:who.sub});
+  console.info("live.audit.read",{allowed});
+  return allowed?respond(await page(sql,org.id,Number(after))):respond({error:admin?"mfa":"denied"},403);
 }
 
 export default {
@@ -41,6 +62,12 @@ export default {
     if((req.method!=="GET" || req.headers.has("upgrade")) && req.headers.get("origin")!==env.ORIGIN) return denied();
     try {
       if(/^\/v1\/live\/(login|callback|logout)$/.test(url.pathname)) return await auth(req,env);
+      // The regional servers have their log at /v1/audit too. The other name is an older one.
+      if(["/v1/audit","/v1/live/audit"].includes(url.pathname)) return req.method==="GET"?await audit(req,env,url):respond({error:"method"},405);
+      if(url.pathname==="/v1/live/organization") {
+        if(req.method==="GET") return await settings(req,env,url);
+        return req.method==="POST"?await configure(req,env):respond({error:"method"},405);
+      }
       if(url.pathname==="/v1/live" && ["GET","POST"].includes(req.method)) {
         const owner=await account(req,env);
         if(!owner) return respond({error:"login"},401);

@@ -3,7 +3,7 @@
 import { CODEC, EPOCH, GENESIS_PEER, Inbound, LIMITS, Outbound, PROTOCOL as COLLAB, SCHEMA_VERSION, decodeFrame, handles, isUuid, opId, same, sha256 }
   from "../../../crates/maktab-web/js/live-wire.mjs";
 import { Model } from "../../../crates/maktab-web/js/live-document.mjs";
-import { PROTOCOL as LIVE, authorize, edits, identify, seat, validateUpgrade } from "./live.ts";
+import { GIVEN, PROTOCOL as LIVE, authorize, edits, granted, identify, members, seat, tenantOf, validateUpgrade } from "./live.ts";
 import type { Identity, Meta, Role } from "./live.ts";
 
 /** A snapshot in the blob store, and what a client needs to know to trust it. */
@@ -13,13 +13,19 @@ export type Row = {rev:number,policy:Meta,checkpoint:Mark,source?:Source};
 export type Entry = {rev:number,id:string,offer:Uint8Array,update:Uint8Array};
 /** A value that a cell does not have, because another one was written at the same time. */
 export type Conflict = {target:string,cell:string,lost:string,kept:string|null};
+/** A conflict as it is decided. `written` is the change that wrote to its cell last, and what a
+    decision names: after another write it is about a cell that nobody has looked at. `replaced`
+    says that what stands there now came after the two. */
+type Open = Conflict & {rev:number,actor:string,written:number,replaced:boolean};
 /** A value that lost before and stands in its cell again. */
 export type Restored = Omit<Conflict,"kept">;
 /** `at` is when it was written, in microseconds. With the comment it is a place in the list. */
 export type Mention = {thread:string,comment:string,at:string};
-/** `editorOnly` is a decision that a commenter may not make. */
+/** A version that the history shows. The first one has no row: every document has it. */
+export type Version = {rev:number,kind:"original"|"auto"|"named"|"restore",label?:string,subject?:string,restoredFrom?:number,at?:number};
+/** `editorOnly` is a decision that a commenter may not make. `restoredFrom` makes it a version. */
 export type Commit = Entry & {subject:string,digest?:string,kind:string,peer:number,counter:number,bytes:number,
-  conflicts?:Conflict[],restored?:Restored[],thread?:string,mentions?:string[],editorOnly?:boolean};
+  conflicts?:Conflict[],restored?:Restored[],thread?:string,mentions?:string[],editorOnly?:boolean,restoredFrom?:number};
 export interface Store {
   read():Promise<Row|null>;
   envelope(subject:string,generation:string,material:string):Promise<{generation:string,material:string}>;
@@ -38,13 +44,21 @@ export interface Store {
   commit(entry:Commit):Promise<{policy:Meta,mentions:string[]}|null>;
   /** Newest first, one for each change that has any. One that was put back later is left out for good. */
   conflicts(limit:number):Promise<{rev:number,subject:string,conflicts:Conflict[]}[]>;
-  /** Every cell that ever had a conflict. */
-  contested():Promise<{target:string,cell:string}[]>;
+  /** Every cell that ever had a conflict, with the last change that wrote one there. */
+  contested():Promise<{target:string,cell:string,rev:number}[]>;
+  /** The change that each of these operations came with, and 0 for one of the document as it began. */
+  revisions(ops:{peer:number,counter:number}[]):Promise<number[]>;
   /** What names this person and was not seen yet, newest first, from after `last` on. */
   mentioned(subject:string,limit:number,last?:Pick<Mention,"at"|"comment">):Promise<Mention[]>;
   seen(subject:string,comment:string):Promise<void>;
   checkpoint(mark:Mark,bytes:Uint8Array,previous:number):Promise<void>;
-  policy(policy:Meta,rev:number):Promise<boolean>;
+  /** `event` goes into the audit log of the organization that the document belongs to, if any. */
+  policy(policy:Meta,rev:number,event?:{event:"acl_change"|"revocation",actor?:string}):Promise<boolean>;
+  /** Newest first, from before `before` on. */
+  versions(limit:number,before?:number):Promise<Version[]>;
+  keepVersion(version:Pick<Version,"rev"|"label"|"subject">):Promise<void>;
+  /** Each writer of a change after `rev`, with the number of their first operation in those. */
+  later(rev:number):Promise<{peer:number,counter:number}[]>;
 }
 export interface Socket {
   send(data:Uint8Array):void;
@@ -60,7 +74,7 @@ export interface Storage {
   setAlarm(time:number):Promise<void>;
 }
 // What a socket carries through hibernation. `heard` and `said` count its frames, `at` is its cursor.
-type Peer = Identity & {room:string,session:string,actor:string,mode:"collab"|"live",role:Role,joined:number,waiting:boolean,
+type Peer = Identity & {room:string,session:string,actor:string,mode:"collab"|"live",role:Role,joined:number,waiting:boolean,history?:boolean,
   heard:number,said:number,open:boolean,at?:string};
 type Person = Identity & {actor:string};
 type Options = {id:string,loro:any,store:Store,storage:Storage,origin:string,sockets:()=>Socket[],
@@ -69,6 +83,7 @@ type Options = {id:string,loro:any,store:Store,storage:Storage,origin:string,soc
 
 // What one change may leave behind of what it replaced. The history of the document has the rest.
 const CONFLICTS=1000, CONFLICT_BYTES=1000000, SHOWN=100;
+const LABEL=120;
 const TAIL=500, CHECKPOINT=200, REMEMBERED=1000, LIGHT=5000;
 const ROLE=4001, REFUSED=4002, REVOKED=4003;
 const encoder=new TextEncoder(), strict=new TextDecoder("utf-8",{fatal:true,ignoreBOM:false});
@@ -112,10 +127,12 @@ async function passcode(value:string,salt:string) {
   return btoa(String.fromCharCode(...new Uint8Array(bits)));
 }
 const decodeOffer=(bytes:Uint8Array)=>decodeFrame(bytes).body;
+/** Whether somebody may see earlier versions. A link is no account, whatever it lets them read. */
+const remembers=(policy:Meta,{sub}:Identity,role:Role)=>!!sub && (edits(role) || !!policy.history);
 const spot=({target,cell}:{target:string,cell:string})=>target+" "+cell;
 const only=(value:object,...keys:string[])=>Object.keys(value).every(key=>keys.includes(key));
 const uuid=(s:string)=>[s.slice(0,8),s.slice(8,12),s.slice(12,16),s.slice(16,20),s.slice(20)].join("-");
-const ROUTE=/^\/v1\/live\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(room|checkpoint|source|projection|comments|mentions|conflicts|invite|link|stop|revoke|recovery(?:\/(key|[0-9a-f-]{36}))?)$/;
+const ROUTE=/^\/v1\/live\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(room|checkpoint|source|projection|comments|mentions|conflicts|versions|restore|settle|people|access|invite|link|stop|revoke|recovery(?:\/(key|[0-9a-f-]{36}))?)$/;
 export const TOKEN=/^\/s\/([0-9a-f]{32})([0-9a-f]{64})$/;
 /** The room that a path is about. */
 export const roomOf=(path:string)=>{ const token=TOKEN.exec(path); return token?uuid(token[1]):ROUTE.exec(path)?.[1]; };
@@ -129,7 +146,7 @@ export class Room {
   private shown=new Map<string,string>();
   private writers=new Map<number,string>();
   // The cells that had a conflict: only there can a value be one that was put back.
-  private contested=new Set<string>();
+  private contested=new Map<string,number>();
   private inbound=new Map<string,Inbound>();
   private unsure=false;
   private tail:Promise<unknown>=Promise.resolve();
@@ -167,7 +184,7 @@ export class Room {
       if(!entries.length) throw Error("missing");
       for(const entry of entries){ model.take(entry.update); this.versions.set(rev=entry.rev,model.doc.frontiers()); }
     }
-    this.contested=new Set(model.grid?(await store.contested()).map(spot):[]);
+    this.contested=new Map(model.grid?(await store.contested()).map(c=>[spot(c),c.rev]):[]);
     this.shown=new Map(model.threads().map((t:any)=>[t.id,JSON.stringify(t)]));
     this.rev=row.rev;
     console.info("live.room.loaded");
@@ -191,7 +208,8 @@ export class Room {
     try { socket.close(code,reason); } catch {}
     if(at) this.everyone(undefined,...this.presence({session}));
   }
-  /** Whoever lost their access leaves, and whoever has another one starts again with it. */
+  /** Whoever lost their access leaves, and whoever has another one starts again with it. The
+      others hear what else the owner has changed for them. */
   private async review(row:Row) {
     const people=this.peers();
     const digests=[...new Set(people.map(({peer})=>peer.digest).filter(d=>d!==undefined))];
@@ -212,6 +230,12 @@ export class Room {
       if(next!==peer.role || waiting!==peer.waiting) {
         if(waiting!==peer.waiting) console.info("live.seat.changed",{waiting,editing:edits(next)});
         this.drop(socket,ROLE,"role");
+        continue;
+      }
+      const history=remembers(row.policy,peer,role);
+      if(history!==peer.history) {
+        this.note(socket,{history});
+        this.tell(socket,{kind:"policy",policy_rev:row.policy.rev??0,history});
       }
     }
   }
@@ -289,7 +313,7 @@ export class Room {
     });
     this.everyone(source,["offer",body,change.update],{kind:"patch",rev,upserts:patch.upserts,removed:patch.removed,threads});
     const {thread,conflicts=[]}=change, {mentions}=committed;
-    for(const clash of conflicts) this.contested.add(spot(clash));
+    for(const clash of conflicts) this.contested.set(spot(clash),rev);
     if(conflicts.length) console.info("live.cell.conflict",{count:conflicts.length});
     if(mentions.length) {
       console.info("live.mention.recorded",{count:mentions.length});
@@ -314,8 +338,8 @@ export class Room {
     const names=typeof text==="string"?handles(text):[];
     if(!names.length) return [];
     const now=Date.now(), found:string[]=[];
-    for(const sub of [policy.owner,...Object.keys(policy.grants)]) {
-      if(sub===author || found.includes(sub) || !authorize(policy,{sub},now)) continue;
+    for(const sub of [policy.owner,...members(policy)]) {
+      if(sub===author || !authorize(policy,{sub},now)) continue;
       // By the account id, or by the name that the panel shows for somebody.
       if(names.includes(sub) || names.includes((await identify(this.o.id+sub)).slice(0,12))) found.push(sub);
     }
@@ -327,7 +351,14 @@ export class Room {
       await this.o.store.checkpoint(mark,bytes,row.checkpoint.rev);
       row.checkpoint=mark;
       console.info("live.checkpoint.ok");
-    } catch { console.warn("live.checkpoint.failed"); }
+    } catch { return console.warn("live.checkpoint.failed"); }
+    await this.milestone(row.rev);
+  }
+  /** The history also shows versions that nobody named. Without one the document is as whole. */
+  private async milestone(rev:number) {
+    if(!rev) return;
+    try { await this.o.store.keepVersion({rev}); console.info("live.version.kept"); }
+    catch { console.warn("live.version.failed"); }
   }
   /** The store failed. Whether a change was written may not be known: then all connect again,
       and get what they miss by its number. */
@@ -375,9 +406,7 @@ export class Room {
       if(conflicts.length===CONFLICTS || kept>CONFLICT_BYTES){ console.warn("live.cell.conflict.limit"); break; }
       conflicts.push(clash);
     }
-    const restored:Restored[]=[];
-    if(this.contested.size) for(const {id:target,attrs} of patch.upserts) for(const [cell,lost] of Object.entries(attrs??{}))
-      if(typeof lost==="string" && this.contested.has(spot({target,cell}))) restored.push({target,cell,lost});
+    const restored=this.revived(patch);
     try {
       await this.commit(row,peer,{id:op_id,kind:"edit",peer:writer,counter,update,conflicts,restored},
         {op_id,peer:writer,counter,base,intent,bytes,sha256},patch,socket);
@@ -393,6 +422,13 @@ export class Room {
       this.model=null;
       refuse("budget_exceeded");
     }
+  }
+  /** The values of a change that lost somewhere before and stand in their cells again. */
+  private revived(patch:any) {
+    const restored:Restored[]=[];
+    if(this.contested.size) for(const {id:target,attrs} of patch.upserts) for(const [cell,lost] of Object.entries(attrs??{}))
+      if(typeof lost==="string" && this.contested.has(spot({target,cell}))) restored.push({target,cell,lost});
+    return restored;
   }
   /** What came after `rev`, or the checkpoint and what came after that. */
   private async catchUp(socket:Socket,row:Row,rev:number|null) {
@@ -513,28 +549,144 @@ export class Room {
         if(model.locate(place).detached) throw Error("stale");
       }
     } catch { return respond({error:"stale"},409); }
-    const {vector,...base}=model.stamp(), counter=model.doc.oplogVersion().get(String(GENESIS_PEER))??0;
+    const before=this.stand();
     let update:Uint8Array;
     try { update=model.review({id,kind,anchor:place,thread,accepted,resolved,text,suggestion},person.actor); }
     catch { this.model=null; return respond({error:"invalid"},400); }
     const mentions=await this.named(text,person.sub!,row.policy);
-    const rev=await this.commit(row,person,{id,kind,peer:GENESIS_PEER,counter,update,thread:thread??id,mentions,editorOnly},{op_id:id,peer:GENESIS_PEER,counter,
-      base:{...base,vector},intent:json({kind:"review",id}),bytes:update.length,sha256:await sha256(update)},{upserts:[],removed:[]});
+    const rev=await this.write(row,person,before,{id,kind,update,thread:thread??id,mentions,editorOnly},{kind:"review",id});
     return respond({rev});
   }
-  /** The formulas that lost to another one, without those that were put back. */
-  private async lost(row:Row) {
-    const model=await this.load(row), {store,id}=this.o, seen=new Set<string>(), cellConflicts=[];
+  /** Where the document is before the room itself writes something. */
+  private stand() {
+    const {vector,...base}=this.model.stamp();
+    return {base:{...base,vector},counter:this.model.doc.oplogVersion().get(String(GENESIS_PEER))??0};
+  }
+  /** A change that the room made, in the name of somebody who asked for it. */
+  private async write(row:Row,person:Person,{base,counter}:{base:any,counter:number},change:Omit<Commit,"rev"|"offer"|"subject"|"digest"|"bytes"|"peer"|"counter">,
+    intent:unknown,patch:any={upserts:[],removed:[]}) {
+    const {id,update}=change;
+    return this.commit(row,person,{...change,peer:GENESIS_PEER,counter},{op_id:id,peer:GENESIS_PEER,counter,base,intent:json(intent),
+      bytes:update.length,sha256:await sha256(update)},patch);
+  }
+
+  // ---- Versions ----
+  /** Where the document was at a version, as a place in its history. */
+  private async then(row:Row,rev:number) {
+    const model=await this.load(row);
+    return rev===row.rev?model.doc.frontiers():model.past(await this.o.store.later(rev));
+  }
+  private async history(req:Request,row:Row,person:Person,role:Role) {
+    const {store,id}=this.o;
+    if(req.method==="POST") {
+      const {label,rev,...rest}=await payload(req,2048), name=typeof label==="string"?label.trim():"";
+      if(Object.keys(rest).length || !name || [...name].length>LABEL || /\p{Cc}/u.test(name)) return respond({error:"invalid"},400);
+      if(rev!==undefined && !(Number.isSafeInteger(rev) && rev>0 && rev<=row.rev)) return respond({error:"invalid"},400);
+      // The first version has a place of its own in the list.
+      if(!row.rev) return respond({error:"unchanged"},409);
+      await store.keepVersion({rev:rev??row.rev,label:name,subject:person.sub});
+      console.info("live.version.named");
+      return respond({rev:rev??row.rev});
+    }
+    // Readers get what is there now. Earlier words are theirs only if the owner says so.
+    if(!edits(role) && !row.policy.history) return denied();
+    const query=new URL(req.url).searchParams, asked=query.get("rev"), cursor=query.get("before");
+    if([asked,cursor].some(n=>n!==null && !/^\d{1,15}$/.test(n)) || Number(asked)>row.rev) return respond({error:"invalid"},400);
+    if(asked!==null) {
+      const model=await this.load(row), nodes=model.at(await this.then(row,Number(asked)));
+      console.info("live.version.shown");
+      return respond({rev:Number(asked),head:row.rev,app:model.app,revision:model.revision,nodes});
+    }
+    const found=await store.versions(SHOWN+1,cursor===null?undefined:Number(cursor)), page=found.slice(0,SHOWN), more=found.length>SHOWN;
+    const versions=await Promise.all(page.map(async({subject,...version})=>({...version,...subject && {actor:(await identify(id+subject)).slice(0,12)}})));
+    return respond({head:row.rev,versions:more?versions:[...versions,{rev:0,kind:"original"}],before:more?page.at(-1)!.rev:null});
+  }
+  /** What a version looked like becomes the newest change. All that came between stays in the
+      history, and so do the comments: they are about the document and not a part of it. */
+  private async restore(req:Request,row:Row,person:Person) {
+    const {id,rev,expected,...rest}=await payload(req,1024);
+    if(!isUuid(id) || Object.keys(rest).length || !Number.isSafeInteger(rev) || rev<0 || rev>row.rev || !Number.isSafeInteger(expected)) return respond({error:"invalid"},400);
+    const prior=await this.o.store.find(id);
+    if(prior) return prior.subject===person.sub?respond({rev:prior.rev}):denied();
+    // Somebody wrote since this person looked. They should see that before it is put away.
+    if(expected!==row.rev) return respond({error:"changed",head:row.rev},409);
+    const model=await this.load(row), before=this.stand(), target=await this.then(row,rev);
+    let made;
+    try { made=model.back(target); } catch(error) { this.model=null; throw error; }
+    if(!made) return respond({error:"unchanged"},409);
+    if(made.update.length>LIMITS.max_update_bytes){ this.model=null; return respond({error:"limit"},413); }
+    await this.milestone(row.rev);
+    const next=await this.write(row,person,before,{id,kind:"restore",update:made.update,restored:this.revived(made.patch),editorOnly:true,restoredFrom:rev},
+      {kind:"restore",rev},made.patch);
+    console.info("live.version.restored");
+    return respond({rev:next});
+  }
+  /** Whoever settles a conflict keeps what stands in the cell, or with `restore` puts the other
+      value there. Then nobody is asked again. `kept` is what the cell had on their screen, and
+      `written` the change that this came with. */
+  private async settle(req:Request,row:Row,person:Person) {
+    const {id,target,cell,lost,kept,written,restore=false,...rest}=await payload(req,200000);
+    if(!isUuid(id) || Object.keys(rest).length || ![target,cell,lost].every(value=>typeof value==="string") || typeof restore!=="boolean" ||
+      !Number.isSafeInteger(written) || !(kept===null || typeof kept==="string" || kept===undefined && !restore)) return respond({error:"invalid"},400);
+    const prior=await this.o.store.find(id);
+    if(prior) return prior.subject===person.sub?respond({rev:prior.rev}):denied();
+    const clash=(await this.open(row)).find(c=>c.target===target && c.cell===cell && c.lost===lost);
+    if(!clash) return respond({error:"settled"},409);
+    const model=await this.load(row), now=model.get(target).attrs[cell]??null;
+    // Somebody wrote there since the conflict, or since this person looked. That is not theirs to
+    // put away unseen, not even if the cell reads as it did before. All requests go one after the
+    // other, so nothing comes in between.
+    if(written!==clash.written || restore && clash.replaced || kept!==undefined && kept!==now || restore && clash.kept!==now) return respond({error:"changed"},409);
+    const before=this.stand();
+    let made;
+    try { made=restore?model.settle(id,{target,cell,value:lost}):model.settle(id,{target,cell}); }
+    catch(error:any) {
+      this.model=null;
+      if(error?.message==="budget_exceeded") throw Object.assign(Error("size"),{code:"MK413"});
+      throw error;
+    }
+    const rev=await this.write(row,person,before,{id,kind:"settle",update:made.update,restored:[{target,cell,lost}],editorOnly:true},{kind:"settle",id},made.patch);
+    console.info("live.cell.settled",{restored:restore});
+    return respond({rev});
+  }
+  /** Who may be here, by the names that a comment can call them with. */
+  private async people(row:Row,sub:string|undefined) {
+    const now=Date.now(), here=new Set(this.peers().map(({peer})=>peer.actor)), people=[];
+    for(const who of [row.policy.owner,...members(row.policy)]) {
+      const role=authorize(row.policy,{sub:who},now);
+      if(!role || people.length===SHOWN*5) continue;
+      const handle=(await identify(this.o.id+who)).slice(0,12);
+      people.push({handle,role,you:who===sub,online:here.has(handle)});
+    }
+    return respond({people});
+  }
+  /** Everything that the owner has given away. A link is its hash: the secret is not kept. With
+      somebody it says that their role comes from it, and goes when it goes. */
+  private access({policy}:Row) {
+    const now=Date.now(), {links}=policy;
+    return respond({history:!!policy.history,
+      people:members(policy).flatMap(subject=>{ const grant=granted(policy,subject,now); return grant?[{subject,...grant}]:[]; }),
+      links:Object.entries(links).filter(([,l])=>l.expires>now).map(([link,{role="viewer",expires,pass}])=>({link,role,expires,pass:!!pass}))});
+  }
+  /** The formulas that lost to another one, without those that were put back or settled. */
+  private async open(row:Row) {
+    const model=await this.load(row), {store,id}=this.o, seen=new Set<string>(), found:Omit<Open,"written"|"replaced">[]=[];
     for(const {rev,subject,conflicts} of await store.conflicts(SHOWN)) {
       const actor=(await identify(id+subject)).slice(0,12);
       for(const {target,cell,lost,kept} of conflicts) {
         const now=model.get(target)?.attrs, key=JSON.stringify([target,cell,lost]);
         if(!now || now[cell]===lost || seen.has(key)) continue;
         seen.add(key);
-        cellConflicts.push({rev,actor,target,cell,lost,kept});
+        found.push({rev,actor,target,cell,lost,kept});
       }
     }
-    return respond({cellConflicts});
+    // One question for all, and a cell may have several.
+    const cells=[...new Map(found.map(clash=>[spot(clash),clash])).values()], ops=model.wrote(cells), asked=ops.filter((op:unknown)=>op);
+    const revs=asked.length?await store.revisions(asked):[], came=new Map<string,number>();
+    cells.forEach((clash,i)=>came.set(spot(clash),ops[i]?revs.shift()!:0));
+    // A value that lost was written there as well, though it never showed.
+    return found.map((clash):Open=>{ const now=came.get(spot(clash))!; return {...clash,
+      written:Math.max(now,this.contested.get(spot(clash))??0,clash.rev),replaced:now>clash.rev}; });
   }
   private async noticed(req:Request,sub:string|undefined) {
     const {store}=this.o;
@@ -551,43 +703,63 @@ export class Room {
     await store.seen(sub,comment);
     return respond({ok:true});
   }
-  private async manage(action:string,row:Row,body:any) {
+  private async manage(action:string,row:Row,person:Identity,body:any) {
     const policy=structuredClone(row.policy), {expires}=body;
     let result={};
     if(action==="stop") {
       if(body.savedRev!==row.rev) return respond({error:"changed"},409);
-      Object.assign(policy,{stopped:true,links:{},grants:{}});
+      Object.assign(policy,{stopped:true,links:{},grants:{},joined:{}});
     } else if(action==="revoke") {
-      if(typeof body.subject==="string") delete policy.grants[body.subject];
-      if(typeof body.link==="string") delete policy.links[body.link];
+      if(typeof body.subject==="string"){ delete policy.grants[body.subject]; delete policy.joined?.[body.subject]; }
+      if(typeof body.link==="string") {
+        delete policy.links[body.link];
+        // Whoever came with it keeps what they have from the owner or from another link.
+        for(const [subject,came] of Object.entries(policy.joined??{})) {
+          const left=came.filter(link=>link!==body.link);
+          if(left.length) policy.joined![subject]=left; else delete policy.joined![subject];
+        }
+      }
+    } else if(action==="access") {
+      if(typeof body.history!=="boolean" || !only(body,"history")) return respond({error:"invalid"},400);
+      policy.history=body.history;
     } else {
       if(!Number.isSafeInteger(expires) || expires<=Date.now()) return denied();
       if(action==="invite") {
-        if(typeof body.subject!=="string" || !["viewer","editor","commenter"].includes(body.role) || !/^[a-zA-Z0-9_.@:-]{1,200}$/.test(body.subject)
+        if(typeof body.subject!=="string" || !GIVEN.includes(body.role) || !/^[a-zA-Z0-9_.@:-]{1,200}$/.test(body.subject)
           || Object.hasOwn(Object.prototype,body.subject)) return denied();
+        if(tenantOf(body.subject)!==tenantOf(policy.owner)) return respond({error:"organization"},422);
         policy.grants[body.subject]={role:body.role,expires};
         result={url:this.o.origin+"/#live/"+this.o.id};
       } else {
-        const {password}=body;
+        const {password,role="viewer"}=body;
+        if(!GIVEN.includes(role)) return denied();
         if(password!==undefined && (typeof password!=="string" || encoder.encode(password).length>512)) return denied();
         const secret=this.o.id.replaceAll("-","")+hex(crypto.getRandomValues(new Uint8Array(32)));
         const digest=await identify(secret);
-        policy.links[digest]={expires,pass:password?await passcode(password,digest):undefined};
+        policy.links[digest]={expires,pass:password?await passcode(password,digest):undefined,...role!=="viewer" && {role}};
         result={url:this.o.origin+"/s/"+secret,link:digest};
       }
     }
+    if(!await this.rule(row,policy,person,action==="stop" || action==="revoke"?"revocation":"acl_change")) return respond({error:"changed"},409);
+    return respond(result);
+  }
+  /** A new policy counts for everybody who is here, from now on. */
+  private async rule(row:Row,policy:Meta,person:Identity,event:"acl_change"|"revocation") {
     policy.rev=(policy.rev??0)+1;
-    if(!await this.o.store.policy(policy,row.rev)) return respond({error:"changed"},409);
+    if(!await this.o.store.policy(policy,row.rev,{event,actor:person.sub})) return false;
     row.policy=policy;
     await this.review(row);
-    console.info("live.policy.ok");
-    return respond(result);
+    console.info("live.policy.ok",{event});
+    return true;
   }
   /** Open a share link: a passcode if it has one, then a ticket for this browser. */
   private async enter(token:string,row:Row,req:Request) {
     const {storage,id}=this.o;
     const digest=await identify(token), link=Object.hasOwn(row.policy.links,digest) && row.policy.links[digest];
     if(!link || link.expires<=Date.now()) return denied();
+    // A document of an organization stays in it: a link leads only its own accounts there.
+    const tenant=tenantOf(row.policy.owner), known=await this.o.account(req);
+    if(tenant && tenantOf(known?.sub)!==tenant) return denied();
     const {password}=await payload(req,1024);
     if(link.pass) {
       const bucket="fail/"+digest, prior=await storage.get<{expires:number,count:number}>(bucket);
@@ -599,9 +771,20 @@ export class Room {
       }
       await storage.delete(bucket);
     }
+    // To write takes an account, so that every change has somebody's name. For one, a link that
+    // lets people comment or edit is an invitation. It never takes away what they have already.
+    const {role:offered="viewer"}=link, who=offered==="viewer" && !tenant?null:known;
+    if(who?.sub && who.sub!==row.policy.owner && tenantOf(who.sub)===tenant) {
+      const policy=structuredClone(row.policy), {joined={}}=policy, came=(Object.hasOwn(joined,who.sub)?joined[who.sub]:[]).filter(link=>Object.hasOwn(policy.links,link));
+      if(!came.includes(digest)) {
+        policy.joined={...joined,[who.sub]:[...came,digest]};
+        if(!await this.rule(row,policy,who,"acl_change")) return respond({error:"changed"},409);
+      }
+    }
+    if(tenant) return respond({id});
     const ticket=crypto.randomUUID();
     await this.remember("ticket/"+await identify(ticket),{link:digest,expires:Math.min(link.expires,Date.now()+3600000)});
-    return new Response(JSON.stringify({id}),{headers:{"content-type":"application/json","cache-control":"no-store",
+    return new Response(JSON.stringify({id,...offered!=="viewer" && !who && {offered}}),{headers:{"content-type":"application/json","cache-control":"no-store",
       "set-cookie":"__Host-live_"+id+"="+ticket+"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=3600"}});
   }
   private async remember(key:string,value:{expires:number,link?:string,count?:number}) {
@@ -677,29 +860,38 @@ export class Room {
       if(action==="room") {
         const place=seat(role,this.peers().filter(({peer})=>peer.mode==="collab").length), waiting=place!==role;
         if(!req.headers.has("upgrade")) return respond({role:place,waiting,rev:row.rev,app:(await this.load(row)).app,
-          ...edits(place) && row.source && {sourceFormat:row.source.format},policy_rev:row.policy.rev??0,actor});
+          ...edits(place) && row.source && {sourceFormat:row.source.format},policy_rev:row.policy.rev??0,actor,
+          history:remembers(row.policy,identity,role),account:!!identity.sub});
         if(!upgrade || upgrade===COLLAB && !edits(place)) return denied();
         const session=uuid(actor+hex(crypto.getRandomValues(new Uint8Array(10))));
         const {sub,link,expires,digest}=identity;
-        const peer:Peer={room:id,sub,link,expires,digest,session,actor,role:place,waiting,mode:upgrade===COLLAB?"collab":"live",joined:Date.now(),
+        const peer:Peer={room:id,sub,link,expires,digest,session,actor,role:place,waiting,history:remembers(row.policy,identity,role),mode:upgrade===COLLAB?"collab":"live",joined:Date.now(),
           heard:0,said:0,open:true};
         return this.o.upgrade(peer,upgrade);
       }
       if(action==="checkpoint") return new Response(await store.base(row.checkpoint.rev) as BodyInit,{headers:{"content-type":"application/octet-stream",
         "cache-control":"no-store","x-content-type-options":"nosniff"}});
-      if(action==="conflicts") return this.lost(row);
+      if(action==="conflicts") return respond({cellConflicts:await this.open(row)});
       if(action==="mentions") return this.noticed(req,identity.sub);
+      if(action==="people") return this.people(row,identity.sub);
+      if(action==="access" && req.method==="GET") return role==="owner"?this.access(row):denied();
+      const person={...identity,actor};
+      // The right to write may be gone by the time that it is written.
+      const asked=(work:Promise<Response>)=>work.catch(async error=>{
+        if(error?.code!=="MK401") throw error;
+        await this.withdrawn();
+        return denied();
+      });
+      if(action==="versions") return this.history(req,row,person,role);
+      if(action==="restore") return asked(this.restore(req,row,person));
+      if(action==="settle") return asked(this.settle(req,row,person));
       if(req.method==="GET") {
         const model=await this.load(row);
         return respond({rev:row.rev,role,app:model.app,revision:model.revision,nodes:model.outline.whole().upserts,threads:model.threads()});
       }
       const body=await payload(req);
-      if(action==="comments") return this.remark({...identity,actor},role,row,body).catch(async error=>{
-        if(error?.code!=="MK401") throw error;
-        await this.withdrawn();
-        return denied();
-      });
-      return role==="owner"?this.manage(action!,row,body):denied();
+      if(action==="comments") return asked(this.remark(person,role,row,body));
+      return role==="owner"?this.manage(action!,row,identity,body):denied();
     }).catch(error=>{ this.broken(); return fault(error); });
   }
 }

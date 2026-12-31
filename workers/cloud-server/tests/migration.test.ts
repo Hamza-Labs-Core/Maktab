@@ -21,6 +21,8 @@ test("the check before a deploy asks for every object of the schema, and only re
   for(const [kind,name,place] of [["table","mentions"],["index","live_mentioned","mentions"],["index","live_conflicts","changes"],
     ["index","live_restored","changes"],["trigger","change_guard","changes"],["trigger","live_limit","rooms"],["column","offer","changes"]])
     assert.ok(stdout.includes(`('${kind}','${name}',${place?`'${place}'`:"NULL::text"},`),name);
+  // One that takes arguments is asked for like the others.
+  assert.match(stdout,/\('function','role_of',NULL::text,/);
   // The rule itself, so that an older one does not pass.
   assert.match(stdout,/\('function','guard_change',NULL::text,'[^;]*;[\s\S]*editor_only/);
   const questions=stdout.replace(/'(?:[^']|'')*'/g,"''");
@@ -33,13 +35,16 @@ test("the check knows every column, however the schema writes them",() => {
   for(const [,column,table] of stdout.matchAll(/^  \('column','(\w+)','(\w+)',/gm)) (columns[table]??=[]).push(column);
   assert.deepEqual(columns,{
     settings:["singleton","documents","file_bytes","trash_days"],
-    sessions:["digest","subject","expires"],
+    organizations:["id","handle","issuer","client_id","domains","admins","enabled"],
+    sessions:["digest","subject","expires","tenant","mfa"],
+    audit_events:["tenant","seq","prev","time_ms","actor","event","target","outcome","policy","op","hash"],
     owners:["subject","active"],
     uploads:["id","created_at"],
     rooms:["id","owner","rev","state","policy","bytes","purge_after",
       "checkpoint","import_profile","source_format","source_sha256","manifest_digest","source_bytes"],
     changes:["room","rev","id","subject","event","committed_at","peer","counter","offer","data"],
     mentions:["room","comment","thread","subject","created_at","seen_at"],
+    versions:["room","rev","kind","label","subject","restored_from","created_at"],
     recovery_envelopes:["room","subject","generation","material"],
     recovery_branches:["room","subject","generation","branch","ciphertext"],
   });

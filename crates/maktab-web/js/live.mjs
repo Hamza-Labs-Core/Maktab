@@ -4,13 +4,24 @@ import { cellPlace } from "./live-document.mjs";
 import { Session, edits } from "./live-session.mjs";
 import { previous, provision, projectionJournal } from "./live-journal.mjs";
 import { blank, read, formats, exportFile, convertLocal, nativeSource, nativeFormats, exportNative } from "./live-files.mjs";
+import { openAccess } from "./live-access.mjs";
+import { openCompany, openOrganizations } from "./live-company.mjs";
+import { conflicts } from "./live-conflicts.mjs";
+import { openHistory } from "./live-history.mjs";
+import { inbox, mentionable, said } from "./live-mentions.mjs";
+import { ICONS, icon, picture, press, toast } from "./live-tools.mjs";
 import { action, arrange, cellName, color, el, input, reword, tr, view } from "./live-view.mjs";
 
 const request=(path,body)=>fetch(path,{method:body?"POST":"GET",headers:{"content-type":"application/json"},
   body:body?JSON.stringify(body):undefined,credentials:"same-origin",cache:"no-store",redirect:"error"});
+/** Refusals that say more than their number. */
+const WORDED={issuer:"issuer",mfa:"mfa",secret:"secret"};
 async function api(path,body) {
   const response=await request(path,body);
-  if(!response.ok) throw Error(String(response.status));
+  if(!response.ok) {
+    const {error:reason,field}=await response.json().catch(()=>null)??{};
+    throw Object.assign(Error(Object.hasOwn(WORDED,reason)?WORDED[reason]:String(response.status)),{reason,field});
+  }
   return response.json();
 }
 const once=fn=>{ let running; return ()=>running??=fn().catch(error=>{ running=undefined; throw error; }); };
@@ -24,6 +35,14 @@ const WRONG={
   changed:["The copy could not be verified. Nothing was saved.","تعذّر التحقق من النسخة. لم يُحفظ شيء."],
   403:["You have no access to this document.","لا تملك صلاحية الوصول إلى هذا المستند."],
   401:["Sign in, then try again.","سجّل الدخول ثم أعد المحاولة."],
+  422:["This account belongs to another organization.","ينتمي هذا الحساب إلى مؤسسة أخرى."],
+  same:["The document already looks like this version.","المستند مطابق لهذا الإصدار بالفعل."],
+  newer:["Somebody changed the document. Check the preview again, then restore.","غيّر شخص آخر المستند. راجع المعاينة من جديد ثم استعد الإصدار."],
+  settled:["Somebody else has already decided this.","حسم شخص آخر هذا الأمر بالفعل."],
+  long:["This log is too long to check in the browser.","هذا السجل أطول من أن يُتحقق منه في المتصفح."],
+  mfa:["Sign in with a second factor for this.","سجّل الدخول بعامل تحقق ثانٍ من أجل هذا."],
+  secret:["The client secret is not set up on the server yet.","لم يُضبط سر العميل على الخادم بعد."],
+  issuer:["The issuer did not answer as an identity provider.","لم تستجب جهة الإصدار بوصفها مزوّد هوية."],
   409:["The document changed meanwhile. Try again.","تغيّر المستند في هذه الأثناء. أعد المحاولة."],
   413:["This document is too large to share.","هذا المستند أكبر من أن تتم مشاركته."],
   429:["You have reached your limit for shared documents.","وصلت إلى الحد الأقصى للمستندات المشتركة."],
@@ -61,14 +80,6 @@ function choices(group,role,changed) {
   };
   return select;
 }
-function icon(path) {
-  const ns="http://www.w3.org/2000/svg", svg=document.createElementNS(ns,"svg"), shape=document.createElementNS(ns,"path");
-  svg.setAttribute("viewBox","0 0 24 24");
-  svg.setAttribute("aria-hidden","true");
-  shape.setAttribute("d",path);
-  svg.append(shape);
-  return svg;
-}
 const historyNotice=()=>tr("Editors can see earlier changes, including deleted text.",
   "يمكن للمحررين رؤية التغييرات السابقة، بما في ذلك النص المحذوف.");
 
@@ -81,7 +92,10 @@ export function mount({loro,wasm,recovery},launch) {
   status.setAttribute("role","status");
   message.setAttribute("role","alert");
   status.setAttribute("aria-live","polite");
-  head.append(title,status,action(tr("Close","إغلاق"),()=>panel.close()));
+  const headTools=el("div",null,"juice live-head-tools");
+  headTools.setAttribute("role","group");
+  headTools.setAttribute("aria-label",tr("Document tools","أدوات المستند"));
+  head.append(title,status,headTools,action(tr("Close","إغلاق"),()=>panel.close()));
   const downloads=el("section");
   side.append(downloads);
   const shareHead=el("div",null,"live-share-head"), presence=el("span",null,"live-presence");
@@ -135,12 +149,19 @@ export function mount({loro,wasm,recovery},launch) {
       if(code==="403") api("/v1/live").then(({subject})=>message.append(" ",tr("Your account ID: ","معرّف حسابك: "),el("code",subject)),()=>message.append(" ",signin));
     }
   };
+  // The same for what stands in a window over the panel, where the line above is covered.
+  const runTool=fn=>async()=>{
+    try { await fn(); }
+    catch(error) { if(error.name!=="AbortError") toast(panel,tr(...error.message==="404"?["This is not available for this document.","هذا غير متاح لهذا المستند."]:
+      WRONG[error.message]??["That did not work. Try again.","تعذّر إكمال الطلب. أعد المحاولة."])); }
+  };
   const ctx={
     get session(){ return session; },
+    get shown(){ return shown; },
     view:()=>last=session.view??last,
     node:id=>ctx.view()?.get(id),
     edits:()=>edits(session.role) && !!session.model && !session.frozen,
-    look(anchor){ session.look(anchor); shown?.looked?.(); about(); },
+    look(anchor){ session.look(anchor); shown?.looked?.(); about(); cells.draw(); },
     write(change) {
       try { return session.edit(change); }
       catch(error){ say(tr(...WRONG[error.message]??WRONG.invalid)); return false; }
@@ -154,8 +175,55 @@ export function mount({loro,wasm,recovery},launch) {
         box.dataset.who=actor.slice(0,6);
         marked.push([box,color(id)]);
       }
+      cells.draw();
     },
   };
+  // ---- Tools ----
+  const cells=conflicts({panel,ctx,run:runTool});
+  const badge=el("span",null,"badge-red");
+  const calls=inbox({panel,ctx,run:runTool,changed(count) {
+    badge.textContent=count;
+    badge.hidden=!count;
+    const name=tr("Unread mentions","إشارات غير مقروءة");
+    mentionTool.title=name;
+    mentionTool.setAttribute("aria-label",count?name+" ("+count+")":name);
+  },go({thread,comment}) {
+    const entry=entries.get(thread);
+    selectTab(tabs.firstChild);
+    if(!entry) return;
+    if(!entry.item.detached) shown?.show(entry.item.anchor);
+    // The words themselves: in a long discussion the reply that is meant can be far from its start.
+    const node=entry.lines.get(comment)??entry.node;
+    node.tabIndex=-1;
+    node.focus({preventScroll:true});
+    node.classList.add("live-called");
+    node.addEventListener("blur",()=>node.classList.remove("live-called"),{once:true});
+    node.scrollIntoView({block:"nearest"});
+  }});
+  const editing=()=>ctx.edits(), panelTools={panel,ctx,run:runTool,edits:editing};
+  let company=null, past=null;
+  const historyTool=picture("btn-ghost",tr("Version history","سجل الإصدارات"),ICONS.history,()=>{ past=openHistory(panelTools); });
+  const mentionTool=picture("btn-ghost",tr("Unread mentions","إشارات غير مقروءة"),ICONS.mention,()=>calls.open());
+  const companyTool=picture("btn-ghost",tr("Organization","المؤسسة"),ICONS.audit,()=>openCompany({...panelTools,api,company}));
+  const accessTool=press("btn-share",null,()=>openAccess(panelTools));
+  accessTool.append(icon(ICONS.share),el("span",tr("Manage access","إدارة الوصول")));
+  mentionTool.append(badge);
+  badge.hidden=true;
+  function equip() {
+    const has=!!session?.role && !session.frozen && session.history!==undefined;
+    arrange(headTools,has?[...session.history?[historyTool]:[],...session.account?[mentionTool]:[],
+      ...company?.admin?[companyTool]:[],...session.role==="owner"?[accessTool]:[]]:[]);
+  }
+  /** Whom one can name here. Asked for again after a while: people come and go. */
+  let known={at:0};
+  const reachable=()=>{
+    if(Date.now()-known.at>30000 || known.room!==session) {
+      const mine=known={at:Date.now(),room:session,list:session.ask("people").then(({people})=>people)};
+      mine.list.catch(()=>{ mine.at=0; });
+    }
+    return known.list;
+  };
+
   /** The words, the cell or the thing that an anchor is about. */
   function quote({target,start,end}) {
     const node=ctx.node(target);
@@ -173,6 +241,10 @@ export function mount({loro,wasm,recovery},launch) {
     side.replaceChildren();
     for(const part of [downloads,comments,admin,people,revoke,stopArea]) part.replaceChildren();
     chips.clear();
+    calls.clear();
+    cells.clear();
+    for(const open of panel.querySelectorAll("dialog.juice")) open.close();
+    equip();
   }
   function state(value,reason,branch) {
     status.textContent=tr(...STATUS[value]);
@@ -326,6 +398,7 @@ export function mount({loro,wasm,recovery},launch) {
   });
   const add=action(tr("Comment","تعليق"),send);
   fresh.onkeydown=event=>{ if(event.key==="Enter" && !event.isComposing) send(); };
+  const freshBox=mentionable(fresh,reachable);
   function about() {
     const at=session.at, node=at && ctx.node(at.target);
     place.textContent=node?tr("About: ","حول: ")+quote(at):tr("Select something to comment on it.","حدّد شيئًا للتعليق عليه.");
@@ -338,22 +411,26 @@ export function mount({loro,wasm,recovery},launch) {
   function thread(id) {
     const reply=input(tr("Write a reply","اكتب ردًا")), answer=run(async()=>{ const text=reply.value.trim(); if(!text) return; reply.value=""; await session.note({kind:"reply",thread:id,text}); });
     reply.onkeydown=event=>{ if(event.key==="Enter" && !event.isComposing) answer(); };
-    const entry={node:el("article"),reply,jump:action("",()=>shown?.show(entry.item.anchor)),answer:action(tr("Reply","رد"),answer),
+    const entry={node:el("article"),reply:mentionable(reply,reachable),jump:action("",()=>shown?.show(entry.item.anchor)),answer:action(tr("Reply","رد"),answer),
       accept:action(tr("Accept","قبول"),run(()=>session.accept(entry.item))),
-      settle:action("",run(()=>session.note({kind:"resolve",thread:id,resolved:!entry.item.resolved})))};
+      settle:action("",run(()=>session.note({kind:"resolve",thread:id,resolved:!entry.item.resolved}))),
+      // Each reply stays the same element, so that whoever was led to one is still there.
+      lines:new Map()};
     return entry;
   }
-  function tell({item,node,reply,jump,answer,accept,settle}) {
+  const words=(text,before="")=>{ const line=el("p"); line.append(before,...said(text)); return line; };
+  function tell({item,node,lines,reply,jump,answer,accept,settle}) {
     const {anchor,detached,suggestion,resolved}=item, may=session.role!=="viewer" && !session.over;
     node.classList.toggle("live-settled",resolved);
     reword(jump,detached?tr("Its text is gone","حُذف نصّه"):quote(anchor).slice(0,60)||tr("Go there","الانتقال إليه"));
     jump.disabled=detached;
+    for(const {id,text,actor} of [{...item,actor:""},...item.replies]) if(!lines.has(id)) lines.set(id,words(text,actor && actor.slice(0,6)+" · "));
     reword(settle,resolved?tr("Reopen","إعادة الفتح"):tr("Resolve","حلّ"));
-    arrange(node,[el("strong",item.actor.slice(0,6)),jump,el("p",item.text),
+    arrange(node,[el("strong",item.actor.slice(0,6)),jump,lines.get(item.id),
       ...suggestion===undefined?[]:[el("p",(suggestion?tr("Suggested: ","المقترح: ")+suggestion:tr("Suggested: delete it","المقترح: حذفه"))+(item.accepted?" · "+tr("accepted","قُبل"):""),"live-suggestion")],
-      ...item.replies.map(reply=>el("p",reply.actor.slice(0,6)+" · "+reply.text)),
+      ...item.replies.map(({id})=>lines.get(id)),
       ...may?[reply,answer]:[],
-      ...may && suggestion!==undefined && !resolved && !detached && ctx.edits()?[accept]:[],
+      ...may && suggestion!==undefined && !resolved && !detached && !item.beside && ctx.edits()?[accept]:[],
       ...may && (ctx.edits() || item.actor===session.actor)?[settle]:[]]);
   }
   const heading=el("h3",tr("Comments","التعليقات"));
@@ -367,7 +444,7 @@ export function mount({loro,wasm,recovery},launch) {
       if(entry.key!==key) tell(Object.assign(entry,{key,item}));
       return entry.node;
     });
-    arrange(comments,[heading,...session.role==="viewer"?[]:[place,fresh,choice,change,add],...now]);
+    arrange(comments,[heading,...session.role==="viewer"?[]:[place,freshBox,choice,change,add],...now]);
   }
 
   // ---- Who may do what ----
@@ -583,6 +660,7 @@ export function mount({loro,wasm,recovery},launch) {
       shown=made;
       content.replaceChildren(made.root);
       made.role();
+      cells.draw();
       if(session.over){ made.freeze(); downloads.replaceChildren(); return; }
       if(!side.contains(tabs)) {
         roomPane.append(details,downloads,stopArea,comments);
@@ -600,9 +678,13 @@ export function mount({loro,wasm,recovery},launch) {
       shown?.scopeFormats?.();
       clearTimeout(waiting);
       if(patch.threads) discuss(); else waiting=setTimeout(discuss,300);
+      cells.soon();
     },
     freeze,
-    status:({value,reason,branch})=>state(value,reason,branch),
+    status:({value,reason,branch})=>{
+      state(value,reason,branch);
+      if(value==="saved"){ if(!known.told){ known.told=true; calls.refresh(); } cells.soon(); }
+    },
     people:present,
     role() {
       title.textContent={nosos:"Nosos",jadawel:"Jadawel",shara2e7:"Shara2e7",rosoom:"Rosoom",wathaeq:"Wathaeq"}[session.app];
@@ -610,13 +692,19 @@ export function mount({loro,wasm,recovery},launch) {
       if(shown){ shown.role(); shown.sourceRole?.(); discuss(); }
       describeRoom();
       manage();
+      equip();
+      cells.draw();
     },
     refused({note,status}) {
       if(note.text && !fresh.value) fresh.value=note.text;
       say(tr(...status===409?["The text changed meanwhile. Select it again.","تغيّر النص في هذه الأثناء. حدّده من جديد."]:["This comment was not accepted.","لم يُقبل هذا التعليق."]));
     },
-    // Session.mentions() has the list. The panel does not show it yet.
-    mention() {},
+    mention:()=>void calls.refresh(),
+    conflicts:()=>void cells.refresh(),
+    policy() {
+      equip();
+      if(!session.history) past?.close();
+    },
     unsent:({count})=>say(tr(count+" changes were not sent: you can no longer edit this document.","لم يُرسل "+count+" من التغييرات: لم يعد بإمكانك تعديل هذا المستند.")),
   };
   async function join(id,info) {
@@ -629,6 +717,10 @@ export function mount({loro,wasm,recovery},launch) {
       say(tr(...WRONG.journal)); return;
     }
     shown=last=null;
+    known={at:0};
+    // Only who belongs to an organization has one, and only its admins may read its log.
+    company=null;
+    api("/v1/live/organization").then(found=>{ company=found.handle?found:null; equip(); }).catch(()=>{});
     session=new Session({id,journal:store,refresh,load,request,emit:event=>heard[event.kind](event),
       open:(path,protocol)=>new WebSocket(location.origin.replace(/^http/,"ws")+path,protocol),later:(fn,ms)=>setTimeout(fn,ms)});
     // The id alone opens nothing. It brings this tab back here after a reload.
@@ -710,10 +802,35 @@ export function mount({loro,wasm,recovery},launch) {
       el("p",tr("Editors can see earlier changes, including deleted text. By default only visible content is uploaded.",
         "يمكن للمحررين رؤية التغييرات السابقة بما فيها النص المحذوف. افتراضيًا يُرفع المحتوى المرئي فقط.")),review,
       ...globalThis.maktabLocalCopy?[action(tr("Share the open document","مشاركة المستند المفتوح"),share(current))]:[],
-      pick,...["nosos","jadawel","shara2e7","rosoom"].includes(app)?[action(tr("Start an empty one","بدء مستند فارغ"),share(async()=>blank(app)))]:[],signin);
+      pick,...["nosos","jadawel","shara2e7","rosoom"].includes(app)?[action(tr("Start an empty one","بدء مستند فارغ"),share(async()=>blank(app)))]:[],signin,companyLogin());
+    operators(start);
+  }
+  /** Only whoever runs the service has a way from here to all organizations. */
+  function operators(start) {
+    api("/v1/live/organization").then(({operator,mfa})=>{
+      if(!operator || !start.isConnected) return;
+      const row=el("div",null,"juice");
+      row.append(press("btn-outline",tr("Organizations","المؤسسات"),()=>openOrganizations({...panelTools,api,mfa})));
+      start.append(row);
+    }).catch(()=>{});
   }
   function open(){ if(!panel.open) panel.showModal(); if(!session) begin(); }
   launch.onclick=open;
+  /** For who signs in with their organization: its name decides where they are sent. */
+  function companyLogin() {
+    const row=el("div",null,"juice invite-row"), name=el("input",null,"text-input"), go=press("btn-outline",tr("Sign in with your organization","تسجيل الدخول عبر مؤسستك"),()=>{
+      const handle=name.value.trim().toLowerCase();
+      if(!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(handle)) return name.focus();
+      window.open("/v1/live/login?org="+handle,"_blank","noopener");
+    });
+    name.placeholder=tr("Organization","المؤسسة");
+    name.setAttribute("aria-label",name.placeholder);
+    name.dir="ltr";
+    name.autocomplete="organization";
+    name.onkeydown=event=>{ if(event.key==="Enter") go.click(); };
+    row.append(name,go);
+    return row;
+  }
   const link=/^#s\/([a-f0-9]{96})$/.exec(location.hash), invited=/^#live\/([a-f0-9-]{36})$/.exec(location.hash);
   if(link) {
     // The secret must not stay in the address or in the history.
@@ -722,9 +839,11 @@ export function mount({loro,wasm,recovery},launch) {
     title.textContent=label();
     const pass=input(tr("Passcode, if you were given one","رمز المرور إن أُعطيت واحدًا"),"password");
     content.append(pass,action(tr("Open the shared document","فتح المستند المشترك"),run(async()=>{
-      const {id}=await api("/s/"+link[1],{password:pass.value});
+      const {id,offered}=await api("/s/"+link[1],{password:pass.value});
       pass.value="";
       await join(id);
+      if(offered) say(offered==="editor"?tr("To edit, sign in and open the link again.","للتعديل، سجّل الدخول ثم افتح الرابط من جديد."):
+        tr("To comment, sign in and open the link again.","للتعليق، سجّل الدخول ثم افتح الرابط من جديد."),signin);
     })));
   } else if(invited) {
     panel.showModal();

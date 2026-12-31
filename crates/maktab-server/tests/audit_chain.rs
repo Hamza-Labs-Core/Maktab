@@ -16,11 +16,12 @@ use maktab_protocol::audit::{
 use maktab_protocol::auth::{AuthEnvironment, UnixTime};
 use maktab_protocol::{ActorId, HomeRegion, OperationId, TenantId};
 use maktab_server::audit::{
-    verify, Appended, AuditChain, AuditError, AuditReader, AuditStore, CheckpointError,
+    api, verify, Appended, AuditChain, AuditError, AuditReader, AuditStore, CheckpointError,
     CheckpointSigner, Checkpointer, InMemoryAuditStore, InMemoryWormArchive, KeyHistory,
     LocalCheckpointSigner, Segment, VerifyInput, VerifyReport, WormArchive,
 };
 use maktab_server::clock::Clock;
+use maktab_server::http::{Method, RequestHead};
 use std::sync::Arc;
 use storage_support::id;
 use upload_support::Pipeline;
@@ -718,4 +719,81 @@ fn audit_reads_need_an_approved_auditor_with_mfa_and_are_recorded_themselves() {
         ..reader
     };
     assert_eq!(p.audit.read(&down, 0, 100), Err(AuditError::Unavailable));
+}
+
+/// What the viewer of an administrator gets is enough to recompute every hash.
+#[test]
+fn the_audit_api_serves_whole_records_to_auditors_only() {
+    let p = pipeline();
+    let tenant = TenantId(id());
+    fill(&p, tenant, 501);
+    let ask = |approved, mfa, method, target: &str| {
+        let reader = AuditReader {
+            tenant,
+            actor: ActorId(id()),
+            approved,
+            mfa,
+            op_id: OperationId(id()),
+        };
+        let answer = api::handle(&p.audit, &reader, &RequestHead::new(method, target));
+        let body: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
+        assert_eq!(answer.head.get("cache-control"), Some("private, no-store"));
+        (answer.head.status, body)
+    };
+    let (status, first) = ask(true, true, Method::Get, "/v1/audit");
+    assert_eq!(status, 200);
+    assert_eq!(first["region"], REGION.as_str());
+    assert_eq!(first["tenant"], tenant.0.to_string());
+    assert_eq!(
+        first["records"].as_array().unwrap().len(),
+        api::PAGE_RECORDS
+    );
+    let (_, rest) = ask(true, true, Method::Get, "/v1/audit?after=500");
+    // One more record and the two reads, up to the head.
+    assert_eq!(rest["records"].as_array().unwrap().len(), 3);
+    let stored = p.audit_store.entries(REGION, tenant, 0, 1000).unwrap();
+    let hex = |hash: &[u8]| -> String { hash.iter().map(|b| format!("{b:02x}")).collect() };
+    let pages = [&first, &rest].map(|page| page["records"].as_array().unwrap().iter());
+    for (shown, entry) in pages.into_iter().flatten().zip(&stored) {
+        assert_eq!(shown["seq"], entry.record.seq);
+        assert_eq!(shown["prev"], hex(&entry.record.prev_hash));
+        assert_eq!(shown["time_ms"], entry.record.time_ms);
+        assert_eq!(shown["actor"], entry.record.actor_id.to_string());
+        assert_eq!(shown["event"], entry.record.event.as_str());
+        assert_eq!(shown["target"], entry.record.target_id.to_string());
+        assert_eq!(shown["outcome"], entry.record.outcome.as_str());
+        assert_eq!(shown["policy"], entry.record.policy_ver);
+        assert_eq!(shown["op"], entry.record.op_id.0.to_string());
+        assert_eq!(shown["hash"], hex(&entry_hash(&entry.record)));
+    }
+    assert_eq!(rest["head"]["seq"], 503);
+    assert_eq!(rest["head"]["hash"], rest["records"][2]["hash"]);
+
+    // The same under the paths of live sharing, for a host that passes on nothing else.
+    let (status, tail) = ask(true, true, Method::Get, "/v1/live/audit?after=503");
+    assert_eq!((status, &tail["records"][0]["seq"]), (200, &504.into()));
+
+    let refused = |approved, mfa| ask(approved, mfa, Method::Get, "/v1/audit");
+    assert_eq!(refused(false, true).0, 403);
+    assert_eq!(refused(false, true).1["error"], "denied");
+    let (status, body) = refused(true, false);
+    assert_eq!((status, &body["error"]), (403, &"mfa".into()));
+    assert!(body.get("records").is_none());
+    assert_eq!(p.audit.head(tenant).unwrap().seq, 507);
+
+    // What is not a question about a place in the chain is not read, and not recorded.
+    for (method, target, status) in [
+        (Method::Post, "/v1/audit", 405),
+        (Method::Post, api::LIVE_PATH, 405),
+        (Method::Get, "/v1/audit/", 404),
+        (Method::Get, "/v1/audit?after=", 400),
+        (Method::Get, "/v1/audit?after=-1", 400),
+        (Method::Get, "/v1/audit?after=1&tenant=2", 400),
+        (Method::Get, "/v1/audit?after=1000000000000000", 400),
+    ] {
+        assert_eq!(ask(true, true, method, target).0, status, "{target}");
+    }
+    assert_eq!(p.audit.head(tenant).unwrap().seq, 507);
+    p.audit_store.set_unavailable(true);
+    assert_eq!(refused(true, true).0, 503);
 }

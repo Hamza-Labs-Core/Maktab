@@ -166,8 +166,11 @@ async fn sharing_enabled(
         .await?;
     let enabled: bool = row.get(0);
     if sharing && enabled {
-        tx.query("SELECT doc_id FROM public.live_documents LIMIT 0", &[])
-            .await?;
+        tx.query(
+            "SELECT doc_id,history FROM public.live_documents LIMIT 0",
+            &[],
+        )
+        .await?;
     }
     tx.commit().await?;
     Ok(enabled)
@@ -181,7 +184,9 @@ fn reason(error: &tokio_postgres::Error) -> Reason {
         {
             "login_refused"
         }
-        Some(code) if *code == SqlState::UNDEFINED_TABLE => "database_not_migrated",
+        Some(code) if *code == SqlState::UNDEFINED_TABLE || *code == SqlState::UNDEFINED_COLUMN => {
+            "database_not_migrated"
+        }
         _ => "database_unreachable",
     }
 }

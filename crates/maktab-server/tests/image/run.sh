@@ -47,6 +47,8 @@ MAKTAB_DRIVE_APP_DATABASE_URL=postgresql://maktab_login_drive_app:test-drive-app
 MAKTAB_DRIVE_LOCATOR_DATABASE_URL=postgresql://maktab_login_drive_locator:test-drive-locator-password@db-pooler/maktab?sslmode=require
 MAKTAB_COLLAB_DATABASE_URL=postgresql://maktab_login_collab:test-collab-password@db-pooler/maktab?sslmode=require
 ENV
+# Only a server that shares documents has this one.
+restore="MAKTAB_IDENTITY_RESTORE_DATABASE_URL=postgresql://maktab_login_identity_restore:test-identity-restore-password@db-pooler/maktab?sslmode=require"
 site=(-e MAKTAB_ENVIRONMENT=qa -e MAKTAB_REGION=eu)
 trust=(-v "$CERTS/ca.crt:/ca.crt:ro" -e SSL_CERT_FILE=/ca.crt)
 owner="postgresql://test_owner:test-owner-password@db/maktab?sslmode=require&channel_binding=require"
@@ -97,7 +99,8 @@ done
 once 2 "${site[@]}" --env-file "$logins" -e MAKTAB_SHARING=invalid "$image"
 said "MAKTAB_SHARING must be off or on"
 once 2 "${site[@]}" --env-file "$logins" -e MAKTAB_SHARING=on "$image"
-for name in MAKTAB_LIVE_ORIGIN MAKTAB_OIDC_CLIENT_ID MAKTAB_OIDC_CLIENT_SECRET MAKTAB_CHECKPOINT_DIR; do
+for name in MAKTAB_LIVE_ORIGIN MAKTAB_OIDC_CLIENT_ID MAKTAB_OIDC_CLIENT_SECRET MAKTAB_CHECKPOINT_DIR \
+  MAKTAB_IDENTITY_RESTORE_DATABASE_URL; do
   said "$name is missing"
 done
 once 2 "${site[@]}" --env-file "$logins" -e "MAKTAB_OWNER_DATABASE_URL=$owner" "$image"
@@ -117,7 +120,8 @@ answers 503 '"ready":false' "$base/readyz"
 passed "an empty database is not ready"
 
 # --- migrate, twice
-migrate=("${trust[@]}" --env-file "$logins" -e "MAKTAB_OWNER_DATABASE_URL=$owner" "$image" migrate)
+migrate=("${trust[@]}" --env-file "$logins" -e "$restore" -e "MAKTAB_OWNER_DATABASE_URL=$owner"
+  "$image" migrate)
 once 1 --env-file "$logins" -e "MAKTAB_OWNER_DATABASE_URL=$owner" "$image" migrate
 said "could not connect as the owner"
 said "UnknownIssuer"
@@ -266,7 +270,7 @@ answers 200 '"ready":true' "$base/readyz"
 passed "sharing switched on in the database, or a login with more rights, is not ready"
 
 # The reverse mismatch also closes the request path, even on a valid host.
-start "${trust[@]}" --tmpfs /checkpoints:uid=65532,mode=0700 -e MAKTAB_SHARING=on \
+start "${trust[@]}" --tmpfs /checkpoints:uid=65532,mode=0700 -e MAKTAB_SHARING=on -e "$restore" \
   -e MAKTAB_LIVE_ORIGIN=https://eu.maktab.qa.hamzalabs.dev -e MAKTAB_CHECKPOINT_DIR=/checkpoints \
   -e MAKTAB_OIDC_CLIENT_ID=live-qa -e MAKTAB_OIDC_CLIENT_SECRET=test-oidc-password \
   -e MAKTAB_LIVE_TENANT=10000000-0000-0000-0000-000000000001 \

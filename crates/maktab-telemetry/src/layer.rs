@@ -51,6 +51,8 @@ struct SafeFields<const SERVER: bool> {
     allow_envelope: bool,
     /// Set only while recording an S09-08 agent event or the S09-09 `outside.file.merge`.
     allow_agent: bool,
+    /// Set only while recording an event of the folder that follows Drive.
+    allow_folder: bool,
 }
 
 impl<const SERVER: bool> Visit for SafeFields<SERVER> {
@@ -118,6 +120,17 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
                         | "col_count"
                 ))
             || (self.allow_agent && matches!(field.name(), "agents" | "undone" | "kept"))
+            || (self.allow_folder
+                && matches!(
+                    field.name(),
+                    "uploaded"
+                        | "downloaded"
+                        | "removed"
+                        | "conflicts"
+                        | "waiting"
+                        | "blocked"
+                        | "paused"
+                ))
         {
             self.fields.insert(field.name().into(), value.into());
         }
@@ -306,6 +319,9 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
                 ))
             || (self.allow_scene && scene_code(field.name(), value))
             || (self.allow_agent && agent_code(field.name(), value))
+            || (self.allow_folder
+                && field.name() == "code"
+                && matches!(value, "none" | "offline" | "remote" | "damaged" | "storage"))
         {
             self.fields.insert(field.name().into(), value.into());
         }
@@ -768,6 +784,16 @@ fn live_fields(event: &Event<'_>) -> Option<Map<String, Value>> {
         | "live.policy.link"
         | "live.policy.revoke"
         | "live.policy.stop"
+        | "live.policy.access"
+        | "live.version.named"
+        | "live.version.restored"
+        | "live.version.failed"
+        | "live.cell.settled"
+        | "live.cell.review_failed"
+        | "live.mention.seen"
+        | "live.organization.saved"
+        | "live.organization.reapplied"
+        | "live.organization.reconciled"
         | "live.comment"
         | "live.mention.queued"
         | "live.oidc.login"
@@ -944,6 +970,7 @@ fn scoped_fields<const SERVER: bool>(
         ),
         allow_agent: SERVER
             && (event_name.starts_with("agent.") || event_name == "outside.file.merge"),
+        allow_folder: SERVER && event_name.starts_with("folder."),
     };
     event.record(&mut own);
     fields.extend(own.fields);

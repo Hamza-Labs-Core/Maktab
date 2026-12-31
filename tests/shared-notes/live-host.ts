@@ -34,6 +34,9 @@ const TYPES:Record<string,string>={js:"text/javascript; charset=utf-8",css:"text
 export async function host(out:string) {
   if(process.env.MAKTAB_LOCAL_SHARED!=="1") throw Error("Set MAKTAB_LOCAL_SHARED=1");
   const rooms=new Map<string,any>(), away=new Set<string>(), problems:string[]=[], pages=new Map<string,Buffer>();
+  /** The organization of somebody, what the server says is in its audit log, and what it answers
+      to a question about one organization or to new settings. */
+  const companies=new Map<string,{about:any,log?:(after:number)=>any,ask?:(handle:string|null,settings?:any)=>[number,any]}>();
   const server=createServer((req,res)=>{ answer(req,res).catch(error=>{ problems.push(String(error)); res.destroy(); }); });
   server.listen(0,"127.0.0.1");
   await once(server,"listening");
@@ -75,7 +78,15 @@ export async function host(out:string) {
         open(id,store);
         reply=Response.json({id},{status:201});
       }
-    } else {
+    } else if(url.pathname==="/v1/live/organization") {
+      const company=name?companies.get(name):undefined, handle=url.searchParams.get("handle"), asked=req.method==="POST" || handle!==null;
+      const [status,body]=asked?company?.ask?.(handle,req.method==="POST"?await request.json():undefined)??[403,{error:"denied"}]:[200,company?.about??{handle:null}];
+      reply=Response.json(body,{status});
+    } else if(url.pathname==="/v1/audit") {
+      const log=name?companies.get(name)?.log:undefined;
+      reply=log?Response.json(log(Number(url.searchParams.get("after")))):Response.json({},{status:404});
+    }
+    else {
       const found=rooms.get(roomOf(url.pathname)??"");
       reply=found?await found.room.fetch(request):Response.json({},{status:404});
     }
@@ -99,7 +110,7 @@ export async function host(out:string) {
       found.room.ready(end).catch(failed);
     });
   });
-  return {origin,rooms,problems,
+  return {origin,rooms,problems,companies,
     grant(id:string,sub:string,role:string){ rooms.get(id).store.row.policy.grants[sub]={role,expires:Date.now()+3600000}; },
     offline(name:string){ away.add(name); for(const {sockets} of rooms.values()) for(const end of sockets) if(end.who===name) end.ws.terminate(); },
     online(name:string){ away.delete(name); },

@@ -18,7 +18,8 @@ use std::sync::Arc;
 
 /// Path prefixes of the routes that exist in the library. One without a slash at its end is a
 /// whole path.
-const CLOSED: [&str; 13] = [
+const CLOSED: [&str; 14] = [
+    "/v1/audit",
     "/v1/live",
     "/v1/live/",
     "/v1/mobile/",
@@ -288,7 +289,10 @@ mod tests {
         let own = [site.host()];
         let wrong: [&[&str]; 3] = [&[], &["us.maktab.qa.hamzalabs.dev"], &[own[0], own[0]]];
         for path in [
+            "/v1/audit",
             "/v1/live",
+            "/v1/live/audit",
+            "/v1/live/organization",
             "/v1/live/login",
             "/v1/live/callback",
             "/v1/live/logout",

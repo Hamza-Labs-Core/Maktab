@@ -20,10 +20,11 @@ export class Session {
     Object.assign(this,{id,journal,refresh,load,request,open,emit,later,path:"/v1/live/"+id+"/",status:"pending",reason:null,
       role:null,waiting:false,app:null,actor:null,rev:-1,head:0,model:null,outline:null,notes:[],outbox:[],unsaved:0,
       others:new Map(),socket:null,synced:false,lost:false,frozen:false,over:false,attempt:0,turn:0,at:null,
-      chain:Promise.resolve(),writing:Promise.resolve(),gate:null,holds:new Set(),told:new Set(),named:null});
+      chain:Promise.resolve(),writing:Promise.resolve(),gate:null,holds:new Set(),told:new Set(),named:null,beside:[],gathering:0});
   }
   get view(){ return this.model?.outline??this.outline; }
-  get threads(){ return this.model?this.model.threads():this.notes; }
+  /** A regional server keeps the threads `beside` the document, and not in it. */
+  get threads(){ return this.model?[...this.model.threads(),...this.beside]:this.notes; }
   /** A queued edit is fresh only in the model that already contains it. */
   replaceModel(model) {
     this.model=model;
@@ -81,7 +82,8 @@ export class Session {
     const collab=edits(info.role), waiting=info.role==="viewer" && info.waiting===true;
     const wasWaiting=this.waiting;
     let unsent=0;
-    Object.assign(this,{role:info.role,waiting,app:info.app,actor:info.actor,policy:info.policy_rev});
+    Object.assign(this,{role:info.role,waiting,app:info.app,actor:info.actor,policy:info.policy_rev,history:info.history,
+      account:info.account??info.role!=="viewer"});
     if(!waiting && info.role!=="viewer" && this.journal.listBranches) {
       // Recheck rights before exposing a local copy. A projection must never open a writer's history.
       let branches;
@@ -134,7 +136,7 @@ export class Session {
     };
     socket.onmessage=({data})=>{
       this.chain=this.chain.then(async()=>{
-        if(socket===this.socket) await (collab?this.receive(new Uint8Array(data)):this.read(JSON.parse(decoder.decode(data))));
+        if(socket===this.socket) await (typeof data==="string"?this.hear(JSON.parse(data)):collab?this.receive(new Uint8Array(data)):this.read(JSON.parse(decoder.decode(data))));
       }).catch(()=>{ if(socket===this.socket) socket.close(); });
     };
     // Revocation takes effect even while the message chain is waiting for a seal.
@@ -180,7 +182,7 @@ export class Session {
   revoke(){
     console.debug("live.outbox.discard",{reason:"revoked",queued:this.outbox.length});
     this.dispose();
-    Object.assign(this,{status:"revoked",model:null,outline:null,notes:[],outbox:[],branch:null});
+    Object.assign(this,{status:"revoked",model:null,outline:null,notes:[],beside:[],outbox:[],branch:null});
     this.journal.clear().catch(()=>{});
     this.emit({kind:"status",value:"revoked"});
   }
@@ -333,6 +335,34 @@ export class Session {
       throw Error("reset");
     }
   }
+  /** What a regional server says to those who edit, between the frames of the document. */
+  async hear(message) {
+    this.quiet=false;
+    if(this.frozen) return;
+    const {kind}=message;
+    if(kind==="comments") void this.gather();
+    else if(kind==="mention") this.mention(message);
+    else if(kind==="conflicts") this.emit({kind});
+  }
+  /** The threads that are kept beside the document. Not waited for by what arrives next. */
+  async gather() {
+    const {socket}=this, turn=++this.gathering, current=()=>!this.frozen && socket===this.socket && turn===this.gathering;
+    try {
+      const res=await this.request(this.path+"comments");
+      if(!current()) return;
+      if([401,403,404].includes(res.status)) return this.revoke();
+      if(!res.ok) throw Error("unavailable");
+      const {threads}=await res.json();
+      if(!current()) return;
+      this.beside=threads.map(thread=>({...thread,beside:true}));
+    } catch {
+      console.debug("live.comments.missed");
+      this.later(()=>{ if(current()) this.gather(); },2000);
+      return;
+    }
+    if(this.model) this.show({upserts:[],removed:[],threads:true});
+    if(this.synced) this.listen();
+  }
   async read(message) {
     this.quiet=false;
     const {kind,rev}=message;
@@ -371,6 +401,12 @@ export class Session {
       this.rev=rev;
       this.show({...message,threads:news.size>0});
     } else if(kind==="mention") this.mention(message);
+    else if(kind==="conflicts") this.emit({kind});
+    else if(kind==="policy") {
+      // What the owner changed for this person, whose role is the same.
+      Object.assign(this,{policy:message.policy_rev,history:message.history});
+      this.emit({kind:"policy"});
+    }
     else if(kind==="presence" || kind==="leave") this.meet(message.session,message.anchor);
   }
   show(patch){ this.emit({kind:"patch",...patch}); }
@@ -404,19 +440,41 @@ export class Session {
   /** Say something about the document: a comment, a reply, or that a thread is settled. */
   async note({anchor,...note}) {
     if(this.frozen || !this.view || this.role==="viewer") throw Error("denied");
-    const place=anchor && (this.model?this.model.pin(anchor):{target:anchor.target,start:anchor.start,end:anchor.end,rev:this.rev});
+    const place=anchor && (this.model?{...this.model.pin(anchor),start:anchor.start,end:anchor.end}:{target:anchor.target,start:anchor.start,end:anchor.end,rev:this.rev});
     return this.keep(async()=>[{note:{id:crypto.randomUUID(),...note,...place && {anchor:place}}}]);
   }
-  /** What the room keeps beside the document, for this person. */
+  /** What the room keeps beside the document, for this person. A refusal has its number, and in
+      `reason` the word that the room gives for it. */
   async ask(leaf,body) {
     const res=await this.request(this.path+leaf,body);
-    if(!res.ok) throw Error(String(res.status));
+    if(!res.ok) throw Object.assign(Error(String(res.status)),{reason:(await res.json().catch(()=>null))?.error});
     return res.json();
   }
   /** The formulas and values that lost to another one written at the same time, newest first. */
   async cellConflicts(){ return (await this.ask("conflicts")).cellConflicts; }
-  /** Put one of them back. What stands there now is then the older one. */
-  restore({target,cell,lost}){ return this.edit(model=>model.set(target,{[cell]:lost})); }
+  /** Keep what stands there now, which is `kept` and came with the change `written`, or put the
+      other one back. Nobody is asked about this one again. The room does it, and refuses when
+      somebody was faster or wrote there since. */
+  settle({target,cell,lost,kept,written},restore=false){ return this.ask("settle",{id:crypto.randomUUID(),target,cell,lost,kept,written,restore}); }
+
+  // ---- Earlier versions ----
+  versions(before){ return this.ask("versions"+(before==null?"":"?before="+before)); }
+  /** What was on the page then, to read. `head` is where the document was at that moment: only on
+      top of that can what is looked at be brought back. */
+  async version(rev) {
+    const then=await this.ask("versions?rev="+rev), outline=new Outline(then.app,then.revision);
+    outline.apply({upserts:then.nodes,removed:[]});
+    return {outline,head:then.head};
+  }
+  nameVersion(label){ return this.ask("versions",{label,...this.rev>0 && {rev:this.rev}}); }
+  /** Bring a version back, as a new change on top of the document that it was compared with. What
+      others wrote since then has not been seen, wherever this session is by now. */
+  async restoreVersion(rev,head) {
+    // What only this device has would come after it, and look as if it had not been put away.
+    if(this.frozen || !this.synced || this.unsaved || this.outbox.length) throw Error("409");
+    return this.ask("restore",{id:crypto.randomUUID(),rev,expected:head});
+  }
+
   /** The comments that name this person and that they have not seen yet, newest first. `nextCursor`
       gives the page after this one, and is null on the last. */
   mentionPage(cursor){ return this.ask("mentions"+(cursor?"?cursor="+encodeURIComponent(cursor):"")); }
@@ -443,8 +501,9 @@ export class Session {
     }
   }
   /** Take what somebody suggested into the text. */
-  accept({id,anchor,detached,suggestion}) {
-    if(detached || suggestion===undefined) throw Error("stale");
+  accept({id,anchor,detached,suggestion,beside}) {
+    // The place of a thread beside the document does not move with the words.
+    if(detached || beside || suggestion===undefined) throw Error("stale");
     const text=[...this.view.get(anchor.target).text];
     text.splice(anchor.start,anchor.end-anchor.start,suggestion);
     this.edit(model=>model.edit(anchor.target,text.join("")));

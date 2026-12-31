@@ -1,0 +1,14 @@
+{
+  "about": "A public key and one ID token it signed, both made up. The private key was thrown away.",
+  "keys": [
+    {
+      "kty": "RSA",
+      "n": "i4SyVT-eW6Vr4nZGYpf41vP1C0JS-uJe7ITYGaJiywjYPcUBEGyXGWiOaNoCTHOnQ__a_5JM4jHTlmpBpCkfRljaqDC-cmhmE1HLI7qPSv65yXvhcMDiHlBiBrSrNwManf8UEaCnmzT94ZflPq-WkaqCTbW9I2oYkxdXCJcDTutCrmxWXDazwru0syXS04Mr9aEbRKmX-_ezFihBi_fZMzY8Pvs83pj46jrWU8vrA_L_Fx-_JzXBRSK57wEK0cH5v9eyh-Ub2a4O3c2vmATxnaM-URmd5tN_IdVJCbvTjYgxT0lD0tXsKT03AhXwUO8TLnsDFkWTudW1n4OWdBKSIw",
+      "e": "AQAB",
+      "kid": "rsa-1",
+      "use": "sig",
+      "alg": "RS256"
+    }
+  ],
+  "token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InJzYS0xIn0.eyJpc3MiOiJodHRwczovL2xvZ2luLmV4YW1wbGUub3JnL3RlbmFudCIsImF1ZCI6Im1ha3RhYi13ZWIiLCJzdWIiOiIwMDAxMDEiLCJub25jZSI6InRoZS1ub25jZS1vZi10aGlzLXNpZ24taW4iLCJpYXQiOjE5MDAwMDAwMDAsIm5iZiI6MTkwMDAwMDAwMCwiZXhwIjoxOTAwMDAzNjAwLCJhbXIiOlsicHdkIiwibWZhIl0sInNpZCI6InMtMSIsImF1dGhfdGltZSI6MTg5OTk5OTk5MCwiZW1haWwiOiJhbGljZUBFeGFtcGxlLm9yZyIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlfQ.G_fOUp3Y_qiRuZVo8BFHXTTczy6sCMJxNKnrCylsHmmYiifwGE9kdD7Iea0hNjlPPn4HEdQioLpkS_mdVPgZ4OQzvTqkNtkBzkhATG3HhWCiGZzQArjaUouLMvITPK5xUvIrEZzGQ2jSUOTA1XYFxltQZq2r8ZgwQFnbjjI2LI1SUmNCxeSdgTftX_IEBTLM2OMuLjaSQ3f3bQBqN9GkRaa-ghBwxNzKGQXmfWt29ytaAFoZslwYQg80_EvlVBAtP7lGtIyTw7M5QdJNcODfIeP_yhoO_NO6isoefQCfA2p7jijBykbBLc7CkliEzh9Y3VfVcsv-haQgz-AEsS1rxg"
+}

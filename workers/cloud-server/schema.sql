@@ -15,6 +15,44 @@ INSERT INTO maktab_live.settings DEFAULT VALUES ON CONFLICT DO NOTHING;
 CREATE TABLE IF NOT EXISTS maktab_live.sessions (
     digest text PRIMARY KEY, subject text NOT NULL, expires timestamptz NOT NULL
 );
+-- An organization that signs in with its own identity provider. The operator adds the row. Its
+-- client secret is a secret of the deployment and never in here. `domains` are the domains of
+-- verified addresses that may sign in, `admins` the accounts that may read the audit log.
+CREATE TABLE IF NOT EXISTS maktab_live.organizations (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    handle text NOT NULL UNIQUE CHECK (handle ~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'),
+    issuer text NOT NULL CHECK (issuer ~ '^https://[^/?#@]+(/[^?#]*)?$'), client_id text NOT NULL,
+    domains jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(domains)='array'),
+    admins jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(admins)='array'),
+    enabled boolean NOT NULL DEFAULT true
+);
+ALTER TABLE maktab_live.sessions
+    ADD COLUMN IF NOT EXISTS tenant uuid REFERENCES maktab_live.organizations(id) ON DELETE CASCADE,
+    ADD COLUMN IF NOT EXISTS mfa boolean NOT NULL DEFAULT false;
+-- One chain of hashes for each organization. A record is only ever added, and only behind the
+-- last one. No name, address, title or text goes in here.
+CREATE TABLE IF NOT EXISTS maktab_live.audit_events (
+    tenant uuid NOT NULL REFERENCES maktab_live.organizations(id) ON DELETE RESTRICT,
+    seq bigint NOT NULL CHECK (seq > 0), prev bytea NOT NULL CHECK (octet_length(prev)=32),
+    time_ms bigint NOT NULL, actor uuid NOT NULL, event text NOT NULL, target uuid NOT NULL, outcome text NOT NULL,
+    policy integer NOT NULL, op uuid NOT NULL, hash bytea NOT NULL CHECK (octet_length(hash)=32),
+    PRIMARY KEY(tenant,seq)
+);
+CREATE OR REPLACE FUNCTION maktab_live.guard_audit() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,maktab_live AS $$
+DECLARE prior bytea := decode(repeat('00',32),'hex');
+BEGIN
+    IF TG_OP<>'INSERT' THEN RAISE EXCEPTION 'append only' USING ERRCODE='23514'; END IF;
+    IF NEW.seq>1 THEN
+        SELECT hash INTO prior FROM maktab_live.audit_events WHERE tenant=NEW.tenant AND seq=NEW.seq-1;
+    END IF;
+    IF NEW.prev IS DISTINCT FROM prior THEN
+        RAISE EXCEPTION 'broken chain' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER audit_guard BEFORE INSERT OR UPDATE OR DELETE ON maktab_live.audit_events
+    FOR EACH ROW EXECUTE FUNCTION maktab_live.guard_audit();
 CREATE TABLE IF NOT EXISTS maktab_live.owners (
     subject text PRIMARY KEY, active integer NOT NULL DEFAULT 0 CHECK (active >= 0)
 );
@@ -92,20 +130,30 @@ BEGIN
 END $$;
 CREATE OR REPLACE TRIGGER live_limit BEFORE INSERT OR UPDATE ON maktab_live.rooms
     FOR EACH ROW EXECUTE FUNCTION maktab_live.limit_room();
+-- What somebody may do in a room: the highest of what the owner gave them and what the links give
+-- that they came with, of all that has not ended. Null for nobody. `granted` of live.ts.
+CREATE OR REPLACE FUNCTION maktab_live.role_of(policy jsonb, who text, at timestamptz) RETURNS text
+LANGUAGE sql STABLE SET search_path=pg_catalog,maktab_live AS $$
+    SELECT CASE WHEN who=policy->>'owner' THEN 'owner' ELSE (
+        SELECT g.role FROM (
+            SELECT policy->'grants'->who->>'role' AS role,(policy->'grants'->who->>'expires')::bigint AS expires
+            UNION ALL
+            SELECT coalesce(policy->'links'->link->>'role','viewer'),(policy->'links'->link->>'expires')::bigint
+              FROM jsonb_array_elements_text(coalesce(policy->'joined'->who,'[]')) AS came(link)
+        ) g WHERE g.role IN ('viewer','commenter','editor') AND g.expires>extract(epoch FROM at)*1000
+        ORDER BY array_position(ARRAY['editor','commenter','viewer'],g.role) LIMIT 1) END;
+$$;
 -- The right to write, asked once more at the moment of writing: the room read the policy before
 -- that, and a grant may have changed or run out since. The regional service has live_edit_guard.
 CREATE OR REPLACE FUNCTION maktab_live.guard_change() RETURNS trigger
 LANGUAGE plpgsql SET search_path=pg_catalog,maktab_live AS $$
-DECLARE meta jsonb; given jsonb;
+DECLARE given text;
 BEGIN
-    SELECT policy INTO STRICT meta FROM maktab_live.rooms WHERE id=NEW.room;
-    given := meta->'grants'->NEW.subject;
-    IF NOT COALESCE(NEW.subject=meta->>'owner'
-        OR ((given->>'expires')::bigint > extract(epoch FROM clock_timestamp())*1000
-            AND (given->>'role'='editor'
-                OR (given->>'role'='commenter' AND NEW.event->>'kind' IN ('comment','reply','resolve')
-                    -- To settle what somebody else began, or to take a suggestion, is for editors.
-                    AND NOT COALESCE((NEW.event->>'editor_only')::boolean,false)))),false) THEN
+    SELECT maktab_live.role_of(policy,NEW.subject,clock_timestamp()) INTO STRICT given FROM maktab_live.rooms WHERE id=NEW.room;
+    IF NOT COALESCE(given IN ('owner','editor')
+        OR (given='commenter' AND NEW.event->>'kind' IN ('comment','reply','resolve')
+            -- To settle what somebody else began, or to take a suggestion, is for editors.
+            AND NOT COALESCE((NEW.event->>'editor_only')::boolean,false)),false) THEN
         RAISE EXCEPTION 'live permission changed' USING ERRCODE='MK401';
     END IF;
     RETURN NEW;
@@ -124,6 +172,15 @@ CREATE TABLE IF NOT EXISTS maktab_live.mentions (
     PRIMARY KEY(room,comment,subject)
 );
 CREATE INDEX IF NOT EXISTS live_mentioned ON maktab_live.mentions(room,subject,created_at,comment) WHERE seen_at IS NULL;
+-- The versions that the history shows. A version is a number of the document: what it looked like
+-- then follows from the changes, so nothing is stored twice and nothing is ever written over.
+CREATE TABLE IF NOT EXISTS maktab_live.versions (
+    room uuid NOT NULL REFERENCES maktab_live.rooms(id) ON DELETE CASCADE,
+    rev bigint NOT NULL CHECK (rev >= 0), kind text NOT NULL CHECK (kind IN ('auto','named','restore')),
+    label text CHECK (char_length(label) BETWEEN 1 AND 120), subject text, restored_from bigint,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY(room,rev), CHECK (kind<>'named' OR label IS NOT NULL), CHECK (restored_from < rev)
+);
 -- Recovery is private to the current grant. Only one input to the device's KDF
 -- is held here. Neither the device key nor the document key reaches the service.
 CREATE TABLE IF NOT EXISTS maktab_live.recovery_envelopes (
@@ -174,8 +231,8 @@ BEGIN
     -- Regranting an expired or revoked seat cannot bring its previous generation back.
     DELETE FROM maktab_live.recovery_envelopes e WHERE e.room=NEW.id AND
       (NEW.purge_after IS NOT NULL OR (e.subject<>NEW.owner AND
-        ((NEW.policy->'grants'->e.subject->>'role') IS DISTINCT FROM 'editor'
-         OR (OLD.policy->'grants'->e.subject->>'expires')::bigint <= extract(epoch FROM statement_timestamp())*1000)));
+        (maktab_live.role_of(NEW.policy,e.subject,statement_timestamp()) IS DISTINCT FROM 'editor'
+         OR maktab_live.role_of(OLD.policy,e.subject,statement_timestamp()) IS DISTINCT FROM 'editor')));
     RETURN NEW;
 END $$;
 CREATE OR REPLACE TRIGGER recovery_access AFTER UPDATE OF policy,purge_after ON maktab_live.rooms

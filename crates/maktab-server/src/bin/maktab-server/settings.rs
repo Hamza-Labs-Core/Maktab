@@ -50,6 +50,21 @@ pub const LOGINS: [Login; 4] = [
     },
 ];
 
+/// Reads the audit log for the administrators. Without it there is none to read.
+pub const AUDIT_LOGIN: Login = Login {
+    setting: "MAKTAB_AUDIT_SIGNER_DATABASE_URL",
+    name: "maktab_login_audit_signer",
+    role: db::AUDIT_SIGNER_SERVICE_ROLE,
+};
+
+/// Brings the sign-in up to its ledger as the server starts. Only a server that shares
+/// documents has a ledger, and that one needs it.
+pub const RESTORE_LOGIN: Login = Login {
+    setting: "MAKTAB_IDENTITY_RESTORE_DATABASE_URL",
+    name: "maktab_login_identity_restore",
+    role: db::IDENTITY_RESTORE_SERVICE_ROLE,
+};
+
 #[derive(Debug, Eq, PartialEq)]
 pub struct Problem {
     setting: &'static str,
@@ -136,10 +151,27 @@ impl Reader<'_> {
         let secret = self.parsed("MAKTAB_OIDC_CLIENT_SECRET", |s| {
             (!s.trim().is_empty()).then(|| SecretString::new(s))
         });
+        // Whoever runs the service, and the secret of an organization's own provider. Most
+        // deployments have neither.
+        let operators = match self.optional("MAKTAB_LIVE_OPERATORS") {
+            None => Vec::new(),
+            Some(list) => serde_json::from_str::<Vec<String>>(&list).unwrap_or_else(|_| {
+                self.problem(
+                    "MAKTAB_LIVE_OPERATORS",
+                    "must be a JSON list of account IDs",
+                );
+                Vec::new()
+            }),
+        };
+        let organization_secret = self
+            .optional("MAKTAB_ORGANIZATION_SECRET")
+            .map(SecretString::new);
         let root = self.parsed("MAKTAB_CHECKPOINT_DIR", |s| {
             let dir = PathBuf::from(s);
             (dir.is_absolute() && dir.is_dir()).then_some(dir)
         });
+        // Read with the other logins. Here it only must not be missing.
+        let restore = self.required(RESTORE_LOGIN.setting);
         let tenant = self.parsed("MAKTAB_LIVE_TENANT", id);
         let workspace = self.parsed("MAKTAB_LIVE_WORKSPACE", id);
         let key_id = self.parsed("MAKTAB_LIVE_KEY_ID", id);
@@ -154,6 +186,7 @@ impl Reader<'_> {
             Some((keys, root))
         });
         origin?;
+        restore?;
         let (keys, session_root) = keys?;
         let (tenant_id, workspace_id) = (TenantId(tenant?), WorkspaceId(workspace?));
         let outbox = WorkspaceBlobKeys::derive_from_regional_root(
@@ -176,12 +209,19 @@ impl Reader<'_> {
             secret: secret?,
             keys: Arc::new(keys),
             outbox: Arc::new(outbox),
+            operators,
+            organization_secret,
         })
     }
 
     fn logins(&mut self) -> Vec<(Login, Config)> {
+        let more = [AUDIT_LOGIN, RESTORE_LOGIN].into_iter();
+        let given: Vec<Login> = more
+            .filter(|login| self.optional(login.setting).is_some())
+            .collect();
         LOGINS
             .into_iter()
+            .chain(given)
             .filter_map(|login| Some((login, self.address(login.setting, Some(login.name))?)))
             .collect()
     }
@@ -393,15 +433,43 @@ mod tests {
         }
     }
 
+    /// Without them everything else works, so they are not missing. With one its login is
+    /// checked like the others, and `migrate` makes it.
+    #[test]
+    fn the_logins_of_the_audit_log_and_the_restore_are_optional() {
+        for login in [AUDIT_LOGIN, RESTORE_LOGIN] {
+            let mut all = good();
+            all.insert(login.setting, url(login.name, "db-pooler.example", ""));
+            let settings = serve(&|name| all.get(name).cloned()).ok().unwrap();
+            assert_eq!(settings.logins.len(), LOGINS.len() + 1);
+            assert_eq!(settings.logins[LOGINS.len()].0, login);
+            all.insert(OWNER_URL, url("owner", "db.example", ""));
+            let settings = migrate(&|name| all.get(name).cloned()).ok().unwrap();
+            assert_eq!(settings.logins.len(), LOGINS.len() + 1);
+            all.remove(OWNER_URL);
+            all.insert(login.setting, url("canary", "db-pooler.example", ""));
+            let found = problems(&all);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0].starts_with(login.setting), "{found:?}");
+        }
+    }
+
     #[test]
     fn sharing_needs_a_regional_origin_and_independent_keys() {
         use base64::{engine::general_purpose::STANDARD, Engine as _};
         let mut all = good();
         all.insert(SHARING, "on".into());
         let missing = problems(&all);
-        assert_eq!(missing.len(), 9);
+        assert_eq!(missing.len(), 10);
+        // Whoever shares has to be able to put the sign-in right after a restore.
+        let restore = format!("{} is missing", RESTORE_LOGIN.setting);
+        assert!(missing.contains(&restore), "{missing:?}");
         let dir = tempfile::tempdir().unwrap();
         all.extend([
+            (
+                RESTORE_LOGIN.setting,
+                url(RESTORE_LOGIN.name, "db-pooler.example", ""),
+            ),
             (
                 "MAKTAB_LIVE_ORIGIN",
                 "https://eu.maktab.qa.hamzalabs.dev".into(),
@@ -418,11 +486,27 @@ mod tests {
             ("MAKTAB_LIVE_KEY", STANDARD.encode([4; 32])),
             ("MAKTAB_SESSION_KEY", STANDARD.encode([5; 32])),
         ]);
-        assert!(serve(&|name| all.get(name).cloned())
+        let live = serve(&|name| all.get(name).cloned())
             .ok()
             .unwrap()
             .live
-            .is_some());
+            .unwrap();
+        assert!(live.operators.is_empty() && live.organization_secret.is_none());
+        all.insert("MAKTAB_LIVE_OPERATORS", r#"["user-1"]"#.into());
+        all.insert("MAKTAB_ORGANIZATION_SECRET", SECRET.into());
+        let live = serve(&|name| all.get(name).cloned())
+            .ok()
+            .unwrap()
+            .live
+            .unwrap();
+        assert_eq!(live.operators, ["user-1"]);
+        assert!(live.organization_secret.is_some());
+        all.insert("MAKTAB_LIVE_OPERATORS", SECRET.into());
+        assert_eq!(
+            problems(&all),
+            ["MAKTAB_LIVE_OPERATORS must be a JSON list of account IDs"]
+        );
+        all.remove("MAKTAB_LIVE_OPERATORS");
         all.insert(
             "MAKTAB_LIVE_ORIGIN",
             "https://us.maktab.qa.hamzalabs.dev".into(),
