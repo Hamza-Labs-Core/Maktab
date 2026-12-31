@@ -1437,6 +1437,8 @@ impl Core {
     /// Remember that a saved change is not on the document. The reader is told.
     fn skip(&mut self) {
         self.skipped = true;
+        // Nothing is changed any more, and that includes taking back.
+        self.history.clear();
         tracing::warn!(name: "studio.skipped", session = self.shared.id);
     }
 
@@ -1541,10 +1543,10 @@ impl Core {
         let mut ink = Vec::new();
         for saved in saved {
             match saved {
-                Saved::Text { target, text } => match self.put_text(target, &text)? {
+                Saved::Text { target, text, late } => match self.put_text(target, &text)? {
                     Some(new) => changed |= new,
                     // A slide that was deleted takes its texts with it. No other text may go.
-                    None if self.gone.contains(&target) => {}
+                    None if !late && self.gone.contains(&target) => {}
                     None => self.skip(),
                 },
                 Saved::Ink { surface, id, data } => {
@@ -1618,11 +1620,15 @@ impl Core {
         self.engine.run(&step.command)?;
         if matches!(step.command, StudioCommand::DeleteSlide { .. }) {
             // Each of them had its place before, or this would not have been reached.
-            let known = step.texts.iter().filter_map(StepText::target);
-            let gone = known.filter(|target| self.engine.block(*target).is_none());
-            self.gone.extend(gone);
+            self.lose(step.texts.iter().filter_map(StepText::target));
         }
         Ok(())
+    }
+
+    /// Remember which of the texts that had a place before a slide was deleted have none now.
+    fn lose(&mut self, before: impl Iterator<Item = EditTarget>) {
+        let gone = before.filter(|target| self.engine.block(*target).is_none());
+        self.gone.extend(gone);
     }
 
     fn edit(&mut self, edit: EditRequest) -> Result<EditReceipt, MobileError> {
@@ -1716,11 +1722,11 @@ impl Core {
             }
             command.check()?;
             core.check_whole()?;
-            let step = core.step_of(&command)?;
+            let (step, known) = core.step_of(&command)?;
             if !core.engine.run(&command)? {
                 return core.studio_receipt(false);
             }
-            let done = core.keep_step(command, &step);
+            let done = core.keep_step(command, &step, known);
             match done {
                 Ok(past) => core.history.push(past),
                 Err(error) => {
@@ -1772,10 +1778,14 @@ impl Core {
         })
     }
 
-    /// `command` as the journal keeps it. Made before the engine runs it.
-    fn step_of(&mut self, command: &StudioCommand) -> Result<String, MobileError> {
+    /// `command` as the journal keeps it, and the places of the texts it is made on. Made before
+    /// the engine runs it.
+    fn step_of(
+        &mut self,
+        command: &StudioCommand,
+    ) -> Result<(String, Vec<EditTarget>), MobileError> {
         let known = self.store()?.texts();
-        let texts = known
+        let texts: Vec<_> = known
             .into_iter()
             .filter(|(target, _)| command.reads(*target))
             .filter_map(|(target, _)| {
@@ -1783,6 +1793,7 @@ impl Core {
                 Some(StepText::new(target, text))
             })
             .collect();
+        let known = texts.iter().filter_map(StepText::target).collect();
         let step = StudioStep {
             texts,
             command: command.clone(),
@@ -1791,7 +1802,7 @@ impl Core {
         if data.len() > MAX_STEP_BYTES {
             return Err(MobileError::BudgetExceeded);
         }
-        Ok(data)
+        Ok((data, known))
     }
 
     /// Write down what the engine did just now.
@@ -1805,16 +1816,16 @@ impl Core {
             .into_iter()
             .map(|target| (target, self.engine.block(target).map(|block| block.text)))
             .collect();
-        self.store()?.record_step(step, &texts, ink)?;
-        if matches!(step, StepChange::Add(..)) {
-            // Only a deleted slide takes places away.
-            let gone = texts.iter().filter(|(_, text)| text.is_none());
-            self.gone.extend(gone.map(|(target, _)| *target));
-        }
-        Ok(())
+        self.store()?.record_step(step, &texts, ink)
     }
 
-    fn keep_step(&mut self, command: StudioCommand, step: &str) -> Result<Past, MobileError> {
+    /// `known` are the places of the texts that the command was made on.
+    fn keep_step(
+        &mut self,
+        command: StudioCommand,
+        step: &str,
+        known: Vec<EditTarget>,
+    ) -> Result<Past, MobileError> {
         let id = random_uuid()?;
         let ink: Vec<_> = self
             .ink
@@ -1823,6 +1834,9 @@ impl Core {
             .collect();
         self.keep(&StepChange::Add(id, step), &ink)?;
         self.steps.push(id);
+        if matches!(command, StudioCommand::DeleteSlide { .. }) {
+            self.lose(known.into_iter());
+        }
         let mut parked = Vec::new();
         for ((stroke, surface, drawn), (_, next)) in
             std::mem::take(&mut self.ink).into_iter().zip(ink)
@@ -1841,6 +1855,7 @@ impl Core {
 
     fn step_history(&mut self, again: bool) -> Result<StudioReceipt, MobileError> {
         self.traced(if again { "redo" } else { "undo" }, |core| {
+            core.check_whole()?;
             let from = if again {
                 &mut core.history.next
             } else {
@@ -1880,6 +1895,11 @@ impl Core {
     }
 
     fn undo(&mut self, past: &Past) -> Result<Option<Past>, MobileError> {
+        let mut before = HashSet::new();
+        if matches!(past, Past::Step { .. }) {
+            let known = self.store()?.places().into_iter();
+            before.extend(known.filter(|target| self.engine.block(*target).is_some()));
+        }
         // An engine keeps fewer steps when they are large.
         self.engine.undo().map_err(|_| MobileError::Stale)?;
         let mut ink = Vec::new();
@@ -1897,7 +1917,7 @@ impl Core {
                     .collect();
                 ink.extend(parked.iter().cloned());
                 let places: Vec<_> = ink.iter().map(|(id, at, _)| (*id, Some(*at))).collect();
-                self.keep(&StepChange::Remove(*id), &places)
+                self.keep(&StepChange::Remove(*id, &before), &places)
             }
         };
         if let Err(error) = kept {
@@ -1907,6 +1927,9 @@ impl Core {
         if let Past::Step { id, .. } = past {
             self.ink = ink;
             self.steps.retain(|step| step != id);
+            // The texts of a slide that is there again are not gone any more.
+            self.gone
+                .retain(|target| self.engine.block(*target).is_none());
         }
         Ok(None)
     }
@@ -1915,12 +1938,15 @@ impl Core {
     fn redo(&mut self, past: &Past) -> Result<Option<Past>, MobileError> {
         let step = match past {
             Past::Text => None,
-            Past::Step { command, .. } => Some((command.clone(), self.step_of(command)?)),
+            Past::Step { command, .. } => {
+                let (step, known) = self.step_of(command)?;
+                Some((command.clone(), step, known))
+            }
         };
         self.engine.redo().map_err(|_| MobileError::Stale)?;
         let kept = match step {
             None => self.keep(&StepChange::Keep, &[]).map(|()| None),
-            Some((command, step)) => self.keep_step(command, &step).map(Some),
+            Some((command, step, known)) => self.keep_step(command, &step, known).map(Some),
         };
         if kept.is_err() {
             self.engine.undo()?;

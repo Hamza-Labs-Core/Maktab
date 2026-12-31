@@ -25,7 +25,7 @@ use maktab_protocol::{ActorId, DocumentId, DocumentRole, HomeRegion, KeyId};
 use maktab_sdk::collab::{ClientAction, SaveStatus, SyncClient};
 use maktab_sdk::journal::sqlite::SqliteJournal;
 use maktab_sdk::journal::{JournalCipherKey, JournalError, JournalScope};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -38,8 +38,8 @@ const PARAGRAPH: &str = "paragraph";
 const CELL: &str = "cell";
 const INK: &str = "ink-stroke";
 const STEP: &str = "studio-step";
-/// End of the reference of a text whose place was taken back.
-const PARKED: &str = "/gone";
+/// Between the place of a text that was taken back and the mark of the text it had then.
+const PARKED: &str = "/gone/";
 
 /// Whether the last edit is safe, in the words of the SDK.
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
@@ -104,6 +104,8 @@ pub(crate) enum Saved {
     Text {
         target: EditTarget,
         text: String,
+        /// Somebody changed it after its place was taken back.
+        late: bool,
     },
     Ink {
         surface: u32,
@@ -116,7 +118,8 @@ pub(crate) enum Saved {
 pub(crate) enum StepChange<'a> {
     Keep,
     Add(Uuid, &'a str),
-    Remove(Uuid),
+    /// With the places of typed texts that there were until now.
+    Remove(Uuid, &'a HashSet<EditTarget>),
 }
 
 struct Node {
@@ -162,7 +165,31 @@ fn target_of(reference: &str) -> Option<EditTarget> {
 
 /// The place of a text, also when it is not in the document now.
 fn place_of(reference: &str) -> Option<EditTarget> {
-    target_of(reference.strip_suffix(PARKED).unwrap_or(reference))
+    let parked = reference.split_once(PARKED);
+    target_of(parked.map_or(reference, |(place, _)| place))
+}
+
+/// Tells whether a parked text is still the one that was parked.
+fn mark_of(text: &str) -> String {
+    let digest = maktab_crypto::sha256(text.as_bytes());
+    let bytes = digest.iter().take(8);
+    let mark = bytes.fold(0u64, |mark, byte| (mark << 8) | u64::from(*byte));
+    format!("{mark:016x}")
+}
+
+/// A typed text as the document has to show it. One that waits for its place is not shown, as
+/// long as nobody changed it since.
+fn saved_text(node: &Node) -> Option<Saved> {
+    let parked = node.reference.split_once(PARKED);
+    let late = parked.is_some_and(|(_, mark)| mark != mark_of(&node.text));
+    if parked.is_some() && !late {
+        return None;
+    }
+    Some(Saved::Text {
+        target: place_of(&node.reference)?,
+        text: node.text.clone(),
+        late,
+    })
 }
 
 /// A stroke whose slide was deleted keeps its number, so that undo finds it again.
@@ -257,10 +284,7 @@ impl OfflineStore {
         self.nodes
             .iter()
             .filter_map(|(id, node)| match node.kind.as_str() {
-                PARAGRAPH | CELL => Some(Saved::Text {
-                    target: target_of(&node.reference)?,
-                    text: node.text.clone(),
-                }),
+                PARAGRAPH | CELL => saved_text(node),
                 INK => Some(Saved::Ink {
                     surface: node.reference.strip_prefix("i/")?.parse().ok()?,
                     id: id.0,
@@ -395,7 +419,7 @@ impl OfflineStore {
         self.saved()
             .into_iter()
             .filter_map(|saved| match saved {
-                Saved::Text { target, text } => Some((target, text)),
+                Saved::Text { target, text, .. } => Some((target, text)),
                 Saved::Ink { .. } => None,
             })
             .collect()
@@ -418,7 +442,7 @@ impl OfflineStore {
         let (reference, _) = reference_of(target);
         let known = self.nodes.iter();
         for (id, node) in known.filter(|(_, node)| node.reference == reference) {
-            let parked = format!("{reference}{PARKED}");
+            let parked = format!("{reference}{PARKED}{}", mark_of(&node.text));
             intents.push(Intent::SetAttr {
                 id: *id,
                 key: REFERENCE.into(),
@@ -489,7 +513,7 @@ impl OfflineStore {
                 });
                 nodes.push((id, node));
             }
-            StepChange::Remove(id) => {
+            StepChange::Remove(id, _) => {
                 let id = EntityId(*id);
                 if !self.nodes.contains_key(&id) {
                     return Err(MobileError::Stale);
@@ -501,9 +525,12 @@ impl OfflineStore {
         for (target, text) in texts {
             match text {
                 Some(text) => nodes.extend(self.text_intents(*target, text, text, &mut intents)),
-                // Whoever makes the step again sees that it took the place away.
-                None if matches!(step, StepChange::Add(..)) => {}
-                None => self.park(*target, &mut intents, &mut nodes),
+                // Only a text that lost its place just now waits for it. Of any other the reader
+                // has to hear.
+                None if matches!(step, StepChange::Remove(_, before) if before.contains(target)) => {
+                    self.park(*target, &mut intents, &mut nodes);
+                }
+                None => {}
             }
         }
         for (stroke, surface) in ink {
