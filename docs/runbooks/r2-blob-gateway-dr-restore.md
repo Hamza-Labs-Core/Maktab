@@ -78,7 +78,7 @@ To prevent revocation rollback:
    - From then on the corrected ACL decides, as before the restore: a later ACL change in the workspace does not bring a revoked account back. Only granting the same access again does.
    - A workspace the restored database does not have is logged as `drive.blob_reconcile_missing_workspace` and skipped.
    - **Last resort, manual repair.** Only if a workspace was somehow served unfenced between the restore and the reconcile (for example, a store started against the restored database without the ledger attached): the reconcile still decides every entry from `drive_ledger_applied`, so the ledgered revocations are made either way. Check afterwards that each revoked account in that workspace is refused, and make any revocation that is not again through the permissions service.
-4. **Reconcile the identity tables from the identity ledger** before anyone signs in. See [Sign-outs, devices and memberships](#sign-outs-devices-and-memberships) below. Until it has run, the restored region refuses every sign-in, session, refresh and socket ticket.
+4. **Reconcile the identity tables from the identity ledger** before anyone signs in. See [Sign-outs, devices and memberships](#sign-outs-devices-and-memberships) below. Until it has run, the restored region refuses every sign-in, session, refresh and socket ticket. A `maktab-server` with `MAKTAB_SHARING=on` runs it itself when it starts, so start it only after step 3.
 5. **Update the regional Worker's `MIN_GRANT_EPOCH` binding** to the new epoch returned by step 3.
    - Note: `MIN_GRANT_EPOCH` is validated strictly as a positive base-10 integer; any malformed value fails closed with HTTP `503`.
 6. **Rotate signing keys if compromise is suspected** (`GRANT_VERIFY_KEYS_JSON` + regional signer key), keeping `ROLLOUT_MODE = "deny_first"` until verification succeeds.
@@ -115,19 +115,21 @@ The restore work runs as its own role, `maktab_identity_restore`, through a logi
 
 `PgIdentityRestore::open` (and an in-memory store given a ledger) checks the fence first. If the store is fenced it logs `auth.restore_fence_set` and serves nothing until the reconcile. If not, it reads the ledger and makes only the entries the database has not applied, such as a change whose commit failed after its entry was written, and logs `auth.ledger_entries_applied`. It does not sign anyone else out for that: an entry names what it ends.
 
+The live server (`maktab-server serve` with `MAKTAB_SHARING=on`) opens the store this way when it starts, with the login of `MAKTAB_IDENTITY_RESTORE_DATABASE_URL` and the ledger in `$MAKTAB_CHECKPOINT_DIR/identity-revocations`, and a fenced store is reconciled right away. It logs `live.organization.reconciled`. If that fails it answers 503 and tries again with the next request.
+
 The store keeps a checkpoint (`auth_restore_state.ledger_checkpoint`), an hour behind the newest entry it has read, and reads the ledger from there on. A restore takes the checkpoint back with the database, so the reconcile reads everything written since the backup.
 
 ### After a restore
 
 1. Fence the store by hand before any server connects, and check that `auth_restore_pending()` is `true` (step 2 of the [restore sequence](#mandatory-restore-sequence-before-re-opening-traffic)). While it is fenced, nothing can sign in, and no session, refresh secret, sign-in transaction or socket ticket is honored.
-2. Run the reconcile (`PgIdentityRestore::reconcile`, or `reconcile_region` over every store of the region). In one transaction it makes every entry the database lacks again, then signs out every session and native sign-in issued no later than the restore point or the newest ledger entry, whichever is later, ends every open sign-in transaction and socket ticket, records the cluster's system identifier, timeline and the new checkpoint, and lifts the fence. It is logged as `auth.restore_reconcile` with the counts. A failure rolls it all back and leaves the store fenced: run it again.
+2. Run the reconcile (`PgIdentityRestore::reconcile`, or `reconcile_region` over every store of the region). In one transaction it makes every entry the database lacks again, then signs out every session and native sign-in issued no later than the restore point or the newest ledger entry, whichever is later, ends every open sign-in transaction and socket ticket, records the cluster's system identifier, timeline and the new checkpoint, and lifts the fence. It is logged as `auth.restore_reconcile` with the counts. A failure rolls it all back and leaves the store fenced: run it again. For the live server this step is a start: it runs the reconcile once, before it lets anybody in. One that was already running stays closed until it is restarted.
 3. **Everyone signs in again.** Devices stay enrolled, and memberships and bindings keep what the ledger says. This is the safe default for what no entry records, such as a refresh secret spent or a session rotated after the backup.
 
 ### The organization's own sign-in
 
 `organization_logins` goes back to the backup as well, so a provider that was replaced or switched off since then looks like the current one again. Each row names the version of the binding it was saved with. The live server compares it with the newest version in `$MAKTAB_CHECKPOINT_DIR/identity-revocations` and, when the ledger is ahead, refuses the restored provider and the shared sign-in alike. Operators of the deployment still get in.
 
-1. Keep the `identity-revocations` volume out of the restore, and check that it is mounted before the server starts. Without it nobody can sign in.
+1. Keep the `identity-revocations` volume out of the restore, and check that it is mounted before the server starts. Without it the server reconciles nothing and nobody can sign in.
 2. After the reconcile, an operator signs in, compares issuer, client ID, mail domains and the switch with what they should be, and saves the form. That is needed also when nothing in it has to change.
 3. Compare client ID and mail domains even when the server accepts the restored settings. The ledger records only a change of the provider or of the switch.
 

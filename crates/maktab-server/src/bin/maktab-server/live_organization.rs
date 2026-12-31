@@ -3,11 +3,7 @@
 //! stays with the deployment: here one only learns whether there is one.
 use super::policy::only;
 use super::*;
-use maktab_protocol::{
-    audit::{AuditEventCode, AuditOutcome},
-    auth::Issuer,
-    OperationId,
-};
+use maktab_protocol::{auth::Issuer, OperationId};
 use maktab_server::{
     audit::{
         self,
@@ -171,8 +167,13 @@ impl Store {
         let recorder = IdentityRecorder::new(self.identity.clone(), Arc::new(OsRandom));
         let entry = recorder.entry_id()?;
         let saved = self.app(|tx| {
+            // Saved with its record in the audit log, which is one of this region, or not at all.
+            tx.query_one(
+                "SELECT set_config('maktab.region',$1,true)",
+                &[&self.cfg.scope.region.as_str()],
+            )?;
             let row = tx.query_one(
-                "SELECT organization_login_set($1,$2,($3::text)::jsonb,$4,($5::text)::jsonb,$6)",
+                "SELECT organization_login_set($1,$2,($3::text)::jsonb,$4,($5::text)::jsonb,$6,$7)",
                 &[
                     &provider.issuer,
                     &provider.client_id,
@@ -180,6 +181,7 @@ impl Store {
                     &enabled,
                     &was,
                     &entry,
+                    &who.actor.0,
                 ],
             )?;
             // The sessions of before end with the binding, also after a restore: the ledger
@@ -198,15 +200,6 @@ impl Store {
         if !saved {
             return Err(CHANGED);
         }
-        // The two are of different roles in the database, and only what was saved is a success.
-        // Without its record the answer is no success either: to save again makes one.
-        self.drive(who.actor, |tx| {
-            let (event, done) = (AuditEventCode::Binding, AuditOutcome::Success);
-            Ok(tx.live_audit(who.actor, event, None, done, uuid()?)?)
-        })
-        .inspect_err(|_| {
-            tracing::warn!(name:"live.organization.unrecorded", accepted = false);
-        })?;
         let status = if before.provider.is_some() { 200 } else { 201 };
         let now = auth::Organization {
             handle: before.handle,

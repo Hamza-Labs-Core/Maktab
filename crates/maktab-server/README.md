@@ -26,6 +26,7 @@ The crate compiles natively and for `wasm32-unknown-unknown`. Regional PostgreSQ
 | `MAKTAB_DRIVE_LOCATOR_DATABASE_URL` | both | Pooled address, login `maktab_login_drive_locator` |
 | `MAKTAB_COLLAB_DATABASE_URL` | both | Pooled address, login `maktab_login_collab` |
 | `MAKTAB_AUDIT_SIGNER_DATABASE_URL` | both | Optional. Pooled address, login `maktab_login_audit_signer`. Without it `GET /v1/audit` answers 503. |
+| `MAKTAB_IDENTITY_RESTORE_DATABASE_URL` | both | Required with `MAKTAB_SHARING=on`, otherwise unused. Pooled address, login `maktab_login_identity_restore`. Give it to `migrate` too, which creates the login. |
 | `MAKTAB_OWNER_DATABASE_URL` | migrate only | Direct address, database owner. `serve` refuses to start when it is set. |
 
 A missing or invalid setting stops the program with exit code 2 and its name, never its value. The database connection always uses TLS and always checks the certificate and host name, whatever `sslmode` says; `SSL_CERT_FILE` names other trusted roots.
@@ -57,7 +58,9 @@ Mount a second volume of the same kind at `$MAKTAB_CHECKPOINT_DIR/identity-revoc
 
 After a restore, keep traffic closed. Read the surviving entries with `drive::pg::live::LiveLedger` and include them in the regional gateway's revocation reconcile before reopening. An entry absent from `drive_ledger_applied` fences the workspace. Reconcile reapplies revoked grants, limits downgraded roles and clears access to stopped documents. An earlier expiry conservatively removes the restored grant. Reconcile also covers a failed database commit after an entry was persisted.
 
-The identity reconcile reads the second volume with `auth::ledger_files::FileIdentityLedger`. If the database serves again without it, the server itself moves the sign-in on to the newest recorded version, which ends every session of an older one. The restored settings of the sign-in then count for nothing: only operators get in until one of them has saved them again. The same happens when a change of the sign-in failed after it was recorded. See the [restore runbook](../../docs/runbooks/r2-blob-gateway-dr-restore.md#the-organizations-own-sign-in).
+The identity tables are reconciled by the server itself, from the second volume, as it starts. It makes the changes again that the database lacks. If the database is fenced, by hand or because it noticed the restore, the server then signs everybody out and lifts the fence. Until that has worked nobody gets in: all live routes that need the database answer 503, and each new request tries again. So a missing volume, an unreadable record or a refused `maktab_login_identity_restore` keeps the server closed. The log says `live.organization.reconciled` with `accepted` true or false. A fence that is set while the server runs closes it until it is restarted.
+
+If a running server finds an unfenced database behind the ledger, it moves the sign-in on to the newest recorded version, which ends every session of an older one. The restored settings of the sign-in then count for nothing: only operators get in until one of them has saved them again. The same happens when a change of the sign-in failed after it was recorded. See the [restore runbook](../../docs/runbooks/r2-blob-gateway-dr-restore.md#the-organizations-own-sign-in).
 
 The database owner controls the second switch with `UPDATE public.sharing_settings SET enabled = true`. Leave it false for ordinary deployments. A mismatch returns 503 with `sharing_disabled_in_database` when the server is on or `sharing_enabled_in_database` when it is off. Check `/readyz` before admitting traffic. To disable, take the deployment out of service, set the database switch false and restart with sharing off.
 
@@ -80,7 +83,7 @@ The issuer must be `https`, without a slash at its end, and must not lead to a p
 
 #### The audit log
 
-Sign-ins, refused sign-ins, changes of access, revocations, changes of the sign-in and readings of the log are appended to the chain of the tenant, in the transaction of the change itself where the same role makes both. The setting of the organization's sign-in is recorded once it is saved, so a refused or failed change leaves no record of a success. If that record then cannot be written the answer is 503 although the setting is saved, and saving again records it. A document appears as a part of the hash of its ID, as on the Worker. `GET /v1/audit?after=<seq>` gives the log to an administrator who signed in with a second factor, and records that it was read.
+Sign-ins, refused sign-ins, changes of access, revocations, changes of the sign-in and readings of the log are appended to the chain of the tenant, in the transaction of the change itself where the same role makes both. The setting of the organization's sign-in and its record are saved by the same database function, so there is never one without the other. If the record cannot be written, the answer is 503 and nothing has changed. A document appears as a part of the hash of its ID, as on the Worker. `GET /v1/audit?after=<seq>` gives the log to an administrator who signed in with a second factor, and records that it was read.
 
 The Worker is independently disabled by default. From `workers/cloud-server`, use `npm run dry-run` and `npm run dry-run -- --env live-staging` to inspect the two binding sets. Neither profile configures a public route.
 

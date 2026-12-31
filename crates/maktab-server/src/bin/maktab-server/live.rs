@@ -14,7 +14,10 @@ use maktab_protocol::{
 };
 use maktab_server::{
     audit::api::{LIVE_PATH as AUDIT_LIVE, PATH as AUDIT},
-    auth::{ledger_files::FileIdentityLedger, store::StoreError},
+    auth::{
+        ledger::Startup, ledger_files::FileIdentityLedger, pg_restore::PgIdentityRestore,
+        store::StoreError,
+    },
     clock::{Clock, SystemClock},
     collab::{
         self, AuthSessionRef, AuthenticatedSession, CollabSocketSession, PostgresRoomWalStore,
@@ -163,6 +166,8 @@ struct Store {
     ledger: Arc<LiveLedger>,
     /// Remembers outside the database how the sign-in of the organization moved.
     identity: Arc<FileIdentityLedger>,
+    /// Whether the database has been brought up to that ledger since the server started.
+    reconciled: Arc<Mutex<bool>>,
     authority: Arc<AclAuthority>,
     cfg: Config,
     connect: Connections,
@@ -171,7 +176,37 @@ struct Store {
     idle: Option<Mutex<HashMap<&'static str, Client>>>,
 }
 impl Store {
+    /// Make again what the ledger has and the database lacks, and open a database that was
+    /// restored. That is done once, as the server starts. If it fails, for the ledger or the
+    /// database is not there, nobody gets in and the next request tries again.
+    fn reconcile(&self) -> Result<()> {
+        let mut done = self.reconciled.lock().map_err(|_| BUSY)?;
+        if *done {
+            return Ok(());
+        }
+        let run = || -> Result<()> {
+            let client = (self.connect)(db::IDENTITY_RESTORE_SERVICE_ROLE).ok_or(BUSY)?;
+            let region = self.cfg.scope.region;
+            let ledger = self.identity.clone();
+            let (restore, startup) =
+                PgIdentityRestore::open(region, client, ledger, SystemClock.now())?;
+            if startup == Startup::Fenced {
+                restore.reconcile(SystemClock.now())?;
+            }
+            Ok(())
+        };
+        let result = run();
+        *done = result.is_ok();
+        if *done {
+            tracing::info!(name:"live.organization.reconciled", accepted = true);
+        } else {
+            tracing::warn!(name:"live.organization.reconciled", accepted = false);
+        }
+        result
+    }
+    /// The only way to the database for everything that answers a request.
     fn client(&self, role: &str) -> Result<Client> {
+        self.reconcile()?;
         let mut client = (self.connect)(role).ok_or(BUSY)?;
         let row = client.query_one(db::RUNTIME_ROLE_POSTURE_SQL, &[&role])?;
         db::RolePosture::from_row(&row)
@@ -499,11 +534,15 @@ impl RoomRegistry {
         let store = Arc::new(Store {
             ledger,
             identity: Arc::new(FileIdentityLedger::new(region, tenant_id, entries)),
+            reconciled: Arc::default(),
             authority: Arc::new(authority),
             cfg,
             connect,
             idle: None,
         });
+        // Not with the first request: a restore should be over before anybody comes.
+        let starting = store.clone();
+        tokio::task::spawn_blocking(move || starting.reconcile());
         let workers = (0..4)
             .map(|_| {
                 let (tx, mut rx) = mpsc::channel::<Job>(128);
@@ -513,6 +552,7 @@ impl RoomRegistry {
                         store: Arc::new(Store {
                             ledger: store.ledger.clone(),
                             identity: store.identity.clone(),
+                            reconciled: store.reconciled.clone(),
                             authority: store.authority.clone(),
                             cfg: store.cfg.clone(),
                             connect: store.connect.clone(),

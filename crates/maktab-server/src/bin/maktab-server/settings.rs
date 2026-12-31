@@ -57,6 +57,14 @@ pub const AUDIT_LOGIN: Login = Login {
     role: db::AUDIT_SIGNER_SERVICE_ROLE,
 };
 
+/// Brings the sign-in up to its ledger as the server starts. Only a server that shares
+/// documents has a ledger, and that one needs it.
+pub const RESTORE_LOGIN: Login = Login {
+    setting: "MAKTAB_IDENTITY_RESTORE_DATABASE_URL",
+    name: "maktab_login_identity_restore",
+    role: db::IDENTITY_RESTORE_SERVICE_ROLE,
+};
+
 #[derive(Debug, Eq, PartialEq)]
 pub struct Problem {
     setting: &'static str,
@@ -162,6 +170,8 @@ impl Reader<'_> {
             let dir = PathBuf::from(s);
             (dir.is_absolute() && dir.is_dir()).then_some(dir)
         });
+        // Read with the other logins. Here it only must not be missing.
+        let restore = self.required(RESTORE_LOGIN.setting);
         let tenant = self.parsed("MAKTAB_LIVE_TENANT", id);
         let workspace = self.parsed("MAKTAB_LIVE_WORKSPACE", id);
         let key_id = self.parsed("MAKTAB_LIVE_KEY_ID", id);
@@ -176,6 +186,7 @@ impl Reader<'_> {
             Some((keys, root))
         });
         origin?;
+        restore?;
         let (keys, session_root) = keys?;
         let (tenant_id, workspace_id) = (TenantId(tenant?), WorkspaceId(workspace?));
         let outbox = WorkspaceBlobKeys::derive_from_regional_root(
@@ -204,10 +215,13 @@ impl Reader<'_> {
     }
 
     fn logins(&mut self) -> Vec<(Login, Config)> {
-        let audit = self.optional(AUDIT_LOGIN.setting).map(|_| AUDIT_LOGIN);
+        let more = [AUDIT_LOGIN, RESTORE_LOGIN].into_iter();
+        let given: Vec<Login> = more
+            .filter(|login| self.optional(login.setting).is_some())
+            .collect();
         LOGINS
             .into_iter()
-            .chain(audit)
+            .chain(given)
             .filter_map(|login| Some((login, self.address(login.setting, Some(login.name))?)))
             .collect()
     }

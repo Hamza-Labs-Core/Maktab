@@ -68,11 +68,17 @@ GRANT SELECT, INSERT, UPDATE ON organization_logins TO maktab_preauth;
 DO $$
 BEGIN
     IF NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
-        EXECUTE format('GRANT maktab_collab_definer, maktab_preauth TO %I WITH INHERIT FALSE, SET TRUE',
+        EXECUTE format('GRANT maktab_collab_definer, maktab_preauth, maktab_audit_definer TO %I WITH INHERIT FALSE, SET TRUE',
                        current_user);
     END IF;
 END $$;
 GRANT CREATE ON SCHEMA public TO maktab_collab_definer, maktab_preauth;
+
+-- For the function below. The role that calls it still cannot write a record of its own.
+SET LOCAL ROLE maktab_audit_definer;
+GRANT EXECUTE ON FUNCTION audit_append(uuid, uuid, text, uuid, text, integer, uuid)
+    TO maktab_preauth;
+RESET ROLE;
 
 SET LOCAL ROLE maktab_preauth;
 -- The only way to change a sign-in, for the tenant that the transaction is bound to. The
@@ -80,10 +86,13 @@ SET LOCAL ROLE maktab_preauth;
 -- another issuer or another switch the binding is a new one, and with it end the sessions and
 -- the sign-ins under way that began with the old one. That takes `p_entry`, the id of an entry
 -- of the identity ledger, which the caller appends before the commit (see 0609).
+-- What is saved is recorded in the audit log here, as a change that `p_actor` made: there is
+-- never one without the other. That takes the region of the transaction, and `p_entry` for
+-- every change, for it is the number of the record as well.
 -- Returns NULL when nothing was saved, 0 when the binding stays, and else its new version.
 CREATE FUNCTION public.organization_login_set(
     p_issuer text, p_client_id text, p_domains jsonb, p_enabled boolean, p_was jsonb,
-    p_entry uuid)
+    p_entry uuid, p_actor uuid)
 RETURNS bigint
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp
@@ -123,10 +132,14 @@ BEGIN
        SET issuer = excluded.issuer, client_id = excluded.client_id,
            domains = excluded.domains, enabled = excluded.enabled,
            binding_ver = excluded.binding_ver, updated_at = now();
+    -- The last statement, for the end of the chain is held until the commit.
+    PERFORM public.audit_append(v_tenant, p_actor, 'binding',
+        '00000000-0000-0000-0000-000000000000', 'success', 1, p_entry);
     RETURN CASE WHEN v_moves THEN v_ver ELSE 0 END;
 END $$;
-REVOKE ALL ON FUNCTION organization_login_set(text, text, jsonb, boolean, jsonb, uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION organization_login_set(text, text, jsonb, boolean, jsonb, uuid)
+REVOKE ALL ON FUNCTION organization_login_set(text, text, jsonb, boolean, jsonb, uuid, uuid)
+    FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION organization_login_set(text, text, jsonb, boolean, jsonb, uuid, uuid)
     TO maktab_app;
 RESET ROLE;
 
@@ -161,7 +174,7 @@ REVOKE CREATE ON SCHEMA public FROM maktab_collab_definer, maktab_preauth;
 DO $$
 BEGIN
     IF NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
-        EXECUTE format('REVOKE maktab_collab_definer, maktab_preauth FROM %I GRANTED BY %I',
+        EXECUTE format('REVOKE maktab_collab_definer, maktab_preauth, maktab_audit_definer FROM %I GRANTED BY %I',
                        current_user, current_user);
     END IF;
 END $$;

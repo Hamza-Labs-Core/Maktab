@@ -818,7 +818,9 @@ fn extract_normalized_loro_ops(
         .export_json_updates_without_peer_compression(&before, &after)
         .map_err(|_| VerifyRejection::Corrupt)?;
     let json = serde_json::to_value(&schema).map_err(|_| VerifyRejection::Corrupt)?;
-    let mut normalized = Vec::new();
+    let mut normalized: Vec<serde_json::Value> = Vec::new();
+    // Where the text inserted by the last operation ends, if that is what it did.
+    let mut end: Option<u64> = None;
     if let Some(changes) = json.get("changes").and_then(|v| v.as_array()) {
         for change in changes {
             if let Some(ops) = change.get("ops").and_then(|v| v.as_array()) {
@@ -840,6 +842,28 @@ fn extract_normalized_loro_ops(
                                     obj.insert("pos".into(), serde_json::json!(pos + 1 + len));
                                     obj.insert("len".into(), serde_json::json!(-len));
                                 }
+                            }
+                        }
+                    }
+                    // Loro keeps text typed on and on as one operation if the pieces happen to lie
+                    // next to each other in its memory, and else as several. So one change comes
+                    // out either way, and here it is always one: the same characters in the same
+                    // places, with the same clocks.
+                    let inserted = match (&content["type"], &content["pos"], &content["text"]) {
+                        (kind, pos, serde_json::Value::String(text)) if kind == "insert" => pos
+                            .as_u64()
+                            .map(|pos| (pos, pos.saturating_add(text.chars().count() as u64))),
+                        _ => None,
+                    };
+                    let follows = inserted.is_some_and(|(start, _)| end == Some(start));
+                    end = inserted.map(|(_, end)| end);
+                    if let (true, Some(last)) = (follows, normalized.last_mut()) {
+                        if Some(&last["container"]) == op.get("container") {
+                            if let (serde_json::Value::String(before), Some(text)) =
+                                (&mut last["content"]["text"], content["text"].as_str())
+                            {
+                                before.push_str(text);
+                                continue;
                             }
                         }
                     }

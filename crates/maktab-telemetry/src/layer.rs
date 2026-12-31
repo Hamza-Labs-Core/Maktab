@@ -792,6 +792,8 @@ fn live_fields(event: &Event<'_>) -> Option<Map<String, Value>> {
         | "live.cell.review_failed"
         | "live.mention.seen"
         | "live.organization.saved"
+        | "live.organization.reapplied"
+        | "live.organization.reconciled"
         | "live.comment"
         | "live.mention.queued"
         | "live.oidc.login"
