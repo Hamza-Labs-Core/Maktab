@@ -195,7 +195,9 @@ fn table_around(sheet: &Sheet, row: u32, col: u32) -> (MergedRange, bool) {
         }
         if found == old {
             let goes_on = found.start_row > 0 && in_row(found.start_row - 1)
-                || found.end_row + 1 < MAX_EXCEL_ROWS && in_row(found.end_row + 1);
+                || found.end_row + 1 < MAX_EXCEL_ROWS && in_row(found.end_row + 1)
+                || found.start_col > 0 && in_col(found.start_col - 1)
+                || found.end_col + 1 < MAX_EXCEL_COLS && in_col(found.end_col + 1);
             return (found, !goes_on);
         }
     }

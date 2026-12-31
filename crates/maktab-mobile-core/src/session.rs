@@ -28,7 +28,7 @@ use maktab_protocol::mobile::{
 use maktab_protocol::{ActorId, HomeRegion};
 use maktab_sign_pki::{TrustSnapshot, UnixTime};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -465,6 +465,8 @@ struct Core {
     steps: Vec<Uuid>,
     /// A step of the journal could not be made again.
     skipped: bool,
+    /// Typed texts whose slide was deleted by one of `steps`.
+    gone: HashSet<EditTarget>,
     history: History,
     edited: bool,
     _model: Permit,
@@ -597,6 +599,7 @@ impl MobileSession {
                         ink: Vec::new(),
                         steps: Vec::new(),
                         skipped: false,
+                        gone: HashSet::new(),
                         history: History::default(),
                         edited: false,
                         _model: model,
@@ -1422,6 +1425,15 @@ impl Core {
         self.engine.truncated() || self.skipped
     }
 
+    /// Refuse a change of a document that is only shown.
+    fn check_whole(&self) -> Result<(), MobileError> {
+        if self.incomplete() {
+            // Writing back a file that was not read whole would lose the rest.
+            return Err(MobileError::Partial);
+        }
+        Ok(())
+    }
+
     /// Remember that a saved change is not on the document. The reader is told.
     fn skip(&mut self) {
         self.skipped = true;
@@ -1532,7 +1544,7 @@ impl Core {
                 Saved::Text { target, text } => match self.put_text(target, &text)? {
                     Some(new) => changed |= new,
                     // A slide that was deleted takes its texts with it. No other text may go.
-                    None if self.shared.kind == EngineKind::Shara2e7 => {}
+                    None if self.gone.contains(&target) => {}
                     None => self.skip(),
                 },
                 Saved::Ink { surface, id, data } => {
@@ -1580,6 +1592,7 @@ impl Core {
             let bytes = self.original()?;
             self.engine = adapters::open(self.shared.kind, self.shared.format, bytes)?;
             self.steps.clear();
+            self.gone.clear();
             self.skipped = false;
             changed = true;
         }
@@ -1603,6 +1616,12 @@ impl Core {
                 .ok_or(MobileError::Stale)?;
         }
         self.engine.run(&step.command)?;
+        if matches!(step.command, StudioCommand::DeleteSlide { .. }) {
+            // Each of them had its place before, or this would not have been reached.
+            let known = step.texts.iter().filter_map(StepText::target);
+            let gone = known.filter(|target| self.engine.block(*target).is_none());
+            self.gone.extend(gone);
+        }
         Ok(())
     }
 
@@ -1631,10 +1650,7 @@ impl Core {
         if !self.engine.editable() || !text_window::is_plain_insert(&edit.text) {
             return Err(MobileError::Unsupported);
         }
-        if self.incomplete() {
-            // Writing back a file that was not read whole would lose the rest.
-            return Err(MobileError::Partial);
-        }
+        self.check_whole()?;
         let before = self.engine.block(edit.target).ok_or(MobileError::Stale)?;
         let (start, end) =
             text_window::checked_range(&before.text, edit.start_utf16, edit.end_utf16)?;
@@ -1699,9 +1715,7 @@ impl Core {
                 return Err(MobileError::Stale);
             }
             command.check()?;
-            if core.incomplete() {
-                return Err(MobileError::Partial);
-            }
+            core.check_whole()?;
             let step = core.step_of(&command)?;
             if !core.engine.run(&command)? {
                 return core.studio_receipt(false);
@@ -1786,12 +1800,18 @@ impl Core {
         step: &StepChange<'_>,
         ink: &[(Uuid, Option<u32>)],
     ) -> Result<(), MobileError> {
-        let known = self.store()?.texts();
+        let known = self.store()?.places();
         let texts: Vec<_> = known
             .into_iter()
-            .filter_map(|(target, _)| Some((target, self.engine.block(target)?.text)))
+            .map(|target| (target, self.engine.block(target).map(|block| block.text)))
             .collect();
-        self.store()?.record_step(step, &texts, ink)
+        self.store()?.record_step(step, &texts, ink)?;
+        if matches!(step, StepChange::Add(..)) {
+            // Only a deleted slide takes places away.
+            let gone = texts.iter().filter(|(_, text)| text.is_none());
+            self.gone.extend(gone.map(|(target, _)| *target));
+        }
+        Ok(())
     }
 
     fn keep_step(&mut self, command: StudioCommand, step: &str) -> Result<Past, MobileError> {
@@ -1914,6 +1934,7 @@ impl Core {
         op_id: &str,
         stroke: InkStroke,
     ) -> Result<SaveReport, MobileError> {
+        self.check_whole()?;
         let id = stroke_id(op_id)?;
         stroke.check()?;
         let known = lock(&self.shared.state)
@@ -1950,6 +1971,7 @@ impl Core {
     }
 
     fn remove_ink(&mut self, op_id: &str) -> Result<SaveReport, MobileError> {
+        self.check_whole()?;
         let id = stroke_id(op_id)?;
         let store = self.store()?;
         store.remove_ink(id)?;

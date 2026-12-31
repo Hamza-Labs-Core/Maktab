@@ -4413,19 +4413,24 @@ pub fn AppShell() -> impl IntoView {
     };
     let run_studio = keep(move |effects: Vec<StudioEffect>| {
         let host = engine_host.get_value();
-        for effect in effects {
+        let mut effects = VecDeque::from(effects);
+        while let Some(effect) = effects.pop_front() {
             match effect {
                 StudioEffect::Ask(ask) => {
                     let topic = StudioTopic::of(&ask);
                     if let Err(code) = host.studio_ask(ask, None) {
-                        studio.update(|state| state.failed(topic, code));
+                        let next = studio.try_update(|state| state.failed(topic, code));
+                        effects.extend(next.unwrap_or_default());
                     }
                 }
                 StudioEffect::List(tabs, list) => {
                     let len = list.len() as u32;
                     let ask = StudioAsk::Recipients { tabs, len };
                     if let Err(code) = host.studio_ask(ask, Some(list)) {
-                        studio.update(|state| state.failed(StudioTopic::Recipients, code));
+                        // The panel goes back to the list the worker has.
+                        let topic = StudioTopic::Recipients;
+                        let next = studio.try_update(|state| state.failed(topic, code));
+                        effects.extend(next.unwrap_or_default());
                     }
                 }
                 StudioEffect::Edit(edits) => {

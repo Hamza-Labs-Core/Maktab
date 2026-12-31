@@ -43,7 +43,7 @@ struct ViewerView: View {
                     model: model,
                     info: model.info,
                     dark: darkPages,
-                    pen: pen,
+                    pen: pen && !model.info.partial,
                     only: sheets ? page : nil,
                     onPage: { if !sheets { page = $0 } },
                     onRefused: tell
@@ -110,9 +110,12 @@ struct ViewerView: View {
         VStack(spacing: 0) {
             if sheets, surfaces.count > 1 { tabs }
             HStack(spacing: 4) {
-                ToolButton(icon: "pencil.tip", name: .pen, on: pen) { pen.toggle() }
-                if !model.strokes.isEmpty {
-                    ToolButton(icon: "arrow.uturn.backward", name: .undo) { Task { await model.undoStroke() } }
+                // A document that is not whole is only shown.
+                if !model.info.partial {
+                    ToolButton(icon: "pencil.tip", name: .pen, on: pen) { pen.toggle() }
+                    if !model.strokes.isEmpty {
+                        ToolButton(icon: "arrow.uturn.backward", name: .undo) { Task { await model.undoStroke() } }
+                    }
                 }
                 if model.info.editable {
                     ToolButton(icon: "character.cursor.ibeam", name: .edit) { panel = .edit }

@@ -38,6 +38,8 @@ const PARAGRAPH: &str = "paragraph";
 const CELL: &str = "cell";
 const INK: &str = "ink-stroke";
 const STEP: &str = "studio-step";
+/// End of the reference of a text whose place was taken back.
+const PARKED: &str = "/gone";
 
 /// Whether the last edit is safe, in the words of the SDK.
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
@@ -156,6 +158,11 @@ fn target_of(reference: &str) -> Option<EditTarget> {
         _ => return None,
     };
     parts.next().is_none().then_some(target)
+}
+
+/// The place of a text, also when it is not in the document now.
+fn place_of(reference: &str) -> Option<EditTarget> {
+    target_of(reference.strip_suffix(PARKED).unwrap_or(reference))
 }
 
 /// A stroke whose slide was deleted keeps its number, so that undo finds it again.
@@ -297,9 +304,17 @@ impl OfflineStore {
         let old = intents.len();
         let (reference, kind) = reference_of(target);
         let id = mint_entity_id(self.scope.doc_id, self.source, &reference);
-        let known = self.nodes.get(&id).map(|node| node.text.clone());
-        let live = match known {
-            Some(text) => text,
+        let live = match self.nodes.get(&id) {
+            Some(node) => {
+                if node.reference != reference {
+                    intents.push(Intent::SetAttr {
+                        id,
+                        key: REFERENCE.into(),
+                        value: Some(reference.clone()),
+                    });
+                }
+                node.text.clone()
+            }
             None => {
                 intents.push(Intent::CreateNode {
                     id,
@@ -386,6 +401,38 @@ impl OfflineStore {
             .collect()
     }
 
+    /// Every place that was ever typed in, also those that are not in the document now.
+    pub(crate) fn places(&self) -> Vec<EditTarget> {
+        let texts = self.nodes.values();
+        let texts = texts.filter(|node| matches!(node.kind.as_str(), PARAGRAPH | CELL));
+        texts.filter_map(|node| place_of(&node.reference)).collect()
+    }
+
+    /// Keep a text for the time when its place comes back.
+    fn park(
+        &self,
+        target: EditTarget,
+        intents: &mut Vec<Intent>,
+        nodes: &mut Vec<(EntityId, Node)>,
+    ) {
+        let (reference, _) = reference_of(target);
+        let known = self.nodes.iter();
+        for (id, node) in known.filter(|(_, node)| node.reference == reference) {
+            let parked = format!("{reference}{PARKED}");
+            intents.push(Intent::SetAttr {
+                id: *id,
+                key: REFERENCE.into(),
+                value: Some(parked.clone()),
+            });
+            let node = Node {
+                reference: parked,
+                kind: node.kind.clone(),
+                text: node.text.clone(),
+            };
+            nodes.push((*id, node));
+        }
+    }
+
     fn number_of(node: &Node) -> Option<u64> {
         if node.kind != STEP {
             return None;
@@ -408,11 +455,11 @@ impl OfflineStore {
     }
 
     /// Keep a step, or take one away, together with what it did to the texts and pen strokes
-    /// that are known here. All of it is kept, or nothing.
+    /// that are known here. A text without a place is `None`. All of it is kept, or nothing.
     pub(crate) fn record_step(
         &mut self,
         step: &StepChange<'_>,
-        texts: &[(EditTarget, String)],
+        texts: &[(EditTarget, Option<String>)],
         ink: &[(Uuid, Option<u32>)],
     ) -> Result<(), MobileError> {
         let mut intents = Vec::new();
@@ -452,7 +499,12 @@ impl OfflineStore {
             }
         }
         for (target, text) in texts {
-            nodes.extend(self.text_intents(*target, text, text, &mut intents));
+            match text {
+                Some(text) => nodes.extend(self.text_intents(*target, text, text, &mut intents)),
+                // Whoever makes the step again sees that it took the place away.
+                None if matches!(step, StepChange::Add(..)) => {}
+                None => self.park(*target, &mut intents, &mut nodes),
+            }
         }
         for (stroke, surface) in ink {
             let id = EntityId(*stroke);

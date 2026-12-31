@@ -169,9 +169,12 @@ fun ViewerScreen(model: ViewerModel, activity: FragmentActivity, onBack: () -> U
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        ToolSwitch(R.drawable.ic_pen, R.string.pen, pen) { pen = it }
-                        if (model.strokes.isNotEmpty()) {
-                            ToolButton(R.drawable.ic_undo, R.string.undo, onClick = model::undoStroke)
+                        // A document that is not whole is only shown.
+                        if (!info.partial) {
+                            ToolSwitch(R.drawable.ic_pen, R.string.pen, pen) { pen = it }
+                            if (model.strokes.isNotEmpty()) {
+                                ToolButton(R.drawable.ic_undo, R.string.undo, onClick = model::undoStroke)
+                            }
                         }
                         if (info.editable) {
                             ToolButton(R.drawable.ic_edit, R.string.edit, Modifier.testTag("edit")) { panel = Panel.EDIT }
@@ -211,7 +214,7 @@ fun ViewerScreen(model: ViewerModel, activity: FragmentActivity, onBack: () -> U
                     modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerHigh).testTag("paper"),
                     update = { canvas ->
                         canvas.darkPages = darkPages
-                        canvas.penMode = pen
+                        canvas.penMode = pen && !info.partial
                         canvas.only = if (sheets) page else null
                         canvas.onPage = { if (!sheets) page = it }
                         canvas.contentDescription = model.title
