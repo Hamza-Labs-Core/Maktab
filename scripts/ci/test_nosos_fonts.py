@@ -1,4 +1,5 @@
 """The fonts come from exactly the pinned commit, or the build stops."""
+import contextlib
 from pathlib import Path
 import os
 import stat
@@ -8,7 +9,7 @@ import unittest
 from unittest import mock
 
 import nosos_fonts
-from nosos_fonts import MANIFEST, fetch, pinned, remove
+from nosos_fonts import MANIFEST, fetch, is_link, pinned, remove
 
 GOOD, OTHER = "a" * 40, "b" * 40
 
@@ -47,6 +48,15 @@ def files(folder: Path) -> dict:
     return {path.relative_to(folder).as_posix(): path.read_bytes() for path in folder.rglob("*") if path.is_file()}
 
 
+def junction(target: Path, name: Path) -> None:
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(name), str(target)], check=True, stdout=subprocess.DEVNULL)
+
+
+def python_3_11():
+    """Python 3.11 has no Path.is_junction, so nothing there says that a folder is a junction."""
+    return mock.patch.object(Path, "is_junction", lambda _path: False, create=True)
+
+
 def link(target: Path, name: Path) -> None:
     try:
         name.symlink_to(target, target_is_directory=True)
@@ -54,7 +64,7 @@ def link(target: Path, name: Path) -> None:
         if os.name != "nt":
             raise
         # Windows lets everybody make a junction, but not a symbolic link.
-        subprocess.run(["cmd", "/c", "mklink", "/J", str(name), str(target)], check=True, stdout=subprocess.DEVNULL)
+        junction(target, name)
 
 
 class Fetch(unittest.TestCase):
@@ -210,6 +220,48 @@ class Fetch(unittest.TestCase):
                 self.assertEqual(files(target), before)
                 self.assertTrue(os.path.lexists(self.fonts))
                 self.assert_only("fonts", "target")
+
+    @unittest.skipUnless(os.name == "nt", "only Windows has junctions")
+    def test_a_junction_to_empty_folders_is_refused(self):
+        # Without the junction these folders would be replaced.
+        target = self.fonts.parent / "target"
+        for name in (".git/info", "nosos-text/fonts"):
+            (target / name).mkdir(parents=True)
+        junction(target, self.fonts)
+        before = sorted(target.rglob("*"))
+        for why, version in {"this Python": contextlib.nullcontext(), "Python 3.11": python_3_11()}.items():
+            with self.subTest(why), version:
+                with self.assertRaises(FileExistsError):
+                    fetch(self.source, self.commits[0], self.fonts)
+                self.assertTrue(os.path.samefile(self.fonts, target))
+                self.assertEqual(sorted(target.rglob("*")), before)
+                self.assert_only("fonts", "target")
+
+
+class IsLink(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    @unittest.skipUnless(os.name == "nt", "only Windows has junctions")
+    def test_a_junction_is_a_link_also_for_python_3_11(self):
+        target, name = self.folder / "target", self.folder / "junction"
+        target.mkdir()
+        junction(target, name)
+        self.assertTrue(is_link(name))
+        with python_3_11():
+            self.assertTrue(is_link(name))
+            self.assertFalse(is_link(target))
+            target.rmdir()
+            self.assertTrue(is_link(name), "a junction to nothing")
+
+    def test_a_folder_a_file_and_nothing_are_no_links(self):
+        (self.folder / "file").write_text("x")
+        with python_3_11():
+            for path in (self.folder, self.folder / "file", self.folder / "none"):
+                with self.subTest(path.name):
+                    self.assertFalse(is_link(path))
 
 
 class Remove(unittest.TestCase):
