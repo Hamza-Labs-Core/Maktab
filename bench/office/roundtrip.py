@@ -140,12 +140,30 @@ def animations(tree: ET.Element):
     return [plain(node) for node in tree.iter(PRESENTATION + 'timing')]
 
 
-def pivots(tree: ET.Element):
-    """What makes a PivotTable: its fields and where it stands, its cache, or the list of caches."""
-    wanted = PIVOT_PARTS.get(local(tree.tag), ())
+def rels_for(package: Package, part: str) -> dict[str, tuple[str, str]]:
+    """What the ids in a part stand for: the kind of link and the part it leads to, if that is there."""
+    folder, name = posixpath.split(part)
+    rels = posixpath.join(folder, '_rels', name + '.rels')
+    found = {link.get('Id', ''): (link.get('Type', '').rsplit('/', 1)[-1], resolve(rels, link))
+             for link in package.trees.get(rels, ())}
+    return {i: (kind, target) for i, (kind, target) in found.items() if target in package.parts}
+
+
+def pivots(package: Package, part: str, tree: ET.Element):
+    """What makes a PivotTable: its fields and where it stands, its cache with the records, or the
+    list of caches. An id counts as the part it leads to, because a program may number them anew."""
+    kind, linked = local(tree.tag), rels_for(package, part)
+
+    def leads_to(node: ET.Element):
+        # `r:id`, and not an `id` of the element itself.
+        return next((linked.get(value) for name, value in node.attrib.items() if name.startswith('{') and local(name) == 'id'), None)
+
+    wanted = PIVOT_PARTS.get(kind, ())
     return (tree.get('cacheId') if wanted else None,
             [plain(node) for name in wanted for node in tree if local(node.tag) == name],
-            [plain(node) for node in tree.iter() if local(node.tag) == 'pivotCaches'])
+            leads_to(tree) if kind == 'pivotCacheDefinition' else None,
+            (tree.get('count'), [plain(node) for node in tree if local(node.tag) == 'r']) if kind == 'pivotCacheRecords' else None,
+            [[(cache.get('cacheId'), leads_to(cache)) for cache in node] for node in tree.iter() if local(node.tag) == 'pivotCaches'])
 
 
 def pivot_links(part: str, tree: ET.Element) -> Counter:
@@ -168,11 +186,24 @@ def connections(tree: ET.Element) -> Counter:
     return Counter(tuple(sorted(node.attrib.items())) for node in tree.iter(VISIO + 'Connect'))
 
 
-def inside(part: str, before: ET.Element, after: ET.Element, removed: set[tuple[str, str]]):
+def unlinked(rels: str, old: Package, new: Package, touched: set[str]) -> bool:
+    """Whether a PivotTable, a cache or its records can no longer be found from the part that these
+    relationships belong to. If that part was edited too, `inside` compares it."""
+    if rels in new.trees and old.same(new, rels):
+        return False
+    source = source_of(rels)
+    if pivot_links(rels, old.trees[rels]) - (pivot_links(rels, new.trees[rels]) if rels in new.trees else Counter()):
+        return True
+    return source not in touched and source in old.trees and source in new.trees and (
+        pivots(old, source, old.trees[source]) != pivots(new, source, new.trees[source]))
+
+
+def inside(part: str, old_package: Package, new_package: Package, removed: set[tuple[str, str]]):
     """What a part that was edited still has to have."""
+    before, after = old_package.trees[part], new_package.trees[part]
     if animations(before) != animations(after):
         yield 'animation'
-    if pivots(before) != pivots(after) or pivot_links(part, before) - pivot_links(part, after):
+    if pivots(old_package, part, before) != pivots(new_package, part, after):
         yield 'pivot'
     old, new = shapes(before), shapes(after)
     gone = {shape for name, shape in removed if name == part}
@@ -248,11 +279,11 @@ def losses(before: bytes, after: bytes, touched=(), removed=(), limit: int = LIM
         elif name not in touched:
             if not old.same(new, name):
                 found.append(Loss(kind_of(name), name))
-                # A sheet that no longer refers to its PivotTable has lost it.
-                if name in old.trees and pivot_links(name, old.trees[name]) - pivot_links(name, new.trees[name]):
-                    found.append(Loss('pivot', name))
         elif name in old.trees:
-            found += [Loss(kind, name) for kind in inside(name, old.trees[name], new.trees[name], set(removed))]
+            found += [Loss(kind, name) for kind in inside(name, old, new, set(removed))]
+        # Whether or not the edit may change it: a link that leads nowhere is a loss.
+        if name.endswith('.rels') and unlinked(name, old, new, touched):
+            found.append(Loss('pivot', name))
     # What was wrong before is no loss.
     for rule in (broken_links, untyped, misbuilt):
         known = set(rule(old))

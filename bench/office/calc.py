@@ -291,7 +291,7 @@ def places(tree: ET.Element) -> dict[str, tuple]:
 def check_layout(data: bytes, oracle: dict) -> list[str]:
     package, problems, near = Package(data), [], oracle['tolerance']
     size = package.trees[DECK].find(f'{{{P}}}sldSz') if DECK in package.trees else None
-    if size is None or [int(size.get('cx', 0)), int(size.get('cy', 0))] != oracle['size']:
+    if size is None or [whole(size.get('cx', '0')), whole(size.get('cy', '0'))] != oracle['size']:
         problems.append('the slide has another size')
     # In the order of the presentation, whatever a program calls its parts.
     links = 'ppt/_rels/presentation.xml.rels'

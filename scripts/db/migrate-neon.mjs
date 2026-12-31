@@ -4,6 +4,20 @@ import { createRequire } from "node:module";
 const root = new URL("../../workers/cloud-server/",import.meta.url);
 const sql = readFileSync(new URL("schema.sql",root),"utf8");
 
+/** The names of the columns in the body of a CREATE TABLE. Several can stand on one line, and a
+    comma inside of parentheses separates nothing. */
+function columnsOf(body) {
+  const parts = [""];
+  let depth = 0;
+  for (const char of body.replace(/--.*/g,"")) {
+    if (char==="(") depth++;
+    if (char===")") depth--;
+    if (char==="," && !depth) parts.push(""); else parts[parts.length-1] += char;
+  }
+  return parts.map(part => part.trim()).filter(part => part && !/^(PRIMARY|UNIQUE|CHECK|FOREIGN|CONSTRAINT|EXCLUDE)\b/i.test(part))
+    .map(part => /^\w+/.exec(part)[0]);
+}
+
 /** One SELECT that names everything of schema.sql that a database does not have: one row for each.
     It is made from schema.sql, so it cannot fall behind. A function has to have the same body, or
     an older rule would pass for the new one. */
@@ -12,6 +26,8 @@ function lacks() {
   const add = (kind,name,place,body) => found.push([kind,name,place,body]);
   const plain = sql.replaceAll("\r","");
   for (const [,table] of plain.matchAll(/CREATE TABLE IF NOT EXISTS maktab_live\.(\w+)/g)) add("table",table);
+  for (const [,table,body] of plain.matchAll(/CREATE TABLE IF NOT EXISTS maktab_live\.(\w+)\s*\(([\s\S]*?)\n\);/g))
+    for (const column of columnsOf(body)) add("column",column,table);
   for (const [,table,columns] of plain.matchAll(/ALTER TABLE maktab_live\.(\w+)([^;]*);/g))
     for (const [,column] of columns.matchAll(/ADD COLUMN IF NOT EXISTS (\w+)/g)) add("column",column,table);
   for (const [,index,table] of plain.matchAll(/CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (\w+) ON maktab_live\.(\w+)/g)) add("index",index,table);
@@ -23,7 +39,8 @@ ${found.map(row => "  ("+Array.from({length:4},(_,i) => text(row[i])).join(",")+
 rel AS (SELECT c.oid,c.relname,c.relkind FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace s ON s.oid=c.relnamespace WHERE s.nspname='maktab_live')
 SELECT n.kind||' '||coalesce(n.place||'.','')||n.name AS missing FROM needed n WHERE NOT CASE n.kind
   WHEN 'table' THEN EXISTS(SELECT 1 FROM rel WHERE relname=n.name AND relkind='r')
-  WHEN 'column' THEN EXISTS(SELECT 1 FROM rel JOIN pg_catalog.pg_attribute a ON a.attrelid=rel.oid
+  -- Of a table that is missing, only the table is named.
+  WHEN 'column' THEN NOT EXISTS(SELECT 1 FROM rel WHERE relname=n.place) OR EXISTS(SELECT 1 FROM rel JOIN pg_catalog.pg_attribute a ON a.attrelid=rel.oid
     WHERE relname=n.place AND attname=n.name AND NOT attisdropped)
   WHEN 'index' THEN EXISTS(SELECT 1 FROM rel JOIN pg_catalog.pg_index i ON i.indexrelid=rel.oid JOIN rel t ON t.oid=i.indrelid
     WHERE rel.relname=n.name AND t.relname=n.place AND i.indisvalid)

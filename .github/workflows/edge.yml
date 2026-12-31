@@ -72,6 +72,8 @@ jobs:
           test -z "$missing"
           missing="$(psql "$db" -v ON_ERROR_STOP=1 -qAt -c 'BEGIN' -c 'DROP TABLE maktab_live.mentions' -f "$RUNNER_TEMP/check.sql" -c 'ROLLBACK')"
           test "$missing" = $'index mentions.live_mentioned\ntable mentions'
+          missing="$(psql "$db" -v ON_ERROR_STOP=1 -qAt -c 'BEGIN' -c 'ALTER TABLE maktab_live.mentions DROP COLUMN thread' -f "$RUNNER_TEMP/check.sql" -c 'ROLLBACK')"
+          test "$missing" = 'column mentions.thread'
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
         with:
           toolchain: ${{ env.STABLE_RUST }}
