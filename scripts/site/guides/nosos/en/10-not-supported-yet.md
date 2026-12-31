@@ -4,14 +4,14 @@ These things do not work in this version of Nosos.
 
 ## Files
 
-- **Save an OpenDocument file that holds pictures, headers, footers, notes, comments or tracked changes as a Word file.** Nosos says so, and offers a copy that has all of your text and names what it lacks. You can also save the text with **Export** as `.md`, `.html` or `.txt`.
+- **Save an OpenDocument file that holds some pictures, headers or footers as a Word file.** Nosos says so, and offers a copy that has all of your text and names what it lacks. You can also save the text with **Export** as `.md`, `.html` or `.txt`.
 - **Files over 64 MB.** They do not open.
 - **More than 10,000 pages.** A longer document opens for reading only, or not at all.
 
 ## Text
 
 - **Replace in notes and comments.** The search finds text there. Replace leaves it as it is.
-- **Converting tracked changes from OpenDocument to Word.** Accept or reject them in the original first. Compare and Combine create Word revisions directly.
+- **Moving every tracked change between Word and OpenDocument.** Changes to table rows and cells, numbering, page setup, headers and footers, and text that was moved, stay only in the file they came in. So does deleted text that runs over several paragraphs in an OpenDocument file, or that holds a picture, a note or a field. Accept or reject them in the original first.
 - **Other proofing languages.** Spelling, basic grammar and the small offline thesaurus cover English and Arabic. Other language tags are kept in the document.
 - **Editing linked charts.** Keep their original workbook and use Word to change its data.
 

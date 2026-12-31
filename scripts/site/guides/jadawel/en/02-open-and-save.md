@@ -53,7 +53,7 @@ If a file was moved or deleted, Jadawel says so and offers to remove it from the
 
 Some files open for reading only. A line at the bottom of the grid says why:
 
-- **Read only: this workbook is too large to edit in Jadawel.** The workbook has more than 500,000 cells, or it was too large to load in full.
+- **Read only: this workbook is too large to edit in Jadawel.** The workbook has more than 4,000,000 cells, or it was too large to load in full.
 - **Read only: every sheet in this workbook is hidden.**
 
 In a read-only workbook you can look, search and copy cells. You cannot change, save or export it.
@@ -80,7 +80,7 @@ If the file cannot be replaced, a message says why. It can be read-only, open in
 
 ### Macros, templates and OpenDocument files
 
-A file with macros (`.xlsm`) keeps them, and a template (`.xltx`, `.xltm`) stays a template. Jadawel saves OpenDocument files (`.ods`), keeping the sheet direction, values, dates, cell links, notes and OpenFormula formulas. Extra files in the package stay intact. Sheet formatting, charts, threaded replies and Excel features such as macros can be lost. Review the warning before replacing the original.
+A file with macros (`.xlsm`) keeps them, and a template (`.xltx`, `.xltm`) stays a template. Jadawel saves OpenDocument files (`.ods`), keeping the sheet direction, values, dates, cell links, notes, names, OpenFormula formulas, merged cells, row and column sizes and common formatting. Extra files in the package stay intact. Underlines, special number formats, dates that are not written like 2026-12-30, whatever is hidden under merged cells, page setup, print areas, repeating print titles, charts, tables, filters, pivot tables, sheet passwords, threaded replies and Excel features such as macros can be lost. The warning names what this file would lose. Review it before replacing the original.
 
 Edit the numbers and save as `.xlsm` to keep the macros, buttons, ActiveX controls, embedded objects, sheet backgrounds and custom XML. Jadawel never runs macros or activates objects. When a preview is available, use **Next picture** in the command field to move to it and hear its description. If you choose `.xlsx`, Jadawel warns you before removing macros from the saved copy.
 

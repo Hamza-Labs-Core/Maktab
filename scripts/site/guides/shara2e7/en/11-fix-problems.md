@@ -36,6 +36,7 @@ An empty window opens, and a line says **Could not open “name”.** Check thes
 - The file is still there, and it is a `.pptx`, `.ppt`, `.pptm`, `.ppsx`, `.potx`, `.odp` or `.otp` presentation.
 - For an encrypted `.pptx`, check the password and keyboard language. Encrypted binary `.ppt` files are unsupported.
 - It is not damaged, and it is under 32 MB.
+- It has no more than 2,048 slides.
 
 ## A presentation opens for reading only
 
@@ -43,7 +44,7 @@ A line says why:
 
 - **The presentation is still loading. Try again in a moment.** Wait until the status bar stops saying **Preparing for editing…**.
 - **Part of this presentation could not be read.**
-- **The editor does not support the size or contents of this presentation.** The file has more than 512 slides, or more content than the editor holds.
+- **The editor does not support the size or contents of this presentation.** The file has more content than the editor holds.
 
 You can still read and show the slides. To edit, make the file smaller, or use the program that made it. See [Open a presentation](02-open-a-presentation.md#if-the-slides-cannot-be-edited).
 
