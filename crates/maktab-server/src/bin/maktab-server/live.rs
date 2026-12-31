@@ -14,6 +14,7 @@ use maktab_protocol::{
 };
 use maktab_server::{
     audit::api::{LIVE_PATH as AUDIT_LIVE, PATH as AUDIT},
+    auth::{ledger_files::FileIdentityLedger, store::StoreError},
     clock::{Clock, SystemClock},
     collab::{
         self, AuthSessionRef, AuthenticatedSession, CollabSocketSession, PostgresRoomWalStore,
@@ -106,6 +107,11 @@ impl From<DriveError> for Failure {
         }
     }
 }
+impl From<StoreError> for Failure {
+    fn from(_: StoreError) -> Self {
+        BUSY
+    }
+}
 impl From<WireErrorCode> for Failure {
     fn from(e: WireErrorCode) -> Self {
         match e {
@@ -155,6 +161,8 @@ fn error(e: Failure) -> Response {
 
 struct Store {
     ledger: Arc<LiveLedger>,
+    /// Remembers outside the database how the sign-in of the organization moved.
+    identity: Arc<FileIdentityLedger>,
     authority: Arc<AclAuthority>,
     cfg: Config,
     connect: Connections,
@@ -484,8 +492,13 @@ impl RoomRegistry {
         let ledger = Arc::new(LiveLedger::new(cfg.scope, cfg.root.join("revocations")));
         let authority = AclAuthority::new(Arc::new(SystemClock), ShareOrgPolicy::default())
             .with_revocation_ledger(ledger.clone());
+        let DriveScope {
+            tenant_id, region, ..
+        } = cfg.scope;
+        let entries = cfg.root.join("identity-revocations");
         let store = Arc::new(Store {
             ledger,
+            identity: Arc::new(FileIdentityLedger::new(region, tenant_id, entries)),
             authority: Arc::new(authority),
             cfg,
             connect,
@@ -499,6 +512,7 @@ impl RoomRegistry {
                     let mut rt = Runtime {
                         store: Arc::new(Store {
                             ledger: store.ledger.clone(),
+                            identity: store.identity.clone(),
                             authority: store.authority.clone(),
                             cfg: store.cfg.clone(),
                             connect: store.connect.clone(),
@@ -868,7 +882,13 @@ impl Runtime {
         if room.compare(&store, id).is_err() {
             tracing::warn!(name:"live.cell.review_failed", accepted = false);
         }
-        Ok(outbound(frames))
+        let mut frames = outbound(frames);
+        // Nothing comes after the end.
+        if frames.iter().all(|Frame(op, _)| *op != 8) {
+            let peer = room.peers.get_mut(&sid).ok_or(DENIED)?;
+            frames.extend(peer.beside(&who));
+        }
+        Ok(frames)
     }
 }
 
@@ -883,6 +903,20 @@ fn outbound(messages: Vec<WsMessage>) -> Vec<Frame> {
         .collect()
 }
 impl Peer {
+    /// What an editor hears besides the frames of the document, for comments are kept beside
+    /// it: that there are new ones, which are then asked for, and what waits for this person.
+    /// It is text, so nobody takes it for a frame.
+    fn beside(&mut self, who: &policy::Visitor) -> Vec<Frame> {
+        let rev = who.notes_rev();
+        let news = self.seen.unwrap_or(0) != rev;
+        self.seen = Some(rev);
+        news.then(|| json!({"kind":"comments","rev":rev}))
+            .into_iter()
+            .chain(self.notices.drain(..))
+            .map(|notice| Frame(1, notice.to_string().into_bytes()))
+            .collect()
+    }
+
     // A revision notification instructs the browser to refresh /projection.
     // The socket has no path to a checkpoint, raw update or the editor queue.
     fn projection(

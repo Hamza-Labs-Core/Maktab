@@ -50,6 +50,9 @@ pub(super) struct Organization {
     pub handle: String,
     pub provider: Option<Provider>,
     pub enabled: bool,
+    /// A restore of the database brought these back, and the ledger knows of a later change.
+    /// Then only the operators get in, until one of them has saved how it is to be.
+    pub outdated: bool,
 }
 
 impl From<Refusal> for Failure {
@@ -89,11 +92,25 @@ impl Store {
                 "SELECT set_config('maktab.tenant_id',$1,true)",
                 &[&self.cfg.scope.tenant_id.0.to_string()],
             )?;
-            if tx
-                .query_one("SELECT auth_restore_pending()", &[])?
-                .get::<_, bool>(0)
-            {
+            let tenant = self.cfg.scope.tenant_id.0;
+            let row = tx.query_one(
+                "SELECT auth_restore_pending(),coalesce((SELECT binding_ver
+                 FROM org_identity_bindings WHERE tenant_id=$1),0)",
+                &[&tenant],
+            )?;
+            if row.get(0) {
                 return Err(BUSY);
+            }
+            // What the ledger has and the database lacks: a restore that nobody noticed, or
+            // a change that failed after its entry. Either way no session outlives it.
+            let known = u64::try_from(row.get::<_, i64>(1)).map_err(|_| BUSY)?;
+            for moved in self.identity.moves_after(known)? {
+                let version = i64::try_from(moved.version).map_err(|_| BUSY)?;
+                tx.query_one(
+                    "SELECT auth_lower_binding($1,$2,$3,$4)",
+                    &[&tenant, &version, &moved.enabled, &moved.entry],
+                )?;
+                tracing::warn!(name:"live.organization.reapplied", accepted = true);
             }
             let value = f(&mut tx)?;
             tx.commit()?;
@@ -152,9 +169,12 @@ impl Store {
 
     pub(super) fn organization(&self) -> Result<Organization> {
         let env = self.cfg.site.environment();
+        // Before the settings: a change in between is newer in both or in neither.
+        let newest = self.identity.newest()?;
         let row = self.app(|tx| {
             Ok(tx.query_opt(
-                "SELECT b.org_handle,o.issuer,o.client_id,o.domains::text,o.enabled IS TRUE
+                "SELECT b.org_handle,o.issuer,o.client_id,o.domains::text,o.enabled IS TRUE,
+                    coalesce(o.binding_ver,0)
                 FROM org_identity_bindings b LEFT JOIN organization_logins o USING(tenant_id)
                 WHERE b.tenant_id=$1 AND b.region=$2 AND b.environment=$3 AND b.enabled",
                 &[
@@ -177,12 +197,14 @@ impl Store {
             handle: row.get(0),
             provider,
             enabled: row.get(4),
+            outdated: u64::try_from(row.get::<_, i64>(5)).map_err(|_| BUSY)? < newest,
         })
     }
 
     /// Whether the organization signs in with its own provider. Then nobody else gets in.
     pub(super) fn closed(&self) -> Result<bool> {
-        Ok(self.organization()?.enabled)
+        let organization = self.organization()?;
+        Ok(organization.enabled || organization.outdated)
     }
 
     /// The accounts of a name. To give somebody access it has to be one that can sign in now.
@@ -274,7 +296,8 @@ impl Store {
         let (issuer, client, endpoint, scope) = if let Some((_, name)) = org {
             // An unknown one and one that is switched off look the same.
             let own = self.organization()?;
-            let known = own.enabled && own.handle == *name && cfg.organization_secret.is_some();
+            let open = own.enabled && !own.outdated && cfg.organization_secret.is_some();
+            let known = open && own.handle == *name;
             let provider = own.provider.filter(|_| known).ok_or(DENIED)?;
             let endpoints = provider::discover(&Https(None), &provider.issuer)?;
             let scope = if provider.domains.is_empty() {
@@ -477,9 +500,10 @@ impl Store {
         let code = flow.code.as_deref().ok_or(INVALID)?;
         if own {
             let organization = self.organization()?;
+            let open = organization.enabled && !organization.outdated;
             let provider = organization
                 .provider
-                .filter(|p| organization.enabled && p.issuer == flow.issuer)
+                .filter(|p| open && p.issuer == flow.issuer)
                 .filter(|p| p.client_id == flow.client)
                 .ok_or(DENIED)?;
             let secret = cfg.organization_secret.as_ref().ok_or(DENIED)?;

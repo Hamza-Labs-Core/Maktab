@@ -23,7 +23,8 @@ export function conflicts({panel,ctx,run}) {
     return may() && at && list.find(item=>item.target===at.target && cellNumber(...spot(item.cell))===at.start);
   };
   const gone=item=>{ list=list.filter(other=>key(other)!==key(item)); draw(); };
-  /** `kept` is what this person sees there. The room refuses if it is not that any more. */
+  /** `kept` is what this person sees there, and `written` in the item the change it came with.
+      The room refuses if it is not that any more. */
   async function decide(item,restore) {
     try { await ctx.session.settle({...item,kept:value(item)},restore); }
     catch(error) {
@@ -71,8 +72,8 @@ export function conflicts({panel,ctx,run}) {
     reword(desc,formula?tr("Two people edited the same formula.","حرّر شخصان الصيغة نفسها."):tr("Two people edited the same value.","حرّر شخصان القيمة نفسها."));
     kept.textContent=now(item) || tr("Empty","فارغة");
     lost.textContent=item.lost || tr("Empty","فارغة");
-    // Written again since: then it is not between these two any more.
-    other.hidden=value(item)!==item.kept;
+    // Written again since: then it is not between these two any more, whatever it reads.
+    other.hidden=item.replaced || value(item)!==item.kept;
     reword(other,formula?tr("Restore other formula","استعادة الصيغة الأخرى"):tr("Restore other value","استعادة القيمة الأخرى"));
   }
   async function refresh() {

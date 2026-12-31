@@ -302,7 +302,20 @@ pub trait RoomWalStore: Send + Sync {
         input: WalCommitInput,
         cipher_key: &RoomCipherKey,
         rng: &dyn SecureRandom,
-    ) -> Result<WalCommitResult, WireErrorCode>;
+    ) -> Result<WalCommitResult, WireErrorCode> {
+        self.commit_changes_atomic(vec![input], cipher_key, rng)?
+            .pop()
+            .ok_or(WireErrorCode::Unavailable)
+    }
+
+    /// As [`Self::commit_change_atomic`], for changes that only make sense together: each one
+    /// is on top of the one before it, and either all of them are committed or none is.
+    fn commit_changes_atomic(
+        &self,
+        inputs: Vec<WalCommitInput>,
+        cipher_key: &RoomCipherKey,
+        rng: &dyn SecureRandom,
+    ) -> Result<Vec<WalCommitResult>, WireErrorCode>;
 
     /// Read committed WAL rows strictly after `after_lsn` up to `up_to_lsn` (inclusive),
     /// ordered by ascending `lsn`.
@@ -655,6 +668,186 @@ impl InMemoryRoomWalStore {
     }
 }
 
+/// What a change leaves in the log and in the outbox, as only the room can read it.
+struct SealedChange {
+    intent: Vec<u8>,
+    raw: Vec<u8>,
+    event: Vec<u8>,
+}
+
+fn seal_change(
+    cipher_key: &RoomCipherKey,
+    rng: &dyn SecureRandom,
+    input: &WalCommitInput,
+    lsn: u64,
+) -> Result<SealedChange, WireErrorCode> {
+    let seal = |kind, plain: &[u8]| {
+        seal_collab_payload(
+            cipher_key,
+            rng,
+            input.scope.tenant_id,
+            input.scope.workspace_id,
+            input.scope.doc_id,
+            input.expected_epoch,
+            lsn,
+            kind,
+            plain,
+        )
+        .map_err(|_| WireErrorCode::Unavailable)
+    };
+    Ok(SealedChange {
+        intent: seal(CollabPayloadKind::WalIntent, &input.intent_json)?,
+        raw: seal(CollabPayloadKind::WalRaw, &input.raw)?,
+        event: seal(CollabPayloadKind::OutboxEvent, &input.outbox_payload)?,
+    })
+}
+
+/// One change of [`InMemoryRoomWalStore::commit_changes_atomic`], written whole or not at all.
+fn commit_in_memory(
+    g: &mut InMemoryWalInner,
+    input: WalCommitInput,
+    cipher_key: &RoomCipherKey,
+    rng: &dyn SecureRandom,
+) -> Result<WalCommitResult, WireErrorCode> {
+    let now = g.now_ms;
+    // Recheck live workspace membership and login session against the store clock
+    // inside the commit critical section before writing any WAL/receipt/outbox row.
+    let actor_st = eval_in_memory_actor_access(g, input.scope, input.actor_id, input.auth_session);
+    if !actor_st.allowed {
+        return Err(actor_st.deny_code.unwrap_or(WireErrorCode::Revoked));
+    }
+    let st = g
+        .rooms
+        .get_mut(&(
+            input.scope.tenant_id.0,
+            input.scope.workspace_id.0,
+            input.scope.doc_id.0,
+        ))
+        .ok_or(WireErrorCode::Denied)?;
+
+    if st.row.scope.region != input.scope.region {
+        return Err(WireErrorCode::RegionMismatch);
+    }
+    if st.deleted {
+        return Err(WireErrorCode::Denied);
+    }
+    if st.row.restore_fenced {
+        return Err(WireErrorCode::Unavailable);
+    }
+    if st.row.is_vault || st.row.trashed {
+        return Err(WireErrorCode::Denied);
+    }
+    // Recheck lease owner, expiry, fence.
+    if st.row.lease_owner != Some(input.lease_owner)
+        || st.row.writer_fence != input.expected_fence
+        || st.row.lease_until_ms.is_none_or(|until| until <= now)
+    {
+        return Err(WireErrorCode::LeaseLost);
+    }
+    // Recheck epoch, head_lsn, ACL generation, restore generation, policy revision.
+    if st.row.epoch != input.expected_epoch {
+        return Err(WireErrorCode::StaleEpoch);
+    }
+    if st.row.acl_generation != input.expected_acl_generation
+        || st.row.restore_generation != input.expected_restore_generation
+    {
+        return Err(WireErrorCode::Revoked);
+    }
+    if st.row.policy_rev != input.expected_policy_rev {
+        return Err(WireErrorCode::Protected);
+    }
+    if st.row.head_lsn != input.expected_head_lsn {
+        return Err(WireErrorCode::NeedBase);
+    }
+    if st.receipts.contains_key(&input.op_id.0) {
+        return Err(WireErrorCode::DuplicateConflict);
+    }
+
+    // Prevent re-appending a trimmed or overlapping operation under a fresh ID using
+    // durable peer HWM (strictly advancing peer counter AND engine clock, with the B1
+    // exception for verified Yrs deletion-only updates that add new delete ranges).
+    let hwm = st.peer_hwm.get(&input.peer.0).copied().unwrap_or_default();
+    if input.peer_counter > 0 && input.peer_counter <= hwm.last_counter {
+        return Err(WireErrorCode::DuplicateConflict);
+    }
+    if input.allows_equal_clock_delete {
+        if input.peer_counter == 0 || input.peer_clock < hwm.last_clock {
+            return Err(WireErrorCode::DuplicateConflict);
+        }
+    } else if input.peer_clock == 0 || input.peer_clock <= hwm.last_clock {
+        return Err(WireErrorCode::DuplicateConflict);
+    }
+
+    let new_lsn = st
+        .row
+        .head_lsn
+        .checked_add(1)
+        .ok_or(WireErrorCode::BudgetExceeded)?;
+
+    // Encrypt intent, raw batch, and outbox event before committing atomically.
+    let SealedChange {
+        intent: encrypted_intent,
+        raw: encrypted_raw,
+        event: encrypted_event,
+    } = seal_change(cipher_key, rng, &input, new_lsn)?;
+
+    // Atomic commit: WAL row, receipt, peer HWM, outbox, and head_lsn together.
+    let active_dek = cipher_key.dek_id;
+    st.changes.insert(
+        new_lsn,
+        StoredWalEntry {
+            lsn: new_lsn,
+            epoch: input.expected_epoch,
+            op_id: input.op_id,
+            peer: input.peer,
+            actor_id: input.actor_id,
+            dek_id: active_dek,
+            base_vector: input.base_vector,
+            base_frontier: input.base_frontier,
+            encrypted_intent,
+            encrypted_raw,
+            raw_sha256: input.raw_sha256,
+            policy_rev: input.expected_policy_rev,
+            committed_at_ms: now,
+        },
+    );
+    st.receipts.insert(
+        input.op_id.0,
+        ReceiptRow {
+            op_id: input.op_id,
+            actor_id: input.actor_id,
+            request_hash: input.request_hash,
+            epoch: input.expected_epoch,
+            lsn: new_lsn,
+            ack_vector: input.ack_vector,
+        },
+    );
+    st.peer_hwm.insert(
+        input.peer.0,
+        PeerHighWater {
+            last_counter: hwm.last_counter.max(input.peer_counter),
+            last_clock: hwm.last_clock.max(input.peer_clock),
+        },
+    );
+    st.outbox.insert(
+        input.outbox_event_id,
+        StoredOutboxEntry {
+            event_id: input.outbox_event_id,
+            lsn: new_lsn,
+            epoch: input.expected_epoch,
+            dek_id: active_dek,
+            encrypted_event,
+            dispatched_at_ms: None,
+        },
+    );
+    st.row.head_lsn = new_lsn;
+
+    Ok(WalCommitResult {
+        lsn: new_lsn,
+        committed_at_ms: now,
+    })
+}
+
 impl RoomWalStore for InMemoryRoomWalStore {
     fn create_room(
         &self,
@@ -920,12 +1113,12 @@ impl RoomWalStore for InMemoryRoomWalStore {
         Ok(st.peer_hwm.get(&peer.0).copied().unwrap_or_default())
     }
 
-    fn commit_change_atomic(
+    fn commit_changes_atomic(
         &self,
-        input: WalCommitInput,
+        inputs: Vec<WalCommitInput>,
         cipher_key: &RoomCipherKey,
         rng: &dyn SecureRandom,
-    ) -> Result<WalCommitResult, WireErrorCode> {
+    ) -> Result<Vec<WalCommitResult>, WireErrorCode> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if g.identity_fenced {
             return Err(WireErrorCode::Unavailable);
@@ -940,180 +1133,26 @@ impl RoomWalStore for InMemoryRoomWalStore {
         if matches!(fault, Some(WalFault::ExpireActorBeforeCommit)) {
             return Err(WireErrorCode::Revoked);
         }
-        let now = g.now_ms;
-        // Recheck live workspace membership and login session against the store clock
-        // inside the commit critical section before writing any WAL/receipt/outbox row.
-        let actor_st =
-            eval_in_memory_actor_access(&g, input.scope, input.actor_id, input.auth_session);
-        if !actor_st.allowed {
-            return Err(actor_st.deny_code.unwrap_or(WireErrorCode::Revoked));
-        }
-        let st = g
-            .rooms
-            .get_mut(&(
-                input.scope.tenant_id.0,
-                input.scope.workspace_id.0,
-                input.scope.doc_id.0,
-            ))
-            .ok_or(WireErrorCode::Denied)?;
-
-        if st.row.scope.region != input.scope.region {
-            return Err(WireErrorCode::RegionMismatch);
-        }
-        if st.deleted {
-            return Err(WireErrorCode::Denied);
-        }
-        if st.row.restore_fenced {
-            return Err(WireErrorCode::Unavailable);
-        }
-        if st.row.is_vault || st.row.trashed {
-            return Err(WireErrorCode::Denied);
-        }
-        // Recheck lease owner, expiry, fence.
-        if st.row.lease_owner != Some(input.lease_owner)
-            || st.row.writer_fence != input.expected_fence
-            || st.row.lease_until_ms.is_none_or(|until| until <= now)
-        {
-            return Err(WireErrorCode::LeaseLost);
-        }
-        // Recheck epoch, head_lsn, ACL generation, restore generation, policy revision.
-        if st.row.epoch != input.expected_epoch {
-            return Err(WireErrorCode::StaleEpoch);
-        }
-        if st.row.acl_generation != input.expected_acl_generation
-            || st.row.restore_generation != input.expected_restore_generation
-        {
-            return Err(WireErrorCode::Revoked);
-        }
-        if st.row.policy_rev != input.expected_policy_rev {
-            return Err(WireErrorCode::Protected);
-        }
-        if st.row.head_lsn != input.expected_head_lsn {
-            return Err(WireErrorCode::NeedBase);
-        }
-        if st.receipts.contains_key(&input.op_id.0) {
-            return Err(WireErrorCode::DuplicateConflict);
-        }
-
-        // Prevent re-appending a trimmed or overlapping operation under a fresh ID using
-        // durable peer HWM (strictly advancing peer counter AND engine clock, with the B1
-        // exception for verified Yrs deletion-only updates that add new delete ranges).
-        let hwm = st.peer_hwm.get(&input.peer.0).copied().unwrap_or_default();
-        if input.peer_counter > 0 && input.peer_counter <= hwm.last_counter {
-            return Err(WireErrorCode::DuplicateConflict);
-        }
-        if input.allows_equal_clock_delete {
-            if input.peer_counter == 0 || input.peer_clock < hwm.last_clock {
-                return Err(WireErrorCode::DuplicateConflict);
+        // One change is written whole or not at all. Of several, the first ones have to go
+        // again when a later one is refused.
+        let before = (inputs.len() > 1).then(|| g.rooms.clone());
+        let mut written = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            match commit_in_memory(&mut g, input, cipher_key, rng) {
+                Ok(done) => written.push(done),
+                Err(code) => {
+                    if let Some(before) = before {
+                        g.rooms = before;
+                    }
+                    return Err(code);
+                }
             }
-        } else if input.peer_clock == 0 || input.peer_clock <= hwm.last_clock {
-            return Err(WireErrorCode::DuplicateConflict);
         }
-
-        let new_lsn = st
-            .row
-            .head_lsn
-            .checked_add(1)
-            .ok_or(WireErrorCode::BudgetExceeded)?;
-
-        // Encrypt intent, raw batch, and outbox event before committing atomically.
-        let encrypted_intent = seal_collab_payload(
-            cipher_key,
-            rng,
-            input.scope.tenant_id,
-            input.scope.workspace_id,
-            input.scope.doc_id,
-            input.expected_epoch,
-            new_lsn,
-            CollabPayloadKind::WalIntent,
-            &input.intent_json,
-        )
-        .map_err(|_| WireErrorCode::Unavailable)?;
-        let encrypted_raw = seal_collab_payload(
-            cipher_key,
-            rng,
-            input.scope.tenant_id,
-            input.scope.workspace_id,
-            input.scope.doc_id,
-            input.expected_epoch,
-            new_lsn,
-            CollabPayloadKind::WalRaw,
-            &input.raw,
-        )
-        .map_err(|_| WireErrorCode::Unavailable)?;
-        let encrypted_event = seal_collab_payload(
-            cipher_key,
-            rng,
-            input.scope.tenant_id,
-            input.scope.workspace_id,
-            input.scope.doc_id,
-            input.expected_epoch,
-            new_lsn,
-            CollabPayloadKind::OutboxEvent,
-            &input.outbox_payload,
-        )
-        .map_err(|_| WireErrorCode::Unavailable)?;
-
-        // Atomic commit: WAL row, receipt, peer HWM, outbox, and head_lsn together.
-        let active_dek = cipher_key.dek_id;
-        st.changes.insert(
-            new_lsn,
-            StoredWalEntry {
-                lsn: new_lsn,
-                epoch: input.expected_epoch,
-                op_id: input.op_id,
-                peer: input.peer,
-                actor_id: input.actor_id,
-                dek_id: active_dek,
-                base_vector: input.base_vector,
-                base_frontier: input.base_frontier,
-                encrypted_intent,
-                encrypted_raw,
-                raw_sha256: input.raw_sha256,
-                policy_rev: input.expected_policy_rev,
-                committed_at_ms: now,
-            },
-        );
-        st.receipts.insert(
-            input.op_id.0,
-            ReceiptRow {
-                op_id: input.op_id,
-                actor_id: input.actor_id,
-                request_hash: input.request_hash,
-                epoch: input.expected_epoch,
-                lsn: new_lsn,
-                ack_vector: input.ack_vector,
-            },
-        );
-        st.peer_hwm.insert(
-            input.peer.0,
-            PeerHighWater {
-                last_counter: hwm.last_counter.max(input.peer_counter),
-                last_clock: hwm.last_clock.max(input.peer_clock),
-            },
-        );
-        st.outbox.insert(
-            input.outbox_event_id,
-            StoredOutboxEntry {
-                event_id: input.outbox_event_id,
-                lsn: new_lsn,
-                epoch: input.expected_epoch,
-                dek_id: active_dek,
-                encrypted_event,
-                dispatched_at_ms: None,
-            },
-        );
-        st.row.head_lsn = new_lsn;
-
         // Chaos fault: committed durably, but simulated crash before ACK returns to caller.
         if matches!(fault, Some(WalFault::FailAfterCommitBeforeAck)) {
             return Err(WireErrorCode::Unavailable);
         }
-
-        Ok(WalCommitResult {
-            lsn: new_lsn,
-            committed_at_ms: now,
-        })
+        Ok(written)
     }
 
     fn read_tail(
@@ -1662,6 +1701,240 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
         }
     }
 
+    /// One change of [`RoomWalStore::commit_changes_atomic`], in the transaction of all.
+    fn commit_in(
+        tx: &mut Transaction<'_>,
+        input: &WalCommitInput,
+        sealed: &super::SealedChange,
+        active_dek: Uuid,
+    ) -> Result<WalCommitResult, WireErrorCode> {
+        let expected_head_i64 =
+            i64::try_from(input.expected_head_lsn).map_err(|_| WireErrorCode::InvalidFrame)?;
+        let new_lsn = input
+            .expected_head_lsn
+            .checked_add(1)
+            .ok_or(WireErrorCode::BudgetExceeded)?;
+        let new_lsn_i64 = i64::try_from(new_lsn).map_err(|_| WireErrorCode::BudgetExceeded)?;
+        let epoch_i32 =
+            i32::try_from(input.expected_epoch).map_err(|_| WireErrorCode::InvalidFrame)?;
+        let fence_i64 =
+            i64::try_from(input.expected_fence).map_err(|_| WireErrorCode::InvalidFrame)?;
+        let policy_i64 =
+            i64::try_from(input.expected_policy_rev).map_err(|_| WireErrorCode::InvalidFrame)?;
+        let peer_i64 = i64::try_from(input.peer.0).map_err(|_| WireErrorCode::InvalidFrame)?;
+        let counter_i64 =
+            i64::try_from(input.peer_counter).map_err(|_| WireErrorCode::InvalidFrame)?;
+        let clock_i64 = i64::try_from(input.peer_clock).map_err(|_| WireErrorCode::InvalidFrame)?;
+
+        // Lock workspace row FOR SHARE first (same lock order as Drive sharing/trash),
+        // then check restore-fence, Standard mode, non-trashed chain, and live ACL/restore.
+        let access = tx
+            .query_opt(
+                "SELECT acl_epoch, restore_generation, reconcile_pending, identity_fenced, \
+                        encryption_mode, trashed \
+                   FROM collab_room_access_state_locked($1)",
+                &[&input.scope.doc_id.0],
+            )
+            .map_err(|e| map_pg_err(&e))?
+            .ok_or(WireErrorCode::Denied)?;
+        let live_acl: i64 = access.get(0);
+        let live_restore: Uuid = access.get(1);
+        let rec_pend: bool = access.get(2);
+        let id_fenced: bool = access.get(3);
+        let mode: String = access.get(4);
+        let trashed: bool = access.get(5);
+        if rec_pend || id_fenced {
+            return Err(WireErrorCode::Unavailable);
+        }
+        if mode != "standard" || trashed {
+            return Err(WireErrorCode::Denied);
+        }
+        if live_acl as u64 != input.expected_acl_generation
+            || live_restore != input.expected_restore_generation
+        {
+            return Err(WireErrorCode::Revoked);
+        }
+
+        // P1-1 & A3: Check the actor's live workspace membership AND required backing login
+        // session against the DATABASE clock inside this same transaction AFTER the workspace
+        // FOR SHARE lock.
+        let Some((auth_kind, auth_id)) = input.auth_session.kind_and_id() else {
+            return Err(WireErrorCode::Denied);
+        };
+        if auth_id.is_nil() {
+            return Err(WireErrorCode::Denied);
+        }
+        let actor_row = tx
+            .query_one(
+                "SELECT allowed, deny_reason FROM collab_actor_access_state($1, $2, $3)",
+                &[&input.actor_id.0, &auth_kind, &auth_id],
+            )
+            .map_err(|e| map_pg_err(&e))?;
+        let actor_allowed: bool = actor_row.get(0);
+        if !actor_allowed {
+            let deny_reason: Option<String> = actor_row.get(1);
+            return Err(
+                parse_deny_reason(false, deny_reason.as_deref()).unwrap_or(WireErrorCode::Revoked)
+            );
+        }
+
+        // Advance head_lsn and sync live acl_generation / restore_generation on the room row
+        // so an unrelated sharing change or completed restore never requires a new lease.
+        let updated = tx
+            .query_opt(
+                "UPDATE collab_rooms \
+                    SET head_lsn = $9, \
+                        acl_generation = $10, \
+                        restore_generation = $11 \
+                  WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 \
+                    AND lease_owner = $4 AND writer_fence = $5 \
+                    AND lease_until > pg_catalog.clock_timestamp() \
+                    AND epoch = $6 AND head_lsn = $7 AND policy_rev = $8 \
+                 RETURNING floor(extract(epoch FROM pg_catalog.clock_timestamp()) * 1000)::bigint",
+                &[
+                    &input.scope.tenant_id.0,
+                    &input.scope.workspace_id.0,
+                    &input.scope.doc_id.0,
+                    &input.lease_owner,
+                    &fence_i64,
+                    &epoch_i32,
+                    &expected_head_i64,
+                    &policy_i64,
+                    &new_lsn_i64,
+                    &live_acl,
+                    &live_restore,
+                ],
+            )
+            .map_err(|e| map_pg_err(&e))?;
+        let Some(u_row) = updated else {
+            return Err(WireErrorCode::LeaseLost);
+        };
+        let committed_at_ms = u_row.get::<_, i64>(0).max(0) as u64;
+
+        // C8 + B1: Enforce strictly advancing durable peer counter AND engine clock inside the
+        // Postgres commit transaction so overlapping replays under fresh op_ids fail closed,
+        // allowing equal-clock commits ONLY for verified Yrs deletion-only updates.
+        if input.allows_equal_clock_delete {
+            if input.peer_counter == 0 {
+                return Err(WireErrorCode::DuplicateConflict);
+            }
+        } else if input.peer_clock == 0 {
+            return Err(WireErrorCode::DuplicateConflict);
+        }
+        let hwm_row = tx
+            .query_opt(
+                "SELECT last_counter, last_clock \
+                   FROM collab_peer_hwm \
+                  WHERE tenant_id = $1 AND workspace_id = $2 \
+                    AND doc_id = $3 AND peer_id = $4 \
+                  FOR UPDATE",
+                &[
+                    &input.scope.tenant_id.0,
+                    &input.scope.workspace_id.0,
+                    &input.scope.doc_id.0,
+                    &peer_i64,
+                ],
+            )
+            .map_err(|e| map_pg_err(&e))?;
+        if let Some(hr) = hwm_row {
+            let prev_counter = hr.get::<_, i64>(0).max(0) as u64;
+            let prev_clock = hr.get::<_, i64>(1).max(0) as u64;
+            let clock_bad = if input.allows_equal_clock_delete {
+                input.peer_clock < prev_clock
+            } else {
+                input.peer_clock <= prev_clock
+            };
+            if (input.peer_counter > 0 && input.peer_counter <= prev_counter) || clock_bad {
+                return Err(WireErrorCode::DuplicateConflict);
+            }
+        }
+
+        tx.execute(
+            "INSERT INTO collab_changes \
+                (tenant_id, workspace_id, doc_id, lsn, epoch, op_id, peer_id, actor_id, \
+                 dek_id, base_vector, base_frontier, encrypted_intent, encrypted_raw, \
+                 raw_sha256, policy_rev) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
+            &[
+                &input.scope.tenant_id.0,
+                &input.scope.workspace_id.0,
+                &input.scope.doc_id.0,
+                &new_lsn_i64,
+                &epoch_i32,
+                &input.op_id.0,
+                &peer_i64,
+                &input.actor_id.0,
+                &active_dek,
+                &input.base_vector.as_slice(),
+                &input.base_frontier.as_slice(),
+                &sealed.intent.as_slice(),
+                &sealed.raw.as_slice(),
+                &input.raw_sha256.0.as_slice(),
+                &policy_i64,
+            ],
+        )
+        .map_err(|e| map_pg_err(&e))?;
+
+        tx.execute(
+            "INSERT INTO collab_receipts \
+                (tenant_id, workspace_id, doc_id, op_id, actor_id, request_hash, \
+                 epoch, lsn, ack_vector) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+            &[
+                &input.scope.tenant_id.0,
+                &input.scope.workspace_id.0,
+                &input.scope.doc_id.0,
+                &input.op_id.0,
+                &input.actor_id.0,
+                &input.request_hash.0.as_slice(),
+                &epoch_i32,
+                &new_lsn_i64,
+                &input.ack_vector.as_slice(),
+            ],
+        )
+        .map_err(|e| map_pg_err(&e))?;
+
+        tx.execute(
+            "INSERT INTO collab_peer_hwm \
+                (tenant_id, workspace_id, doc_id, peer_id, last_counter, last_clock) \
+             VALUES ($1, $2, $3, $4, $5, $6) \
+             ON CONFLICT (tenant_id, workspace_id, doc_id, peer_id) DO UPDATE \
+                SET last_counter = greatest(collab_peer_hwm.last_counter, EXCLUDED.last_counter), \
+                    last_clock = greatest(collab_peer_hwm.last_clock, EXCLUDED.last_clock), \
+                    updated_at = pg_catalog.clock_timestamp()",
+            &[
+                &input.scope.tenant_id.0,
+                &input.scope.workspace_id.0,
+                &input.scope.doc_id.0,
+                &peer_i64,
+                &counter_i64,
+                &clock_i64,
+            ],
+        )
+        .map_err(|e| map_pg_err(&e))?;
+
+        tx.execute(
+            "INSERT INTO collab_outbox \
+                (tenant_id, workspace_id, doc_id, event_id, lsn, epoch, dek_id, encrypted_event) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            &[
+                &input.scope.tenant_id.0,
+                &input.scope.workspace_id.0,
+                &input.scope.doc_id.0,
+                &input.outbox_event_id,
+                &new_lsn_i64,
+                &epoch_i32,
+                &active_dek,
+                &sealed.event.as_slice(),
+            ],
+        )
+        .map_err(|e| map_pg_err(&e))?;
+        Ok(WalCommitResult {
+            lsn: new_lsn,
+            committed_at_ms,
+        })
+    }
+
     impl RoomWalStore for PostgresRoomWalStore {
         fn create_room(&self, room: RoomRow, cp: CheckpointRecord) -> Result<(), WireErrorCode> {
             let mut client = self.client.lock().unwrap_or_else(|e| e.into_inner());
@@ -2091,280 +2364,34 @@ SELECT pg_catalog.set_config('maktab.tenant_id', $1::text, true), \
             })
         }
 
-        fn commit_change_atomic(
+        fn commit_changes_atomic(
             &self,
-            input: WalCommitInput,
+            inputs: Vec<WalCommitInput>,
             cipher_key: &RoomCipherKey,
             rng: &dyn SecureRandom,
-        ) -> Result<WalCommitResult, WireErrorCode> {
-            let expected_head_i64 =
-                i64::try_from(input.expected_head_lsn).map_err(|_| WireErrorCode::InvalidFrame)?;
-            let new_lsn = input
-                .expected_head_lsn
-                .checked_add(1)
-                .ok_or(WireErrorCode::BudgetExceeded)?;
-            let new_lsn_i64 = i64::try_from(new_lsn).map_err(|_| WireErrorCode::BudgetExceeded)?;
-            let epoch_i32 =
-                i32::try_from(input.expected_epoch).map_err(|_| WireErrorCode::InvalidFrame)?;
-            let fence_i64 =
-                i64::try_from(input.expected_fence).map_err(|_| WireErrorCode::InvalidFrame)?;
-            let policy_i64 = i64::try_from(input.expected_policy_rev)
-                .map_err(|_| WireErrorCode::InvalidFrame)?;
-            let peer_i64 = i64::try_from(input.peer.0).map_err(|_| WireErrorCode::InvalidFrame)?;
-            let counter_i64 =
-                i64::try_from(input.peer_counter).map_err(|_| WireErrorCode::InvalidFrame)?;
-            let clock_i64 =
-                i64::try_from(input.peer_clock).map_err(|_| WireErrorCode::InvalidFrame)?;
-
-            let encrypted_intent = seal_collab_payload(
-                cipher_key,
-                rng,
-                input.scope.tenant_id,
-                input.scope.workspace_id,
-                input.scope.doc_id,
-                input.expected_epoch,
-                new_lsn,
-                CollabPayloadKind::WalIntent,
-                &input.intent_json,
-            )
-            .map_err(|_| WireErrorCode::Unavailable)?;
-            let encrypted_raw = seal_collab_payload(
-                cipher_key,
-                rng,
-                input.scope.tenant_id,
-                input.scope.workspace_id,
-                input.scope.doc_id,
-                input.expected_epoch,
-                new_lsn,
-                CollabPayloadKind::WalRaw,
-                &input.raw,
-            )
-            .map_err(|_| WireErrorCode::Unavailable)?;
-            let encrypted_event = seal_collab_payload(
-                cipher_key,
-                rng,
-                input.scope.tenant_id,
-                input.scope.workspace_id,
-                input.scope.doc_id,
-                input.expected_epoch,
-                new_lsn,
-                CollabPayloadKind::OutboxEvent,
-                &input.outbox_payload,
-            )
-            .map_err(|_| WireErrorCode::Unavailable)?;
-
+        ) -> Result<Vec<WalCommitResult>, WireErrorCode> {
+            // Nothing is locked while the payloads are sealed.
+            let mut sealed = Vec::with_capacity(inputs.len());
+            for input in &inputs {
+                let lsn = input
+                    .expected_head_lsn
+                    .checked_add(1)
+                    .ok_or(WireErrorCode::BudgetExceeded)?;
+                sealed.push(super::seal_change(cipher_key, rng, input, lsn)?);
+            }
+            let scope = inputs.first().ok_or(WireErrorCode::InvalidFrame)?.scope;
+            if inputs.iter().any(|input| input.scope != scope) {
+                return Err(WireErrorCode::InvalidFrame);
+            }
             let mut client = self.client.lock().unwrap_or_else(|e| e.into_inner());
-            let mut tx = begin_tx(&mut client, input.scope)?;
-
-            // Lock workspace row FOR SHARE first (same lock order as Drive sharing/trash),
-            // then check restore-fence, Standard mode, non-trashed chain, and live ACL/restore.
-            let access = tx
-                .query_opt(
-                    "SELECT acl_epoch, restore_generation, reconcile_pending, identity_fenced, \
-                            encryption_mode, trashed \
-                       FROM collab_room_access_state_locked($1)",
-                    &[&input.scope.doc_id.0],
-                )
-                .map_err(|e| map_pg_err(&e))?
-                .ok_or(WireErrorCode::Denied)?;
-            let live_acl: i64 = access.get(0);
-            let live_restore: Uuid = access.get(1);
-            let rec_pend: bool = access.get(2);
-            let id_fenced: bool = access.get(3);
-            let mode: String = access.get(4);
-            let trashed: bool = access.get(5);
-            if rec_pend || id_fenced {
-                return Err(WireErrorCode::Unavailable);
+            let mut tx = begin_tx(&mut client, scope)?;
+            let mut written = Vec::with_capacity(inputs.len());
+            // The transaction is rolled back when any of them is refused.
+            for (input, sealed) in inputs.iter().zip(&sealed) {
+                written.push(commit_in(&mut tx, input, sealed, cipher_key.dek_id.0)?);
             }
-            if mode != "standard" || trashed {
-                return Err(WireErrorCode::Denied);
-            }
-            if live_acl as u64 != input.expected_acl_generation
-                || live_restore != input.expected_restore_generation
-            {
-                return Err(WireErrorCode::Revoked);
-            }
-
-            // P1-1 & A3: Check the actor's live workspace membership AND required backing login
-            // session against the DATABASE clock inside this same transaction AFTER the workspace
-            // FOR SHARE lock.
-            let Some((auth_kind, auth_id)) = input.auth_session.kind_and_id() else {
-                return Err(WireErrorCode::Denied);
-            };
-            if auth_id.is_nil() {
-                return Err(WireErrorCode::Denied);
-            }
-            let actor_row = tx
-                .query_one(
-                    "SELECT allowed, deny_reason FROM collab_actor_access_state($1, $2, $3)",
-                    &[&input.actor_id.0, &auth_kind, &auth_id],
-                )
-                .map_err(|e| map_pg_err(&e))?;
-            let actor_allowed: bool = actor_row.get(0);
-            if !actor_allowed {
-                let deny_reason: Option<String> = actor_row.get(1);
-                return Err(parse_deny_reason(false, deny_reason.as_deref())
-                    .unwrap_or(WireErrorCode::Revoked));
-            }
-
-            // Advance head_lsn and sync live acl_generation / restore_generation on the room row
-            // so an unrelated sharing change or completed restore never requires a new lease.
-            let updated = tx
-                .query_opt(
-                    "UPDATE collab_rooms \
-                        SET head_lsn = $9, \
-                            acl_generation = $10, \
-                            restore_generation = $11 \
-                      WHERE tenant_id = $1 AND workspace_id = $2 AND doc_id = $3 \
-                        AND lease_owner = $4 AND writer_fence = $5 \
-                        AND lease_until > pg_catalog.clock_timestamp() \
-                        AND epoch = $6 AND head_lsn = $7 AND policy_rev = $8 \
-                     RETURNING floor(extract(epoch FROM pg_catalog.clock_timestamp()) * 1000)::bigint",
-                    &[
-                        &input.scope.tenant_id.0,
-                        &input.scope.workspace_id.0,
-                        &input.scope.doc_id.0,
-                        &input.lease_owner,
-                        &fence_i64,
-                        &epoch_i32,
-                        &expected_head_i64,
-                        &policy_i64,
-                        &new_lsn_i64,
-                        &live_acl,
-                        &live_restore,
-                    ],
-                )
-                .map_err(|e| map_pg_err(&e))?;
-            let Some(u_row) = updated else {
-                return Err(WireErrorCode::LeaseLost);
-            };
-            let committed_at_ms = u_row.get::<_, i64>(0).max(0) as u64;
-            let active_dek = cipher_key.dek_id.0;
-
-            // C8 + B1: Enforce strictly advancing durable peer counter AND engine clock inside the
-            // Postgres commit transaction so overlapping replays under fresh op_ids fail closed,
-            // allowing equal-clock commits ONLY for verified Yrs deletion-only updates.
-            if input.allows_equal_clock_delete {
-                if input.peer_counter == 0 {
-                    return Err(WireErrorCode::DuplicateConflict);
-                }
-            } else if input.peer_clock == 0 {
-                return Err(WireErrorCode::DuplicateConflict);
-            }
-            let hwm_row = tx
-                .query_opt(
-                    "SELECT last_counter, last_clock \
-                       FROM collab_peer_hwm \
-                      WHERE tenant_id = $1 AND workspace_id = $2 \
-                        AND doc_id = $3 AND peer_id = $4 \
-                      FOR UPDATE",
-                    &[
-                        &input.scope.tenant_id.0,
-                        &input.scope.workspace_id.0,
-                        &input.scope.doc_id.0,
-                        &peer_i64,
-                    ],
-                )
-                .map_err(|e| map_pg_err(&e))?;
-            if let Some(hr) = hwm_row {
-                let prev_counter = hr.get::<_, i64>(0).max(0) as u64;
-                let prev_clock = hr.get::<_, i64>(1).max(0) as u64;
-                let clock_bad = if input.allows_equal_clock_delete {
-                    input.peer_clock < prev_clock
-                } else {
-                    input.peer_clock <= prev_clock
-                };
-                if (input.peer_counter > 0 && input.peer_counter <= prev_counter) || clock_bad {
-                    return Err(WireErrorCode::DuplicateConflict);
-                }
-            }
-
-            tx.execute(
-                "INSERT INTO collab_changes \
-                    (tenant_id, workspace_id, doc_id, lsn, epoch, op_id, peer_id, actor_id, \
-                     dek_id, base_vector, base_frontier, encrypted_intent, encrypted_raw, \
-                     raw_sha256, policy_rev) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
-                &[
-                    &input.scope.tenant_id.0,
-                    &input.scope.workspace_id.0,
-                    &input.scope.doc_id.0,
-                    &new_lsn_i64,
-                    &epoch_i32,
-                    &input.op_id.0,
-                    &peer_i64,
-                    &input.actor_id.0,
-                    &active_dek,
-                    &input.base_vector.as_slice(),
-                    &input.base_frontier.as_slice(),
-                    &encrypted_intent.as_slice(),
-                    &encrypted_raw.as_slice(),
-                    &input.raw_sha256.0.as_slice(),
-                    &policy_i64,
-                ],
-            )
-            .map_err(|e| map_pg_err(&e))?;
-
-            tx.execute(
-                "INSERT INTO collab_receipts \
-                    (tenant_id, workspace_id, doc_id, op_id, actor_id, request_hash, \
-                     epoch, lsn, ack_vector) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-                &[
-                    &input.scope.tenant_id.0,
-                    &input.scope.workspace_id.0,
-                    &input.scope.doc_id.0,
-                    &input.op_id.0,
-                    &input.actor_id.0,
-                    &input.request_hash.0.as_slice(),
-                    &epoch_i32,
-                    &new_lsn_i64,
-                    &input.ack_vector.as_slice(),
-                ],
-            )
-            .map_err(|e| map_pg_err(&e))?;
-
-            tx.execute(
-                "INSERT INTO collab_peer_hwm \
-                    (tenant_id, workspace_id, doc_id, peer_id, last_counter, last_clock) \
-                 VALUES ($1, $2, $3, $4, $5, $6) \
-                 ON CONFLICT (tenant_id, workspace_id, doc_id, peer_id) DO UPDATE \
-                    SET last_counter = greatest(collab_peer_hwm.last_counter, EXCLUDED.last_counter), \
-                        last_clock = greatest(collab_peer_hwm.last_clock, EXCLUDED.last_clock), \
-                        updated_at = pg_catalog.clock_timestamp()",
-                &[
-                    &input.scope.tenant_id.0,
-                    &input.scope.workspace_id.0,
-                    &input.scope.doc_id.0,
-                    &peer_i64,
-                    &counter_i64,
-                    &clock_i64,
-                ],
-            )
-            .map_err(|e| map_pg_err(&e))?;
-
-            tx.execute(
-                "INSERT INTO collab_outbox \
-                    (tenant_id, workspace_id, doc_id, event_id, lsn, epoch, dek_id, encrypted_event) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-                &[
-                    &input.scope.tenant_id.0,
-                    &input.scope.workspace_id.0,
-                    &input.scope.doc_id.0,
-                    &input.outbox_event_id,
-                    &new_lsn_i64,
-                    &epoch_i32,
-                    &active_dek,
-                    &encrypted_event.as_slice(),
-                ],
-            )
-            .map_err(|e| map_pg_err(&e))?;
-
             tx.commit().map_err(|e| map_pg_err(&e))?;
-            Ok(WalCommitResult {
-                lsn: new_lsn,
-                committed_at_ms,
-            })
+            Ok(written)
         }
 
         fn read_tail(

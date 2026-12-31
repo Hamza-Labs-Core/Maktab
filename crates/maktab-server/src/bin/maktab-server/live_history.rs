@@ -59,6 +59,24 @@ struct Clash {
     cell: String,
     lost: String,
     kept: Option<String>,
+    /// The change that wrote to the cell last, and what a decision names: after another write it
+    /// is about a cell that nobody has looked at, whatever that reads.
+    #[serde(default)]
+    written: u64,
+    /// What stands there now came after the two.
+    #[serde(default)]
+    replaced: bool,
+}
+
+/// A version that is being brought back. It is noted before the document is written: if all
+/// ends in between, the log says whether it was, and the list of versions is put right.
+#[derive(Clone, Deserialize, Serialize)]
+struct Restoring {
+    op: Uuid,
+    from: u64,
+    head: u64,
+    actor: String,
+    at: u64,
 }
 
 fn cell<'a>(doc: &'a SemanticDoc, target: EntityId, key: &str) -> Option<&'a str> {
@@ -86,6 +104,7 @@ pub(super) struct History {
     clashes: Vec<Clash>,
     /// The last revision whose cells were compared with those before it.
     reviewed: u64,
+    restoring: Option<Restoring>,
 }
 
 impl History {
@@ -101,6 +120,13 @@ impl History {
                 if held.kind == Kind::Auto {
                     held.kind = Kind::Named;
                 }
+            }
+            // It was named, or got a place by itself, before the list was put right.
+            Ok(at) if version.kind == Kind::Restore => {
+                let held = &mut self.versions[at];
+                held.kind = Kind::Restore;
+                held.restored_from = version.restored_from;
+                held.actor = held.actor.take().or(version.actor);
             }
             // An automatic one says nothing new.
             Ok(_) => {}
@@ -278,11 +304,17 @@ impl Room {
                 held.reviewed
             }
         };
-        let since = since.max(head.saturating_sub(LOOK_BACK));
-        let found = self
-            .actor
-            .cell_conflicts(since, |key| key.starts_with("c:"))?;
+        let from = since.max(head.saturating_sub(LOOK_BACK));
+        let cells = |key: &str| key.starts_with("c:");
+        let found = self.actor.cell_conflicts(from, cells)?;
         if !found.is_empty() || self.review.contested {
+            let written = self.actor.cells_written(from, cells)?;
+            // A value that lost was written as well, though it never showed.
+            let unseen: BTreeSet<(u64, EntityId, String)> = found
+                .iter()
+                .filter(|clash| !clash.won)
+                .map(|clash| (clash.rev, clash.target, clash.cell.clone()))
+                .collect();
             let names = store.subjects(&found.iter().map(|c| c.actor.0).collect::<Vec<_>>())?;
             let doc = self.actor.project()?;
             self.review.contested = store.note(id, |history| {
@@ -301,7 +333,24 @@ impl Room {
                         cell: clash.cell,
                         lost: clash.lost,
                         kept: clash.kept,
+                        written: clash.rev,
+                        replaced: false,
                     });
+                }
+                for clash in &mut history.clashes {
+                    clash.written = clash.written.max(clash.rev);
+                    // What nobody compared may have written anything.
+                    if from > since && clash.written <= from {
+                        (clash.written, clash.replaced) = (from, true);
+                    }
+                    let place = (clash.target, clash.cell.clone());
+                    for rev in written.get(&place).into_iter().flatten() {
+                        if *rev > clash.written {
+                            clash.written = *rev;
+                            let cell = (*rev, place.0, place.1.clone());
+                            clash.replaced |= !unseen.contains(&cell);
+                        }
+                    }
                 }
                 history.clashes.retain(|clash| !clash.over(&doc));
                 history.reviewed = head;
@@ -360,7 +409,11 @@ impl Room {
                     return Ok(json_reply(200, out));
                 }
                 let before = number(head, "before")?;
-                Ok(json_reply(200, store.history(id)?.page(before, rev)))
+                let mut history = store.history(id)?;
+                if history.restoring.is_some() && self.mend(store, id) {
+                    history = store.history(id)?;
+                }
+                Ok(json_reply(200, history.page(before, rev)))
             }
             ("versions", Some(body)) => {
                 only(&body, &["label", "rev"])?;
@@ -472,6 +525,37 @@ impl Room {
         }
     }
 
+    /// Give a version that was brought back its place in the list, if the document has it. Says
+    /// whether the list is right now. If not, the next request that needs it tries again.
+    fn mend(&self, store: &Store, id: Uuid) -> bool {
+        let mend = || -> Result<()> {
+            let Some(asked) = store.history(id)?.restoring else {
+                return Ok(());
+            };
+            let written = self.actor.receipt(OperationId(asked.op))?;
+            store.note(id, |history| {
+                history.restoring = None;
+                if let Some((_, rev)) = written {
+                    history.auto(asked.head);
+                    history.keep(Version {
+                        rev,
+                        kind: Kind::Restore,
+                        label: None,
+                        actor: Some(asked.actor),
+                        restored_from: Some(asked.from),
+                        at: asked.at,
+                    });
+                }
+                Ok(())
+            })
+        };
+        let mended = mend();
+        if mended.is_err() {
+            tracing::warn!(name:"live.version.failed", accepted = false);
+        }
+        mended.is_ok()
+    }
+
     /// What a version looked like becomes the newest change. All that came between stays in
     /// the history, and so do the comments: they are about the document and not a part of it.
     fn restore(
@@ -487,6 +571,10 @@ impl Room {
         let rev = body["rev"].as_u64().filter(|rev| *rev <= head);
         let rev = rev.ok_or(INVALID)?;
         let expected = body["expected"].as_u64().ok_or(INVALID)?;
+        // What an earlier request left open, which may be this one.
+        if !self.mend(store, id) {
+            return Err(BUSY);
+        }
         if let Some(answer) = self.answered(op, who)? {
             return Ok(answer);
         }
@@ -496,30 +584,33 @@ impl Room {
         }
         let then = self.actor.past(rev)?;
         let session = who.session(&self.actor, uuid()?, PeerId(2))?;
-        let made = self
-            .actor
-            .bring_back(session, OperationId(op), &then, &OsRandom)?;
-        let next = made.ok_or(UNCHANGED)?;
         store.note(id, |history| {
-            history.auto(head);
-            history.keep(Version {
-                rev: next,
-                kind: Kind::Restore,
-                label: None,
-                actor: Some(who.actor.clone()),
-                restored_from: Some(rev),
+            history.restoring = Some(Restoring {
+                op,
+                from: rev,
+                head,
+                actor: who.actor.clone(),
                 at: SystemClock.now_ms(),
             });
             Ok(())
         })?;
+        let made = self
+            .actor
+            .bring_back(session, OperationId(op), &then, &OsRandom);
+        // The document is written by now, or it is as it was. The list follows it, now or later.
+        self.mend(store, id);
+        let next = made?.ok_or(UNCHANGED)?;
         Ok(json_reply(200, json!({"rev":next})))
     }
 
     /// Whoever settles a conflict keeps what stands in the cell, or with `restore` puts the
     /// other value there. Then nobody is asked again. `kept` is what the cell had on their
-    /// screen.
+    /// screen, and `written` the change that this came with.
     fn settle(&mut self, store: &Store, id: Uuid, who: &Visitor, body: &Value) -> Result<Response> {
-        only(body, &["id", "target", "cell", "lost", "kept", "restore"])?;
+        only(
+            body,
+            &["id", "target", "cell", "lost", "kept", "written", "restore"],
+        )?;
         let op = operation(&body["id"])?;
         let target = EntityId(operation(&body["target"])?);
         let (Some(key), Some(lost)) = (body["cell"].as_str(), body["lost"].as_str()) else {
@@ -535,6 +626,7 @@ impl Room {
             Some(Value::String(kept)) => Some(Some(kept.as_str())),
             _ => return Err(INVALID),
         };
+        let written = body["written"].as_u64().ok_or(INVALID)?;
         if let Some(answer) = self.answered(op, who)? {
             return Ok(answer);
         }
@@ -547,10 +639,13 @@ impl Room {
             .find(|clash| clash.is(target, key, lost))
             .ok_or(Failure(409, "settled"))?;
         // Somebody wrote there since the conflict, or since this person looked. That is not
-        // theirs to put away unseen. All requests go one after the other, so nothing comes in
-        // between.
+        // theirs to put away unseen, not even if the cell reads as it did before. All requests
+        // go one after the other, so nothing comes in between.
         let now = cell(&doc, target, key);
-        if kept.is_some_and(|kept| kept != now) || restore && clash.kept.as_deref() != now {
+        if written != clash.written
+            || kept.is_some_and(|kept| kept != now)
+            || restore && (clash.replaced || clash.kept.as_deref() != now)
+        {
             return Err(CHANGED);
         }
         let rev = if restore {
@@ -570,6 +665,10 @@ impl Room {
             history.clashes.retain(|clash| !clash.is(target, key, lost));
             Ok(!history.clashes.is_empty())
         })?;
+        // What stands in the cell may be the same as before, so nothing else would tell them.
+        for peer in self.peers.values_mut() {
+            peer.notices.push(json!({"kind":"conflicts"}));
+        }
         Ok(json_reply(200, json!({"rev":rev})))
     }
 

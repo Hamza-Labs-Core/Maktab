@@ -3,10 +3,14 @@
 //!
 //! What the server itself writes goes through the same admission as any other change, as an
 //! exclusive writer of its own in the name of the person who asked for it. So the document
-//! guard, the log, the receipts and the broadcast know nothing of this module.
+//! guard, the log, the receipts and the broadcast know nothing of this module. What takes
+//! several changes is in the log with all of them or not at all, and nobody hears of the
+//! first one before the last one is written.
 
 use super::{RoomActor, RoomOutbound};
-use crate::collab::admission::{AuthenticatedSession, RoomPolicyGuard};
+use crate::collab::admission::{
+    emit_commit, prepare_offer_pair, AuthenticatedSession, PreparedOffer, RoomPolicyGuard,
+};
 use crate::collab::checkpoint::CheckpointBlobStore;
 use crate::collab::wal::{RoomWalStore, WalChangeRow};
 use maktab_collab::engine::EngineConfig;
@@ -16,11 +20,12 @@ use maktab_collab::open_engine;
 use maktab_collab::semantic::SemanticDoc;
 use maktab_crypto::SecureRandom;
 use maktab_protocol::collab::{
-    ActionSource, Batch, Checkpoint, CollabError, Cut, Digest, EntityId, FrameBody, HelloPayload,
-    Intent, LocalOrigin, OfferMetadata, PeerId, WireErrorCode,
+    ActionSource, Admission, Batch, Checkpoint, CollabError, Cut, Digest, EntityId, FrameBody,
+    HelloPayload, Intent, LocalOrigin, OfferMetadata, PeerId, WireErrorCode,
 };
 use maktab_protocol::{ActorId, DocumentRole, OperationId};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// How many earlier changes a change is compared with. Whoever wrote offline for longer than
@@ -38,6 +43,8 @@ pub struct CellConflict {
     pub lost: String,
     /// What stands there. `None` when the cell was emptied.
     pub kept: Option<String>,
+    /// What stands there came with `rev`. If not, the value of `rev` is the one that lost.
+    pub won: bool,
 }
 
 fn code(error: CollabError) -> WireErrorCode {
@@ -111,7 +118,8 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
     }
 
     /// Make the document read like `then` again and return the new revision. `None` when it
-    /// already does. A large difference takes several changes; the last one is `op_id`.
+    /// already does. A large difference takes several changes; the last one is `op_id`. After an
+    /// error none of them is there, and the same request can be made again.
     pub fn bring_back(
         &mut self,
         session: AuthenticatedSession,
@@ -181,25 +189,55 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
             capabilities: 0,
         };
         let opening = self.handle_hello(session, self.room.epoch, &hello);
-        let result = match refused(&opening) {
+        let written = match refused(&opening) {
             Some(code) => Err(code),
-            None => self.offer_all(sid, peer, op_id, batches, rng),
+            None => self
+                .prepare_all(sid, peer, op_id, batches)
+                .and_then(|changes| self.write_all(changes, op_id, rng)),
         };
+        if written.is_ok() {
+            let now = self.last_access_recheck_ms;
+            self.maybe_touch_web_session(sid, now);
+        }
+        // This writer needs to hear nothing of its own changes.
         self.disconnect_subscriber(sid);
-        result
+        let mut rev = None;
+        for PreparedOffer { commit, broadcast } in written? {
+            let lsn = commit.expected_head_lsn + 1;
+            self.promote(commit.actor_id, &broadcast, &commit.raw, lsn);
+            self.pending_outbox_events.push(commit.outbox_event_id);
+            self.broadcast_committed_pair(Arc::new(broadcast), Arc::from(commit.raw));
+            rev = Some(lsn);
+        }
+        rev.ok_or(WireErrorCode::Unavailable)
     }
 
-    fn offer_all(
+    /// Check every change against the document that the ones before it make, on a copy. The
+    /// document itself, the log and everybody who is here know nothing of them yet.
+    fn prepare_all(
         &mut self,
         sid: Uuid,
         peer: PeerId,
         op_id: OperationId,
         batches: Vec<Batch>,
-        rng: &dyn SecureRandom,
-    ) -> Result<u64, WireErrorCode> {
-        let mut rev = None;
-        let last = batches.len();
-        for (batch, counter) in batches.into_iter().zip(1..) {
+    ) -> Result<Vec<PreparedOffer>, WireErrorCode> {
+        self.sync_access_from_store()?;
+        self.verify_subscriber_actor_access(sid)?;
+        if self.writes_frozen {
+            return Err(WireErrorCode::Unavailable);
+        }
+        let session = match self.subscribers.get(&sid) {
+            Some(sub) if !sub.closed => sub.session.clone(),
+            Some(sub) => return Err(sub.close_reason.unwrap_or(WireErrorCode::Revoked)),
+            None => return Err(WireErrorCode::Revoked),
+        };
+        let mut room = self.room.clone();
+        let mut head = self.head_checkpoint()?;
+        let mut draft = open_engine(self.config(PeerId(2)), self.caps).map_err(code)?;
+        draft.restore(&head).map_err(code)?;
+        let last = batches.len() as u64;
+        let mut changes = Vec::with_capacity(batches.len());
+        for (batch, counter) in batches.into_iter().zip(1_u64..) {
             let id = if counter == last { op_id } else { batch.op_id };
             let intent =
                 serde_json::to_vec(&batch.intent).map_err(|_| WireErrorCode::CorruptCheckpoint)?;
@@ -210,22 +248,72 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
                 intent,
                 batch.raw.len(),
                 Digest(maktab_crypto::sha256(&batch.raw)),
-                self.room.policy_rev,
+                room.policy_rev,
             )
             .map_err(code)?
-            .with_peer_counter(counter as u64);
-            let answers = self.handle_client_offer(sid, &offer, &batch.raw, counter as u64, rng);
-            // This writer hears of its own changes as well, and needs none of that.
-            self.drain_subscriber(sid);
-            rev = answers.iter().find_map(|answer| match answer {
-                RoomOutbound::Control(FrameBody::Ack(ack)) if ack.op_id == id => Some(ack.lsn),
-                _ => None,
-            });
-            if rev.is_none() {
-                return Err(refused(&answers).unwrap_or(WireErrorCode::Unavailable));
+            .with_peer_counter(counter);
+            let change = prepare_offer_pair(
+                &self.wal,
+                &self.policy,
+                self.caps,
+                &session,
+                self.lease.owner,
+                self.lease.writer_fence,
+                &room,
+                &self.floor_checkpoint,
+                &head,
+                &self.cached_tail,
+                &offer,
+                &batch.raw,
+                counter,
+            )
+            .map_err(|outcome| match outcome.admission {
+                Admission::Reject(code) => code,
+                Admission::Duplicate { .. } => WireErrorCode::DuplicateConflict,
+                // Only a change that knew too little is answered so, and this writer knows all.
+                Admission::NeedBase | Admission::Commit { .. } => WireErrorCode::Unavailable,
+            })?;
+            changes.push(change);
+            if counter < last {
+                draft.import(&batch.raw).map_err(code)?;
+                head = draft.checkpoint(Cut::Full).map_err(code)?;
+                room.head_lsn += 1;
             }
         }
-        rev.ok_or(WireErrorCode::Unavailable)
+        Ok(changes)
+    }
+
+    /// Write all of them, or none. Gives them back once they are in the log.
+    fn write_all(
+        &mut self,
+        changes: Vec<PreparedOffer>,
+        op_id: OperationId,
+        rng: &dyn SecureRandom,
+    ) -> Result<Vec<PreparedOffer>, WireErrorCode> {
+        let commits = changes.iter().map(|change| change.commit.clone()).collect();
+        if let Err(code) = self
+            .wal
+            .commit_changes_atomic(commits, &self.cipher_key, rng)
+        {
+            // Only the answer may be lost. The receipt of the last one stands for all of them.
+            match self.wal.lookup_receipt(self.scope, op_id) {
+                Ok(Some(_)) => {}
+                held => {
+                    let fence = self.lease.writer_fence;
+                    emit_commit(&self.room, fence, self.room.head_lsn, 0, Err(code));
+                    if held.is_err() {
+                        // Nobody knows. What the log has by now is what counts.
+                        let _ = self.reload_engine_from_durable();
+                    }
+                    return Err(code);
+                }
+            }
+        }
+        for change in &changes {
+            let (lsn, size) = (change.commit.expected_head_lsn + 1, change.commit.raw.len());
+            emit_commit(&self.room, self.lease.writer_fence, lsn, size, Ok(()));
+        }
+        Ok(changes)
     }
 
     /// The cells whose writers had not seen each other, of the changes after `since`. `watched`
@@ -285,11 +373,8 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
             if before == seen || clash.mine == before {
                 continue;
             }
-            let lost = if now == clash.mine {
-                before
-            } else {
-                clash.mine
-            };
+            let won = now == clash.mine;
+            let lost = if won { before } else { clash.mine };
             let Some(lost) = lost.filter(|lost| now.as_ref() != Some(lost)) else {
                 continue;
             };
@@ -300,9 +385,43 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
                 cell: clash.key,
                 lost,
                 kept: now,
+                won,
             });
         }
         Ok(found)
+    }
+
+    /// The changes after `since` that wrote each of the watched attributes, the oldest first.
+    /// Also one that wrote what was there before: whoever looked at the older one has not seen it.
+    pub fn cells_written(
+        &self,
+        since: u64,
+        watched: impl Fn(&str) -> bool,
+    ) -> Result<BTreeMap<(EntityId, String), Vec<u64>>, WireErrorCode> {
+        let head = self.room.head_lsn;
+        let mut written = BTreeMap::<(EntityId, String), Vec<u64>>::new();
+        if since >= head {
+            return Ok(written);
+        }
+        let first = self.cached_tail.partition_point(|row| row.lsn <= since);
+        let held = &self.cached_tail[first..];
+        let read;
+        let rows = if held.first().is_some_and(|row| row.lsn == since + 1) {
+            held
+        } else {
+            read = self
+                .wal
+                .read_tail(self.scope, since, Some(head), &self.cipher_key)?;
+            read.as_slice()
+        };
+        for (row, intent) in rows.iter().zip(intents(rows)?) {
+            for (cell, _) in history::writes(&intent) {
+                if watched(&cell.1) {
+                    written.entry(cell).or_default().push(row.lsn);
+                }
+            }
+        }
+        Ok(written)
     }
 
     /// Whether any change after `since` wrote a watched attribute without having seen all that

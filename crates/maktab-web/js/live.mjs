@@ -430,7 +430,7 @@ export function mount({loro,wasm,recovery},launch) {
       ...suggestion===undefined?[]:[el("p",(suggestion?tr("Suggested: ","المقترح: ")+suggestion:tr("Suggested: delete it","المقترح: حذفه"))+(item.accepted?" · "+tr("accepted","قُبل"):""),"live-suggestion")],
       ...item.replies.map(({id})=>lines.get(id)),
       ...may?[reply,answer]:[],
-      ...may && suggestion!==undefined && !resolved && !detached && ctx.edits()?[accept]:[],
+      ...may && suggestion!==undefined && !resolved && !detached && !item.beside && ctx.edits()?[accept]:[],
       ...may && (ctx.edits() || item.actor===session.actor)?[settle]:[]]);
   }
   const heading=el("h3",tr("Comments","التعليقات"));
@@ -700,6 +700,7 @@ export function mount({loro,wasm,recovery},launch) {
       say(tr(...status===409?["The text changed meanwhile. Select it again.","تغيّر النص في هذه الأثناء. حدّده من جديد."]:["This comment was not accepted.","لم يُقبل هذا التعليق."]));
     },
     mention:()=>void calls.refresh(),
+    conflicts:()=>void cells.refresh(),
     policy() {
       equip();
       if(!session.history) past?.close();

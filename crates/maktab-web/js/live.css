@@ -518,6 +518,7 @@ dialog.juice.drawer { inline-size: min(336px, 100vw); block-size: 100dvh; max-bl
 .code-line > :last-child { min-inline-size: 0; overflow-wrap: anywhere; background: none; color: inherit; }
 .code-ln { color: var(--j-muted); user-select: none; min-inline-size: 12px; }
 .code-added { background: var(--j-pill); color: var(--j-ink); }
+.code-added .code-ln { color: var(--j-body); }
 .preview-acts { display: flex; justify-content: flex-end; }
 .preview-acts:empty { display: none; }
 

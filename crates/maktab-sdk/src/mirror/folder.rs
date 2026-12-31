@@ -27,7 +27,7 @@ use maktab_protocol::{
     drive::{ItemId, DEFAULT_MAX_UPLOAD_BYTES},
     OperationId,
 };
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -233,8 +233,17 @@ impl Entry {
     }
 }
 
+/// Whether this file has followed a folder before. The tables come with the first note.
+fn has_tables(db: &Connection) -> Result<bool> {
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    Ok(version >= 2)
+}
+
 impl Mirror {
     fn folder_book(&self) -> Result<Book> {
+        if !has_tables(&self.db)? {
+            return Ok(Book::default());
+        }
         let sealed: Option<Vec<u8>> = self
             .db
             .query_row("SELECT body FROM folder WHERE id=1", [], |r| r.get(0))
@@ -245,6 +254,9 @@ impl Mirror {
         serde_json::from_slice(&self.cipher.open(BOOK, &sealed)?).map_err(|_| Error::Recovery)
     }
     fn folder_entries(&self) -> Result<BTreeMap<i64, Entry>> {
+        if !has_tables(&self.db)? {
+            return Ok(BTreeMap::new());
+        }
         let mut query = self.db.prepare("SELECT id,body FROM entry")?;
         let rows = query.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))?;
         let mut entries = BTreeMap::new();
@@ -267,6 +279,9 @@ impl Mirror {
         rows: &[(i64, Option<&Entry>)],
     ) -> Result<()> {
         let (tx, cipher) = self.fenced(f, now)?;
+        if !has_tables(&tx)? {
+            tx.execute_batch(include_str!("../../migrations/002_folder.sql"))?;
+        }
         let body = serde_json::to_vec(book).map_err(|_| Error::Storage)?;
         tx.execute(
             "INSERT INTO folder VALUES(1,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",

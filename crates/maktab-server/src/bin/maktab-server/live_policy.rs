@@ -54,6 +54,11 @@ impl Visitor {
         self.access.revision.saturating_add(self.notes_rev)
     }
 
+    /// Goes up with every comment, reply and decision about one.
+    pub(super) fn notes_rev(&self) -> u64 {
+        self.notes_rev
+    }
+
     pub fn session(
         &self,
         room: &Actor,
@@ -554,7 +559,11 @@ impl Store {
                         serde_json::from_value(a["target"].clone()).map_err(|_| INVALID)?;
                     let start = a["start"].as_u64().unwrap_or(0);
                     let end = a["end"].as_u64().unwrap_or(start);
-                    let len = doc.plain_text(target).unwrap_or_default().chars().count() as u64;
+                    // On a sheet the place is the number of a cell, and not one in a text.
+                    let len = match model::surface(doc)? {
+                        Surface::Jadawel => u64::from(u32::MAX),
+                        _ => doc.plain_text(target).unwrap_or_default().chars().count() as u64,
+                    };
                     if a["rev"].as_u64().is_some_and(|r| r != revision(notes_rev))
                         || !doc.nodes.contains_key(&target)
                         || start > end

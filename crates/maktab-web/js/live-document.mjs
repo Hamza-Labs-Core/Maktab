@@ -23,7 +23,7 @@ export const cellPlace=n=>[Math.floor(n/2**14),n%2**14];
 function* cellWrites({id,lamport,ops}) {
   const start=parseInt(id);
   for(const {container:cid,counter,content:{type,key,value}} of ops) if(typeof key==="string" && key.startsWith("attr:") && CELL.test(key.slice(5)))
-    yield {name:cid+" "+key,cid,key,value:type==="insert"?value:undefined,lamport:lamport+counter-start};
+    yield {name:cid+" "+key,cid,key,counter,value:type==="insert"?value:undefined,lamport:lamport+counter-start};
 }
 /** What each application may hold: where a kind stands, and what it carries. */
 export const KINDS={
@@ -467,6 +467,27 @@ export class Model {
     }
     this.asked={key,same,writes};
     return writes;
+  }
+  /** For each of these cells, the operation that what stands there came with, also when that
+      emptied it. A formula that was changed and changed back came with the last change. */
+  wrote(cells) {
+    const wanted=new Map(), found=new Map(), names=[];
+    for(const {target,cell} of cells) {
+      const {data}=this.tree.getNodeByID(this.places.get(target)), peer=data.getLastEditor("attr:"+cell);
+      names.push(data.id+" attr:"+cell);
+      if(peer===undefined) continue;
+      if(!wanted.has(peer)) wanted.set(peer,new Set());
+      wanted.get(peer).add(names.at(-1));
+    }
+    // Somebody's last write of a cell is what stands there if they are the last who wrote it.
+    for(const [peer,left] of wanted) for(let end=this.doc.oplogVersion().get(peer);end>0 && left.size;) {
+      const counter=Math.max(0,end-1024), last=new Map();
+      for(const change of this.doc.exportJsonInIdSpan({peer,counter,length:end-counter})) for(const write of cellWrites(change))
+        if(left.has(write.name)) last.set(write.name,Math.max(write.counter,last.get(write.name)??0));
+      for(const [name,counter] of last){ left.delete(name); found.set(name,{peer:Number(peer),counter}); }
+      end=counter;
+    }
+    return names.map(name=>found.get(name)??null);
   }
   /** Whether it has cells, which several people can write at once. */
   get grid(){ return Object.values(KINDS[this.app]).some(rule=>rule.cells); }

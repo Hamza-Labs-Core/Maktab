@@ -1198,29 +1198,7 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
 
         match outcome.admission {
             Admission::Commit { lsn } => {
-                // Promote live engine from durable state; reload from WAL if promotion fails.
-                if self.engine.import(raw).is_err() {
-                    let _ = self.reload_engine_from_durable();
-                } else {
-                    self.room.head_lsn = lsn;
-                    self.cached_tail.push(WalChangeRow {
-                        lsn,
-                        epoch: self.room.epoch,
-                        op_id: offer.op_id,
-                        peer: offer.peer,
-                        actor_id: session.actor_id,
-                        dek_id: self.cipher_key.dek_id,
-                        base_vector: offer.base.vector.clone(),
-                        base_frontier: offer.base.frontier.clone(),
-                        intent_json: offer.intent_json.clone(),
-                        raw: raw.to_vec(),
-                        raw_sha256: offer.sha256,
-                        policy_rev: offer.policy_rev,
-                        committed_at_ms: 0,
-                    });
-                    let hwm = self.peer_hwm.entry(offer.peer.0).or_insert(0);
-                    *hwm = (*hwm).max(lsn);
-                }
+                self.promote(session.actor_id, offer, raw, lsn);
 
                 // A1(b): Accepted edit is real user activity -> renew web session idle_until
                 // (throttled to ~60 s, never past absolute_until or for revoked sessions).
@@ -1275,6 +1253,37 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
                 }))]
             }
         }
+    }
+
+    /// Take a change into the live document that is in the log now.
+    fn promote(&mut self, actor_id: ActorId, offer: &OfferMetadata, raw: &[u8], lsn: u64) {
+        // Promote live engine from durable state; reload from WAL if promotion fails.
+        if self.engine.import(raw).is_err() {
+            let _ = self.reload_engine_from_durable();
+            return;
+        }
+        // After such a reload the later ones of several changes are here already.
+        if lsn <= self.room.head_lsn {
+            return;
+        }
+        self.room.head_lsn = lsn;
+        self.cached_tail.push(WalChangeRow {
+            lsn,
+            epoch: self.room.epoch,
+            op_id: offer.op_id,
+            peer: offer.peer,
+            actor_id,
+            dek_id: self.cipher_key.dek_id,
+            base_vector: offer.base.vector.clone(),
+            base_frontier: offer.base.frontier.clone(),
+            intent_json: offer.intent_json.clone(),
+            raw: raw.to_vec(),
+            raw_sha256: offer.sha256,
+            policy_rev: offer.policy_rev,
+            committed_at_ms: 0,
+        });
+        let hwm = self.peer_hwm.entry(offer.peer.0).or_insert(0);
+        *hwm = (*hwm).max(lsn);
     }
 
     fn broadcast_committed_pair(&mut self, offer: Arc<OfferMetadata>, raw: Arc<[u8]>) {

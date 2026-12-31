@@ -4,6 +4,8 @@
 pub mod csrf;
 pub mod discovery;
 pub mod ledger;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod ledger_files;
 pub mod native;
 pub mod oidc;
 #[cfg(not(target_arch = "wasm32"))]

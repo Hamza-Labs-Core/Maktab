@@ -50,6 +50,9 @@ CREATE TABLE public.organization_logins (
     client_id  text COLLATE "C" NOT NULL CHECK (client_id ~ '^[!-~]{1,128}$'),
     domains    jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(domains) = 'array'),
     enabled    boolean NOT NULL,
+    -- The version of the binding that this was saved with. When the identity ledger has a newer
+    -- one, a restore brought these settings back, and they count for nothing until saved again.
+    binding_ver bigint NOT NULL DEFAULT 0 CHECK (binding_ver >= 0),
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE organization_logins ENABLE ROW LEVEL SECURITY;
@@ -75,10 +78,13 @@ SET LOCAL ROLE maktab_preauth;
 -- The only way to change a sign-in, for the tenant that the transaction is bound to. The
 -- caller has checked who asks. Nothing changes unless the settings still are `p_was`. With
 -- another issuer or another switch the binding is a new one, and with it end the sessions and
--- the sign-ins under way that began with the old one.
+-- the sign-ins under way that began with the old one. That takes `p_entry`, the id of an entry
+-- of the identity ledger, which the caller appends before the commit (see 0609).
+-- Returns NULL when nothing was saved, 0 when the binding stays, and else its new version.
 CREATE FUNCTION public.organization_login_set(
-    p_issuer text, p_client_id text, p_domains jsonb, p_enabled boolean, p_was jsonb)
-RETURNS boolean
+    p_issuer text, p_client_id text, p_domains jsonb, p_enabled boolean, p_was jsonb,
+    p_entry uuid)
+RETURNS bigint
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp
 AS $$
@@ -86,33 +92,41 @@ DECLARE
     v_tenant uuid := nullif(current_setting('maktab.tenant_id', true), '')::uuid;
     v_old public.organization_logins%ROWTYPE;
     v_was jsonb;
+    v_ver bigint;
+    v_moves boolean;
 BEGIN
-    PERFORM 1 FROM public.org_identity_bindings b WHERE b.tenant_id = v_tenant FOR UPDATE;
+    SELECT b.binding_ver INTO v_ver
+      FROM public.org_identity_bindings b WHERE b.tenant_id = v_tenant FOR UPDATE;
     IF NOT FOUND THEN
-        RETURN false;
+        RETURN NULL;
     END IF;
     SELECT * INTO v_old FROM public.organization_logins o WHERE o.tenant_id = v_tenant;
     IF FOUND THEN
         v_was := jsonb_build_array(v_old.issuer, v_old.client_id, v_old.domains, v_old.enabled);
     END IF;
     IF v_was IS DISTINCT FROM p_was THEN
-        RETURN false;
+        RETURN NULL;
     END IF;
-    INSERT INTO public.organization_logins AS o (tenant_id, issuer, client_id, domains, enabled)
-    VALUES (v_tenant, p_issuer, p_client_id, p_domains, p_enabled)
+    v_moves := p_enabled IS DISTINCT FROM coalesce(v_old.enabled, false)
+        OR (p_enabled AND p_issuer IS DISTINCT FROM v_old.issuer);
+    IF v_moves THEN
+        PERFORM public.auth_record_applied(p_entry);
+        UPDATE public.org_identity_bindings AS b
+           SET binding_ver = b.binding_ver + 1, updated_at = now()
+         WHERE b.tenant_id = v_tenant
+        RETURNING b.binding_ver INTO v_ver;
+    END IF;
+    INSERT INTO public.organization_logins AS o
+           (tenant_id, issuer, client_id, domains, enabled, binding_ver)
+    VALUES (v_tenant, p_issuer, p_client_id, p_domains, p_enabled, v_ver)
     ON CONFLICT (tenant_id) DO UPDATE
        SET issuer = excluded.issuer, client_id = excluded.client_id,
-           domains = excluded.domains, enabled = excluded.enabled, updated_at = now();
-    IF p_enabled IS DISTINCT FROM coalesce(v_old.enabled, false)
-       OR (p_enabled AND p_issuer IS DISTINCT FROM v_old.issuer) THEN
-        UPDATE public.org_identity_bindings
-           SET binding_ver = binding_ver + 1, updated_at = now()
-         WHERE tenant_id = v_tenant;
-    END IF;
-    RETURN true;
+           domains = excluded.domains, enabled = excluded.enabled,
+           binding_ver = excluded.binding_ver, updated_at = now();
+    RETURN CASE WHEN v_moves THEN v_ver ELSE 0 END;
 END $$;
-REVOKE ALL ON FUNCTION organization_login_set(text, text, jsonb, boolean, jsonb) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION organization_login_set(text, text, jsonb, boolean, jsonb)
+REVOKE ALL ON FUNCTION organization_login_set(text, text, jsonb, boolean, jsonb, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION organization_login_set(text, text, jsonb, boolean, jsonb, uuid)
     TO maktab_app;
 RESET ROLE;
 

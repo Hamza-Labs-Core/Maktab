@@ -14,8 +14,8 @@ pub mod wal;
 
 pub use admission::{
     admit_offer_pair, authorize_session_for_room, authorize_session_for_room_at,
-    validate_uploaded_checkpoint, AdmissionOutcome, AuthSessionRef, AuthenticatedSession,
-    RoomPolicyGuard, TestRoomPolicyGuard,
+    prepare_offer_pair, validate_uploaded_checkpoint, AdmissionOutcome, AuthSessionRef,
+    AuthenticatedSession, PreparedOffer, RoomPolicyGuard, TestRoomPolicyGuard,
 };
 pub use checkpoint::{
     checkpoint_blob_handle, load_and_verify_checkpoint, load_verified_with_fallback,

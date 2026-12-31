@@ -191,6 +191,18 @@ pub struct AdmissionOutcome {
     pub broadcast_raw: Option<Vec<u8>>,
     pub outbox_event_id: Option<Uuid>,
 }
+impl AdmissionOutcome {
+    /// Nothing was written, so there is nothing to tell anybody else.
+    fn refused(admission: Admission) -> Self {
+        Self {
+            admission,
+            ack: None,
+            broadcast_offer: None,
+            broadcast_raw: None,
+            outbox_event_id: None,
+        }
+    }
+}
 
 /// Check that `session` is currently authorized for `room` (read or write), optionally
 /// enforcing `session.expires_at_ms` against `now_ms`.
@@ -347,20 +359,27 @@ pub fn validate_uploaded_checkpoint(
     .map_err(|r| r.wire_code())
 }
 
-/// Execute the full S05-02 room admission pipeline for one client `OFFER + UPDATE` pair.
+/// A pair that passed every check of [`prepare_offer_pair`]. Nothing of it is written yet.
+#[derive(Clone, Debug)]
+pub struct PreparedOffer {
+    pub commit: WalCommitInput,
+    /// What everybody hears once it is written, with the `lsn` it then has.
+    pub broadcast: OfferMetadata,
+}
+
+/// Everything of the S05-02 room admission pipeline for one client `OFFER + UPDATE` pair that
+/// comes before the commit.
 ///
 /// Guarantees:
-/// - Zero WAL rows, receipts, outbox events, ACKs, or broadcasts on any rejection or `NeedBase`.
+/// - Zero WAL rows, receipts, outbox events, ACKs, or broadcasts.
 /// - Identical authorized retries return the original ACK without duplicating WAL rows.
 /// - Mismatched `op_id` reuse returns `Reject(DuplicateConflict)`.
 /// - Foreign client IDs (items, collected/deleted ranges, checkpoints, mixed changes) and
 ///   future-clock deletes are rejected before touching live engine or WAL state.
 #[allow(clippy::too_many_arguments)]
-pub fn admit_offer_pair(
+pub fn prepare_offer_pair(
     wal: &dyn RoomWalStore,
     policy: &dyn RoomPolicyGuard,
-    cipher_key: &RoomCipherKey,
-    rng: &dyn SecureRandom,
     caps: EngineCapabilities,
     session: &AuthenticatedSession,
     lease_owner: Uuid,
@@ -372,14 +391,9 @@ pub fn admit_offer_pair(
     offer: &OfferMetadata,
     raw: &[u8],
     peer_counter: u64,
-) -> AdmissionOutcome {
-    let reject = |code: WireErrorCode| AdmissionOutcome {
-        admission: Admission::Reject(code),
-        ack: None,
-        broadcast_offer: None,
-        broadcast_raw: None,
-        outbox_event_id: None,
-    };
+) -> Result<PreparedOffer, Box<AdmissionOutcome>> {
+    let reject =
+        |code: WireErrorCode| Err(Box::new(AdmissionOutcome::refused(Admission::Reject(code))));
 
     // 1. Session, workspace, region, role, peer binding, deadline, live actor/login-session
     //    check, restore-fence, and codec/epoch checks — all BEFORE receipt deduplication so
@@ -448,18 +462,15 @@ pub fn admit_offer_pair(
                 && receipt.epoch == offer.base.epoch
             {
                 emit_validate(room, "committed", "none");
-                return AdmissionOutcome {
-                    admission: Admission::Duplicate { lsn: receipt.lsn },
+                return Err(Box::new(AdmissionOutcome {
                     ack: Some(AckPayload {
                         op_id: receipt.op_id,
                         lsn: receipt.lsn,
                         sha256: actual_sha,
                         vector: receipt.ack_vector,
                     }),
-                    broadcast_offer: None,
-                    broadcast_raw: None,
-                    outbox_event_id: None,
-                };
+                    ..AdmissionOutcome::refused(Admission::Duplicate { lsn: receipt.lsn })
+                }));
             }
             emit_validate(room, "rejected", WireErrorCode::DuplicateConflict.as_str());
             return reject(WireErrorCode::DuplicateConflict);
@@ -511,13 +522,7 @@ pub fn admit_offer_pair(
         Ok(cp) => cp,
         Err(VerifyRejection::NeedBase) => {
             emit_validate(room, "pending", WireErrorCode::NeedBase.as_str());
-            return AdmissionOutcome {
-                admission: Admission::NeedBase,
-                ack: None,
-                broadcast_offer: None,
-                broadcast_raw: None,
-                outbox_event_id: None,
-            };
+            return Err(Box::new(AdmissionOutcome::refused(Admission::NeedBase)));
         }
         Err(other) => {
             let code = other.wire_code();
@@ -544,13 +549,7 @@ pub fn admit_offer_pair(
         Ok(v) => v,
         Err(VerifyRejection::NeedBase) => {
             emit_validate(room, "pending", WireErrorCode::NeedBase.as_str());
-            return AdmissionOutcome {
-                admission: Admission::NeedBase,
-                ack: None,
-                broadcast_offer: None,
-                broadcast_raw: None,
-                outbox_event_id: None,
-            };
+            return Err(Box::new(AdmissionOutcome::refused(Admission::NeedBase)));
         }
         Err(other) => {
             let code = other.wire_code();
@@ -597,7 +596,7 @@ pub fn admit_offer_pair(
         return reject(code);
     }
 
-    // 5. Commit WAL row, receipt, peer HWM, outbox, and room head_lsn atomically under fence.
+    // 5. All that the commit writes and that everybody hears afterwards.
     let mut ev_seed = [0u8; 32];
     ev_seed[..16].copy_from_slice(room.scope.doc_id.0.as_bytes());
     ev_seed[16..].copy_from_slice(offer.op_id.0.as_bytes());
@@ -626,8 +625,8 @@ pub fn admit_offer_pair(
     }))
     .unwrap_or_default();
 
-    let commit_res = match wal.commit_change_atomic(
-        WalCommitInput {
+    Ok(PreparedOffer {
+        commit: WalCommitInput {
             scope: room.scope,
             lease_owner,
             expected_fence: writer_fence,
@@ -653,50 +652,108 @@ pub fn admit_offer_pair(
             outbox_event_id: event_id,
             outbox_payload,
         },
-        cipher_key,
-        rng,
+        broadcast: broadcast_offer,
+    })
+}
+
+/// Execute the full S05-02 room admission pipeline for one client `OFFER + UPDATE` pair: the
+/// checks of [`prepare_offer_pair`], and the commit of the WAL row, receipt, peer HWM, outbox
+/// and room `head_lsn` atomically under the fence.
+#[allow(clippy::too_many_arguments)]
+pub fn admit_offer_pair(
+    wal: &dyn RoomWalStore,
+    policy: &dyn RoomPolicyGuard,
+    cipher_key: &RoomCipherKey,
+    rng: &dyn SecureRandom,
+    caps: EngineCapabilities,
+    session: &AuthenticatedSession,
+    lease_owner: Uuid,
+    writer_fence: u64,
+    room: &RoomRow,
+    floor_checkpoint: &Checkpoint,
+    head_checkpoint: &Checkpoint,
+    tail: &[WalChangeRow],
+    offer: &OfferMetadata,
+    raw: &[u8],
+    peer_counter: u64,
+) -> AdmissionOutcome {
+    let prepared = match prepare_offer_pair(
+        wal,
+        policy,
+        caps,
+        session,
+        lease_owner,
+        writer_fence,
+        room,
+        floor_checkpoint,
+        head_checkpoint,
+        tail,
+        offer,
+        raw,
+        peer_counter,
     ) {
-        Ok(res) => res,
+        Ok(prepared) => prepared,
+        Err(outcome) => return *outcome,
+    };
+    let PreparedOffer {
+        commit,
+        mut broadcast,
+    } = prepared;
+    let event_id = commit.outbox_event_id;
+    let mut ack = AckPayload {
+        op_id: offer.op_id,
+        lsn: room.head_lsn,
+        sha256: commit.raw_sha256,
+        vector: commit.ack_vector.clone(),
+    };
+    let lsn = match wal.commit_change_atomic(commit, cipher_key, rng) {
+        Ok(written) => written.lsn,
         Err(code) => {
-            tracing::warn!(
-                name: "wal.commit",
-                codec = room.codec.as_str(),
-                epoch = u64::from(room.epoch),
-                fence = writer_fence,
-                lsn = room.head_lsn,
-                outcome = "rejected",
-                reason = code.as_str(),
-            );
-            return reject(code);
+            emit_commit(room, writer_fence, room.head_lsn, raw.len(), Err(code));
+            return AdmissionOutcome::refused(Admission::Reject(code));
         }
     };
-
-    broadcast_offer.lsn = Some(commit_res.lsn);
-
-    tracing::info!(
-        name: "wal.commit",
-        codec = room.codec.as_str(),
-        epoch = u64::from(room.epoch),
-        fence = writer_fence,
-        lsn = commit_res.lsn,
-        byte_count = raw.len() as u64,
-        outcome = "committed",
-        reason = "none",
-    );
+    emit_commit(room, writer_fence, lsn, raw.len(), Ok(()));
+    broadcast.lsn = Some(lsn);
+    ack.lsn = lsn;
 
     AdmissionOutcome {
-        admission: Admission::Commit {
-            lsn: commit_res.lsn,
-        },
-        ack: Some(AckPayload {
-            op_id: offer.op_id,
-            lsn: commit_res.lsn,
-            sha256: actual_sha,
-            vector: verified.head_applied.at.vector,
-        }),
-        broadcast_offer: Some(broadcast_offer),
+        admission: Admission::Commit { lsn },
+        ack: Some(ack),
+        broadcast_offer: Some(broadcast),
         broadcast_raw: Some(raw.to_vec()),
         outbox_event_id: Some(event_id),
+    }
+}
+
+/// `lsn` is that of the change, or where the document stayed without it.
+pub(super) fn emit_commit(
+    room: &RoomRow,
+    fence: u64,
+    lsn: u64,
+    byte_count: usize,
+    outcome: Result<(), WireErrorCode>,
+) {
+    match outcome {
+        Ok(()) => tracing::info!(
+            name: "wal.commit",
+            codec = room.codec.as_str(),
+            epoch = u64::from(room.epoch),
+            fence,
+            lsn,
+            byte_count = byte_count as u64,
+            outcome = "committed",
+            reason = "none",
+        ),
+        Err(code) => tracing::warn!(
+            name: "wal.commit",
+            codec = room.codec.as_str(),
+            epoch = u64::from(room.epoch),
+            fence,
+            lsn,
+            outcome = "rejected",
+            reason = code.as_str(),
+        ),
     }
 }
 

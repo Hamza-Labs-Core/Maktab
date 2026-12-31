@@ -123,6 +123,14 @@ The store keeps a checkpoint (`auth_restore_state.ledger_checkpoint`), an hour b
 2. Run the reconcile (`PgIdentityRestore::reconcile`, or `reconcile_region` over every store of the region). In one transaction it makes every entry the database lacks again, then signs out every session and native sign-in issued no later than the restore point or the newest ledger entry, whichever is later, ends every open sign-in transaction and socket ticket, records the cluster's system identifier, timeline and the new checkpoint, and lifts the fence. It is logged as `auth.restore_reconcile` with the counts. A failure rolls it all back and leaves the store fenced: run it again.
 3. **Everyone signs in again.** Devices stay enrolled, and memberships and bindings keep what the ledger says. This is the safe default for what no entry records, such as a refresh secret spent or a session rotated after the backup.
 
+### The organization's own sign-in
+
+`organization_logins` goes back to the backup as well, so a provider that was replaced or switched off since then looks like the current one again. Each row names the version of the binding it was saved with. The live server compares it with the newest version in `$MAKTAB_CHECKPOINT_DIR/identity-revocations` and, when the ledger is ahead, refuses the restored provider and the shared sign-in alike. Operators of the deployment still get in.
+
+1. Keep the `identity-revocations` volume out of the restore, and check that it is mounted before the server starts. Without it nobody can sign in.
+2. After the reconcile, an operator signs in, compares issuer, client ID, mail domains and the switch with what they should be, and saves the form. That is needed also when nothing in it has to change.
+3. Compare client ID and mail domains even when the server accepts the restored settings. The ledger records only a change of the provider or of the switch.
+
 ## Admin Recovery: Clearing `drive_published_objects.pending_delete_at`
 
 If a referenced published object row was marked `pending_delete_at` and requires recovery via `drive_admin_clear_pending_delete(p_storage_key, p_r2_head_verified)` (executable strictly by `maktab_drive_admin`):

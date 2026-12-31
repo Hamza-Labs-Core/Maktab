@@ -133,10 +133,17 @@ export function database(sql:Sql,blobs:Blobs,room:string):Store {
       return rows.map(row=>({rev:Number(row.rev),subject:row.subject,conflicts:row.conflicts}));
     },
     async contested() {
-      const rows=await sql`SELECT DISTINCT x->>'target' AS target,x->>'cell' AS cell
+      const rows=await sql`SELECT x->>'target' AS target,x->>'cell' AS cell,max(c.rev) AS rev
         FROM maktab_live.changes c,jsonb_array_elements(c.event->'conflicts') x
-        WHERE c.room=${room} AND c.event->'conflicts' IS NOT NULL`;
-      return rows.map(({target,cell})=>({target,cell}));
+        WHERE c.room=${room} AND c.event->'conflicts' IS NOT NULL GROUP BY 1,2`;
+      return rows.map(({target,cell,rev})=>({target,cell,rev:Number(rev)}));
+    },
+    async revisions(ops) {
+      const rows=await sql`SELECT coalesce((SELECT c.rev FROM maktab_live.changes c
+          WHERE c.room=${room} AND c.peer=o.peer AND c.counter<=o.counter ORDER BY c.counter DESC LIMIT 1),0) AS rev
+        FROM ROWS FROM(jsonb_to_recordset(${JSON.stringify(ops)}::jsonb) AS (peer bigint,counter bigint)) WITH ORDINALITY o(peer,counter,at)
+        ORDER BY o.at`;
+      return rows.map(row=>Number(row.rev));
     },
     async versions(limit,before) {
       const rows=await sql`SELECT rev,kind,label,subject,restored_from,created_at FROM maktab_live.versions

@@ -13,6 +13,10 @@ export type Row = {rev:number,policy:Meta,checkpoint:Mark,source?:Source};
 export type Entry = {rev:number,id:string,offer:Uint8Array,update:Uint8Array};
 /** A value that a cell does not have, because another one was written at the same time. */
 export type Conflict = {target:string,cell:string,lost:string,kept:string|null};
+/** A conflict as it is decided. `written` is the change that wrote to its cell last, and what a
+    decision names: after another write it is about a cell that nobody has looked at. `replaced`
+    says that what stands there now came after the two. */
+type Open = Conflict & {rev:number,actor:string,written:number,replaced:boolean};
 /** A value that lost before and stands in its cell again. */
 export type Restored = Omit<Conflict,"kept">;
 /** `at` is when it was written, in microseconds. With the comment it is a place in the list. */
@@ -40,8 +44,10 @@ export interface Store {
   commit(entry:Commit):Promise<{policy:Meta,mentions:string[]}|null>;
   /** Newest first, one for each change that has any. One that was put back later is left out for good. */
   conflicts(limit:number):Promise<{rev:number,subject:string,conflicts:Conflict[]}[]>;
-  /** Every cell that ever had a conflict. */
-  contested():Promise<{target:string,cell:string}[]>;
+  /** Every cell that ever had a conflict, with the last change that wrote one there. */
+  contested():Promise<{target:string,cell:string,rev:number}[]>;
+  /** The change that each of these operations came with, and 0 for one of the document as it began. */
+  revisions(ops:{peer:number,counter:number}[]):Promise<number[]>;
   /** What names this person and was not seen yet, newest first, from after `last` on. */
   mentioned(subject:string,limit:number,last?:Pick<Mention,"at"|"comment">):Promise<Mention[]>;
   seen(subject:string,comment:string):Promise<void>;
@@ -140,7 +146,7 @@ export class Room {
   private shown=new Map<string,string>();
   private writers=new Map<number,string>();
   // The cells that had a conflict: only there can a value be one that was put back.
-  private contested=new Set<string>();
+  private contested=new Map<string,number>();
   private inbound=new Map<string,Inbound>();
   private unsure=false;
   private tail:Promise<unknown>=Promise.resolve();
@@ -178,7 +184,7 @@ export class Room {
       if(!entries.length) throw Error("missing");
       for(const entry of entries){ model.take(entry.update); this.versions.set(rev=entry.rev,model.doc.frontiers()); }
     }
-    this.contested=new Set(model.grid?(await store.contested()).map(spot):[]);
+    this.contested=new Map(model.grid?(await store.contested()).map(c=>[spot(c),c.rev]):[]);
     this.shown=new Map(model.threads().map((t:any)=>[t.id,JSON.stringify(t)]));
     this.rev=row.rev;
     console.info("live.room.loaded");
@@ -307,7 +313,7 @@ export class Room {
     });
     this.everyone(source,["offer",body,change.update],{kind:"patch",rev,upserts:patch.upserts,removed:patch.removed,threads});
     const {thread,conflicts=[]}=change, {mentions}=committed;
-    for(const clash of conflicts) this.contested.add(spot(clash));
+    for(const clash of conflicts) this.contested.set(spot(clash),rev);
     if(conflicts.length) console.info("live.cell.conflict",{count:conflicts.length});
     if(mentions.length) {
       console.info("live.mention.recorded",{count:mentions.length});
@@ -616,19 +622,21 @@ export class Room {
     return respond({rev:next});
   }
   /** Whoever settles a conflict keeps what stands in the cell, or with `restore` puts the other
-      value there. Then nobody is asked again. `kept` is what the cell had on their screen. */
+      value there. Then nobody is asked again. `kept` is what the cell had on their screen, and
+      `written` the change that this came with. */
   private async settle(req:Request,row:Row,person:Person) {
-    const {id,target,cell,lost,kept,restore=false,...rest}=await payload(req,200000);
+    const {id,target,cell,lost,kept,written,restore=false,...rest}=await payload(req,200000);
     if(!isUuid(id) || Object.keys(rest).length || ![target,cell,lost].every(value=>typeof value==="string") || typeof restore!=="boolean" ||
-      !(kept===null || typeof kept==="string" || kept===undefined && !restore)) return respond({error:"invalid"},400);
+      !Number.isSafeInteger(written) || !(kept===null || typeof kept==="string" || kept===undefined && !restore)) return respond({error:"invalid"},400);
     const prior=await this.o.store.find(id);
     if(prior) return prior.subject===person.sub?respond({rev:prior.rev}):denied();
     const clash=(await this.open(row)).find(c=>c.target===target && c.cell===cell && c.lost===lost);
     if(!clash) return respond({error:"settled"},409);
     const model=await this.load(row), now=model.get(target).attrs[cell]??null;
     // Somebody wrote there since the conflict, or since this person looked. That is not theirs to
-    // put away unseen. All requests go one after the other, so nothing comes in between.
-    if(kept!==undefined && kept!==now || restore && clash.kept!==now) return respond({error:"changed"},409);
+    // put away unseen, not even if the cell reads as it did before. All requests go one after the
+    // other, so nothing comes in between.
+    if(written!==clash.written || restore && clash.replaced || kept!==undefined && kept!==now || restore && clash.kept!==now) return respond({error:"changed"},409);
     const before=this.stand();
     let made;
     try { made=restore?model.settle(id,{target,cell,value:lost}):model.settle(id,{target,cell}); }
@@ -662,17 +670,23 @@ export class Room {
   }
   /** The formulas that lost to another one, without those that were put back or settled. */
   private async open(row:Row) {
-    const model=await this.load(row), {store,id}=this.o, seen=new Set<string>(), cellConflicts=[];
+    const model=await this.load(row), {store,id}=this.o, seen=new Set<string>(), found:Omit<Open,"written"|"replaced">[]=[];
     for(const {rev,subject,conflicts} of await store.conflicts(SHOWN)) {
       const actor=(await identify(id+subject)).slice(0,12);
       for(const {target,cell,lost,kept} of conflicts) {
         const now=model.get(target)?.attrs, key=JSON.stringify([target,cell,lost]);
         if(!now || now[cell]===lost || seen.has(key)) continue;
         seen.add(key);
-        cellConflicts.push({rev,actor,target,cell,lost,kept});
+        found.push({rev,actor,target,cell,lost,kept});
       }
     }
-    return cellConflicts;
+    // One question for all, and a cell may have several.
+    const cells=[...new Map(found.map(clash=>[spot(clash),clash])).values()], ops=model.wrote(cells), asked=ops.filter((op:unknown)=>op);
+    const revs=asked.length?await store.revisions(asked):[], came=new Map<string,number>();
+    cells.forEach((clash,i)=>came.set(spot(clash),ops[i]?revs.shift()!:0));
+    // A value that lost was written there as well, though it never showed.
+    return found.map((clash):Open=>{ const now=came.get(spot(clash))!; return {...clash,
+      written:Math.max(now,this.contested.get(spot(clash))??0,clash.rev),replaced:now>clash.rev}; });
   }
   private async noticed(req:Request,sub:string|undefined) {
     const {store}=this.o;

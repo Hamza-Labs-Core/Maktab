@@ -14,7 +14,10 @@ use maktab_server::{
         chain::{AuditChain, AuditReader},
         pg::PgAuditStore,
     },
-    auth::provider::{self, Provider},
+    auth::{
+        ledger::{IdentityRecorder, IdentityRevocation},
+        provider::{self, Provider},
+    },
 };
 
 const FIELDS: [&str; 6] = [
@@ -161,37 +164,55 @@ impl Store {
         if !same && provider::discover(&auth::Https(None), &provider.issuer).is_err() {
             return Ok(Wrong(422, "issuer", "issuer").into());
         }
-        // The record comes first, for the two are of different roles in the database. So there
-        // may be one of a change that then failed, and never a change without one.
-        self.drive(who.actor, |tx| {
-            let (event, done) = (AuditEventCode::Binding, AuditOutcome::Success);
-            Ok(tx.live_audit(who.actor, event, None, done, uuid()?)?)
-        })?;
         let was = before
             .provider
             .as_ref()
             .map(|p| json!([p.issuer, p.client_id, p.domains, before.enabled]).to_string());
-        let saved: bool = self.app(|tx| {
+        let recorder = IdentityRecorder::new(self.identity.clone(), Arc::new(OsRandom));
+        let entry = recorder.entry_id()?;
+        let saved = self.app(|tx| {
             let row = tx.query_one(
-                "SELECT organization_login_set($1,$2,($3::text)::jsonb,$4,($5::text)::jsonb)",
+                "SELECT organization_login_set($1,$2,($3::text)::jsonb,$4,($5::text)::jsonb,$6)",
                 &[
                     &provider.issuer,
                     &provider.client_id,
                     &json!(provider.domains).to_string(),
                     &enabled,
                     &was,
+                    &entry,
                 ],
             )?;
-            Ok(row.get(0))
+            // The sessions of before end with the binding, also after a restore: the ledger
+            // has the move before the database does, or there is no move.
+            let version = row.get::<_, Option<i64>>(0);
+            if let Some(version @ 1..) = version {
+                let binding = IdentityRevocation::Binding {
+                    tenant: self.cfg.scope.tenant_id,
+                    binding_ver: version.unsigned_abs(),
+                    enabled: true,
+                };
+                recorder.append(entry, binding, SystemClock.now())?;
+            }
+            Ok(version.is_some())
         })?;
         if !saved {
             return Err(CHANGED);
         }
+        // The two are of different roles in the database, and only what was saved is a success.
+        // Without its record the answer is no success either: to save again makes one.
+        self.drive(who.actor, |tx| {
+            let (event, done) = (AuditEventCode::Binding, AuditOutcome::Success);
+            Ok(tx.live_audit(who.actor, event, None, done, uuid()?)?)
+        })
+        .inspect_err(|_| {
+            tracing::warn!(name:"live.organization.unrecorded", accepted = false);
+        })?;
         let status = if before.provider.is_some() { 200 } else { 201 };
         let now = auth::Organization {
             handle: before.handle,
             provider: Some(provider),
             enabled,
+            outdated: false,
         };
         Ok(json_reply(status, self.shown(&now, &who)?))
     }
@@ -237,8 +258,8 @@ impl Store {
         if enabled && self.cfg.organization_secret.is_none() {
             return Err(Wrong(409, "secret", "enabled"));
         }
-        if !who.operator && (held.map(|p| &p.issuer) != Some(&issuer) || enabled != before.enabled)
-        {
+        let moves = held.map(|p| &p.issuer) != Some(&issuer) || enabled != before.enabled;
+        if !who.operator && (moves || before.outdated) {
             return Err(Wrong(403, "operator", "issuer"));
         }
         let provider = Provider {
