@@ -813,6 +813,7 @@ mod tests {
             ("POST", "/link", "live.policy.link", 200),
             ("POST", "/revoke", "live.policy.revoke", 403),
             ("POST", "/stop", "live.policy.stop", 409),
+            ("POST", "/comments", "live.comment", 200),
             ("GET", "/login", "live.oidc.login", 302),
             ("GET", "/callback?code=canary", "live.oidc.callback", 403),
             ("POST", "/logout", "live.oidc.logout", 204),
@@ -821,7 +822,10 @@ mod tests {
         ];
         tracing::subscriber::with_default(subscriber, || {
             for (method, leaf, _, status) in cases {
-                let doc = if matches!(leaf, "/invite" | "/link" | "/revoke" | "/stop" | "/room") {
+                let doc = if matches!(
+                    leaf,
+                    "/invite" | "/link" | "/revoke" | "/stop" | "/comments" | "/room"
+                ) {
                     "/af81117a-bc7c-411e-b777-12f9af801171"
                 } else {
                     ""
@@ -844,6 +848,8 @@ mod tests {
                 subject="canary", url="/s/canary", filename="canary.txt",
                 cookie="canary", websocket_key="canary", payload=?b"canary",
                 close_code=4003_u64, "canary");
+            tracing::info!(name:"live.mention.queued", accepted=true, recipient="canary",
+                comment="canary", "canary");
             tracing::info!(name:"live.other", accepted=true, status=200_u64, close_code=1000_u64);
         });
         let mut output = String::new();
@@ -855,7 +861,7 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(logs.len(), cases.len() + 4);
+        assert_eq!(logs.len(), cases.len() + 5);
         for (_, _, name, status) in cases {
             assert!(
                 logs.iter().any(|v| v["event"] == name
@@ -876,6 +882,9 @@ mod tests {
         assert!(logs
             .iter()
             .all(|v| v["event"] != "live.policy.link" || v.get("close_code").is_none()));
+        assert!(logs.iter().any(|v| v["event"] == "live.mention.queued"
+            && v["accepted"] == true
+            && v.as_object().unwrap().len() == 4));
         assert!(logs
             .iter()
             .any(|v| v["event"] == "live.other" && v.as_object().unwrap().len() == 3));

@@ -11,6 +11,9 @@ export const origin="https://example.test";
 /** What a room asks of its database and blob store. */
 export class MemoryStore {
   row:any; entries:any[]=[]; blobs=new Map<number,Uint8Array>(); signedOut=new Set<string>(); fail=""; trash=false;
+  mentions:{subject:string,thread:string,comment:string,seen:boolean}[]=[];
+  /** Runs right before the next commit: what somebody else does to the database meanwhile. */
+  race:(()=>void)|null=null;
   envelopes=new Map<string,{generation:string,material:string,branches:Map<string,Uint8Array>}>();
   async envelope(subject:string,generation:string,material:string){
     if(!this.envelopes.has(subject)) this.envelopes.set(subject,{generation,material,branches:new Map()});
@@ -38,13 +41,24 @@ export class MemoryStore {
   async writer(peer:number){ return this.entries.find(e=>e.peer===peer)?.subject??null; }
   async commit(entry:any){
     this.trip("commit");
+    this.race?.(); this.race=null;
     if(this.trash || entry.rev!==this.row.rev+1) return false;
     if(entry.bytes>25000000 && entry.bytes>this.row.bytes) throw Object.assign(Error("size"),{code:"MK413"});
+    // `guard_change` of schema.sql.
+    const {owner,grants}=this.row.policy, grant=grants[entry.subject];
+    if(entry.subject!==owner && !(grant?.expires>Date.now() && (grant.role==="editor" || grant.role==="commenter" && entry.kind!=="edit")))
+      throw Object.assign(Error("permission"),{code:"MK401"});
     this.entries.push(structuredClone(entry));
+    for(const subject of entry.mentions??[]) this.mentions.push({subject,thread:entry.thread,comment:entry.id,seen:false});
     Object.assign(this.row,{rev:entry.rev,bytes:entry.bytes});
     this.trip("answer");
     return true;
   }
+  async conflicts(limit:number){ return structuredClone(this.entries.filter(e=>e.conflicts?.length).slice(-limit).reverse()
+    .map(({rev,subject,conflicts})=>({rev,subject,conflicts}))); }
+  async mentioned(subject:string,limit:number){ return this.mentions.filter(m=>m.subject===subject && !m.seen).slice(0,limit)
+    .map(({thread,comment})=>({thread,comment})); }
+  async seen(subject:string,comment:string){ for(const m of this.mentions) if(m.subject===subject && m.comment===comment) m.seen=true; }
   async checkpoint(mark:any,bytes:Uint8Array){ this.trip("checkpoint"); this.blobs.set(mark.rev,bytes); this.row.checkpoint=mark; }
   async policy(policy:any,rev:number){
     if(rev!==this.row.rev) return false;
@@ -89,8 +103,9 @@ class ClientEnd {
 // `permits` and `route` of crates/maktab-server/src/http/live.rs. CI builds the real one.
 export const allows=(role:string,method:string,path:string)=>{
   const leaf=path.split("/")[4];
-  if(method==="GET") return leaf==="projection" || leaf==="comments" || leaf==="room" && ["owner","editor"].includes(role);
+  if(method==="GET") return leaf==="projection" || leaf==="comments" || leaf==="mentions" && role!=="link" || ["room","conflicts"].includes(leaf) && ["owner","editor"].includes(role);
   if(leaf==="comments") return role!=="viewer";
+  if(leaf==="mentions") return role!=="link";
   return ["invite","link","stop","revoke"].includes(leaf) && role==="owner";
 };
 

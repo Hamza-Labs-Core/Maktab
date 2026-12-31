@@ -292,3 +292,50 @@ test("what the room would refuse is refused before it is written",async()=>{
   assert.equal(a.set(sheet,{"c:0:0":"11"}).length,1);
   assert.equal(a.set(sheet,{"c:0:0":null}).length,1);
 });
+
+/** Two people, from the same version. `room` takes what the first wrote, then the second's. */
+const admitted=(room:any,update:Uint8Array,peer:number)=>{ room.admit(update,peer); return room.conflicts; };
+async function meet(first:(m:any,s:string)=>any,second:(m:any,s:string)=>any) {
+  const {room,peers:[a,b],find}=await open("jadawel",2);
+  const sheet=find("s1"), one=first(a,sheet), two=second(b,sheet);
+  for(const {update} of one) assert.deepEqual(admitted(room,update,100),[]);
+  return {room,sheet,conflicts:two.flatMap(({update}:any)=>admitted(room,update,101))};
+}
+test("Jadawel: of two formulas for one cell at the same time, the one that lost is told",async()=>{
+  const cell="c:1:0";
+  const {room,sheet,conflicts:[clash,...more]}=await meet((m,s)=>m.set(s,{[cell]:"=A1*B1"}),(m,s)=>m.set(s,{[cell]:"=SUM(A1:B1)"}));
+  assert.equal(more.length,0);
+  assert.equal(clash.kept,room.get(sheet).attrs[cell]);
+  assert.deepEqual([clash.target,clash.cell],[sheet,cell]);
+  assert.deepEqual([clash.lost,clash.kept].sort(),["=A1*B1","=SUM(A1:B1)"]);
+  // The later of two edits by one person has a later time, so either of the two can win.
+  for(const [x,y] of [[2,1],[1,2]]) {
+    const write=(name:string,times:number)=>(m:any,s:string)=>Array.from({length:times},(_,i)=>m.set(s,{[cell]:"="+name+i})).flat();
+    const {room,sheet,conflicts}=await meet(write("a",x),write("b",y));
+    const now=room.get(sheet).attrs[cell], lost=new Set(conflicts.map(c=>c.lost));
+    assert.ok(!lost.has(now));
+    assert.ok(lost.has(now[1]==="a"?"=b"+(y-1):"=a"+(x-1)),"the last formula of the other one");
+  }
+});
+test("Jadawel: a formula that somebody deletes at the same time is told as well",async()=>{
+  for(const [first,second] of [["=A1*B1",null],[null,"=A1*B1"]]) {
+    const {room,sheet,conflicts}=await meet((m,s)=>m.set(s,{"c:1:0":first}),(m,s)=>m.set(s,{"c:1:0":second}));
+    const now=room.get(sheet).attrs["c:1:0"];
+    assert.deepEqual(conflicts,now===undefined?[{target:sheet,cell:"c:1:0",lost:"=A1*B1",kept:null}]:[]);
+  }
+});
+test("Jadawel: other cells, equal values, and what somebody had seen are no conflict",async()=>{
+  const other=await meet((m,s)=>m.set(s,{"c:0:0":"11"}),(m,s)=>m.set(s,{"c:0:1":"21"}));
+  assert.deepEqual(other.conflicts,[]);
+  const same=await meet((m,s)=>m.set(s,{"c:0:0":"11"}),(m,s)=>m.set(s,{"c:0:0":"11"}));
+  assert.deepEqual(same.conflicts,[]);
+  const name=await meet((m,s)=>m.set(s,{name:"Plan"}),(m,s)=>m.set(s,{name:"Actual"}));
+  assert.deepEqual(name.conflicts,[]);
+  const {room,peers:[a,b],find}=await open("jadawel",2), sheet=find("s1");
+  for(const {update} of a.set(sheet,{"c:0:0":"=B1"})){ room.admit(update,100); b.take(update); }
+  for(const {update} of b.set(sheet,{"c:0:0":"=B1*2"})) assert.deepEqual(admitted(room,update,101),[]);
+  // Somebody who was away writes twice. The second time replaces only their own.
+  for(const {update} of a.set(sheet,{"c:1:0":"=B1+1"})) room.admit(update,100);
+  const away=[...b.set(sheet,{"c:0:1":"5"}),...b.set(sheet,{"c:0:1":"6"})];
+  for(const {update} of away) assert.deepEqual(admitted(room,update,101),[]);
+});

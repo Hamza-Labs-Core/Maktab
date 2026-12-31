@@ -50,6 +50,7 @@ async function fixture({reject="" }={}) {
     if(text.startsWith("SELECT digest")) return JSON.parse(args[0]).map((digest:string)=>({digest}));
     if(text.startsWith("SELECT rev,id,encode")) return changes.filter(c=>c.rev>args[1]).slice(0,args[2]);
     if(text.startsWith("SELECT rev,subject") || text.startsWith("SELECT subject")) return [];
+    if(text.startsWith("SELECT thread,comment")) return [];
     if(text.startsWith("INSERT INTO maktab_live.uploads") || text.startsWith("DELETE FROM maktab_live")) return [];
     if(text.startsWith("INSERT INTO maktab_live.rooms")) {
       if(reject) throw Object.assign(Error("SECRET sql text"),{code:reject});
@@ -252,4 +253,23 @@ test("recovery keys require an enabled host, origin and signed-in writer and sta
   assert.deepEqual(await (await post("alice")).json(),key);
   assert.notEqual((await (await post("editor")).json()).material,key.material);
   assert.ok(!(await (await host.fetch(request("/v1/live/"+id+"/projection"),f.env)).text()).includes(key.material));
+});
+
+test("a comment and whom it names go to the database in one statement, and reading them back is bounded",async()=>{
+  const f=await fixture(), id=await f.open(), expires=Date.now()+60000;
+  Object.assign(f.row.policy.grants,{vera:{role:"viewer",expires},carl:{role:"commenter",expires}});
+  const [node]=(await (await host.fetch(request("/v1/live/"+id+"/projection"),f.env)).json()).nodes;
+  const comment=crypto.randomUUID();
+  const res=await host.fetch(request("/v1/live/"+id+"/comments",{id:comment,kind:"comment",text:"@vera @stranger",
+    anchor:{target:node.id,start:0,end:1,rev:0}},"carl"),f.env);
+  assert.equal(res.status,200);
+  const writes=f.calls.filter(([text])=>text.startsWith("WITH written"));
+  assert.equal(writes.length,1);
+  assert.match(writes[0][0],/INSERT INTO maktab_live\.changes.*INSERT INTO maktab_live\.mentions/);
+  assert.ok(writes[0][1].includes('["vera"]'));
+  assert.ok(!JSON.stringify(writes[0][1]).includes("stranger"));
+  await host.fetch(request("/v1/live/"+id+"/mentions",undefined,"vera"),f.env);
+  const read=f.calls.find(([text])=>text.startsWith("SELECT thread,comment"))!;
+  assert.match(read[0],/LIMIT \?$/);
+  assert.deepEqual(read[1].slice(0,2),[id,"vera"]);
 });

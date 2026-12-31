@@ -1,0 +1,100 @@
+[
+ {
+  "text": "@bob please check",
+  "handles": [
+   "bob"
+  ]
+ },
+ {
+  "text": "Thanks @bob, and @carol.",
+  "handles": [
+   "bob",
+   "carol"
+  ]
+ },
+ {
+  "text": "@bob @bob again @bob",
+  "handles": [
+   "bob"
+  ]
+ },
+ {
+  "text": "راجع @user-7: هذه الخلية",
+  "handles": [
+   "user-7"
+  ]
+ },
+ {
+  "text": "(@auth0:12_a.b)",
+  "handles": [
+   "auth0:12_a.b"
+  ]
+ },
+ {
+  "text": "@alice@example.test",
+  "handles": [
+   "alice@example.test"
+  ]
+ },
+ {
+  "text": "write to alice@example.test",
+  "handles": []
+ },
+ {
+  "text": "نص@bob and x.@bob",
+  "handles": []
+ },
+ {
+  "text": "@ bob @. @-x",
+  "handles": []
+ },
+ {
+  "text": "@@bob",
+  "handles": []
+ },
+ {
+  "text": "no names here",
+  "handles": []
+ },
+ {
+  "text": "",
+  "handles": []
+ },
+ {
+  "text": "line\n@0123456789ab\nend",
+  "handles": [
+   "0123456789ab"
+  ]
+ },
+ {
+  "text": "@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa @ok",
+  "handles": [
+   "ok"
+  ]
+ },
+ {
+  "text": "@p0 @p1 @p2 @p3 @p4 @p5 @p6 @p7 @p8 @p9 @p10 @p11 @p12 @p13 @p14 @p15 @p16 @p17 @p18 @p19 @p20 @p21 @p22 @p23 @p24",
+  "handles": [
+   "p0",
+   "p1",
+   "p2",
+   "p3",
+   "p4",
+   "p5",
+   "p6",
+   "p7",
+   "p8",
+   "p9",
+   "p10",
+   "p11",
+   "p12",
+   "p13",
+   "p14",
+   "p15",
+   "p16",
+   "p17",
+   "p18",
+   "p19"
+  ]
+ }
+]
