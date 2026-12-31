@@ -17,7 +17,7 @@ use maktab_wasm::nosos::NososAdapter;
 use panel::Worker;
 use panel_log::{count, logged, step_ms};
 
-const SECRETS: [&str; 6] = [
+const MARKS: [&str; 6] = [
     "SECRET_PERSON_41",
     "سارة",
     "SECRET_CITY_42",
@@ -28,7 +28,7 @@ const SECRETS: [&str; 6] = [
 
 #[test]
 fn a_mail_merge_is_logged_without_the_people_in_it() {
-    let events = logged("nosos", &SECRETS, || {
+    let events = logged("nosos", &MARKS, || {
         let adapter = NososAdapter::new(step_ms);
         let mut worker = Worker::new(WebEngine::Nosos, adapter, &real_fonts::pack());
         worker.dispatcher.set_clock(step_ms);

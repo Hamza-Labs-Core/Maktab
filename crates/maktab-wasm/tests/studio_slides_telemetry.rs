@@ -15,11 +15,11 @@ use panel::Worker;
 use panel_log::{count, logged, step_ms};
 use support::drawn_base_pack;
 
-const SECRETS: [&str; 3] = ["SECRET_SHAPE_61", "شكل سري", "0D7377"];
+const MARKS: [&str; 3] = ["SECRET_SHAPE_61", "شكل سري", "0D7377"];
 
 #[test]
 fn a_changed_master_is_logged_without_what_is_on_it() {
-    let events = logged("shara2e7", &SECRETS, || {
+    let events = logged("shara2e7", &MARKS, || {
         let session = Shara2e7Session::default();
         let mut worker = Worker::new(WebEngine::Shara2e7, session, &drawn_base_pack()).blank(true);
         worker.dispatcher.set_clock(step_ms);

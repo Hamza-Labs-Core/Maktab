@@ -202,6 +202,53 @@ fn a_json_list_becomes_the_table_that_the_worker_reads() {
 }
 
 #[test]
+fn a_json_list_has_plain_values_and_no_more_than_the_worker_takes() {
+    for number in ["0", "-0.5e+3", "12", "1E9", "0.25"] {
+        let json = format!("[{{\"a\": {number}}}]");
+        let table = format!("\"a\"\n\"{number}\"\n");
+        assert_eq!(table_of_json(&json), Ok(table), "{number}");
+    }
+    for value in ["01", "1.", ".5", "+1", "1e", "-", "NaN", "yes", "\"open"] {
+        let json = format!("[{{\"a\": {value}}}]");
+        assert_eq!(table_of_json(&json), Err(WebErrorCode::BadFrame), "{value}");
+    }
+    for bad in [
+        "[{\"a\": 1,}]",
+        "[{\"a\": 1 \"b\": 2}]",
+        "[{\"a\" 1}]",
+        "[{\"a\": 1},]",
+        "[{\"a\": 1}] [",
+        "[{a: 1}]",
+        "[{\"a\"",
+    ] {
+        assert_eq!(table_of_json(bad), Err(WebErrorCode::BadFrame), "{bad}");
+    }
+
+    let list = |records: usize, first: usize, others: usize| {
+        let record = |keys: usize| {
+            let keys: Vec<String> = (0..keys).map(|key| format!("\"k{key}\":1")).collect();
+            format!("{{{}}}", keys.join(","))
+        };
+        let mut all = vec![record(others); records];
+        all[0] = record(first);
+        format!("[{}]", all.join(","))
+    };
+    let limit = Err(WebErrorCode::Limit);
+    assert!(table_of_json(&list(10_000, 1, 1)).is_ok());
+    assert_eq!(table_of_json(&list(10_001, 1, 1)), limit);
+    assert_eq!(table_of_json(&list(1_000, 256, 256)), limit);
+    // One long recipient makes all of them as long in the table.
+    assert_eq!(table_of_json(&list(10_000, 26, 1)), limit);
+    // A list that is given up early is not read to its broken end.
+    let mut broken = list(10_001, 1, 1);
+    broken.truncate(broken.len() - 1);
+    broken.push_str(",oops");
+    assert_eq!(table_of_json(&broken), limit);
+    let large = format!("[{}]", " ".repeat(MAX_RECIPIENT_BYTES as usize));
+    assert_eq!(table_of_json(&large), limit);
+}
+
+#[test]
 fn a_recipient_list_is_taken_by_the_kind_of_its_file() {
     let place = Place::default();
     let mut state = open(WebEngine::Nosos, &place);
@@ -356,10 +403,59 @@ fn a_field_without_a_column_is_named_and_holds_the_letters_back() {
     assert_eq!(problem(&state), en().studio_letters_unknown);
     state.failed(StudioTopic::Letters, WebErrorCode::Unsupported);
     assert_eq!(problem(&state), en().studio_letters_failed);
-    state.failed(StudioTopic::Recipients, WebErrorCode::Limit);
+    // The worker goes on with the list it had, so the panel asks what that is.
+    assert_eq!(
+        state.failed(StudioTopic::Recipients, WebErrorCode::Limit),
+        vec![Effect::Ask(StudioAsk::Merge)]
+    );
     assert_eq!(problem(&state), en().studio_list_large);
     state.failed(StudioTopic::Recipients, WebErrorCode::BadFrame);
     assert_eq!(problem(&state), en().studio_list_unread);
+}
+
+/// The writer of the letters finds a column whichever way its name is written, and it puts
+/// greetings and addresses together itself.
+#[test]
+fn fields_that_the_writer_fills_in_do_not_hold_the_letters_back() {
+    let place = Place::default();
+    let unknown = |columns: &[&str], used: &[&str]| -> Vec<String> {
+        let mut state = open(WebEngine::Nosos, &place);
+        let view = StudioView::Merge {
+            columns: strings(columns),
+            rows: 2,
+            used: strings(used),
+        };
+        state.answered(StudioTopic::Recipients, view, &place);
+        let rows = state.rows(&place, &en());
+        let bad: Vec<String> = notes(&rows)
+            .into_iter()
+            .filter_map(|(text, bad)| bad.then_some(text))
+            .collect();
+        assert_eq!(button_of(&rows, Act::MakeLetters).off, !bad.is_empty());
+        bad
+    };
+    let made = ["NososGreeting", "NososAddress"];
+    assert!(unknown(&["Name", "City"], &["NAME", "city"]).is_empty());
+    for name in ["name", "Full Name", "الاسم", "اسم"] {
+        assert!(unknown(&[name, "City"], &made).is_empty(), "{name}");
+    }
+    let bad = unknown(&["City"], &made);
+    assert_eq!(bad.len(), 1);
+    assert!(bad[0].contains("NososGreeting") && !bad[0].contains("NososAddress"));
+
+    let mut state = open(WebEngine::Nosos, &place);
+    let view = StudioView::Merge {
+        columns: strings(&["City"]),
+        rows: 1,
+        used: strings(&["CITY"]),
+    };
+    state.answered(StudioTopic::Recipients, view, &place);
+    let rows = state.rows(&place, &en());
+    let metas = rows.iter().find_map(|row| match row {
+        Row::Items(items) => Some(items[0].meta.clone()),
+        _ => None,
+    });
+    assert_eq!(metas, Some(en().studio_in_letter.clone()));
 }
 
 fn source() -> GridArea {
@@ -384,6 +480,7 @@ fn pivot(layout: Option<PivotLayout>) -> StudioView {
         .map(|(name, values)| PivotField {
             name: (*name).to_owned(),
             values: strings(values),
+            whole: true,
         })
         .collect(),
         layout,
@@ -506,6 +603,45 @@ fn a_pivot_table_is_put_together_made_changed_and_refreshed() {
     );
 }
 
+/// To keep a few of the values that are listed would silently leave out all the others.
+#[test]
+fn a_field_with_more_values_than_are_listed_is_not_filtered_by_them() {
+    let place = Place {
+        cells: source(),
+        ..Place::default()
+    };
+    let mut state = open(WebEngine::Jadawel, &place);
+    let StudioView::Pivot(mut view) = pivot(None) else {
+        unreachable!()
+    };
+    view.fields[0].whole = false;
+    state.answered(StudioTopic::Pivot, StudioView::Pivot(view), &place);
+    state.act(Act::PivotFilter(0), "", &place);
+    state.act(Act::PivotFilter(1), "", &place);
+    for t in [en(), ar()] {
+        let rows = state.rows(&place, &t);
+        assert!(notes(&rows).contains(&(t.studio_values_partial.clone(), true)));
+        let off = |of: usize| -> Vec<bool> {
+            let own = |act: &Act| matches!(act, Act::PivotKeep(filter, _) if *filter == of);
+            rows.iter()
+                .filter_map(|row| match row {
+                    Row::Check { act, off, .. } if own(act) => Some(*off),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!((off(0), off(1)), (vec![true, true], vec![false]));
+    }
+    assert_eq!(state.act(Act::PivotKeep(0, 0), "", &place), Vec::new());
+    assert_eq!(problem(&state), en().studio_values_partial);
+    state.act(Act::PivotValue(2), "", &place);
+    let StudioEdit::PivotCreate { layout, .. } = edit_of(state.act(Act::MakePivot, "", &place))
+    else {
+        panic!("a PivotTable is made");
+    };
+    assert!(layout.filters.iter().all(|filter| filter.keep.is_empty()));
+}
+
 #[test]
 fn a_place_without_room_leaves_the_pivot_table_to_be_made_again() {
     let place = Place {
@@ -591,6 +727,7 @@ fn designs() -> StudioView {
         ],
         accent: THEMES[2],
         size: [1280, 720],
+        more: false,
     })
 }
 
@@ -722,6 +859,7 @@ fn layers(page: u32) -> StudioView {
                 size: 160,
             }],
         }],
+        more: false,
     })
 }
 
@@ -880,7 +1018,23 @@ fn form() -> FormView {
         missing: 1,
         more: false,
         adobe_only: false,
+        stamp: 7,
     }
+}
+
+/// What the panel does when the worker has looked at this text of a field.
+fn checked(
+    state: &mut StudioState,
+    field: u16,
+    draft: u32,
+    fault: Option<FieldFault>,
+) -> Vec<Effect> {
+    let view = StudioView::Checked {
+        field,
+        draft,
+        fault,
+    };
+    state.answered(StudioTopic::Check(field, draft), view, &Place::default())
 }
 
 #[test]
@@ -892,19 +1046,19 @@ fn a_form_field_takes_a_text_only_after_the_worker_agrees() {
     assert!(notes(&rows).contains(&("Required fields still empty: 1".to_owned(), true)));
     assert!(fields(&rows)[0].must);
 
-    let check = |field: u16, text: &str| {
+    let check = |field: u16, draft: u32, text: &str| {
         vec![Effect::Ask(StudioAsk::Check {
             field,
+            draft,
             text: text.to_owned(),
         })]
     };
-    let answer = |field: u16, fault| StudioView::Checked { field, fault };
-    assert_eq!(state.act(Act::Field(0), "Reem", &place), check(0, "Reem"));
-    let fault = answer(0, Some(FieldFault::Letter));
     assert_eq!(
-        state.answered(StudioTopic::Check(0), fault, &place),
-        Vec::new()
+        state.act(Act::Field(0), "Reem", &place),
+        check(0, 1, "Reem")
     );
+    let refused = checked(&mut state, 0, 1, Some(FieldFault::Letter));
+    assert_eq!(refused, Vec::new());
     // What was typed stays, and the reason stands beside it.
     let shown = &fields(&state.rows(&place, &en()))[0];
     assert_eq!(shown.value, "Reem");
@@ -913,19 +1067,20 @@ fn a_form_field_takes_a_text_only_after_the_worker_agrees() {
     assert_eq!(shown.problem, Some(ar().studio_fault_letter.clone()));
 
     state.act(Act::Field(0), "Sami", &place);
-    let effects = state.answered(StudioTopic::Check(0), answer(0, None), &place);
     assert_eq!(
-        edit_of(effects),
+        checked(&mut state, 0, 1, None),
+        Vec::new(),
+        "an answer about the text before says nothing of this one"
+    );
+    assert_eq!(
+        edit_of(checked(&mut state, 0, 2, None)),
         StudioEdit::FieldText {
             field: 0,
             text: "Sami".to_owned(),
         }
     );
     // An answer about a field that nobody types into changes nothing.
-    assert_eq!(
-        state.answered(StudioTopic::Check(3), answer(3, None), &place),
-        Vec::new()
-    );
+    assert_eq!(checked(&mut state, 3, 2, None), Vec::new());
     let long = "a".repeat(MAX_FIELD_TEXT_BYTES + 1);
     assert_eq!(state.act(Act::Field(0), &long, &place), Vec::new());
     assert_eq!(
@@ -934,13 +1089,73 @@ fn a_form_field_takes_a_text_only_after_the_worker_agrees() {
     );
 
     // The first choice of a drop-down list is to choose nothing.
-    assert_eq!(state.act(Act::Choice(4), "2", &place), check(4, "أبها"));
-    assert_eq!(state.act(Act::Choice(4), "0", &place), check(4, ""));
+    assert_eq!(state.act(Act::Choice(4), "2", &place), check(4, 4, "أبها"));
+    assert_eq!(state.act(Act::Choice(4), "0", &place), check(4, 5, ""));
     let rows = state.rows(&place, &en());
     assert!(rows.iter().any(|row| matches!(
         row,
         Row::Pick { label, options, .. } if label == "Field 5" && options.len() == 3
     )));
+}
+
+#[test]
+fn a_save_waits_for_what_was_just_typed_into_the_form() {
+    let place = Place::default();
+    let mut state = open(WebEngine::Wathaeq, &place);
+    state.answered(StudioTopic::Form, StudioView::Form(form()), &place);
+    assert!(!state.hold_save(), "nothing is looked at");
+
+    state.act(Act::Field(0), "Sam", &place);
+    state.act(Act::Field(0), "Sami", &place);
+    state.act(Act::Choice(4), "1", &place);
+    assert!(state.hold_save());
+    let text = |field: u16, text: &str| {
+        Effect::Edit(vec![StudioEdit::FieldText {
+            field,
+            text: text.to_owned(),
+        }])
+    };
+    assert_eq!(checked(&mut state, 0, 1, None), Vec::new());
+    // The save comes after the last text, and only once.
+    assert_eq!(checked(&mut state, 0, 2, None), vec![text(0, "Sami")]);
+    assert_eq!(
+        checked(&mut state, 4, 3, None),
+        vec![text(4, "Riyadh"), Effect::Save]
+    );
+    assert!(!state.hold_save());
+
+    // A file without the text would look saved. So it is not, until that is asked for again.
+    state.act(Act::Field(0), "9", &place);
+    assert!(state.hold_save());
+    let refused = checked(&mut state, 0, 4, Some(FieldFault::Letter));
+    assert_eq!(refused, Vec::new());
+    assert_eq!(problem(&state), en().studio_save_fault);
+    assert_eq!(state.problem(&ar()), Some(ar().studio_save_fault.clone()));
+    assert!(!state.hold_save());
+
+    // Nor when the worker has no answer.
+    state.act(Act::Field(0), "10", &place);
+    assert!(state.hold_save());
+    assert_eq!(
+        state.failed(StudioTopic::Check(0, 4), WebErrorCode::Trap),
+        Vec::new()
+    );
+    assert!(state.hold_save(), "that was the text before");
+    assert_eq!(
+        state.failed(StudioTopic::Check(0, 5), WebErrorCode::Trap),
+        Vec::new()
+    );
+    assert_eq!(problem(&state), en().studio_save_fault);
+    assert!(!state.hold_save());
+
+    // Clearing the form takes away what the save waited for.
+    state.act(Act::Field(0), "11", &place);
+    assert!(state.hold_save());
+    assert_eq!(
+        state.act(Act::ClearForm, "", &place),
+        vec![Effect::Edit(vec![StudioEdit::FormClear]), Effect::Save]
+    );
+    assert_eq!(checked(&mut state, 0, 6, None), Vec::new());
 }
 
 #[test]
@@ -1074,7 +1289,7 @@ fn pages_are_cropped_in_percent_and_another_pdf_goes_after_them() {
 }
 
 #[test]
-fn marked_areas_are_removed_page_by_page_and_kept_when_that_fails() {
+fn marked_areas_are_removed_in_one_step_and_kept_when_that_fails() {
     let place = Place {
         slot: Some(slot(1)),
         slots: vec![slot(1), slot(2)],
@@ -1082,6 +1297,7 @@ fn marked_areas_are_removed_page_by_page_and_kept_when_that_fails() {
         ..Place::default()
     };
     let mut state = open(WebEngine::Wathaeq, &place);
+    state.answered(StudioTopic::Form, StudioView::Form(form()), &place);
     state.act(Act::Tab(2), "", &place);
     assert_eq!(state.act(Act::Redact, "", &place), Vec::new());
     assert_eq!(problem(&state), en().studio_redact_none);
@@ -1106,14 +1322,11 @@ fn marked_areas_are_removed_page_by_page_and_kept_when_that_fails() {
     state.act(Act::MarkFound, "", &place);
     assert_eq!(state.marks().len(), 3);
 
-    let redact = |page: u8, areas: &[SlotRect]| StudioEdit::Redact {
-        page: slot(page),
-        areas: areas.to_vec(),
-    };
-    let expected = vec![Effect::Edit(vec![
-        redact(1, &[area(0)]),
-        redact(2, &[area(0), area(500)]),
-    ])];
+    // One edit has the areas of all pages, so that they are removed together or not at all.
+    let expected = vec![Effect::Edit(vec![StudioEdit::Redact {
+        stamp: 7,
+        areas: vec![(slot(1), area(0)), (slot(2), area(0)), (slot(2), area(500))],
+    }])];
     assert_eq!(state.act(Act::Redact, "", &place), expected);
     assert!(!state.is_drawing());
     state.refused(WebErrorCode::UnsafeExport);
@@ -1131,12 +1344,136 @@ fn marked_areas_are_removed_page_by_page_and_kept_when_that_fails() {
     for number in 0..=MAX_REDACT_AREAS as u32 {
         state.mark(slot(1), area(number * 7));
     }
-    let effects = state.act(Act::Redact, "", &place);
-    let [Effect::Edit(edits)] = effects.as_slice() else {
-        panic!("the areas are removed");
+    assert_eq!(
+        state.act(Act::Redact, "", &place),
+        Vec::new(),
+        "a part of them is not removed on its own"
+    );
+    assert_eq!(problem(&state), en().studio_too_much);
+    assert_eq!(state.marks().len(), MAX_REDACT_AREAS + 1);
+    state.act(Act::DropArea(0), "", &place);
+    let edit = edit_of(state.act(Act::Redact, "", &place));
+    assert!(edit.is_within_limits());
+}
+
+#[test]
+fn marks_do_not_stay_on_pages_that_show_something_else() {
+    let place = Place {
+        slot: Some(slot(1)),
+        slots: vec![slot(1)],
+        ..Place::default()
     };
-    assert_eq!(edits.len(), 2);
-    assert!(edits.iter().all(StudioEdit::is_within_limits));
+    let mut state = open(WebEngine::Wathaeq, &place);
+    let pages = |state: &mut StudioState, stamp: u64| {
+        let view = FormView { stamp, ..form() };
+        state.answered(StudioTopic::Form, StudioView::Form(view), &place);
+    };
+    pages(&mut state, 1);
+    state.mark(slot(1), area(0));
+    pages(&mut state, 1);
+    assert_eq!(state.marks().len(), 1, "the pages are as they were");
+    assert_eq!(state.problem(&en()), None);
+
+    // A crop, and an undo of it, both change what the area is on.
+    for stamp in [2, 1] {
+        pages(&mut state, stamp);
+        assert!(state.marks().is_empty());
+        assert_eq!(state.chosen_mark(), None);
+        assert_eq!(problem(&state), en().studio_marks_dropped);
+        assert_eq!(
+            state.problem(&ar()),
+            Some(ar().studio_marks_dropped.clone())
+        );
+        state.act(Act::Tab(2), "", &place);
+        state.mark(slot(1), area(0));
+    }
+}
+
+#[test]
+fn an_area_is_marked_moved_and_removed_without_drawing() {
+    let place = Place {
+        slot: Some(slot(1)),
+        slots: vec![slot(1), slot(2)],
+        ..Place::default()
+    };
+    let mut state = open(WebEngine::Wathaeq, &place);
+    state.answered(StudioTopic::Form, StudioView::Form(form()), &place);
+    state.act(Act::Tab(2), "", &place);
+    assert!(button_of(&state.rows(&place, &en()), Act::Redact).off);
+    assert!(button_of(&state.rows(&Place::default(), &en()), Act::AddArea).off);
+
+    state.act(Act::AddArea, "", &place);
+    assert_eq!((state.marks().len(), state.chosen_mark()), (1, Some(0)));
+    let sides = |state: &StudioState, place: &Place| -> Vec<String> {
+        let rows = state.rows(place, &en());
+        (0..4)
+            .map(|side| value_of(&rows, Act::AreaSide(side)))
+            .collect()
+    };
+    assert_eq!(sides(&state, &place), ["30", "45", "40", "10"]);
+    state.act(Act::AreaSide(0), "١٠", &place);
+    state.act(Act::AreaSide(3), "12.5", &place);
+    assert_eq!(sides(&state, &place), ["10", "45", "40", "12.5"]);
+    assert_eq!(
+        state.marks()[0],
+        (slot(1), SlotRect::from_unit_f64(0.1, 0.45, 0.5, 0.575))
+    );
+    // It stays on the page, and it stays an area.
+    state.act(Act::AreaSide(0), "95", &place);
+    assert_eq!(sides(&state, &place), ["60", "45", "40", "12.5"]);
+    for (side, value) in [(2, "0"), (3, "-4"), (1, "abc")] {
+        state.act(Act::AreaSide(side), value, &place);
+        assert_eq!(problem(&state), en().studio_number_wrong);
+        assert_eq!(sides(&state, &place), ["60", "45", "40", "12.5"]);
+    }
+
+    // Another one does not hide the one before.
+    state.act(Act::AddArea, "", &place);
+    state.act(Act::AddArea, "", &place);
+    assert_eq!((state.marks().len(), state.chosen_mark()), (3, Some(2)));
+    assert_ne!(state.marks()[1], state.marks()[2]);
+    let rows = state.rows(&place, &en());
+    let names: Vec<String> = rows
+        .iter()
+        .filter_map(|row| match row {
+            Row::Items(items) => Some(items.iter().map(|item| item.label.clone())),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(names, ["Area 1", "Area 2", "Area 3"]);
+    assert_eq!(button_of(&rows, Act::DropArea(1)).label, en().studio_remove);
+    state.act(Act::Area(2), "", &place);
+    assert_eq!(state.chosen_mark(), None);
+    state.act(Act::Area(1), "", &place);
+    state.act(Act::DropArea(0), "", &place);
+    assert_eq!((state.marks().len(), state.chosen_mark()), (2, None));
+
+    // Those of another page are not listed on this one, and they are removed with the rest.
+    let next = Place {
+        slot: Some(slot(2)),
+        turned: 90,
+        ..place.clone()
+    };
+    let rows = state.rows(&next, &en());
+    assert!(buttons(&rows)
+        .iter()
+        .all(|button| !matches!(button.act, Act::DropArea(_))));
+    state.act(Act::AddArea, "", &next);
+    assert_eq!(sides(&state, &next), ["30", "45", "40", "10"]);
+    state.act(Act::AreaSide(1), "20", &next);
+    assert_eq!(
+        state.marks()[2],
+        (slot(2), unturned([0.3, 0.2, 0.7, 0.3], 90)),
+        "the sides are those of the page as it is seen"
+    );
+    let areas = state.marks().to_vec();
+    assert_eq!(
+        edit_of(state.act(Act::Redact, "", &next)),
+        StudioEdit::Redact { stamp: 7, areas }
+    );
+    state.act(Act::DropMarks, "", &next);
+    assert!(state.marks().is_empty());
 }
 
 #[test]
@@ -1370,6 +1707,71 @@ fn a_recipient_list_is_given_to_a_new_worker_and_forgotten_when_refused() {
     rig.posts.clear();
     rig.fault(Fault::WorkerError);
     assert_eq!(sent(&rig), 0);
+}
+
+#[test]
+fn a_list_that_is_refused_does_not_take_away_the_one_before() {
+    let recipients = StudioAsk::Recipients {
+        tabs: false,
+        len: 0,
+    };
+    let (good, bad): (&[u8], &[u8]) = (b"Name\nReem\n", b"Name\nSami\nLaila\n");
+    let mut rig = Rig::ready();
+    rig.hold = true;
+    ask(&mut rig, recipients.clone(), Some(good));
+    let view = StudioView::Merge {
+        columns: strings(&["Name"]),
+        rows: 1,
+        used: Vec::new(),
+    };
+    answer(&mut rig, Reply::Studio(view), Arrived::None);
+    ask(&mut rig, recipients, Some(bad));
+    let refused = Reply::Failed {
+        code: WebErrorCode::BadFrame,
+        retryable: false,
+    };
+    answer(&mut rig, refused, Arrived::None);
+    assert!(matches!(
+        rig.studio.last(),
+        Some(HostAction::StudioFailed {
+            topic: StudioTopic::Recipients,
+            code: WebErrorCode::BadFrame,
+        })
+    ));
+    rig.hold = false;
+    rig.posts.clear();
+    rig.fault(Fault::WorkerError);
+    let sent: Vec<u32> = rig
+        .posts
+        .iter()
+        .filter_map(|(request, _)| match request {
+            Request::Studio(StudioAsk::Recipients { len, .. }) => Some(*len),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [good.len() as u32],
+        "the new worker has the same list"
+    );
+}
+
+#[test]
+fn a_panel_does_not_wait_for_a_worker_that_stopped() {
+    let mut rig = Rig::ready();
+    rig.hold = true;
+    ask(&mut rig, StudioAsk::Merge, None);
+    rig.held.clear();
+    rig.hold = false;
+    rig.fault(Fault::WorkerError);
+    assert_eq!(
+        rig.studio.first(),
+        Some(&HostAction::StudioFailed {
+            topic: StudioTopic::Merge,
+            code: WebErrorCode::Trap,
+        })
+    );
+    assert_eq!(rig.sup.stage(), Stage::Ready);
 }
 
 #[test]

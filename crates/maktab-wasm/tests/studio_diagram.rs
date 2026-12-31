@@ -12,7 +12,8 @@ use maktab_protocol::web::scene::{
     SceneRequest,
 };
 use maktab_protocol::web::studio::{
-    Arrange, LayersView, PoolView, StudioAsk, StudioEdit, StudioView,
+    Arrange, LayersView, PoolView, StudioAsk, StudioEdit, StudioView, MAX_STUDIO_CHOICES,
+    MAX_STUDIO_TEXT_BYTES,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::rosoom::RosoomSession;
@@ -93,6 +94,7 @@ fn a_new_layer_is_the_one_that_new_shapes_go_on() {
     let mut worker = worker().blank(true);
     let first = layers(&mut worker);
     assert_eq!((first.layers.len(), first.active), (1, 0));
+    assert!(!first.more);
     add_node(&mut worker, 40.0, 40.0, "one");
 
     let wires = StudioEdit::LayerAdd {
@@ -296,16 +298,18 @@ fn joined_shapes_are_arranged_in_one_step() {
 
 #[test]
 fn layers_and_pools_are_in_the_saved_file() {
-    let mut worker = worker().blank(true);
-    worker.edit(pool(true, true)).expect("a pool");
     let layer = |name: &str| StudioEdit::LayerAdd {
         page: 0,
         name: name.into(),
     };
-    worker.edit(layer("Notes")).expect("a layer");
-    add_node(&mut worker, 40.0, 700.0, "Review");
-    let pools = layers(&mut worker).pools;
     for format in [LocalFormat::Drawio, LocalFormat::Vsdx] {
+        let mut worker = worker().blank(true);
+        if format == LocalFormat::Drawio {
+            worker.edit(pool(true, true)).expect("a pool");
+        }
+        worker.edit(layer("Notes")).expect("a layer");
+        add_node(&mut worker, 40.0, 700.0, "Review");
+        let pools = layers(&mut worker).pools;
         let bytes = worker.export(format);
         let mut again = self::worker().open(format, &bytes);
         let view = layers(&mut again);
@@ -314,6 +318,7 @@ fn layers_and_pools_are_in_the_saved_file() {
         let mut nodes = diagram.pages[0].nodes.iter();
         assert!(nodes.any(|node| node.label == "Review"), "{format:?}");
         if format == LocalFormat::Drawio {
+            assert_eq!(pools.len(), 1);
             let names = |pools: &[PoolView]| -> Vec<(String, u32)> {
                 let lanes = pools.iter().flat_map(|pool| &pool.lanes);
                 lanes.map(|lane| (lane.name.clone(), lane.size)).collect()
@@ -327,6 +332,54 @@ fn layers_and_pools_are_in_the_saved_file() {
         let last = layers(&mut again).layers.pop().expect("a layer");
         assert_eq!(last.name, "More");
     }
+}
+
+/// A file with `pools` pools of `lanes` lanes each, all of them with long names.
+fn many_pools(pools: usize, lanes: usize) -> Vec<u8> {
+    let long = "n".repeat(240);
+    let style = "swimlane;startSize=30;container=1;whiteSpace=wrap;";
+    let mut xml =
+        String::from("<mxGraphModel><root><mxCell id=\"0\"/><mxCell id=\"1\" parent=\"0\"/>");
+    let mut cell = |id: &str, parent: &str, more: &str, x: usize, y: usize, w: usize, h: usize| {
+        xml.push_str(&format!(
+            "<mxCell id=\"{id}\" parent=\"{parent}\" value=\"{long}\" \
+             style=\"{style}{more}\" vertex=\"1\"><mxGeometry x=\"{x}\" y=\"{y}\" \
+             width=\"{w}\" height=\"{h}\" as=\"geometry\"/></mxCell>"
+        ));
+    };
+    for pool in 0..pools {
+        let id = format!("p{pool}");
+        let stack = "childLayout=stackLayout;resizeParent=1;resizeParentMax=0;horizontal=1;";
+        cell(&id, "1", stack, 0, pool * 200, lanes * 100, 180);
+        for lane in 0..lanes {
+            let own = format!("{id}l{lane}");
+            cell(&own, &id, "horizontal=1;", lane * 100, 30, 100, 150);
+        }
+    }
+    xml.push_str("</root></mxGraphModel>");
+    xml.into_bytes()
+}
+
+/// One answer has room for so much. The rest is left out, and the answer says so.
+#[test]
+fn more_than_one_answer_takes_is_left_out_and_said() {
+    for (pools, lanes) in [(40, 20), (MAX_STUDIO_CHOICES + 1, 1)] {
+        let file = many_pools(pools, lanes);
+        let mut worker = worker().open(LocalFormat::Drawio, &file);
+        let view = layers(&mut worker);
+        assert!(view.more);
+        assert!(!view.pools.is_empty() && view.pools.len() < pools);
+        let names = view.pools.iter().flat_map(|pool| {
+            let lanes = pool.lanes.iter().map(|lane| lane.name.len());
+            lanes.chain([pool.name.len()])
+        });
+        assert!(names.sum::<usize>() <= MAX_STUDIO_TEXT_BYTES);
+        assert_eq!(view.pools[0].lanes.len(), lanes);
+    }
+    let file = many_pools(3, 2);
+    let mut worker = worker().open(LocalFormat::Drawio, &file);
+    let view = layers(&mut worker);
+    assert_eq!((view.pools.len(), view.more), (3, false));
 }
 
 #[test]

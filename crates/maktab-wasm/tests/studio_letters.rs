@@ -200,6 +200,8 @@ fn the_list_goes_with_the_letter() {
     let mut worker = letter();
     give(&mut worker, LIST, false).expect("a list");
     assert_eq!(worker.send(Request::Close, None).0, Reply::Closed);
+    // A closed document ends the talk with the page, and the next one begins it again.
+    worker.hello(WebEngine::Nosos);
     assert!(worker.ask(StudioAsk::Merge).is_err());
     let create = Request::Create {
         format: LocalFormat::Docx,

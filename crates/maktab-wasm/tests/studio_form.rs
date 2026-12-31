@@ -110,6 +110,14 @@ fn fields(worker: &mut Pdf) -> FormView {
     }
 }
 
+/// What the form shows, without the pages it is on. Those of another file are others.
+fn answers(worker: &mut Pdf) -> FormView {
+    FormView {
+        stamp: 0,
+        ..fields(worker)
+    }
+}
+
 /// The number and the state of the field with this name.
 fn field(worker: &mut Pdf, label: &str) -> (u16, FieldView) {
     let form = fields(worker);
@@ -127,12 +135,22 @@ fn type_in(worker: &mut Pdf, label: &str, text: &str) -> Result<(), WebErrorCode
 }
 
 fn fault(worker: &mut Pdf, label: &str, text: &str) -> Option<FieldFault> {
+    let number = field(worker, label).0;
+    let named = 70_000 + u32::from(number);
     let ask = StudioAsk::Check {
-        field: field(worker, label).0,
+        field: number,
+        draft: named,
         text: text.into(),
     };
     match worker.ask(ask) {
-        Ok(StudioView::Checked { fault, .. }) => fault,
+        Ok(StudioView::Checked {
+            field,
+            draft,
+            fault,
+        }) => {
+            assert_eq!((field, draft), (number, named), "the text it is about");
+            fault
+        }
         other => panic!("not checked: {other:?}"),
     }
 }
@@ -148,6 +166,18 @@ fn slots(worker: &Pdf) -> Vec<PageSlotId> {
 
 fn turn(worker: &mut Pdf, edit: PdfEdit) {
     worker.apply(Command::Pdf(edit)).expect("a step");
+}
+
+/// Remove these areas, which were marked on the pages as they are now.
+fn redact(worker: &mut Pdf, areas: Vec<(PageSlotId, SlotRect)>) -> Result<(), WebErrorCode> {
+    let stamp = fields(worker).stamp;
+    let edit = StudioEdit::Redact { stamp, areas };
+    worker.edit(edit).map(|_| ())
+}
+
+/// The line of text that [`plain`] writes, from one side of the page to the other.
+fn line() -> SlotRect {
+    SlotRect::from_unit_f64(0.0, 0.08, 1.0, 0.14)
 }
 
 /// The words of every page of a saved file.
@@ -205,7 +235,7 @@ fn a_filled_form_is_saved_and_opened_again() {
     let saved = worker.export(LocalFormat::Pdf);
     assert!(saved.starts_with(&bytes), "the original stays at the front");
     let mut again = self::worker(&saved);
-    assert_eq!(fields(&mut again), filled);
+    assert_eq!(answers(&mut again), answers(&mut worker));
     assert_eq!(field(&mut again, "Full name").1.text, "Sara Ahmed");
     assert_eq!(field(&mut again, "agree").1.on, Some(0));
     assert_eq!(field(&mut again, "days").1.items, [0, 2]);
@@ -405,12 +435,7 @@ fn what_is_redacted_is_gone_from_the_file() {
     let bytes = build_flate_pdf(&[page(content, "")], "", &[], "", "");
     let mut worker = worker(&bytes);
     let slot = slots(&worker)[0];
-    let whole_line = SlotRect::from_unit_f64(0.0, 0.08, 1.0, 0.14);
-    let redact = StudioEdit::Redact {
-        page: slot,
-        areas: vec![whole_line],
-    };
-    worker.edit(redact).expect("redacted");
+    redact(&mut worker, vec![(slot, line())]).expect("redacted");
     assert_eq!(slots(&worker), [slot]);
 
     let saved = worker.export(LocalFormat::Pdf);
@@ -421,6 +446,115 @@ fn what_is_redacted_is_gone_from_the_file() {
     turn(&mut worker, PdfEdit::Undo);
     let text = words(&worker.export(LocalFormat::Pdf)).remove(0);
     assert!(text.contains("CONFIDENTIAL"));
+}
+
+#[test]
+fn areas_on_several_pages_are_removed_in_one_step() {
+    let bytes = plain(&["FIRSTNAME", "Public", "LASTNAME"]);
+    let mut worker = worker(&bytes);
+    let ids = slots(&worker);
+    let rev = worker.dispatcher.rev();
+    let areas = vec![(ids[2], line()), (ids[0], line())];
+    redact(&mut worker, areas).expect("redacted");
+    assert_eq!(worker.dispatcher.rev(), rev + 1);
+    assert_eq!(slots(&worker), ids);
+    let text = words(&worker.export(LocalFormat::Pdf));
+    assert!(!text[0].contains("FIRSTNAME") && !text[2].contains("LASTNAME"));
+    assert!(text[1].contains("Public"));
+
+    // So one step back brings all of it back.
+    turn(&mut worker, PdfEdit::Undo);
+    let text = words(&worker.export(LocalFormat::Pdf));
+    assert!(text[0].contains("FIRSTNAME") && text[2].contains("LASTNAME"));
+    assert!(worker.apply(Command::Pdf(PdfEdit::Undo)).is_err());
+    turn(&mut worker, PdfEdit::Redo);
+    let text = words(&worker.export(LocalFormat::Pdf));
+    assert!(!text[0].contains("FIRSTNAME") && !text[2].contains("LASTNAME"));
+}
+
+/// Nobody is left with a file that lost the marked text on some of its pages only.
+#[test]
+fn one_page_that_cannot_be_cleaned_keeps_all_of_them_as_they_are() {
+    // The second page draws something that is no drawing, so nobody can say what is there.
+    let odd = PageSpec {
+        extra_dict: "",
+        extra_resources: "/XObject << /X0 3 0 R >>",
+        content: format!("{} /X0 Do", ascii_text_ops(50.0, 700.0, 14.0, "LASTNAME")),
+        inherit_media_box: false,
+    };
+    let first = page(ascii_text_ops(50.0, 700.0, 14.0, "FIRSTNAME"), "");
+    let bytes = build_flate_pdf(&[first, odd], "", &[], "", "");
+    let mut worker = worker(&bytes);
+    let ids = slots(&worker);
+    let before = pages(&worker);
+    let both = vec![(ids[0], line()), (ids[1], line())];
+    assert!(redact(&mut worker, both).is_err());
+    assert_eq!(pages(&worker), before);
+    assert_eq!(worker.export(LocalFormat::Pdf), bytes);
+    assert!(worker.apply(Command::Pdf(PdfEdit::Undo)).is_err());
+    // A page that is not there keeps the others as they are too.
+    let gone = vec![(ids[0], line()), (PageSlotId([0xEE; 16]), line())];
+    assert_eq!(redact(&mut worker, gone), Err(WebErrorCode::Conflict));
+    assert_eq!(worker.export(LocalFormat::Pdf), bytes);
+    // The first page alone can be cleaned.
+    redact(&mut worker, vec![(ids[0], line())]).expect("redacted");
+}
+
+#[test]
+fn areas_that_were_marked_before_a_crop_are_refused_after_it() {
+    let mut worker = worker(&plain(&["FIRSTNAME", "Public"]));
+    let ids = slots(&worker);
+    let marked = |stamp| StudioEdit::Redact {
+        stamp,
+        areas: vec![(ids[0], line())],
+    };
+    let whole = fields(&mut worker).stamp;
+    let crop = StudioEdit::PagesCrop {
+        pages: vec![ids[0]],
+        edges: [0, 200, 0, 0],
+    };
+    worker.edit(crop).expect("cropped");
+    let cropped = fields(&mut worker).stamp;
+    assert_ne!(whole, cropped);
+    assert_eq!(worker.edit(marked(whole)), Err(WebErrorCode::Conflict));
+    // The same area is another place again when the crop is taken back.
+    turn(&mut worker, PdfEdit::Undo);
+    assert_eq!(fields(&mut worker).stamp, whole);
+    assert_eq!(worker.edit(marked(cropped)), Err(WebErrorCode::Conflict));
+    turn(&mut worker, PdfEdit::Redo);
+    assert_eq!(fields(&mut worker).stamp, cropped);
+    turn(&mut worker, PdfEdit::Undo);
+
+    // Turning a page moves nothing on it, and neither does another order.
+    turn(&mut worker, PdfEdit::Rotate(vec![ids[1]], 90));
+    turn(&mut worker, PdfEdit::Reorder(vec![ids[1], ids[0]]));
+    assert_eq!(fields(&mut worker).stamp, whole);
+    worker.edit(marked(whole)).expect("redacted");
+    let text = words(&worker.export(LocalFormat::Pdf));
+    assert!(text[0].contains("Public") && !text[1].contains("FIRSTNAME"));
+}
+
+/// A step that was taken back can be done again until something else is really changed.
+#[test]
+fn a_refused_change_keeps_what_can_be_done_again() {
+    let mut worker = worker(&form());
+    let slot = slots(&worker)[0];
+    turn(&mut worker, PdfEdit::Rotate(vec![slot], 90));
+    turn(&mut worker, PdfEdit::Undo);
+    assert!(type_in(&mut worker, "when", "soon").is_err());
+    assert_eq!(
+        type_in(&mut worker, "Full name", ""),
+        Err(WebErrorCode::Unchanged)
+    );
+    turn(&mut worker, PdfEdit::Redo);
+    assert_eq!(pages(&worker)[0].effective_rotation(), 90);
+
+    turn(&mut worker, PdfEdit::Undo);
+    type_in(&mut worker, "Full name", "Sara").expect("a name");
+    assert!(worker.apply(Command::Pdf(PdfEdit::Redo)).is_err());
+    assert_eq!(field(&mut worker, "Full name").1.text, "Sara");
+    turn(&mut worker, PdfEdit::Undo);
+    assert!(field(&mut worker, "Full name").1.is_empty());
 }
 
 /// Steps in the page list and steps that write the file anew are undone in their order.

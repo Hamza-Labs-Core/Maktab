@@ -8,7 +8,7 @@ mod support;
 use maktab_protocol::web::frame::{Command, Reply, Request};
 use maktab_protocol::web::scene::{DeckSummary, SceneOp, SceneReply, SceneRequest};
 use maktab_protocol::web::studio::{
-    DesignKind, DesignShape, DesignsView, StudioAsk, StudioEdit, StudioView,
+    DesignKind, DesignShape, DesignsView, StudioAsk, StudioEdit, StudioView, MAX_STUDIO_CHOICES,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::shara2e7::Shara2e7Session;
@@ -86,6 +86,29 @@ fn a_deck_lists_its_layouts_and_masters() {
     assert!(view.designs[0].master);
     assert!(view.designs.iter().any(|design| !design.master));
     assert!(view.size[0] > 0 && view.size[1] > 0);
+    assert!(!view.more, "a small deck is shown whole");
+}
+
+/// One answer has room for so many objects. The rest is left out, and the answer says so.
+#[test]
+fn more_objects_than_one_answer_takes_are_left_out_and_said() {
+    let mut worker = deck();
+    begin(&mut worker);
+    let had = designs(&mut worker).designs[0].shapes.len();
+    let add = StudioEdit::DesignPut {
+        design: 0,
+        shape: logo(),
+    };
+    for _ in had..MAX_STUDIO_CHOICES {
+        worker.edit(add.clone()).expect("an object");
+    }
+    let full = designs(&mut worker);
+    assert_eq!(full.designs[0].shapes.len(), MAX_STUDIO_CHOICES);
+    assert!(!full.more);
+    worker.edit(add).expect("one more object");
+    let cut = designs(&mut worker);
+    assert!(cut.more);
+    assert_eq!(cut.designs, full.designs, "the first ones are still shown");
 }
 
 #[test]

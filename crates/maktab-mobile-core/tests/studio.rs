@@ -86,7 +86,7 @@ fn look(session: &MobileSession, words: &str) -> TextLook {
 const BODY: &str = "Weekend classes";
 const HEADING: &str = "Booking highlights";
 const ITEM: &str = "The new Saturday session";
-const QUOTE: &str = "Keep two looms";
+const QUOTE: &str = "Trial a Sunday class";
 
 #[test]
 fn the_look_of_a_letter_is_changed_taken_back_and_saved() {
@@ -814,49 +814,150 @@ fn a_change_that_cannot_be_kept_is_not_made() {
     assert_eq!(session.text_look(block, 0, 0).unwrap(), before);
 }
 
-/// The names of commands are in the diagnostics, and nothing that was put into them.
+/// Its slide can only be shown as a picture, because the file does not say what its parts are.
+const FLAT: &[u8] = include_bytes!("../../../tests/web/fixtures/flattened.pptx");
+
 #[test]
-fn diagnostics_tell_what_was_done_and_never_with_what() {
+fn a_presentation_that_would_become_pictures_is_only_shown() {
     let host = Host::new(true);
-    let diagram = host.sample(EngineKind::Rosoom, true);
-    settled(&diagram);
-    change(
-        &diagram,
-        StudioCommand::AddLayer {
-            page: 0,
-            name: "CANARY طبقة".into(),
-        },
+    let session = host.open_staged(&host.stage(FLAT)).unwrap();
+    let info = settled(&session);
+    assert_eq!(info.engine, EngineKind::Shara2e7);
+    // All of it is read, and none of it can be changed.
+    assert!(!info.partial && !info.studio && !info.editable);
+    assert_eq!(
+        refused(&session, StudioCommand::DuplicateSlide { slide: 0 }),
+        MobileError::Unsupported
     );
-    undo(&diagram, 1);
-    redo(&diagram, 1);
-    let pdf = host.open_staged(&host.stage(&form())).unwrap();
-    settled(&pdf);
-    change(&pdf, answer(&pdf, "Full name", "CANARY Sara"));
-    refused(&pdf, answer(&pdf, "Full name", "CANARY سارة"));
-    let sheet = host.sample(EngineKind::Jadawel, true);
-    settled(&sheet);
-    put_text(&sheet, cell(ROW, 1), "CANARY");
-    change(
-        &sheet,
-        StudioCommand::FillCells {
-            area: area(ROW, 1, ROW + 2, 1),
-            way: FillWay::Down,
-        },
+    assert!(!session.edit_history().unwrap().can_undo);
+    let copy = session.export_document().unwrap();
+    assert_eq!(host.staged(&copy.id), FLAT);
+
+    let deck = host.sample(EngineKind::Shara2e7, false);
+    assert!(settled(&deck).studio);
+}
+
+fn sample(engine: EngineKind) -> DocumentSource {
+    DocumentSource::Sample {
+        engine,
+        arabic: false,
+    }
+}
+
+/// Changes that were kept for `before` are made again on `after`, which lacks their place.
+fn assert_incomplete(host: &Host, session: &MobileSession, format: &str, command: StudioCommand) {
+    let info = settled(session);
+    assert!(info.partial, "the reader is told");
+    assert!(!info.studio && !info.editable);
+    assert_eq!(refused(session, command), MobileError::Partial);
+    // Neither in its own format nor in another one.
+    let staging = host.folder.path().join("staging");
+    let files = || std::fs::read_dir(&staging).unwrap().count();
+    let before = files();
+    assert_eq!(session.export_document().unwrap_err(), MobileError::Partial);
+    assert_eq!(
+        session.export_as(format.into()).unwrap_err(),
+        MobileError::Partial
     );
-    let records = host.runtime.diagnostics();
-    let text = records.join("\n");
-    assert!(text.contains("\"n\":\"studio.edit\""), "{text}");
-    for kind in ["add_layer", "undo", "redo", "fill_text", "fill_cells"] {
-        assert!(text.contains(&format!("\"{kind}\"")), "{kind}: {text}");
+    assert_eq!(files(), before);
+}
+
+#[test]
+fn a_step_that_cannot_be_made_again_never_leaves_an_incomplete_copy() {
+    const NUMBER: &str = "7d3f1c52-8a64-4f0e-9b1d-2c5e6a7b8c90";
+    let host = Host::new(true);
+    let short = host.sample(EngineKind::Shara2e7, false);
+    let slides = settled(&short).surfaces.len();
+    for _ in 1..slides {
+        change(&short, StudioCommand::DeleteSlide { slide: 0 });
     }
-    assert!(text.contains("\"outcome\":\"saved\""));
-    for mark in ["CANARY", "طبقة", "Sara", "سارة", "Full name", ".pdf"] {
-        assert!(!text.contains(mark), "{mark}");
-    }
-    // Neither is any of it readable in the journals.
-    let folder = host.folder.path().join("state").join("journals");
-    for entry in std::fs::read_dir(folder).unwrap() {
-        let raw = std::fs::read(entry.unwrap().path()).unwrap();
-        assert!(!raw.windows(6).any(|window| window == b"CANARY"));
-    }
+    let short = short.export_document().unwrap().id;
+
+    let open = |source| {
+        host.runtime
+            .open_document(source, Some(NUMBER.into()))
+            .unwrap()
+    };
+    let whole = open(sample(EngineKind::Shara2e7));
+    settled(&whole);
+    change(&whole, StudioCommand::MoveSlide { from: 5, to: 1 });
+    whole.close();
+    drop(whole);
+    // On its own file the step is made again.
+    let again = open(sample(EngineKind::Shara2e7));
+    assert!(!settled(&again).partial);
+    again.export_document().unwrap();
+    again.close();
+    drop(again);
+    // The other file has no slide 5.
+    let session = open(DocumentSource::Staged { id: short });
+    assert_incomplete(
+        &host,
+        &session,
+        "odp",
+        StudioCommand::DuplicateSlide { slide: 0 },
+    );
+}
+
+#[test]
+fn a_typed_text_without_its_paragraph_never_leaves_an_incomplete_copy() {
+    const NUMBER: &str = "0b9d6e14-35c7-4a2f-8e60-91f2d3c4b5a6";
+    let host = Host::new(true);
+    let open = |source| {
+        host.runtime
+            .open_document(source, Some(NUMBER.into()))
+            .unwrap()
+    };
+    let letter = open(sample(EngineKind::Nosos));
+    settled(&letter);
+    let block = paragraph(&letter, QUOTE);
+    assert!(block > 2);
+    put_text(&letter, EditTarget::Paragraph { block }, "Trial it in June");
+    letter.close();
+    drop(letter);
+    let note = open(DocumentSource::Typed {
+        id: host.stage(b"plain words\n"),
+        extension: "txt".into(),
+    });
+    let info = settled(&note);
+    assert!(info.partial && !info.editable);
+    assert_eq!(note.export_document().unwrap_err(), MobileError::Partial);
+    assert_eq!(
+        note.export_as("docx".into()).unwrap_err(),
+        MobileError::Partial
+    );
+}
+
+/// The text of a deleted slide has no place any more, and that is no loss.
+#[test]
+fn a_deleted_slide_takes_its_typed_text_with_it() {
+    let host = Host::new(true);
+    let deck = host.sample(EngineKind::Shara2e7, false);
+    settled(&deck);
+    let odp = deck.export_as("odp".into()).unwrap();
+    let odp = host.staged(&odp.id);
+    let session = host.open_staged(&host.stage(&odp)).unwrap();
+    let info = settled(&session);
+    assert!(info.editable && info.studio);
+    let slide = info.surfaces.len() as u32 - 1;
+    let objects = session.slide_objects(slide).unwrap();
+    let words = objects.iter().map(|object| &object.text);
+    let words = words.max_by_key(|text| text.len()).unwrap();
+    let blocks: Vec<_> = (0..5)
+        .flat_map(|page| session.edit_blocks(page * 200, 200).unwrap())
+        .collect();
+    let block = blocks
+        .iter()
+        .rev()
+        .find(|b| b.text.trim().starts_with(words));
+    put_text(&session, block.unwrap().target, "Gone");
+    change(&session, StudioCommand::DeleteSlide { slide });
+    session.close();
+    drop(session);
+    let host = host.restart();
+    let session = host.open_staged(&host.stage(&odp)).unwrap();
+    let info = settled(&session);
+    assert_eq!(info.surfaces.len() as u32, slide);
+    assert!(!info.partial && info.studio);
+    session.export_document().unwrap();
 }

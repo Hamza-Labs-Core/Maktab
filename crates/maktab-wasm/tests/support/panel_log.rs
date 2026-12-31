@@ -28,9 +28,9 @@ const FIELDS: [&str; 12] = [
     "duration_bucket",
 ];
 
-/// Run `work` and look at the whole log. None of the `secrets` may be in it. Gives the
+/// Run `work` and look at the whole log. None of the `marks` may be in it. Gives the
 /// events of the panels.
-pub fn logged(engine: &str, secrets: &[&str], work: impl FnOnce()) -> Vec<Value> {
+pub fn logged(engine: &str, marks: &[&str], work: impl FnOnce()) -> Vec<Value> {
     let dir = tempfile::tempdir().expect("a folder");
     let subscriber = maktab_telemetry::subscriber(maktab_telemetry::TelemetryConfig {
         log_dir: dir.path().into(),
@@ -43,8 +43,8 @@ pub fn logged(engine: &str, secrets: &[&str], work: impl FnOnce()) -> Vec<Value>
         .filter_map(Result::ok)
         .map(|entry| std::fs::read_to_string(entry.path()).expect("the log file"))
         .collect();
-    for secret in secrets {
-        assert!(!text.contains(secret), "`{secret}` is in the log");
+    for mark in marks {
+        assert!(!text.contains(mark), "`{mark}` is in the log");
     }
     let events: Vec<Value> = text
         .lines()

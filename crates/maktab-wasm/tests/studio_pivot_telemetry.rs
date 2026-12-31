@@ -20,7 +20,7 @@ use panel::Worker;
 use panel_log::{count, logged, step_ms};
 use support::base_pack;
 
-const SECRETS: [&str; 5] = [
+const MARKS: [&str; 5] = [
     "SECRET_SHEET_51",
     "SECRET_HEADING_52",
     "SECRET_VALUE_53",
@@ -51,7 +51,7 @@ fn workbook() -> Vec<u8> {
 #[test]
 fn a_pivot_table_is_logged_without_its_cells() {
     let bytes = workbook();
-    let events = logged("jadawel", &SECRETS, || {
+    let events = logged("jadawel", &MARKS, || {
         let mut worker = Worker::new(WebEngine::Jadawel, JadawelSession::new(), &base_pack())
             .open(LocalFormat::Xlsx, &bytes);
         worker.dispatcher.set_clock(step_ms);

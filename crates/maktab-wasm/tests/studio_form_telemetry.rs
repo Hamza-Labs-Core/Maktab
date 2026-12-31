@@ -11,7 +11,7 @@ mod pdf_fixtures;
 mod support;
 
 use maktab_protocol::web::pdf::SlotRect;
-use maktab_protocol::web::studio::{StudioAsk, StudioEdit};
+use maktab_protocol::web::studio::{StudioAsk, StudioEdit, StudioView};
 use maktab_protocol::web::{LocalFormat, WebEngine};
 use maktab_wasm::dispatch::EngineSession;
 use maktab_wasm::wathaeq::WathaeqSession;
@@ -20,7 +20,7 @@ use panel_log::{count, logged, step_ms};
 use pdf_fixtures::{ascii_text_ops, build_flate_pdf, PageSpec};
 use support::base_pack;
 
-const SECRETS: [&str; 5] = [
+const MARKS: [&str; 5] = [
     "SECRET_FIELD_81",
     "SECRET_ANSWER_82",
     "SECRET_LINE_83",
@@ -47,13 +47,14 @@ fn form() -> Vec<u8> {
 #[test]
 fn a_filled_form_is_logged_without_its_answers() {
     let bytes = form();
-    let events = logged("wathaeq", &SECRETS, || {
+    let events = logged("wathaeq", &MARKS, || {
         let mut worker = Worker::new(WebEngine::Wathaeq, WathaeqSession::new(), &base_pack())
             .open(LocalFormat::Pdf, &bytes);
         worker.dispatcher.set_clock(step_ms);
         worker.ask(StudioAsk::Form).expect("the form");
         let check = StudioAsk::Check {
             field: 0,
+            draft: 1,
             text: "إجابة سرية".into(),
         };
         worker.ask(check).expect("a reason");
@@ -65,13 +66,17 @@ fn a_filled_form_is_logged_without_its_answers() {
         assert!(worker.edit(fill(0, "إجابة سرية")).is_err());
         assert!(worker.edit(fill(9, "SECRET_ANSWER_82")).is_err());
         let file = worker.dispatcher.document().pdf_inspect();
+        let page = file.expect("a file").pages[0].slot;
+        let Ok(StudioView::Form(form)) = worker.ask(StudioAsk::Form) else {
+            panic!("no form");
+        };
         let redact = StudioEdit::Redact {
-            page: file.expect("a file").pages[0].slot,
-            areas: vec![SlotRect::from_unit_f64(0.0, 0.45, 1.0, 0.52)],
+            stamp: form.stamp,
+            areas: vec![(page, SlotRect::from_unit_f64(0.0, 0.45, 1.0, 0.52))],
         };
         worker.edit(redact).expect("redacted");
     });
-    assert_eq!(count(&events, "studio.ask", "ok"), 2);
+    assert_eq!(count(&events, "studio.ask", "ok"), 3);
     assert_eq!(count(&events, "studio.edit", "ok"), 2);
     assert_eq!(count(&events, "studio.edit", "failed"), 2);
 }

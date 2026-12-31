@@ -223,8 +223,8 @@ fn every_edit() -> Vec<StudioEdit> {
             bytes: b"%PDF-1.7".to_vec(),
         },
         StudioEdit::Redact {
-            page: page(3),
-            areas: vec![spot()],
+            stamp: u64::MAX - 1,
+            areas: vec![(page(3), spot()), (page(1), spot()), (page(3), spot())],
         },
     ]
 }
@@ -248,6 +248,7 @@ fn every_ask() -> Vec<StudioAsk> {
         StudioAsk::Form,
         StudioAsk::Check {
             field: 5,
+            draft: 70_000,
             text: "31/12/2026".into(),
         },
     ]
@@ -282,10 +283,18 @@ fn every_view() -> Vec<StudioView> {
         },
         StudioView::Pivot(PivotView {
             source: area(),
-            fields: vec![PivotField {
-                name: "Region".into(),
-                values: vec!["East".into(), "West".into()],
-            }],
+            fields: vec![
+                PivotField {
+                    name: "Region".into(),
+                    values: vec!["East".into(), String::new()],
+                    whole: true,
+                },
+                PivotField {
+                    name: "Order".into(),
+                    values: vec!["100%20".into()],
+                    whole: false,
+                },
+            ],
             layout: Some(layout()),
             ready: true,
             at: cell(0, 9),
@@ -300,6 +309,7 @@ fn every_view() -> Vec<StudioView> {
             }],
             accent: [13, 115, 119],
             size: [1280, 720],
+            more: true,
         }),
         StudioView::Layers(LayersView {
             page: 1,
@@ -320,20 +330,24 @@ fn every_view() -> Vec<StudioView> {
                     size: 160,
                 }],
             }],
+            more: true,
         }),
         StudioView::Form(FormView {
             fields: FieldKind::ALL.iter().map(|kind| field(*kind)).collect(),
             missing: 2,
             more: true,
             adobe_only: true,
+            stamp: u64::MAX - 1,
         }),
         StudioView::Checked {
             field: 3,
+            draft: 70_000,
             fault: None,
         },
     ];
     views.extend(FieldFault::ALL.iter().map(|fault| StudioView::Checked {
         field: 3,
+        draft: 1,
         fault: Some(*fault),
     }));
     views
@@ -357,6 +371,47 @@ fn every_answer_comes_back_as_it_was_sent() {
         let bytes = sent.encode().expect("an answer");
         assert_eq!(Envelope::<Reply>::decode(&bytes), Ok(sent));
     }
+}
+
+/// The page reads on after a fault, so it must still end with an error and never with a view
+/// that is partly made up.
+#[test]
+fn an_answer_that_is_cut_short_or_goes_on_is_refused() {
+    for view in every_view() {
+        let bytes = envelope(Reply::Studio(view)).encode().expect("an answer");
+        for end in 0..bytes.len() {
+            assert!(Envelope::<Reply>::decode(&bytes[..end]).is_err(), "{end}");
+        }
+        let mut longer = bytes;
+        longer.push(0);
+        assert!(Envelope::<Reply>::decode(&longer).is_err());
+    }
+}
+
+#[test]
+fn an_answer_with_an_unknown_part_is_refused() {
+    let fault = |last: u8| {
+        let checked = StudioView::Checked {
+            field: 3,
+            draft: 1,
+            fault: Some(FieldFault::ALL[0]),
+        };
+        let mut bytes = envelope(Reply::Studio(checked)).encode().expect("bytes");
+        *bytes.last_mut().expect("a last byte") = last;
+        Envelope::<Reply>::decode(&bytes)
+    };
+    assert!(fault(1).is_ok());
+    assert_eq!(fault(99), Err(WebErrorCode::BadFrame));
+}
+
+/// The largest redaction fits in one message, so it is never cut into several.
+#[test]
+fn the_most_areas_are_sent_in_one_edit() {
+    let edit = StudioEdit::Redact {
+        stamp: 1,
+        areas: vec![(page(1), spot()); MAX_REDACT_AREAS],
+    };
+    assert_eq!(received(edit.clone()), Ok(edit));
 }
 
 /// Workers of an older release are never asked, but the numbers still must not move: a
@@ -504,12 +559,12 @@ fn an_edit_over_its_limits_is_refused_on_arrival() {
             bytes: vec![0; MAX_IMPORT_CHUNK_BYTES + 1],
         },
         StudioEdit::Redact {
-            page: page(1),
+            stamp: 1,
             areas: Vec::new(),
         },
         StudioEdit::Redact {
-            page: page(1),
-            areas: vec![spot(); MAX_REDACT_AREAS + 1],
+            stamp: 1,
+            areas: vec![(page(1), spot()); MAX_REDACT_AREAS + 1],
         },
     ];
     for edit in refused {
@@ -534,6 +589,7 @@ fn a_question_over_its_limits_is_refused_on_arrival() {
         list(MAX_RECIPIENT_BYTES + 1),
         StudioAsk::Check {
             field: 0,
+            draft: 1,
             text: "x".repeat(MAX_FIELD_TEXT_BYTES + 1),
         },
     ] {

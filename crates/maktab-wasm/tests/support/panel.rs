@@ -20,18 +20,12 @@ pub struct Worker<E: EngineSession> {
 impl<E: EngineSession> Worker<E> {
     /// A worker that has the fonts and no document.
     pub fn new(engine: WebEngine, session: E, pack: &BuiltPack) -> Self {
-        let release = release_tag(WEB_RELEASE);
         let mut worker = Self {
-            dispatcher: Dispatcher::new(engine, release, session),
+            dispatcher: Dispatcher::new(engine, release_tag(WEB_RELEASE), session),
             request: 0,
             log: Vec::new(),
         };
-        let hello = Request::Hello {
-            engine,
-            release,
-            bitmap: false,
-        };
-        assert!(matches!(worker.send(hello, None).0, Reply::Ready(_)));
+        worker.hello(engine);
         assert_eq!(
             worker
                 .send(Request::Install(pack.key), Some(&pack.compressed))
@@ -39,6 +33,16 @@ impl<E: EngineSession> Worker<E> {
             Reply::Installed(pack.key.id)
         );
         worker
+    }
+
+    /// The first message of a page to its worker, also after a document was closed.
+    pub fn hello(&mut self, engine: WebEngine) {
+        let hello = Request::Hello {
+            engine,
+            release: release_tag(WEB_RELEASE),
+            bitmap: false,
+        };
+        assert!(matches!(self.send(hello, None).0, Reply::Ready(_)));
     }
 
     pub fn open(mut self, format: LocalFormat, bytes: &[u8]) -> Self {

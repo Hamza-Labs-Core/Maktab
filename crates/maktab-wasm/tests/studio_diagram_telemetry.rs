@@ -15,7 +15,7 @@ use panel::Worker;
 use panel_log::{count, logged, step_ms};
 use support::drawn_base_pack;
 
-const SECRETS: [&str; 4] = [
+const MARKS: [&str; 4] = [
     "SECRET_LAYER_71",
     "SECRET_POOL_72",
     "SECRET_LANE_73",
@@ -24,7 +24,7 @@ const SECRETS: [&str; 4] = [
 
 #[test]
 fn a_changed_diagram_is_logged_without_its_names() {
-    let events = logged("rosoom", &SECRETS, || {
+    let events = logged("rosoom", &MARKS, || {
         let session = RosoomSession::default();
         let mut worker = Worker::new(WebEngine::Rosoom, session, &drawn_base_pack()).blank(false);
         worker.dispatcher.set_clock(step_ms);

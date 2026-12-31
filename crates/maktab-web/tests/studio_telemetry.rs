@@ -74,8 +74,8 @@ fn panels_log_counts_and_codes_and_never_what_is_in_them() {
         .unwrap()
         .unwrap();
     let output = std::fs::read_to_string(entry.path()).unwrap();
-    for secret in ["SECRET_", "ريم", "أبها", "Taif", ".csv", "SESSION-NONCE"] {
-        assert!(!output.contains(secret), "{secret} is in the log");
+    for mark in ["SECRET_", "ريم", "أبها", "Taif", ".csv", "SESSION-NONCE"] {
+        assert!(!output.contains(mark), "{mark} is in the log");
     }
     let events: Vec<serde_json::Value> = output
         .lines()
