@@ -13,9 +13,13 @@ export type Row = {rev:number,policy:Meta,checkpoint:Mark,source?:Source};
 export type Entry = {rev:number,id:string,offer:Uint8Array,update:Uint8Array};
 /** A value that a cell does not have, because another one was written at the same time. */
 export type Conflict = {target:string,cell:string,lost:string,kept:string|null};
-export type Mention = {thread:string,comment:string};
+/** A value that lost before and stands in its cell again. */
+export type Restored = Omit<Conflict,"kept">;
+/** `at` is when it was written, in microseconds. With the comment it is a place in the list. */
+export type Mention = {thread:string,comment:string,at:string};
+/** `editorOnly` is a decision that a commenter may not make. */
 export type Commit = Entry & {subject:string,digest?:string,kind:string,peer:number,counter:number,bytes:number,
-  conflicts?:Conflict[],thread?:string,mentions?:string[]};
+  conflicts?:Conflict[],restored?:Restored[],thread?:string,mentions?:string[],editorOnly?:boolean};
 export interface Store {
   read():Promise<Row|null>;
   envelope(subject:string,generation:string,material:string):Promise<{generation:string,material:string}>;
@@ -29,12 +33,15 @@ export interface Store {
   since(rev:number,limit:number):Promise<Entry[]>;
   find(id:string):Promise<{rev:number,subject:string,update:Uint8Array}|null>;
   writer(peer:number):Promise<string|null>;
-  /** Refuses with MK401 when this person may no longer write this. */
-  commit(entry:Commit):Promise<boolean>;
-  /** Newest first, one for each change that had any. */
+  /** Refuses with MK401 when this person may no longer write this. Gives the policy of the moment
+      of writing and who of `mentions` could read then, or null if nothing was written. */
+  commit(entry:Commit):Promise<{policy:Meta,mentions:string[]}|null>;
+  /** Newest first, one for each change that has any. One that was put back later is left out for good. */
   conflicts(limit:number):Promise<{rev:number,subject:string,conflicts:Conflict[]}[]>;
-  /** What names this person and was not seen yet, oldest first. */
-  mentioned(subject:string,limit:number):Promise<Mention[]>;
+  /** Every cell that ever had a conflict. */
+  contested():Promise<{target:string,cell:string}[]>;
+  /** What names this person and was not seen yet, newest first, from after `last` on. */
+  mentioned(subject:string,limit:number,last?:Pick<Mention,"at"|"comment">):Promise<Mention[]>;
   seen(subject:string,comment:string):Promise<void>;
   checkpoint(mark:Mark,bytes:Uint8Array,previous:number):Promise<void>;
   policy(policy:Meta,rev:number):Promise<boolean>;
@@ -105,6 +112,7 @@ async function passcode(value:string,salt:string) {
   return btoa(String.fromCharCode(...new Uint8Array(bits)));
 }
 const decodeOffer=(bytes:Uint8Array)=>decodeFrame(bytes).body;
+const spot=({target,cell}:{target:string,cell:string})=>target+" "+cell;
 const only=(value:object,...keys:string[])=>Object.keys(value).every(key=>keys.includes(key));
 const uuid=(s:string)=>[s.slice(0,8),s.slice(8,12),s.slice(12,16),s.slice(16,20),s.slice(20)].join("-");
 const ROUTE=/^\/v1\/live\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(room|checkpoint|source|projection|comments|mentions|conflicts|invite|link|stop|revoke|recovery(?:\/(key|[0-9a-f-]{36}))?)$/;
@@ -120,6 +128,8 @@ export class Room {
   private versions=new Map<number,any>();
   private shown=new Map<string,string>();
   private writers=new Map<number,string>();
+  // The cells that had a conflict: only there can a value be one that was put back.
+  private contested=new Set<string>();
   private inbound=new Map<string,Inbound>();
   private unsure=false;
   private tail:Promise<unknown>=Promise.resolve();
@@ -157,6 +167,7 @@ export class Room {
       if(!entries.length) throw Error("missing");
       for(const entry of entries){ model.take(entry.update); this.versions.set(rev=entry.rev,model.doc.frontiers()); }
     }
+    this.contested=new Set(model.grid?(await store.contested()).map(spot):[]);
     this.shown=new Map(model.threads().map((t:any)=>[t.id,JSON.stringify(t)]));
     this.rev=row.rev;
     console.info("live.room.loaded");
@@ -252,14 +263,20 @@ export class Room {
     const entry:Commit={...change,rev,subject:person.sub!,digest:person.digest,bytes:this.model.bytes,
       offer:new Outbound(this.o.id).frame("offer",body)};
     this.unsure=true;
-    try { if(!await this.o.store.commit(entry)) throw Error("lost"); }
-    catch(error:any) {
+    let committed;
+    try {
+      committed=await this.o.store.commit(entry);
+      if(!committed) throw Error("lost");
+    } catch(error:any) {
       // A limit or a right that is gone is a definite answer: nothing was written.
       if(error?.code==="MK413" || error?.code==="MK401") this.unsure=false;
       throw error;
     }
     this.unsure=false;
     row.rev=this.rev=rev;
+    // Somebody else's grant may have gone since the row was read. This change is not for them.
+    row.policy=committed.policy;
+    this.row={value:row,at:Date.now()};
     this.versions.set(rev,this.model.doc.frontiers());
     this.versions.delete(rev-REMEMBERED);
     console.info("live.commit.ok");
@@ -271,7 +288,8 @@ export class Room {
       return news;
     });
     this.everyone(source,["offer",body,change.update],{kind:"patch",rev,upserts:patch.upserts,removed:patch.removed,threads});
-    const {thread,mentions=[],conflicts=[]}=change;
+    const {thread,conflicts=[]}=change, {mentions}=committed;
+    for(const clash of conflicts) this.contested.add(spot(clash));
     if(conflicts.length) console.info("live.cell.conflict",{count:conflicts.length});
     if(mentions.length) {
       console.info("live.mention.recorded",{count:mentions.length});
@@ -357,8 +375,11 @@ export class Room {
       if(conflicts.length===CONFLICTS || kept>CONFLICT_BYTES){ console.warn("live.cell.conflict.limit"); break; }
       conflicts.push(clash);
     }
+    const restored:Restored[]=[];
+    if(this.contested.size) for(const {id:target,attrs} of patch.upserts) for(const [cell,lost] of Object.entries(attrs??{}))
+      if(typeof lost==="string" && this.contested.has(spot({target,cell}))) restored.push({target,cell,lost});
     try {
-      await this.commit(row,peer,{id:op_id,kind:"edit",peer:writer,counter,update,conflicts},
+      await this.commit(row,peer,{id:op_id,kind:"edit",peer:writer,counter,update,conflicts,restored},
         {op_id,peer:writer,counter,base,intent,bytes,sha256},patch,socket);
     } catch(error:any) {
       if(error?.code==="MK401") {
@@ -474,7 +495,9 @@ export class Room {
     const prior=await this.o.store.find(id);
     if(prior) return prior.subject===person.sub?respond({rev:prior.rev}):denied();
     const model=await this.load(row);
-    if(kind==="resolve" && !edits(role) && (accepted || model.thread(thread)?.actor!==person.actor)) return denied();
+    // The database asks again: an editor may have become a commenter by the time this is written.
+    const editorOnly=kind==="resolve" && (Boolean(accepted) || model.thread(thread)?.actor!==person.actor);
+    if(editorOnly && !edits(role)) return denied();
     let place;
     if(kind==="comment") try {
       // An editor names the characters themselves, the others the version they were looking at.
@@ -495,11 +518,11 @@ export class Room {
     try { update=model.review({id,kind,anchor:place,thread,accepted,resolved,text,suggestion},person.actor); }
     catch { this.model=null; return respond({error:"invalid"},400); }
     const mentions=await this.named(text,person.sub!,row.policy);
-    const rev=await this.commit(row,person,{id,kind,peer:GENESIS_PEER,counter,update,thread:thread??id,mentions},{op_id:id,peer:GENESIS_PEER,counter,
+    const rev=await this.commit(row,person,{id,kind,peer:GENESIS_PEER,counter,update,thread:thread??id,mentions,editorOnly},{op_id:id,peer:GENESIS_PEER,counter,
       base:{...base,vector},intent:json({kind:"review",id}),bytes:update.length,sha256:await sha256(update)},{upserts:[],removed:[]});
     return respond({rev});
   }
-  /** The formulas that lost to another one, without those that stand there again. */
+  /** The formulas that lost to another one, without those that were put back. */
   private async lost(row:Row) {
     const model=await this.load(row), {store,id}=this.o, seen=new Set<string>(), cellConflicts=[];
     for(const {rev,subject,conflicts} of await store.conflicts(SHOWN)) {
@@ -516,7 +539,13 @@ export class Room {
   private async noticed(req:Request,sub:string|undefined) {
     const {store}=this.o;
     if(!sub) return denied();
-    if(req.method==="GET") return respond({mentions:await store.mentioned(sub,SHOWN)});
+    if(req.method==="GET") {
+      const cursor=new URL(req.url).searchParams.get("cursor"), [,at,after]=/^(\d{1,16})_([0-9a-f-]{36})$/.exec(cursor??"")??[];
+      if(cursor!==null && !isUuid(after)) return respond({error:"invalid"},400);
+      const found=await store.mentioned(sub,SHOWN+1,cursor===null?undefined:{at,comment:after}), page=found.slice(0,SHOWN), last=page.at(-1);
+      return respond({mentions:page.map(({thread,comment})=>({thread,comment})),
+        nextCursor:found.length>SHOWN && last?last.at+"_"+last.comment:null});
+    }
     const {comment,...rest}=await payload(req,1024);
     if(!isUuid(comment) || Object.keys(rest).length) return respond({error:"invalid"},400);
     await store.seen(sub,comment);
@@ -631,7 +660,8 @@ export class Room {
       // whoever may be in the room, what is on the page now is for all.
       const upgrade=req.headers.has("upgrade") && validateUpgrade(req.headers,origin,[COLLAB,LIVE]);
       const leaf=action==="source" || action==="checkpoint" || action==="room" && upgrade===COLLAB?"room":action==="room"?"projection":action;
-      if(!identity || !role || !allows(role,req.method,"/v1/live/"+id+"/"+leaf)) return denied();
+      // A link is no account, whatever it lets somebody read.
+      if(!identity || !role || !allows(identity.sub?role:"link",req.method,"/v1/live/"+id+"/"+leaf)) return denied();
       if(action==="source") {
         // A link ticket can never authorize access to the original.
         if(req.method!=="GET" || !who?.sub || identity!==who || !edits(role)) return denied();

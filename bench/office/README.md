@@ -212,13 +212,18 @@ saved. Neither starts a program, and neither needs a package.
   compares two OOXML, VSDX or OpenDocument packages. A part that the edit
   did not touch must be the same as XML or byte for byte. A touched part must
   keep its slide timing, the masters and connection points of its shapes, its
-  connectors and its pivot caches. Links, content types and the package rules
+  connectors, its pivot caches, the fields, source and place of a PivotTable,
+  and the links from a sheet to one. Links, content types and the package rules
   are checked as well. Repeat `--warned KIND` for each loss that the program
   told the person about. The check fails on a loss without a warning and on a
-  warning without a loss. It prints kinds and part names, never content.
+  warning without a loss. It prints kinds and the part names that every
+  such file has, never content. Any other name, such as that of a picture, is
+  printed as its number among the sorted names of the package.
 * `python3 calc.py write out/` writes a workbook and a presentation. Open
   them, let the program calculate, save, and run `calc.py formulas` or
   `calc.py layout` on the result. The references in `oracles/` are worked out
-  again from the definitions in test_calc.py.
+  again from the definitions in test_calc.py. The output names a cell or a
+  reference shape and what kind of difference there is, without the values,
+  formulas or positions in the file.
 
 No measurement of a released program with these checks is published yet.

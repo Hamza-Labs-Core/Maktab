@@ -5,10 +5,12 @@
     python3 calc.py layout saved.pptx          where it left the shapes, against oracles/layout.json
 
 Open an input in a program, let it calculate and save, and check what it saved. The references are
-worked out from the definitions in test_calc.py, not taken from another office program.
+worked out from the definitions in test_calc.py, not taken from another office program. The output
+names cells, shapes of the reference and what is wrong with them, never what stands in the file.
 """
 import argparse
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -17,7 +19,7 @@ from xml.sax.saxutils import escape, quoteattr
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 import io
 
-from roundtrip import Package, Unreadable
+from roundtrip import Package, Unreadable, resolve
 
 ORACLES = Path(__file__).parent / 'oracles'
 S = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
@@ -95,6 +97,13 @@ def workbook(oracle: dict, solved: bool = False) -> bytes:
     })
 
 
+def whole(text: str) -> int:
+    # The error of int() would repeat what stands there.
+    if not re.fullmatch(r'[+-]?\d{1,18}', text, re.ASCII):
+        raise Unreadable('something is no whole number')
+    return int(text)
+
+
 def text_of(node: ET.Element | None) -> str:
     # Not the reading aids for Japanese, which stand in <rPh>.
     if node is None:
@@ -117,13 +126,18 @@ def read_cells(data: bytes) -> dict[str, tuple]:
         elif stored is None or stored == '' and kind != 'str':
             value = None
         elif kind == 's':
-            value = strings[int(stored)]
+            if whole(stored) not in range(len(strings)):
+                raise Unreadable('a cell refers to a text that is not there')
+            value = strings[whole(stored)]
         elif kind == 'b':
             value = stored in ('1', 'true')
         elif kind == 'e':
             value = {'error': stored}
         else:
-            value = stored if kind == 'str' else float(stored)
+            try:
+                value = stored if kind == 'str' else float(stored)
+            except ValueError:
+                raise Unreadable('a cell with a number has none') from None
         out[node.get('r')] = (formula.removeprefix('=') if formula else None, value)
     return out
 
@@ -134,14 +148,35 @@ def agree(value, expected, tolerance: float) -> bool:
     return type(value) is type(expected) and value == expected
 
 
+def tight(formula: str) -> str:
+    """A formula without the spaces that mean nothing. Those in a text or in the name of a sheet stay,
+    and one stays between two references, where it is the operator for what they share."""
+    return re.sub(r'("(?:[^"]|"")*"|\'(?:[^\']|\'\')*\')|(?<=[\w)$"\'\]])(\s+)(?=[\w$"\'\[])|\s+',
+                  lambda m: m[1] or (' ' if m[2] else ''), formula.strip())
+
+
+def wrong(value, expected) -> str:
+    """What is wrong with a value, without the value."""
+    if value is None:
+        return 'has no value'
+    if isinstance(value, dict) and not isinstance(expected, dict):
+        return 'is an error'
+    number = (int, float)
+    if type(value) is not type(expected) and not (type(value) in number and type(expected) in number):
+        return 'has a value of another type'
+    return 'has another value'
+
+
 def check_formulas(data: bytes, oracle: dict) -> list[str]:
     cells, problems = read_cells(data), []
     for f in oracle['formulas']:
         formula, value = cells.get(f['cell'], (None, None))
-        if formula is None or formula.replace(' ', '') != f['formula'].replace(' ', ''):
-            problems.append(f"{f['cell']} has another formula than {f['formula']}")
+        if formula is None:
+            problems.append(f"{f['cell']} has no formula")
+        elif tight(formula) != tight(f['formula']):
+            problems.append(f"{f['cell']} has another formula")
         elif not agree(value, f['value'], oracle['tolerance']):
-            problems.append(f"{f['cell']} {f['formula']} is {f['value']!r} and not {value!r}")
+            problems.append(f"{f['cell']} {wrong(value, f['value'])}")
     return problems
 
 
@@ -190,34 +225,66 @@ def pair(node: ET.Element, name: str, x: str, y: str) -> tuple[int, int]:
     found = node.find(f'{{{A}}}{name}')
     if found is None:
         raise Unreadable('a shape has no place')
-    return int(found.get(x, 0)), int(found.get(y, 0))
+    return whole(found.get(x, '0')), whole(found.get(y, '0'))
+
+
+TURN = 360 * 60000
+
+
+def turned(matrix, vector):
+    (a, b), (c, d) = matrix
+    return a*vector[0] + b*vector[1], c*vector[0] + d*vector[1]
+
+
+def times(one, two):
+    columns = [turned(one, column) for column in zip(*two)]
+    return tuple(zip(*columns))
+
+
+def spin(xfrm: ET.Element):
+    """A shape is mirrored in its frame, and the frame is turned clockwise around its middle."""
+    angle = math.radians(whole(xfrm.get('rot', '0')) % TURN / 60000)
+    x, y = (-1 if xfrm.get(name) in ('1', 'true') else 1 for name in ('flipH', 'flipV'))
+    cos, sin = math.cos(angle), math.sin(angle)
+    return (cos*x, -sin*y), (sin*x, cos*y)
 
 
 def places(tree: ET.Element) -> dict[str, tuple]:
-    """Where each named shape shows: at, size and turn on the slide, whatever group it is in."""
+    """Where each named shape shows on the slide, whatever groups it is in: at and size before it is
+    turned, the turn, and whether it is mirrored. To mirror it top to bottom is to mirror it left to
+    right and to turn it by half, and counts as that."""
     out = {}
 
-    def walk(parent, offset, scale):
+    def walk(parent, move, offset):
+        # A point p of the parent shows at move*p + offset.
         for node in parent:
             if node.tag == f'{{{P}}}grpSp':
                 xfrm = node.find(f'{{{P}}}grpSpPr/{{{A}}}xfrm')
                 if xfrm is None:
-                    walk(node, offset, scale)
+                    walk(node, move, offset)
                     continue
                 at, size = pair(xfrm, 'off', 'x', 'y'), pair(xfrm, 'ext', 'cx', 'cy')
                 child_at, child_size = pair(xfrm, 'chOff', 'x', 'y'), pair(xfrm, 'chExt', 'cx', 'cy')
-                inner = [scale[k]*size[k]/child_size[k] if child_size[k] else scale[k] for k in (0, 1)]
-                walk(node, [offset[k]+at[k]*scale[k]-child_at[k]*inner[k] for k in (0, 1)], inner)
+                scale = [size[k]/child_size[k] if child_size[k] else 1 for k in (0, 1)]
+                inner = times(move, times(spin(xfrm), ((scale[0], 0), (0, scale[1]))))
+                # The middle of the group stays where it is, and the children stand around it.
+                middle = turned(move, [at[k]+size[k]/2 for k in (0, 1)])
+                own = turned(inner, [child_at[k]+size[k]/scale[k]/2 if scale[k] else child_at[k] for k in (0, 1)])
+                walk(node, inner, [offset[k]+middle[k]-own[k] for k in (0, 1)])
             elif node.tag == f'{{{P}}}sp':
                 xfrm, props = node.find(f'{{{P}}}spPr/{{{A}}}xfrm'), node.find(f'{{{P}}}nvSpPr/{{{P}}}cNvPr')
                 if xfrm is None or props is None:
                     continue
                 at, size = pair(xfrm, 'off', 'x', 'y'), pair(xfrm, 'ext', 'cx', 'cy')
-                out[props.get('name', '')] = ([offset[k]+at[k]*scale[k] for k in (0, 1)],
-                                              [size[k]*scale[k] for k in (0, 1)], int(xfrm.get('rot', 0)))
+                (a, b), (c, d) = matrix = times(move, spin(xfrm))
+                middle = turned(move, [at[k]+size[k]/2 for k in (0, 1)])
+                extent = size[0]*math.hypot(a, c), size[1]*math.hypot(b, d)
+                mirrored = a*d - b*c < 0
+                turn = round(math.degrees(math.atan2(-c, -a) if mirrored else math.atan2(c, a))*60000) % TURN
+                out[props.get('name', '')] = ([offset[k]+middle[k]-extent[k]/2 for k in (0, 1)], list(extent), turn, mirrored)
 
     for start in tree.iter(f'{{{P}}}spTree'):
-        walk(start, [0, 0], [1, 1])
+        walk(start, ((1, 0), (0, 1)), (0, 0))
     return out
 
 
@@ -227,8 +294,8 @@ def check_layout(data: bytes, oracle: dict) -> list[str]:
     if size is None or [int(size.get('cx', 0)), int(size.get('cy', 0))] != oracle['size']:
         problems.append('the slide has another size')
     # In the order of the presentation, whatever a program calls its parts.
-    order = {link.get('Id'): 'ppt/' + link.get('Target', '').removeprefix('/ppt/')
-             for link in package.trees.get('ppt/_rels/presentation.xml.rels', ())}
+    links = 'ppt/_rels/presentation.xml.rels'
+    order = {link.get('Id'): resolve(links, link) for link in package.trees.get(links, ())}
     ids = [node.get(f'{{{R}}}id') for node in package.trees[DECK].iter(f'{{{P}}}sldId')] if DECK in package.trees else []
     slides = [package.trees.get(order.get(i, '')) for i in ids]
     for n, expected in enumerate(oracle['slides'], 1):
@@ -242,10 +309,15 @@ def check_layout(data: bytes, oracle: dict) -> list[str]:
             if place is None:
                 problems.append(f'slide {n}: {item["name"]} is gone')
                 continue
-            at, extent, turn = place
-            if turn != item['turn'] or any(abs(a-b) > near for a, b in zip([*at, *extent], [*item['at'], *item['size']])):
-                problems.append(f'slide {n}: {item["name"]} moved, from {item["at"]} {item["size"]} {item["turn"]} '
-                                f'to {[round(v) for v in at]} {[round(v) for v in extent]} {turn}')
+            at, extent, turn, mirrored = place
+            apart = (turn - item['turn']) % TURN
+            changes = [word for word, changed in (
+                ('moved', any(abs(a-b) > near for a, b in zip(at, item['at']))),
+                ('has another size', any(abs(a-b) > near for a, b in zip(extent, item['size']))),
+                ('is turned', min(apart, TURN-apart) > near),
+                ('is mirrored', mirrored != item.get('mirrored', False))) if changed]
+            if changes:
+                problems.append(f'slide {n}: {item["name"]} {", ".join(changes)}')
         ways = {node.get('rtl', '0') in ('1', 'true') for node in tree.iter(f'{{{A}}}pPr')}
         if ways != {expected['rtl']}:
             problems.append(f'slide {n}: the text has another direction')
@@ -263,7 +335,11 @@ def main() -> int:
         (args.path / 'layout.pptx').write_bytes(presentation(read('layout.json')))
         return 0
     check = check_formulas if args.what == 'formulas' else check_layout
-    problems = check(args.path.read_bytes(), read(f'{args.what}.json'))
+    try:
+        problems = check(args.path.read_bytes(), read(f'{args.what}.json'))
+    except Unreadable as e:
+        print(f'calc: {e}', file=sys.stderr)
+        return 2
     for problem in problems:
         print(problem)
     return 1 if problems else 0

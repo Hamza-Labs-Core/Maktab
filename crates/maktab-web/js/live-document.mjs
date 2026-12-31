@@ -19,6 +19,12 @@ const CELL=/^c:\d{1,7}:\d{1,5}$/, CELL_BYTES=32768;
 /** A cell as one number, for a cursor or a comment on it. It has to fit 32 bits. */
 export const cellNumber=(row,col)=>row<2**18?row*2**14+col:0;
 export const cellPlace=n=>[Math.floor(n/2**14),n%2**14];
+/** The cells that one change of Loro wrote, in order. A value that was taken away is undefined. */
+function* cellWrites({id,lamport,ops}) {
+  const start=parseInt(id);
+  for(const {container:cid,counter,content:{type,key,value}} of ops) if(typeof key==="string" && key.startsWith("attr:") && CELL.test(key.slice(5)))
+    yield {name:cid+" "+key,cid,key,value:type==="insert"?value:undefined,lamport:lamport+counter-start};
+}
 /** What each application may hold: where a kind stands, and what it carries. */
 export const KINDS={
   nosos:{paragraph:{in:"",attrs:["dir","align","style","list"],text:true},table:{in:"",attrs:[]},
@@ -414,29 +420,50 @@ export class Model {
       leaves no trace on any screen. Asked between an import and `accept`, while the outline still
       has the values from before. */
   overwritten(before,peer,start,length) {
-    if(!Object.values(KINDS[this.app]).some(rule=>rule.cells)) return [];
-    // What the writer had seen: their own last operation, or what their change was built on.
-    const change=this.doc.getChangeAt({peer,counter:start});
-    const seen=change.counter<start?[{peer,counter:start-1}]:change.deps;
-    const name=frontiers=>frontiers.map(({peer,counter})=>counter+"@"+peer).sort().join();
-    if(name(seen)===name(before)) return [];
+    if(!this.grid) return [];
+    // One update can hold several changes, and each says what its writer had seen by then: `deps`,
+    // which is their own last operation where the update begins inside a change. Only the last
+    // write of a cell counts, because the writer replaced the others.
     const mine=new Map();
-    for(const {ops} of this.doc.exportJsonInIdSpan({peer,counter:start,length})) for(const {container,content:{type,key,value}} of ops) {
-      if(typeof key!=="string" || !key.startsWith("attr:") || !CELL.test(key.slice(5))) continue;
-      if(!mine.has(container)) mine.set(container,new Map());
-      mine.get(container).set(key,type==="insert"?value:undefined);
+    for(const change of this.doc.exportJsonInIdSpan({peer,counter:start,length})) {
+      const seen=change.deps.map(id=>{ const [counter,peer]=id.split("@"); return {peer,counter:Number(counter)}; });
+      for(const write of cellWrites(change)) mine.set(write.name,{...write,seen});
     }
-    if(!mine.size) return [];
-    const conflicts=[];
-    for(const [cid,{updated={}}] of this.doc.diff(seen,before,true)) for(const [key,value] of mine.get(cid)??[]) {
+    const cids=new Set([...mine.values()].map(({cid})=>cid)), conflicts=[];
+    for(const {name,cid,key,value,seen} of mine.values()) {
+      const theirs=this.meanwhile(seen,before,cids).get(name);
       const tid=cid.slice(4,-4), target=this.names.get(tid), cell=key.slice(5);
-      if(!target || !Object.hasOwn(updated,key) || this.tree.isNodeDeleted(tid)) continue;
+      if(!theirs || !target || this.tree.isNodeDeleted(tid)) continue;
       const was=this.get(target).attrs[cell], now=this.tree.getNodeByID(tid).data.get(key);
-      const lost=now===value?was:value;
+      // What stood there can also be something that the writer had seen and replaced.
+      const lost=now!==value?value:theirs.value===was?was:undefined;
       if(typeof lost==="string" && lost!==now) conflicts.push({target,cell,lost,kept:now??null});
     }
     return conflicts;
   }
+  /** The last write of each cell between what somebody had seen and `before`. It follows the
+      operations and not the values: a cell that was changed and changed back was written as well.
+      Somebody who was away sends one update after the other, all with the same answer. */
+  meanwhile(seen,before,cids) {
+    const key=JSON.stringify([seen,before,[...cids]]);
+    if(this.asked?.key===key) return this.asked.writes;
+    const spans=this.doc.findIdSpansBetween(seen,before).forward;
+    const same=JSON.stringify([spans,[...cids]]);
+    if(this.asked?.same===same) return this.asked.writes;
+    const writes=new Map();
+    for(const {peer,counter,length} of spans) {
+      if(!this.doc.getChangedContainersIn({peer,counter},length).some(cid=>cids.has(cid))) continue;
+      for(const change of this.doc.exportJsonInIdSpan({peer,counter,length})) for(const write of cellWrites(change)) {
+        // The order of Loro: the later time, and of two equal ones the higher number of the writer.
+        const old=writes.get(write.name), later=old && (write.lamport-old.lamport || (BigInt(peer)>BigInt(old.peer)?1:-1));
+        if(!old || later>0) writes.set(write.name,{...write,peer});
+      }
+    }
+    this.asked={key,same,writes};
+    return writes;
+  }
+  /** Whether it has cells, which several people can write at once. */
+  get grid(){ return Object.values(KINDS[this.app]).some(rule=>rule.cells); }
   get full(){ return this.places.size>LIMITS.nodes || this.cells>LIMITS.cells || this.bytes>LIMITS.bytes; }
 
   /** The room refuses what is too much or has a wrong value, and this copy could not take it

@@ -417,8 +417,10 @@ export class Session {
   async cellConflicts(){ return (await this.ask("conflicts")).cellConflicts; }
   /** Put one of them back. What stands there now is then the older one. */
   restore({target,cell,lost}){ return this.edit(model=>model.set(target,{[cell]:lost})); }
-  /** The comments that name this person and that they have not seen yet. */
-  async mentions(){ return (await this.ask("mentions")).mentions; }
+  /** The comments that name this person and that they have not seen yet, newest first. `nextCursor`
+      gives the page after this one, and is null on the last. */
+  mentionPage(cursor){ return this.ask("mentions"+(cursor?"?cursor="+encodeURIComponent(cursor):"")); }
+  async mentions(){ return (await this.mentionPage()).mentions; }
   async seen(comment){ await this.ask("mentions",{comment}); }
   mention({thread,comment}) {
     if(this.told.has(comment)) return;
@@ -431,9 +433,14 @@ export class Session {
     try {
       const named=this.threads.flatMap(({text,replies})=>[text,...replies.map(reply=>reply.text)]).filter(text=>handles(text).length).length;
       const news=this.named!==null && named>this.named;
+      if(news) for(const mention of (await this.mentions()).reverse()) if(!this.over) this.mention(mention);
+      // Only now: if the answer never came, the name is still news the next time.
       this.named=named;
-      if(news) for(const mention of await this.mentions()) if(!this.over) this.mention(mention);
-    } catch { console.debug("live.mention.missed"); }
+    } catch {
+      console.debug("live.mention.missed");
+      const {socket}=this;
+      this.later(()=>{ if(this.synced && socket===this.socket) this.listen(); },60000);
+    }
   }
   /** Take what somebody suggested into the text. */
   accept({id,anchor,detached,suggestion}) {
@@ -518,8 +525,8 @@ export class Session {
       this.looking=false;
       if(!this.synced || !this.at) return;
       const now=JSON.stringify(this.at);
-      if(now===this.seen && !again) return;
-      this.seen=now;
+      if(now===this.lastAnchor && !again) return;
+      this.lastAnchor=now;
       const {target,start,end}=this.at;
       if(!this.model) this.socket.send(encoder.encode(JSON.stringify({kind:"presence",anchor:{target,start,end}})));
       else this.frame("presence",{session:this.session,tick:Date.now(),focus:this.app,selection:encoder.encode(JSON.stringify({surface:this.app,target,start,end}))});

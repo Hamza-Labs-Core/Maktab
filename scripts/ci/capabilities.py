@@ -13,6 +13,7 @@ import re
 import sys
 import tomllib
 from pathlib import Path
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = Path(__file__).with_name("capabilities.json")
@@ -52,19 +53,28 @@ def engines(text: str) -> dict[str, dict[str, tuple[str, bool]]]:
     return found
 
 
-def formats(text: str) -> tuple[dict[str, str], dict[str, set[str]]]:
-    """The file ending of each `LocalFormat`, and which endings each engine has."""
+class Formats(NamedTuple):
+    endings: dict[str, str]
+    engine: dict[str, str]
+    default: dict[str, str]
+
+
+def formats(text: str) -> Formats:
+    """The file ending of each `LocalFormat`, the engine that opens it, and the format in which each
+    engine makes a new document."""
+    default = dict(re.findall(r"Self::(\w+) => LocalFormat::(\w+)",
+                              between(text, "pub const fn default_format(self) -> LocalFormat", "\n    }\n")))
     # WebEngine, in the same file, has a list of its own.
     text = text[text.index("impl LocalFormat {"):]
     listed = re.findall(r"Self::(\w+)", between(text, "pub const ALL: [Self;", "];"))
     endings = dict(re.findall(r'Self::(\w+) => "(\w+)"', between(text, "pub const fn extension(self)", "\n    }\n")))
-    of: dict[str, set[str]] = {}
-    for names, engine in re.findall(r"((?:Self::\w+[\s|]*)+)=> WebEngine::(\w+)",
+    engine: dict[str, str] = {}
+    for names, app in re.findall(r"((?:Self::\w+[\s|]*)+)=> WebEngine::(\w+)",
                                     between(text, "pub const fn engine(self) -> WebEngine", "\n    }\n")):
-        of.setdefault(engine, set()).update(endings[name] for name in re.findall(r"Self::(\w+)", names))
-    if set(listed) != endings.keys():
+        engine.update(dict.fromkeys(re.findall(r"Self::(\w+)", names), app))
+    if not set(listed) == endings.keys() == engine.keys() or not set(default.values()) <= endings.keys():
         raise LookupError("LocalFormat::ALL")
-    return endings, of
+    return Formats(endings, engine, default)
 
 
 def problems(manifest: dict, texts: dict[str, str]) -> list[str]:
@@ -109,14 +119,20 @@ def problems(manifest: dict, texts: dict[str, str]) -> list[str]:
             if len(web) == len(mobile) == 1 and web != mobile:
                 found.append(f"{name} has another engine on the web than on phones")
 
-    endings: dict[str, str] = {}
+    known: list[Formats] = []
+
+    def of(name: str, names) -> list[str]:
+        """The endings of those formats that this engine opens."""
+        return [known[0].endings[n] for n in names if known[0].engine[n] == name]
 
     def kinds():
-        names, of = formats(texts["formats"])
-        endings.update(names)
-        differ("engines", apps, of)
+        known.append(formats(texts["formats"]))
+        differ("engines", apps, known[0].engine.values())
+        differ("engines with a format for new documents", apps, known[0].default)
         for name, app in apps.items():
-            differ(f"formats of {name}", app["formats"], of.get(name, ()))
+            differ(f"formats of {name}", app["formats"], of(name, known[0].endings))
+            if name in known[0].default and known[0].endings[known[0].default[name]] != app["native"]:
+                found.append(f"{name} makes new documents as {known[0].endings[known[0].default[name]]} and not {app['native']}")
             if app["native"] not in app["formats"]:
                 found.append(f"{name} cannot open its own format {app['native']}")
 
@@ -126,9 +142,9 @@ def problems(manifest: dict, texts: dict[str, str]) -> list[str]:
         names = re.findall(r"\bF::(\w+),", between(texts["mobile_exports"], "fn export_choices(", ".into_iter()"))
         if not names:
             raise LookupError("export_choices")
-        # Without the endings, the problem with them is already told.
-        if endings:
-            differ("mobile exports", [e for app in apps.values() for e in app["mobile_exports"]], [endings[n] for n in names])
+        # Without the formats, the problem with them is already told.
+        for name, app in apps.items() if known else ():
+            differ(f"mobile exports of {name}", app["mobile_exports"], of(name, names))
 
     step("mobile_exports", mobile_exports)
 
@@ -137,6 +153,8 @@ def problems(manifest: dict, texts: dict[str, str]) -> list[str]:
         lists = {app: re.findall(r'"(\w+)"', items)
                  for app, items in re.findall(r"(\w+):\[([^\]]*)\]", between(text, "export const formats={", "};"))}
         native = dict(re.findall(r'(\w+):"(\w+)"', between(text, "export const nativeFormats={", "};")))
+        for what, engines_of in (("live exports", lists), ("live originals", native)):
+            differ(f"engines with {what}", [name.lower() for name in apps], engines_of)
         for name, app in apps.items():
             differ(f"live exports of {name}", app["live_exports"], lists[name.lower()])
             if native[name.lower()] != app["shared_original"]:

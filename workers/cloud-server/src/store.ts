@@ -7,6 +7,13 @@ export type Sql=(parts:TemplateStringsArray,...values:any[])=>Promise<any[]>;
 export type Blobs=Pick<R2Bucket,"get"|"put"|"delete"|"list">;
 /** The first version has a place of its own and stays. Each checkpoint takes that of the one before. */
 export const blob=(room:string,rev:number)=>rev?"checkpoint/"+room+"/"+rev:"initial/"+room;
+/** A statement in parts, for one that needs a table only sometimes. */
+const part=(text:TemplateStringsArray,...values:any[])=>({text,values});
+const join=(sql:Sql,...parts:ReturnType<typeof part>[])=>{
+  const text=[""], values=[];
+  for(const p of parts){ text.push(text.pop()+p.text[0],...p.text.slice(1)); values.push(...p.values); }
+  return sql(Object.assign(text,{raw:text}),...values);
+};
 export const connect=(url:string)=>neon(url) as unknown as Sql;
 
 export function database(sql:Sql,blobs:Blobs,room:string):Store {
@@ -81,36 +88,57 @@ export function database(sql:Sql,blobs:Blobs,room:string):Store {
       const [row]=await sql`SELECT subject FROM maktab_live.changes WHERE room=${room} AND peer=${peer} LIMIT 1`;
       return row?.subject??null;
     },
-    /** One statement: the row of the change and the new number of the room, or neither. */
-    async commit({rev,id,subject,digest,kind,peer,counter,offer,update,bytes,conflicts=[],thread=id,mentions=[]}) {
+    /** One statement: the row of the change and the new number of the room, or neither. `written`
+        has the policy as it is under the lock of the row, whatever the room read before. The table
+        of mentions is only in the statement when somebody is named. */
+    async commit({rev,id,subject,digest,kind,peer,counter,offer,update,bytes,conflicts=[],restored=[],thread=id,mentions=[],editorOnly}) {
       // The database takes no zero character in JSON.
       const clean=(value:string|null)=>value && value.replaceAll("\0","\ufffd");
-      const event={kind,...conflicts.length && {conflicts:conflicts.map(c=>({...c,lost:clean(c.lost),kept:clean(c.kept)}))}};
-      const rows=await sql`WITH written AS (
+      const event={kind,...conflicts.length && {conflicts:conflicts.map(c=>({...c,lost:clean(c.lost),kept:clean(c.kept)}))},
+        ...restored.length && {restored:restored.map(r=>({...r,lost:clean(r.lost)}))},...editorOnly && {editor_only:true}};
+      const change=part`WITH written AS (
           UPDATE maktab_live.rooms SET rev=rev+1,bytes=${bytes}
           WHERE id=${room} AND rev=${rev-1} AND purge_after IS NULL
           AND EXISTS(SELECT 1 FROM maktab_live.sessions WHERE digest=${digest??""} AND expires>now())
-          RETURNING rev),
+          RETURNING rev,policy),
         change AS (
           INSERT INTO maktab_live.changes(room,rev,id,subject,event,peer,counter,offer,data)
           SELECT ${room}::uuid,rev,${id}::uuid,${subject}::text,${JSON.stringify(event)}::jsonb,${peer}::bigint,${counter}::bigint,
-            decode(${hex(offer)},'hex'),decode(${hex(update)},'hex') FROM written RETURNING room,id,rev),
+            decode(${hex(offer)},'hex'),decode(${hex(update)},'hex') FROM written RETURNING room,id,rev)`;
+      const [row]=await (mentions.length?join(sql,change,part`,
         named AS (
           INSERT INTO maktab_live.mentions(room,comment,thread,subject)
-          SELECT room,id,${thread}::uuid,jsonb_array_elements_text(${JSON.stringify(mentions)}::jsonb) FROM change
-          ON CONFLICT DO NOTHING)
-        SELECT rev FROM change`;
-      return rows.length===1;
+          SELECT change.room,change.id,${thread}::uuid,m.subject
+          FROM change,written,jsonb_array_elements_text(${JSON.stringify(mentions)}::jsonb) AS m(subject)
+          WHERE m.subject<>${subject} AND (m.subject=written.policy->>'owner'
+            OR (written.policy->'grants'->m.subject->>'expires')::bigint>extract(epoch FROM clock_timestamp())*1000)
+          ON CONFLICT DO NOTHING RETURNING subject)
+        SELECT written.policy,(SELECT coalesce(jsonb_agg(subject),'[]') FROM named) AS mentions FROM change,written`)
+        :join(sql,change,part` SELECT written.policy FROM change,written`));
+      return row?{policy:row.policy,mentions:row.mentions??[]}:null;
     },
     async conflicts(limit) {
-      const rows=await sql`SELECT rev,subject,event->'conflicts' AS conflicts FROM maktab_live.changes
-        WHERE room=${room} AND event->'conflicts' IS NOT NULL ORDER BY rev DESC LIMIT ${limit}`;
+      const rows=await sql`SELECT c.rev,c.subject,jsonb_agg(x.value ORDER BY x.ordinality) AS conflicts
+        FROM maktab_live.changes c,jsonb_array_elements(c.event->'conflicts') WITH ORDINALITY x
+        WHERE c.room=${room} AND c.event->'conflicts' IS NOT NULL AND NOT EXISTS(SELECT 1 FROM maktab_live.changes r
+          WHERE r.room=c.room AND r.rev>c.rev AND r.event->'restored' IS NOT NULL
+          AND r.event->'restored' @> jsonb_build_array(x.value-'kept'))
+        GROUP BY c.rev,c.subject ORDER BY c.rev DESC LIMIT ${limit}`;
       return rows.map(row=>({rev:Number(row.rev),subject:row.subject,conflicts:row.conflicts}));
     },
-    async mentioned(subject,limit) {
-      const rows=await sql`SELECT thread,comment FROM maktab_live.mentions
-        WHERE room=${room} AND subject=${subject} AND seen_at IS NULL ORDER BY created_at,comment LIMIT ${limit}`;
-      return rows.map(({thread,comment})=>({thread,comment}));
+    async contested() {
+      const rows=await sql`SELECT DISTINCT x->>'target' AS target,x->>'cell' AS cell
+        FROM maktab_live.changes c,jsonb_array_elements(c.event->'conflicts') x
+        WHERE c.room=${room} AND c.event->'conflicts' IS NOT NULL`;
+      return rows.map(({target,cell})=>({target,cell}));
+    },
+    async mentioned(subject,limit,last) {
+      const at=last?.at??null, comment=last?.comment??null;
+      const rows=await sql`SELECT thread,comment,(extract(epoch FROM created_at)*1000000)::bigint::text AS at FROM maktab_live.mentions
+        WHERE room=${room} AND subject=${subject} AND seen_at IS NULL AND (${at}::bigint IS NULL
+          OR (created_at,comment)<(timestamptz 'epoch'+${at}::bigint*interval '1 microsecond',${comment}::uuid))
+        ORDER BY created_at DESC,comment DESC LIMIT ${limit}`;
+      return rows.map(({thread,comment,at})=>({thread,comment,at}));
     },
     async seen(subject,comment) {
       await sql`UPDATE maktab_live.mentions SET seen_at=now()

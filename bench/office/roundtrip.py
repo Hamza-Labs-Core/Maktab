@@ -5,12 +5,15 @@
 compares two packages (OOXML, VSDX or OpenDocument). A part that the edit did not touch has to be
 the same, and a touched one has to keep what a program tends to drop. `--warned` names what the
 program told the person: the check fails on a loss that nobody was told of, and on a warning about
-nothing. The output names parts and kinds, never content.
+nothing. The output names kinds and the parts that every such file has. A name that somebody may
+have given is a number instead: its place among the sorted names of the package.
 """
 import argparse
+import copy
 import io
 import json
 import posixpath
+import re
 import sys
 import zipfile
 from collections import Counter
@@ -33,6 +36,11 @@ LIMIT = 512 * 1024 * 1024
 PRESENTATION = '{http://schemas.openxmlformats.org/presentationml/2006/main}'
 VISIO = '{http://schemas.microsoft.com/office/visio/2012/main}'
 MANIFEST = '{urn:oasis:names:tc:opendocument:xmlns:manifest:1.0}'
+PIVOT_PARTS = {
+    'pivotTableDefinition': ('location', 'pivotFields', 'rowFields', 'colFields', 'pageFields', 'dataFields'),
+    'pivotCacheDefinition': ('cacheSource', 'cacheFields'),
+}
+PIVOT_LINKS = ('pivotTable', 'pivotCacheDefinition', 'pivotCacheRecords')
 TYPES, ODF_LIST, MIMETYPE = '[Content_Types].xml', 'META-INF/manifest.xml', 'mimetype'
 
 
@@ -58,9 +66,14 @@ class Package:
                     name = entry.filename
                     if name in self.parts or name.startswith('/') or '\\' in name or '..' in name.split('/'):
                         raise Unreadable('the package has a part twice, or one outside of it')
-                    # Never more than the directory promised.
-                    with archive.open(entry) as part:
-                        self.parts[name] = part.read(entry.file_size + 1)
+                    # Never more than the directory promised, plus the one byte that gives a lie away.
+                    roomy = copy.copy(entry)
+                    roomy.file_size += 1
+                    with archive.open(roomy) as part:
+                        data = part.read(roomy.file_size)
+                    if len(data) != entry.file_size:
+                        raise Unreadable('a part has another size than the package says')
+                    self.parts[name] = data
         except (zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError, OSError) as e:
             raise Unreadable('not a readable package') from e
         self.first = entries[0] if entries else None
@@ -128,7 +141,19 @@ def animations(tree: ET.Element):
 
 
 def pivots(tree: ET.Element):
-    return [plain(node) for node in tree.iter() if local(node.tag) == 'pivotCaches']
+    """What makes a PivotTable: its fields and where it stands, its cache, or the list of caches."""
+    wanted = PIVOT_PARTS.get(local(tree.tag), ())
+    return (tree.get('cacheId') if wanted else None,
+            [plain(node) for name in wanted for node in tree if local(node.tag) == name],
+            [plain(node) for node in tree.iter() if local(node.tag) == 'pivotCaches'])
+
+
+def pivot_links(part: str, tree: ET.Element) -> Counter:
+    """The PivotTables and caches that a sheet, a table or a workbook refers to. The ids may change."""
+    if not part.endswith('.rels'):
+        return Counter()
+    return Counter((kind, resolve(part, link)) for link in tree
+                   if (kind := link.get('Type', '').rsplit('/', 1)[-1]) in PIVOT_LINKS)
 
 
 def shapes(tree: ET.Element) -> dict[str, dict]:
@@ -147,7 +172,7 @@ def inside(part: str, before: ET.Element, after: ET.Element, removed: set[tuple[
     """What a part that was edited still has to have."""
     if animations(before) != animations(after):
         yield 'animation'
-    if pivots(before) != pivots(after):
+    if pivots(before) != pivots(after) or pivot_links(part, before) - pivot_links(part, after):
         yield 'pivot'
     old, new = shapes(before), shapes(after)
     gone = {shape for name, shape in removed if name == part}
@@ -169,17 +194,21 @@ def source_of(rels: str) -> str:
     return posixpath.join(posixpath.dirname(folder), name.removesuffix('.rels'))
 
 
+def resolve(rels: str, link: ET.Element) -> str:
+    """The part that a relationship points to. Empty if it is outside of the package."""
+    target = unquote(link.get('Target', '').split('#')[0])
+    if link.get('TargetMode') == 'External' or not target:
+        return ''
+    return posixpath.normpath(posixpath.join('/', posixpath.dirname(source_of(rels)), target)).lstrip('/')
+
+
 def broken_links(package: Package):
     for name, tree in package.trees.items():
         if not name.endswith('.rels'):
             continue
-        base = posixpath.dirname(source_of(name))
         for link in tree:
-            target = unquote(link.get('Target', '').split('#')[0])
-            if link.get('TargetMode') == 'External' or not target:
-                continue
-            path = target[1:] if target.startswith('/') else posixpath.normpath(posixpath.join(base, target))
-            if path not in package.parts:
+            path = resolve(name, link)
+            if path and path not in package.parts:
                 yield Loss('link', name)
 
 
@@ -219,6 +248,9 @@ def losses(before: bytes, after: bytes, touched=(), removed=(), limit: int = LIM
         elif name not in touched:
             if not old.same(new, name):
                 found.append(Loss(kind_of(name), name))
+                # A sheet that no longer refers to its PivotTable has lost it.
+                if name in old.trees and pivot_links(name, old.trees[name]) - pivot_links(name, new.trees[name]):
+                    found.append(Loss('pivot', name))
         elif name in old.trees:
             found += [Loss(kind, name) for kind in inside(name, old.trees[name], new.trees[name], set(removed))]
     # What was wrong before is no loss.
@@ -226,6 +258,27 @@ def losses(before: bytes, after: bytes, touched=(), removed=(), limit: int = LIM
         known = set(rule(old))
         found += [loss for loss in rule(new) if loss not in known]
     return sorted(set(found))
+
+
+# What programs call their folders and parts. Anything else in a name can come from a person.
+FOLDERS = set('''_rels docProps customXml META-INF Pictures Thumbnails Configurations2 word xl ppt visio media embeddings theme
+    worksheets chartsheets pivotTables pivotCache tables drawings charts comments slides slideLayouts slideMasters notesSlides
+    notesMasters handoutMasters diagrams fonts masters pages'''.split())
+STEMS = '''app core custom thumbnail content styles meta settings manifest document workbook presentation sheet pivotTable
+    pivotCacheDefinition pivotCacheRecords table drawing vmlDrawing chart comments sharedStrings calcChain metadata theme slide
+    slideLayout slideMaster notesSlide notesMaster handoutMaster presProps viewProps tableStyles image media video audio
+    numbering fontTable webSettings footnotes endnotes header footer item itemProps masters master pages page windows
+    connections oleObject'''.split()
+PART = re.compile(rf'(?:(?:{"|".join(STEMS)})\d{{0,4}})?(?:\.(?:xml|rels|png|jpe?g|gif|svg|emf|wmf|bin|vml|mp3|mp4|wav|rdf))+', re.ASCII)
+
+
+def shown(name: str, names) -> str:
+    """A part name that can be printed."""
+    *folders, last = name.split('/')
+    known = [folder for folder in folders if folder in FOLDERS]
+    if name in (TYPES, MIMETYPE) or known == folders and PART.fullmatch(last):
+        return name
+    return '/'.join([*known, f'#{sorted(names).index(name) + 1}'])
 
 
 def judge(found, warned) -> dict[str, list[str]]:
@@ -244,12 +297,15 @@ def main() -> int:
     parser.add_argument('--warned', action='append', default=[], choices=KINDS)
     args = parser.parse_args()
     try:
-        found = losses(args.before.read_bytes(), args.after.read_bytes(), args.touched)
+        before, after = args.before.read_bytes(), args.after.read_bytes()
+        found = losses(before, after, args.touched)
+        old, new = Package(before).parts, Package(after).parts
     except ValueError as e:
         print(f'roundtrip: {e}', file=sys.stderr)
         return 2
     verdict = judge(found, args.warned)
-    print(json.dumps({'losses': [loss._asdict() for loss in found], **verdict}, ensure_ascii=False))
+    # The number of a name is its place in the first file, or in the second if only that one has it.
+    print(json.dumps({'losses': [{'kind': kind, 'where': shown(name, old if name in old else new)} for kind, name in found], **verdict}))
     return 1 if verdict['silent'] or verdict['false'] else 0
 
 
