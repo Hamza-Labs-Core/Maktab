@@ -172,10 +172,17 @@ fn diagnostics_tell_what_was_done_and_never_with_what() {
     for mark in ["CANARY", "طبقة", "Sara", "سارة", "Full name", ".pdf"] {
         assert!(!text.contains(mark), "{mark}");
     }
-    // Neither is any of it readable in the journals.
+    // Neither is any of it readable in the journals. An open document keeps its journal locked,
+    // and Windows lets nobody read it then.
+    for session in [diagram, pdf, sheet] {
+        session.close();
+    }
     let folder = host.folder.path().join("state").join("journals");
+    let mut files = 0;
     for entry in std::fs::read_dir(folder).unwrap() {
         let raw = std::fs::read(entry.unwrap().path()).unwrap();
         assert!(!raw.windows(6).any(|window| window == b"CANARY"));
+        files += 1;
     }
+    assert!(files >= 3, "one for each document");
 }

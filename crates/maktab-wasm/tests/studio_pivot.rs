@@ -12,7 +12,7 @@ use maktab_protocol::web::frame::Command;
 use maktab_protocol::web::sheet::{CellRef, CivilDate, GridEdit};
 use maktab_protocol::web::studio::{
     GridArea, PivotFilter, PivotLayout, PivotView, StudioAsk, StudioEdit, StudioView, Summary,
-    MAX_STUDIO_CHOICES,
+    MAX_STUDIO_CHOICES, MAX_STUDIO_COLUMNS,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::jadawel::JadawelSession;
@@ -328,6 +328,60 @@ fn the_ends_of_a_very_long_table_are_not_searched_for_ever() {
     };
     assert!(found.ready && found.source == whole);
     assert!(!found.fields[0].whole, "not every row was looked at");
+}
+
+/// A heading and a number in each column.
+fn wide(columns: u32) -> Vec<u8> {
+    let mut sheet = Sheet::new("Wide");
+    let mut put = |row: u32, col: u32, value: CellValue| {
+        let cell = Cell {
+            value,
+            ..Default::default()
+        };
+        sheet.set_cell(row, col, cell);
+    };
+    for col in 0..columns {
+        put(0, col, CellValue::text(format!("Day {col}")));
+        put(1, col, CellValue::Number(1.0));
+    }
+    let mut book = Workbook::new("Wide", SourceFormat::Xlsx);
+    book.sheets.push(sheet);
+    write_xlsx(&book).expect("a workbook")
+}
+
+/// A table with more columns than the panel takes is never cut without a word, on neither side.
+#[test]
+fn a_part_of_a_very_wide_table_is_not_taken_for_all_of_it() {
+    const MOST: u32 = MAX_STUDIO_COLUMNS as u32;
+    let mut all = worker(&wide(MOST));
+    let found = view(&mut all, 0, 0);
+    assert_eq!(
+        (found.source.start_col, found.source.end_col),
+        (0, MOST - 1)
+    );
+    assert!(found.ready);
+
+    let mut worker = worker(&wide(MOST + 1));
+    for col in [0, MOST] {
+        let found = view(&mut worker, 0, col);
+        let source = &found.source;
+        assert_eq!(source.end_col - source.start_col, MOST - 1, "from {col}");
+        assert!(source.start_col == col || source.end_col == col);
+        assert!(!found.ready, "from column {col}");
+    }
+    // Whoever selects a part by hand means that part, as far as it is not too wide itself.
+    for (last, is_ready) in [(MOST - 1, true), (MOST, false)] {
+        let part = GridArea {
+            end_row: 1,
+            end_col: last,
+            ..area(CellRef::new(1, 0, 0))
+        };
+        let Ok(StudioView::Pivot(found)) = worker.ask(StudioAsk::Pivot(part)) else {
+            panic!("no fields");
+        };
+        assert_eq!(found.source, part);
+        assert_eq!(found.ready, is_ready, "up to column {last}");
+    }
 }
 
 #[test]

@@ -850,6 +850,21 @@ fn assert_incomplete(host: &Host, session: &MobileSession, format: &str, command
     assert!(info.partial, "the reader is told");
     assert!(!info.studio && !info.editable);
     assert_eq!(refused(session, command), MobileError::Partial);
+    // Nothing is drawn on it either, and no stroke is taken away.
+    let ink = session.ink_strokes(0).unwrap();
+    let new = "2f0d3a86-5b1c-4c7e-a9d4-444444444444";
+    let known = ink.first().map_or(new, |placed| placed.id.as_str());
+    assert_eq!(
+        session
+            .commit_ink_stroke(0, new.into(), stroke())
+            .unwrap_err(),
+        MobileError::Partial
+    );
+    assert_eq!(
+        session.undo_ink_stroke(known.into()).unwrap_err(),
+        MobileError::Partial
+    );
+    assert_eq!(session.ink_strokes(0).unwrap(), ink);
     // Neither in its own format nor in another one.
     let staging = host.folder.path().join("staging");
     let files = || std::fs::read_dir(&staging).unwrap().count();
@@ -928,19 +943,24 @@ fn a_typed_text_without_its_paragraph_never_leaves_an_incomplete_copy() {
     );
 }
 
-/// The text of a deleted slide has no place any more, and that is no loss.
-#[test]
-fn a_deleted_slide_takes_its_typed_text_with_it() {
-    let host = Host::new(true);
+/// A presentation of which the texts can be changed too.
+fn deck(host: &Host) -> Vec<u8> {
     let deck = host.sample(EngineKind::Shara2e7, false);
     settled(&deck);
     let odp = deck.export_as("odp".into()).unwrap();
-    let odp = host.staged(&odp.id);
-    let session = host.open_staged(&host.stage(&odp)).unwrap();
-    let info = settled(&session);
-    assert!(info.editable && info.studio);
-    let slide = info.surfaces.len() as u32 - 1;
-    let objects = session.slide_objects(slide).unwrap();
+    host.staged(&odp.id)
+}
+
+/// The number of the last slide.
+fn last_slide(session: &MobileSession) -> u32 {
+    let info = settled(session);
+    assert!(info.editable && info.studio && !info.partial);
+    info.surfaces.len() as u32 - 1
+}
+
+/// The longest text of the last slide.
+fn last_text(session: &MobileSession) -> EditTarget {
+    let objects = session.slide_objects(last_slide(session)).unwrap();
     let words = objects.iter().map(|object| &object.text);
     let words = words.max_by_key(|text| text.len()).unwrap();
     let blocks: Vec<_> = (0..5)
@@ -950,7 +970,17 @@ fn a_deleted_slide_takes_its_typed_text_with_it() {
         .iter()
         .rev()
         .find(|b| b.text.trim().starts_with(words));
-    put_text(&session, block.unwrap().target, "Gone");
+    block.expect("a text").target
+}
+
+/// The text of a deleted slide has no place any more, and that is no loss.
+#[test]
+fn a_deleted_slide_takes_its_typed_text_with_it() {
+    let host = Host::new(true);
+    let odp = deck(&host);
+    let session = host.open_staged(&host.stage(&odp)).unwrap();
+    let slide = last_slide(&session);
+    put_text(&session, last_text(&session), "Gone");
     change(&session, StudioCommand::DeleteSlide { slide });
     session.close();
     drop(session);
@@ -960,4 +990,88 @@ fn a_deleted_slide_takes_its_typed_text_with_it() {
     assert_eq!(info.surfaces.len() as u32, slide);
     assert!(!info.partial && info.studio);
     session.export_document().unwrap();
+}
+
+/// No slide was deleted, so a text without a place is a change that is lost.
+#[test]
+fn a_typed_text_is_not_lost_in_a_shorter_presentation() {
+    const NUMBER: &str = "5c8e2b71-0d4f-4e93-b6a2-d17f3a9c0e54";
+    const STROKE: &str = "6f1c0f5e-9f0e-4b53-8f0a-555555555555";
+    let host = Host::new(true);
+    let odp = deck(&host);
+    let short = host.open_staged(&host.stage(&odp)).unwrap();
+    for slide in (1..=last_slide(&short)).rev() {
+        change(&short, StudioCommand::DeleteSlide { slide });
+    }
+    let short = short.export_document().unwrap().id;
+
+    let open = |id| {
+        host.runtime
+            .open_document(DocumentSource::Staged { id }, Some(NUMBER.into()))
+            .unwrap()
+    };
+    let whole = open(host.stage(&odp));
+    let target = last_text(&whole);
+    put_text(&whole, target, "Kept");
+    whole.commit_ink_stroke(0, STROKE.into(), stroke()).unwrap();
+    whole.close();
+    drop(whole);
+    let session = open(short);
+    assert_eq!(settled(&session).surfaces.len(), 1);
+    assert_eq!(session.ink_strokes(0).unwrap().len(), 1);
+    assert_incomplete(
+        &host,
+        &session,
+        "pptx",
+        StudioCommand::DuplicateSlide { slide: 0 },
+    );
+    session.close();
+    drop(session);
+
+    // Nothing of it is gone from the device.
+    let again = open(host.stage(&odp));
+    assert!(!settled(&again).partial);
+    assert_eq!(again.edit_block(target).unwrap().text, "Kept");
+    again.undo_ink_stroke(STROKE.into()).unwrap();
+    assert!(again.ink_strokes(0).unwrap().is_empty());
+}
+
+/// What was typed on a copy of a slide goes when the copy is taken back, and comes back with it.
+#[test]
+fn a_typed_text_follows_its_slide_through_undo() {
+    let host = Host::new(true);
+    let odp = deck(&host);
+    let open = |host: &Host| host.open_staged(&host.stage(&odp)).unwrap();
+    let session = open(&host);
+    let slide = last_slide(&session);
+    let first = last_text(&session);
+    change(&session, StudioCommand::DuplicateSlide { slide });
+    let copy = last_text(&session);
+    assert!(copy != first);
+    put_text(&session, copy, "On the copy");
+    undo(&session, 2);
+    assert!(session.edit_block(copy).is_err());
+    session.close();
+    drop(session);
+
+    // The document is as it came, and can still be changed.
+    let host = host.restart();
+    let session = open(&host);
+    assert_eq!(last_slide(&session), slide);
+    session.export_document().unwrap();
+    change(&session, StudioCommand::DuplicateSlide { slide });
+    put_text(&session, copy, "On the copy");
+    undo(&session, 2);
+    redo(&session, 2);
+    // A deleted slide that comes back has its text again.
+    change(&session, StudioCommand::DeleteSlide { slide: slide + 1 });
+    undo(&session, 1);
+    assert_eq!(session.edit_block(copy).unwrap().text, "On the copy");
+    session.close();
+    drop(session);
+
+    let host = host.restart();
+    let session = open(&host);
+    assert_eq!(last_slide(&session), slide + 1);
+    assert_eq!(session.edit_block(copy).unwrap().text, "On the copy");
 }
