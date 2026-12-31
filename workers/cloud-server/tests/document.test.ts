@@ -324,6 +324,58 @@ test("Jadawel: a formula that somebody deletes at the same time is told as well"
     assert.deepEqual(conflicts,now===undefined?[{target:sheet,cell:"c:1:0",lost:"=A1*B1",kept:null}]:[]);
   }
 });
+/** What one person does, and what the other one does in the same update after having seen it. */
+async function bundle(work:(a:any,b:any,sheet:string)=>void) {
+  const {room,peers:[a,b],find}=await open("jadawel",2), sheet=find("s1");
+  const from=b.doc.oplogVersion(), pass=(update:Uint8Array)=>{ room.admit(update,100); return update; };
+  work({set:(value:string|null)=>a.set(sheet,{"c:1:0":value}).map(({update}:any)=>pass(update))},b,sheet);
+  const conflicts=admitted(room,b.doc.export({mode:"update",from}),101);
+  return {room,sheet,conflicts};
+}
+test("Jadawel: a cell that was changed and changed back was written as well",async()=>{
+  const cell="c:1:0", {peers:[start]}=await open("jadawel",1), old=start.list()[0].attrs[cell];
+  assert.equal(typeof old,"string");
+  // Whoever writes three times has the later time, so the one formula of the other one is lost.
+  const back=(m:any,s:string)=>["=2","=3",old].flatMap(value=>m.set(s,{[cell]:value}));
+  const {conflicts}=await meet(back,(m,s)=>m.set(s,{[cell]:"=SUM(A1)"}));
+  assert.deepEqual(conflicts.map(({lost,kept})=>[lost,kept]),[["=SUM(A1)",old]]);
+  // An empty cell that got a value and lost it again.
+  const none="c:7:7";
+  const gone=await meet((m,s)=>["=2",null].flatMap(value=>m.set(s,{[none]:value})),(m,s)=>m.set(s,{[none]:"=SUM(A1)"}));
+  assert.deepEqual(gone.conflicts.map(({lost,kept})=>[lost,kept]),[["=SUM(A1)",null]]);
+});
+test("Jadawel: each change in one update is held to what its writer had seen by then",async()=>{
+  // They write somewhere else, get the other formula, and only then replace it: nothing is lost.
+  const later=await bundle((a,b,sheet)=>{
+    b.set(sheet,{"c:0:1":"5"});
+    for(const update of a.set("=A1*2")) b.take(update);
+    b.set(sheet,{"c:1:0":"=A1*3"});
+  });
+  assert.equal(later.room.get(later.sheet).attrs["c:1:0"],"=A1*3");
+  assert.deepEqual(later.conflicts,[]);
+  // The other way round, the first change did not know.
+  const sooner=await bundle((a,b,sheet)=>{
+    const [update]=a.set("=A1*2");
+    b.set(sheet,{"c:1:0":"=A1*3"});
+    b.take(update);
+    b.set(sheet,{"c:0:1":"5"});
+  });
+  assert.equal(sooner.conflicts.length,1);
+  assert.deepEqual([sooner.conflicts[0].lost,sooner.conflicts[0].kept].sort(),["=A1*2","=A1*3"]);
+});
+test("Jadawel: an update that begins inside a change, and a value that had lost before",async()=>{
+  const cell="c:1:0", {room,peers:[a,b,c],find}=await open("jadawel",3), sheet=find("s1");
+  // Loro joins edits that follow each other into one change, and the second update begins inside it.
+  const [one,two]=["=A1*3","=A1*4"].flatMap(value=>b.set(sheet,{[cell]:value}));
+  assert.deepEqual(admitted(room,one.update,101),[]);
+  for(const {update} of ["=9","=8","=7"].flatMap(value=>a.set(sheet,{[cell]:value}))) room.admit(update,100);
+  assert.deepEqual(admitted(room,two.update,101).map(({lost,kept}:any)=>[lost,kept]),[["=A1*4","=7"]]);
+  // Somebody replaces what they see. What lost against that before is not lost once more.
+  const seen=room.snapshot(), d=new Model(loro,{id,peer:777,bytes:seen});
+  assert.deepEqual(admitted(room,c.set(sheet,{[cell]:"=0"})[0].update,102).map((x:any)=>x.lost),["=0"]);
+  assert.deepEqual(d.set(sheet,{[cell]:"=B1"}).flatMap(({update}:any)=>admitted(room,update,777)),[]);
+  assert.equal(room.get(sheet).attrs[cell],"=B1");
+});
 test("Jadawel: other cells, equal values, and what somebody had seen are no conflict",async()=>{
   const other=await meet((m,s)=>m.set(s,{"c:0:0":"11"}),(m,s)=>m.set(s,{"c:0:1":"21"}));
   assert.deepEqual(other.conflicts,[]);

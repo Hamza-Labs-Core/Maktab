@@ -5,11 +5,16 @@ import json
 import math
 import re
 import statistics
+import subprocess
+import sys
+import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
-from calc import check_formulas, check_layout, presentation, read_cells, workbook
+from calc import A, P, check_formulas, check_layout, places, presentation, read_cells, tight, workbook
+from roundtrip import Unreadable
 
 FORMULAS = json.loads(Path('oracles/formulas.json').read_text(encoding='utf8'))
 LAYOUT = json.loads(Path('oracles/layout.json').read_text(encoding='utf8'))
@@ -84,6 +89,42 @@ class Formulas(unittest.TestCase):
             problems = check_formulas(edited(good, sheet, change), FORMULAS)
             self.assertEqual([p.split()[0] for p in problems], [cell], cell)
 
+    def test_only_the_cell_and_what_is_wrong_are_told(self):
+        good, sheet = workbook(FORMULAS, solved=True), 'xl/worksheets/sheet1.xml'
+        whole = lambda new: lambda text: re.sub(r'<c r="E13".*?</c>', new, text)
+        formula = '<f>B1&amp;" "&amp;B2</f>'
+        for new, told in ((f'<c r="E13" t="str">{formula}<v>SECRET</v></c>', 'E13 has another value'),
+                          (f'<c r="E13">{formula}<v>424242</v></c>', 'E13 has a value of another type'),
+                          (f'<c r="E13" t="e">{formula}<v>#SECRET</v></c>', 'E13 is an error'),
+                          (f'<c r="E13">{formula}</c>', 'E13 has no value'),
+                          ('<c r="E13" t="str"><f>"SECRET"</f><v>x</v></c>', 'E13 has another formula'),
+                          ('<c r="E13" t="str"><v>SECRET</v></c>', 'E13 has no formula')):
+            self.assertEqual(check_formulas(edited(good, sheet, whole(new)), FORMULAS), [told])
+
+    def test_a_file_that_makes_no_sense_is_refused_without_a_word_of_it(self):
+        for new in ('<c r="E13"><v>SECRET</v></c>', '<c r="E13" t="s"><v>SECRET</v></c>', '<c r="E13" t="s"><v>7</v></c>'):
+            data = edited(workbook(FORMULAS), 'xl/worksheets/sheet1.xml', lambda text: re.sub(r'<c r="E13".*?</c>', new, text))
+            with self.assertRaises(Unreadable):
+                read_cells(data)
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder, 'saved.xlsx')
+                path.write_bytes(data)
+                done = subprocess.run([sys.executable, 'calc.py', 'formulas', path], capture_output=True, text=True, encoding='utf8')
+            self.assertEqual(done.returncode, 2)
+            self.assertRegex(done.stderr, r'^calc: [a-z ]+\n$')
+            self.assertNotIn('SECRET', done.stdout + done.stderr)
+
+    def test_spaces_count_where_they_mean_something(self):
+        for one, two in (('SUM( A1 , B1 ) + 1', 'SUM(A1,B1)+1'), ('A1 & " a  b " & B1', 'A1&" a  b "&B1'),
+                         ('IF(A1 = "say "" x "" y", 1, 2)', 'IF(A1="say "" x "" y",1,2)'), ("'My  Sheet'! A1", "'My  Sheet'!A1"),
+                         ('SUM(A1:B2  B1:C3)', 'SUM(A1:B2 B1:C3)')):
+            self.assertEqual(tight(one), tight(two))
+        for one, two in (('A1&" "', 'A1&""'), ('"a b"', '"ab"'), ('"a"" b"', '"a""b"'), ("'My Sheet'!A1", "'MySheet'!A1"),
+                         ('A1:B2 B1:C3', 'A1:B2B1:C3')):
+            self.assertNotEqual(tight(one), tight(two))
+        lost = edited(workbook(FORMULAS, solved=True), 'xl/worksheets/sheet1.xml', lambda text: text.replace('&amp;" "&amp;', '&amp;""&amp;'))
+        self.assertEqual(check_formulas(lost, FORMULAS), ['E13 has another formula'])
+
     def test_shared_strings_and_a_leading_equals_sign_are_read(self):
         def change(text):
             return re.sub(r'<c r="E13".*?</c>', '<c r="E13" t="s"><f>=B1&amp;" "&amp;B2</f><v>0</v></c>', text)
@@ -116,9 +157,64 @@ class Layout(unittest.TestCase):
             self.assertEqual(len(problems), 1, (word, problems))
             self.assertIn(word, problems[0])
 
+    def test_no_place_of_the_file_is_told(self):
+        moved = edited(presentation(LAYOUT), 'ppt/slides/slide1.xml',
+                       lambda text: text.replace('x="838200"', 'x="424242"', 1).replace('rot="2700000"', 'rot="424242"'))
+        self.assertEqual(check_layout(moved, LAYOUT), ['slide 1: Title moved', 'slide 1: Turned is turned'])
+
+    def test_a_whole_turn_is_none(self):
+        for turn in ('24300000', '-18900000', '2700001', '2699999'):
+            same = edited(presentation(LAYOUT), 'ppt/slides/slide1.xml', lambda text: text.replace('rot="2700000"', f'rot="{turn}"'))
+            self.assertEqual(check_layout(same, LAYOUT), [], turn)
+
+    def test_every_way_to_point_to_a_slide(self):
+        links = 'ppt/_rels/presentation.xml.rels'
+        for target in ('/ppt/slides/slide1.xml', './slides/slide1.xml', '../ppt/slides/slide1.xml', 'slides/../slides/slide1.xml',
+                       'slides/slide%31.xml'):
+            same = edited(presentation(LAYOUT), links, lambda text: text.replace('"slides/slide1.xml"', f'"{target}"'))
+            self.assertEqual(check_layout(same, LAYOUT), [], target)
+
     def test_a_rounding_step_is_no_move(self):
         moved = edited(presentation(LAYOUT), 'ppt/slides/slide1.xml', lambda text: text.replace('x="838200"', 'x="838201"', 1))
         self.assertEqual(check_layout(moved, LAYOUT), [])
+
+
+class Groups(unittest.TestCase):
+    """Worked out by hand. The group stands at 100, 200 with a size of 400 by 200, so its middle is at
+    300, 300. Its child has half the size on the slide, 100 by 50, and its middle at 150, 225."""
+    CHILD = '<a:off x="0" y="0"/><a:ext cx="200" cy="100"/>'
+
+    def place(self, group, child='', inside='<a:chOff x="0" y="0"/><a:chExt cx="800" cy="400"/>', wrap='{}'):
+        text = (f'<p:grpSp><p:grpSpPr><a:xfrm {group}><a:off x="100" y="200"/><a:ext cx="400" cy="200"/>{inside}</a:xfrm></p:grpSpPr>'
+                f'<p:sp><p:nvSpPr><p:cNvPr id="2" name="x"/></p:nvSpPr><p:spPr><a:xfrm {child}>{self.CHILD}</a:xfrm></p:spPr></p:sp></p:grpSp>')
+        tree = ET.fromstring(f'<p:sld xmlns:p="{P}" xmlns:a="{A}"><p:cSld><p:spTree>{wrap.format(text)}</p:spTree></p:cSld></p:sld>')
+        at, size, turn, mirrored = places(tree)['x']
+        return [round(v, 6) for v in at], [round(v, 6) for v in size], turn, mirrored
+
+    def test_a_group_that_is_turned_or_mirrored_takes_its_children_along(self):
+        half, right = 10800000, 5400000
+        for group, child, expected in (
+                ('', '', ([100, 200], [100, 50], 0, False)),
+                (f'rot="{right}"', '', ([325, 125], [100, 50], right, False)),
+                (f'rot="{right}"', f'rot="{right}"', ([325, 125], [100, 50], half, False)),
+                ('flipH="1"', '', ([400, 200], [100, 50], 0, True)),
+                ('flipH="1"', 'rot="1800000"', ([400, 200], [100, 50], 21600000-1800000, True)),
+                ('flipH="1"', 'flipH="true"', ([400, 200], [100, 50], 0, False)),
+                ('flipV="1"', '', ([100, 350], [100, 50], half, True)),
+                ('flipH="1" flipV="1"', '', ([400, 350], [100, 50], half, False)),
+                (f'rot="{right}" flipH="1"', '', ([325, 425], [100, 50], right, True))):
+            self.assertEqual(self.place(group, child), expected, (group, child))
+
+    def test_a_scale_follows_the_sides_of_the_shape(self):
+        # Half as wide and just as high. A child on its side keeps its length and gets half as thick.
+        inside = '<a:chOff x="0" y="0"/><a:chExt cx="800" cy="200"/>'
+        self.assertEqual(self.place('', 'rot="5400000"', inside), ([50, 225], [200, 50], 5400000, False))
+
+    def test_a_group_in_a_group(self):
+        # The outer one is turned by half around 500, 500, and is twice as large as what is in it.
+        outer = ('<p:grpSp><p:grpSpPr><a:xfrm rot="10800000"><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/><a:chOff x="0" y="0"/>'
+                 '<a:chExt cx="500" cy="500"/></a:xfrm></p:grpSpPr>{}</p:grpSp>')
+        self.assertEqual(self.place('rot="5400000"', wrap=outer), ([150, 650], [200, 100], 16200000, False))
 
 
 if __name__ == '__main__':

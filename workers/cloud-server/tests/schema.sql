@@ -50,6 +50,17 @@ BEGIN
             IF allowed THEN RAISE EXCEPTION '% could not write %',who,kind; END IF;
         END;
     END LOOP;
+    -- What only an editor may decide, a commenter may not: also not who was an editor a moment ago.
+    FOR who, allowed IN VALUES ('test',true),('edits',true),('notes',false) LOOP
+        BEGIN
+            INSERT INTO maktab_live.changes(room,rev,id,subject,event)
+              SELECT id,100,gen_random_uuid(),who,'{"kind":"resolve","editor_only":true}' FROM maktab_live.rooms;
+            IF NOT allowed THEN RAISE EXCEPTION '% settled what somebody else began',who; END IF;
+            DELETE FROM maktab_live.changes WHERE rev=100;
+        EXCEPTION WHEN SQLSTATE 'MK401' THEN
+            IF allowed THEN RAISE EXCEPTION '% could not settle a thread',who; END IF;
+        END;
+    END LOOP;
     -- One comment names a person once.
     INSERT INTO maktab_live.mentions(room,comment,thread,subject)
       SELECT id,'00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000002','reads' FROM maktab_live.rooms;

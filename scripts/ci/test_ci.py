@@ -37,6 +37,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("      - run: python3 scripts/ci/test_capabilities.py\n", workflow("ci"))
         smoke = workflow("office").split("\n  smoke:\n")[1].split("\n  measure:\n")[0]
         self.assertIn("      - run: python3 -m unittest test_roundtrip test_calc\n", smoke + "\n")
+        self.assertIn("node scripts/db/migrate-neon.mjs --check-sql", workflow("edge"))
 
     def test_rust_jobs(self):
         for name in ("ci", "web", "mobile", "edge"):

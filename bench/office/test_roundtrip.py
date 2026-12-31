@@ -7,9 +7,10 @@ import tempfile
 import unittest
 import warnings
 import zipfile
+import zlib
 from pathlib import Path
 
-from roundtrip import Unreadable, judge, losses
+from roundtrip import Unreadable, judge, losses, shown
 
 CT = 'http://schemas.openxmlformats.org/package/2006/content-types'
 REL = 'http://schemas.openxmlformats.org/package/2006/relationships'
@@ -93,8 +94,11 @@ def book(value='1', caches='<pivotCaches><pivotCache cacheId="3" r:id="rId2"/></
                                           ('rId2', 'pivotCacheDefinition', 'pivotCache/pivotCacheDefinition1.xml')),
         SHEET: f'<worksheet xmlns="{S}"><sheetData><row r="1"><c r="A1"><v>{value}</v></c></row></sheetData></worksheet>',
         'xl/worksheets/_rels/sheet1.xml.rels': rels(('rId1', 'pivotTable', '../pivotTables/pivotTable1.xml')),
-        pivot: f'<pivotTableDefinition xmlns="{S}" name="P" cacheId="3"/>',
-        cache: f'<pivotCacheDefinition xmlns="{S}"/>',
+        pivot: f'<pivotTableDefinition xmlns="{S}" name="P" cacheId="3"><location ref="A3:B9"/><pivotFields count="2"><pivotField axis="axisRow"/>'
+               '<pivotField dataField="1"/></pivotFields><rowFields count="1"><field x="0"/></rowFields><colFields count="1"><field x="-2"/></colFields>'
+               '<pageFields count="1"><pageField fld="1"/></pageFields><dataFields count="1"><dataField fld="1"/></dataFields></pivotTableDefinition>',
+        cache: f'<pivotCacheDefinition xmlns="{S}"><cacheSource type="worksheet"><worksheetSource ref="A1:B9" sheet="Data"/></cacheSource>'
+               '<cacheFields count="2"><cacheField name="City"/><cacheField name="Sum"/></cacheFields></pivotCacheDefinition>',
         'xl/pivotCache/pivotCacheRecords1.xml': f'<pivotCacheRecords xmlns="{S}" count="0"/>',
     }
 
@@ -182,6 +186,30 @@ class WhatAnEditMustKeep(unittest.TestCase):
             self.assertIn('pivot', kinds(book(), after, [SHEET]), lost)
         self.assertEqual(kinds(book(), book(caches=''), [BOOK]), ['pivot'])
 
+    def test_an_edited_pivot_table_keeps_its_fields_source_and_place(self):
+        table, cache = 'xl/pivotTables/pivotTable1.xml', 'xl/pivotCache/pivotCacheDefinition1.xml'
+        for part, old, new, lost in (
+                (table, 'name="P"', 'name="Q"', []), (table, 'ref="A3:B9"', 'ref="A3:B4"', ['pivot']),
+                (table, 'axis="axisRow"', '', ['pivot']), (table, '<rowFields count="1"><field x="0"/></rowFields>', '', ['pivot']),
+                (table, '<field x="-2"/>', '', ['pivot']), (table, '<pageField fld="1"/>', '', ['pivot']),
+                (table, '<dataField fld="1"/>', '<dataField fld="0"/>', ['pivot']), (table, 'cacheId="3"', 'cacheId="4"', ['pivot']),
+                (cache, 'ref="A1:B9"', 'ref="A1:B2"', ['pivot']), (cache, '<cacheField name="Sum"/>', '', ['pivot']),
+                (cache, '<cacheSource', '<cacheSource xmlns:x="x" x:note="1"', ['pivot'])):
+            after = book()
+            after[part] = after[part].replace(old, new, 1)
+            self.assertNotEqual(after[part], book()[part], 'the test changed nothing')
+            self.assertEqual(kinds(book(), after, [part]), lost, (part, old))
+
+    def test_a_sheet_stays_linked_to_its_pivot_table(self):
+        links = 'xl/worksheets/_rels/sheet1.xml.rels'
+        after = book('2')
+        after[links] = rels()
+        self.assertEqual(kinds(book(), after, [SHEET, links]), ['pivot'])
+        self.assertEqual(kinds(book(), after, [SHEET]), ['part', 'pivot'])
+        # Another id or another way to write the target is the same link.
+        after[links] = rels(('rId8', 'pivotTable', '/xl/pivotTables/pivotTable1.xml'), ('rId9', 'comments', '../worksheets/sheet1.xml'))
+        self.assertEqual(kinds(book(), after, [SHEET, links]), [])
+
     def test_links_and_types(self):
         after = deck()
         after['ppt/slides/_rels/slide1.xml.rels'] = rels(('rId2', 'image', '../media/image9.png'))
@@ -228,6 +256,17 @@ class UnsafeFiles(unittest.TestCase):
             with self.assertRaises(Unreadable):
                 losses(data, data)
 
+    def test_a_part_that_is_larger_than_promised_is_refused(self):
+        for kind in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            out = io.BytesIO()
+            with zipfile.ZipFile(out, 'w', kind) as archive:
+                archive.writestr('a.bin', b'kept' + b'hidden' * 50)
+                # The directory tells of the first four bytes only, with a checksum that fits them.
+                entry = archive.infolist()[0]
+                entry.file_size, entry.CRC = 4, zlib.crc32(b'kept')
+            with self.assertRaises(Unreadable):
+                losses(out.getvalue(), out.getvalue())
+
     def test_the_size_is_bounded(self):
         big = pack({'a.bin': bytes(2000)})
         with self.assertRaises(Unreadable):
@@ -251,6 +290,26 @@ class CommandLine(unittest.TestCase):
             self.assertEqual(done.returncode, code, done.stderr)
             self.assertNotIn('SECRET', done.stdout + done.stderr)
             json.loads(done.stdout)
+
+    def test_a_name_that_somebody_gave_is_a_number(self):
+        after = deck('SECRET 2')
+        after['ppt/embeddings/SECRET plan.xlsx'] = b'x'
+        after['SECRET/media/image1.png'] = b'x'
+        with tempfile.TemporaryDirectory() as folder:
+            one, two = Path(folder, 'before.pptx'), Path(folder, 'after.pptx')
+            one.write_bytes(pack({**deck('SECRET'), 'ppt/media/SECRET photo.png': b'x'}))
+            two.write_bytes(pack(after))
+            done = subprocess.run([sys.executable, 'roundtrip.py', one, two], capture_output=True, text=True, encoding='utf8')
+        self.assertNotIn('SECRET', done.stdout + done.stderr)
+        where = {(loss['kind'], loss['where']) for loss in json.loads(done.stdout)['losses']}
+        self.assertEqual(where, {('part', SLIDE), ('part', 'ppt/media/#4'), ('type', 'ppt/embeddings/#5')})
+
+    def test_what_every_file_has_keeps_its_name(self):
+        names = {*deck(), *drawing(), *book(), *writer()} - {'Pictures/a.png'}
+        for name in names:
+            self.assertEqual(shown(name, names), name)
+        for name in ('ppt/media/Salma.png', 'ppt/media/image5551234.png', 'word/document.xml.Salma', 'Salma/document.xml', 'Pictures/a.png'):
+            self.assertRegex(shown(name, [name]), r'^(ppt/media/|word/|Pictures/)?#1$')
 
 
 if __name__ == '__main__':

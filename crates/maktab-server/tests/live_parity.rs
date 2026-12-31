@@ -304,9 +304,8 @@ fn mentions_and_downgrades(
         200,
     );
 
-    let projection: Value =
-        serde_json::from_slice(&http(addr, COMMENTER, &path("projection"), None, 200)).unwrap();
-    let target = &projection["nodes"][0]["id"];
+    let projection = http(addr, COMMENTER, &path("projection"), None, 200);
+    let target = response_uuid(&projection, r#""id":""#);
     let mut hash = String::new();
     for byte in &maktab_crypto::sha256(format!("{id}user{OWNER}").as_bytes())[..6] {
         use std::fmt::Write as _;

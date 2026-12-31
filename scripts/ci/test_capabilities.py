@@ -58,6 +58,32 @@ class CapabilityTests(unittest.TestCase):
         self.assertTrue(any("odp" in p and "mobile" in p for p in self.changed("mobile_exports", "F::Odp,", "")))
         self.assertTrue(any("odp" in p and "live" in p for p in self.changed("live_exports", 'shara2e7:["odp"]', "shara2e7:[]")))
 
+    def test_what_each_app_makes_is_held_to_its_engine(self):
+        found = self.changed("formats", "Self::Rosoom => LocalFormat::MaktabDiagram", "Self::Rosoom => LocalFormat::Drawio")
+        self.assertEqual(found, ["Rosoom makes new documents as drawio and not mktb"])
+        found = self.changed("formats", "            Self::Nosos => LocalFormat::Docx,\n", "")
+        self.assertEqual(len(found), 1)
+        self.assertIn("Nosos", found[0])
+
+    def test_an_export_of_one_app_does_not_stand_in_for_another(self):
+        manifest = copy.deepcopy(self.manifest)
+        manifest["apps"]["Nosos"]["mobile_exports"].append("odp")
+        manifest["apps"]["Shara2e7"]["mobile_exports"].remove("odp")
+        found = problems(manifest, self.texts)
+        self.assertEqual(len(found), 2)
+        self.assertTrue(any("Nosos" in p and "odp" in p for p in found))
+        self.assertTrue(any("Shara2e7" in p and "odp" in p for p in found))
+        # An engine that opens another one's format takes the exports along.
+        moved = self.changed("formats", "Self::Pptx | Self::Odp => WebEngine::Shara2e7", "Self::Pptx => WebEngine::Shara2e7")
+        self.assertNotEqual(moved, [])
+
+    def test_an_engine_that_the_manifest_does_not_know_is_named(self):
+        for old, new in (("export const formats={", 'export const formats={taqweem:["ics"],'),
+                         ("export const nativeFormats={", 'export const nativeFormats={taqweem:"ics",')):
+            found = self.changed("live_exports", old, new)
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("taqweem", found[0])
+
     def test_desktop_apps_and_downloads(self):
         self.assertTrue(any("Wathaeq" in p for p in self.changed("desktop", "    AppType::Wathaeq,\n", "")))
         downloads = json.loads(self.texts["downloads"])
