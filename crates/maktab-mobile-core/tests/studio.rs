@@ -1177,11 +1177,130 @@ impl Phone {
 fn assert_warned(host: Host, phone: Phone, bytes: &[u8]) {
     let again = StudioCommand::DuplicateSlide { slide: 0 };
     assert_incomplete(&host, &phone.session, "pptx", again.clone());
+    let shown = (all_texts(&phone.session), inked(&phone.session));
     phone.session.close();
     drop(phone);
     let host = host.restart();
-    assert_incomplete(&host, &shared(&host, bytes), "pptx", again);
+    let session = shared(&host, bytes);
+    assert_incomplete(&host, &session, "pptx", again);
+    assert_eq!((all_texts(&session), inked(&session)), shown);
 }
+
+/// Nobody is told anything, and each of `words` is there once: now, after the app was ended and
+/// in the copy that is saved.
+fn assert_kept(host: Host, phone: Phone, bytes: &[u8], words: &[&str]) {
+    let shown = (all_texts(&phone.session), inked(&phone.session));
+    let check = |host: &Host, session: &MobileSession| {
+        let info = settled(session);
+        assert!(!info.partial && info.studio && info.editable);
+        assert_eq!((all_texts(session), inked(session)), shown);
+        let copy = saved(host, session);
+        for words in words {
+            assert_eq!(numbers(&copy, words).len(), 1, "{words}");
+        }
+    };
+    check(&host, &phone.session);
+    phone.session.close();
+    drop(phone);
+    let host = host.restart();
+    check(&host, &shared(&host, bytes));
+}
+
+/// Every text of the presentation, by its number.
+fn all_texts(session: &MobileSession) -> Vec<String> {
+    (0..5)
+        .flat_map(|page| session.edit_blocks(page * 200, 200).unwrap())
+        .map(|block| block.text)
+        .collect()
+}
+
+/// The numbers of the texts that are exactly `words`.
+fn numbers(session: &MobileSession, words: &str) -> Vec<u32> {
+    let texts = (0..).zip(all_texts(session));
+    let same = texts.filter(|(_, text)| text == words);
+    same.map(|(number, _)| number).collect()
+}
+
+/// The longest text of a slide that no other slide has, and its number.
+fn text_on(session: &MobileSession, slide: u32) -> (u32, String) {
+    let texts = all_texts(session);
+    let objects = session.slide_objects(slide).unwrap();
+    let mut words: Vec<_> = objects.into_iter().map(|object| object.text).collect();
+    words.sort_by_key(|text| std::cmp::Reverse(text.len()));
+    let only = words.iter().find_map(|words| {
+        let mut found = (0..).zip(&texts).filter(|(_, text)| text.trim() == words);
+        let first = found.next()?;
+        found.next().is_none().then_some(first)
+    });
+    let (number, text) = only.expect("a text of its own");
+    (number, text.clone())
+}
+
+fn type_at(session: &MobileSession, block: u32, text: &str) {
+    put_text(session, EditTarget::Paragraph { block }, text);
+}
+
+/// The slides with a pen stroke.
+fn inked(session: &MobileSession) -> Vec<u32> {
+    (0..session.info().surfaces.len() as u32)
+        .filter(|slide| !session.ink_strokes(*slide).unwrap().is_empty())
+        .collect()
+}
+
+/// Two phones with the same presentation, and what goes between them.
+struct Pair {
+    hosts: [Host; 2],
+    mine: Phone,
+    theirs: Phone,
+    relay: Relay,
+}
+
+impl Pair {
+    fn new(bytes: &[u8]) -> Self {
+        let hosts = [Host::new(true), Host::new(true)];
+        let mine = Phone::new(&hosts[0], bytes);
+        let theirs = Phone::new(&hosts[1], bytes);
+        Self {
+            hosts,
+            mine,
+            theirs,
+            relay: Relay::default(),
+        }
+    }
+
+    /// Give each phone the changes of the other one.
+    fn share(&mut self) {
+        self.theirs.send(&mut self.relay);
+        self.mine.send(&mut self.relay);
+        self.mine.take(&self.relay);
+        self.theirs.take(&self.relay);
+        assert_eq!(
+            all_texts(&self.mine.session),
+            all_texts(&self.theirs.session)
+        );
+        assert_eq!(inked(&self.mine.session), inked(&self.theirs.session));
+    }
+
+    fn assert_warned(self, bytes: &[u8]) {
+        let [mine, theirs] = self.hosts;
+        assert_warned(mine, self.mine, bytes);
+        assert_warned(theirs, self.theirs, bytes);
+    }
+
+    fn assert_kept(self, bytes: &[u8], words: &[&str]) {
+        let [mine, theirs] = self.hosts;
+        assert_kept(mine, self.mine, bytes, words);
+        assert_kept(theirs, self.theirs, bytes, words);
+    }
+}
+
+/// What gives the slides after the second one, and the texts on them, other numbers.
+const SLIDE_CHANGES: [StudioCommand; 3] = [
+    StudioCommand::DuplicateSlide { slide: 1 },
+    StudioCommand::MoveSlide { from: 1, to: 3 },
+    StudioCommand::DeleteSlide { slide: 1 },
+];
+const THEIR_STROKE: &str = "6f1c0f5e-9f0e-4b53-8f0a-666666666666";
 
 /// Somebody types on a copied slide and has not heard yet that the copy was taken back.
 #[test]
@@ -1265,4 +1384,188 @@ fn a_copy_that_was_taken_back_is_gone_on_the_other_phone_too() {
         assert_eq!(last_slide(&phone.session), slide);
         phone.session.export_document().unwrap();
     }
+}
+
+/// In the middle of a presentation a number that was a text of a copied, moved or deleted slide
+/// is the text of another slide as soon as that is taken back. A change that comes late is never
+/// typed there.
+#[test]
+fn a_late_text_never_lands_on_another_slide() {
+    let odp = deck(&Host::new(true));
+    for command in SLIDE_CHANGES {
+        let mut pair = Pair::new(&odp);
+        let before = all_texts(&pair.mine.session);
+        let (_, copied) = text_on(&pair.mine.session, 1);
+        change(&pair.mine.session, command.clone());
+        pair.share();
+        let theirs = &pair.theirs.session;
+        let at = match command {
+            // The text of the copy, not the one that it was copied from.
+            StudioCommand::DuplicateSlide { .. } => numbers(theirs, &copied)[1],
+            _ => text_on(theirs, 1).0,
+        };
+        let other = before.get(at as usize).expect("a text of another slide");
+        assert_ne!(*other, all_texts(theirs)[at as usize]);
+
+        type_at(theirs, at, "Theirs");
+        undo(&pair.mine.session, 1);
+        assert!(!pair.mine.session.info().partial);
+        assert_eq!(all_texts(&pair.mine.session), before);
+        pair.share();
+        assert_eq!(all_texts(&pair.mine.session), before);
+        assert_eq!(all_texts(&pair.theirs.session), before);
+        pair.assert_warned(&odp);
+    }
+}
+
+/// A stroke on a copy in the middle that was taken back is not drawn on the slide after it.
+#[test]
+fn a_late_stroke_never_lands_on_another_slide() {
+    let odp = deck(&Host::new(true));
+    let mut pair = Pair::new(&odp);
+    let copy = StudioCommand::DuplicateSlide { slide: 1 };
+    change(&pair.mine.session, copy.clone());
+    pair.share();
+    // What was drawn here goes to the slide that was copied, on both phones.
+    let mine = "6f1c0f5e-9f0e-4b53-8f0a-777777777777";
+    let session = &pair.mine.session;
+    session.commit_ink_stroke(2, mine.into(), stroke()).unwrap();
+    pair.share();
+    assert_eq!(inked(&pair.theirs.session), [2]);
+    undo(&pair.mine.session, 1);
+    pair.share();
+    assert_eq!(inked(&pair.theirs.session), [1]);
+    assert!(!pair.mine.session.info().partial && !pair.theirs.session.info().partial);
+
+    change(&pair.mine.session, copy);
+    pair.share();
+    let theirs = &pair.theirs.session;
+    theirs
+        .commit_ink_stroke(2, THEIR_STROKE.into(), stroke())
+        .unwrap();
+    undo(&pair.mine.session, 1);
+    pair.share();
+    assert_eq!(inked(&pair.mine.session), [1]);
+    pair.assert_warned(&odp);
+}
+
+/// Somebody who has not heard yet that slides were copied, moved or deleted types and draws on
+/// the slides as they were. That is no reason to warn: it belongs to the slide it was made on.
+#[test]
+fn a_text_from_before_a_slide_change_follows_its_slide() {
+    let odp = deck(&Host::new(true));
+    for (command, slide) in SLIDE_CHANGES.into_iter().zip([3, 1, 1]) {
+        let mut pair = Pair::new(&odp);
+        let theirs = &pair.theirs.session;
+        let (block, text) = text_on(theirs, 2);
+        type_at(theirs, block, "Theirs");
+        theirs
+            .commit_ink_stroke(2, THEIR_STROKE.into(), stroke())
+            .unwrap();
+        change(&pair.mine.session, command);
+        let mut expected = all_texts(&pair.mine.session);
+        let at = numbers(&pair.mine.session, &text)[0];
+        assert_ne!(at, block);
+        expected[at as usize] = "Theirs".into();
+        pair.share();
+        assert_eq!(all_texts(&pair.mine.session), expected);
+        assert_eq!(inked(&pair.mine.session), [slide]);
+        pair.assert_kept(&odp, &["Theirs"]);
+    }
+}
+
+/// One phone changes a slide while the other one copies it and changes the copy.
+#[test]
+fn a_slide_and_its_copy_are_changed_at_the_same_time() {
+    let odp = deck(&Host::new(true));
+    let mut pair = Pair::new(&odp);
+    let (block, text) = text_on(&pair.theirs.session, 1);
+    type_at(&pair.theirs.session, block, "Theirs");
+    let mine = &pair.mine.session;
+    change(mine, StudioCommand::DuplicateSlide { slide: 1 });
+    let copy = numbers(mine, &text)[1];
+    type_at(mine, copy, "Mine");
+    let mut expected = all_texts(mine);
+    expected[block as usize] = "Theirs".into();
+    pair.share();
+    assert_eq!(all_texts(&pair.mine.session), expected);
+    pair.assert_kept(&odp, &["Theirs", "Mine"]);
+}
+
+/// Both typed in the same text, one of them on the slides as they were before. Only one of the
+/// two can be shown.
+#[test]
+fn the_same_text_changed_before_and_after_a_slide_change_is_told() {
+    let odp = deck(&Host::new(true));
+    let mut pair = Pair::new(&odp);
+    let (block, text) = text_on(&pair.theirs.session, 2);
+    type_at(&pair.theirs.session, block, "Theirs");
+    let mine = &pair.mine.session;
+    change(mine, StudioCommand::MoveSlide { from: 1, to: 3 });
+    type_at(mine, numbers(mine, &text)[0], "Mine");
+    pair.share();
+    pair.assert_warned(&odp);
+}
+
+/// Two slide changes that do not know of each other: the numbers of one mean nothing to the
+/// other. Both phones show the same, and say that it is not everything.
+#[test]
+fn slide_changes_at_the_same_time_are_told_on_both_phones() {
+    let odp = deck(&Host::new(true));
+    let mut pair = Pair::new(&odp);
+    change(
+        &pair.mine.session,
+        StudioCommand::MoveSlide { from: 1, to: 3 },
+    );
+    change(
+        &pair.theirs.session,
+        StudioCommand::DeleteSlide { slide: 2 },
+    );
+    pair.share();
+    pair.assert_warned(&odp);
+}
+
+/// When each phone knows what the other one did, nothing is lost and nobody is warned.
+#[test]
+fn slides_in_the_middle_and_their_texts_are_changed_by_turns() {
+    let odp = deck(&Host::new(true));
+    let mut pair = Pair::new(&odp);
+    let whole = |pair: &mut Pair| {
+        pair.share();
+        assert!(!pair.mine.session.info().partial && !pair.theirs.session.info().partial);
+    };
+    let (_, copied) = text_on(&pair.mine.session, 1);
+    change(
+        &pair.mine.session,
+        StudioCommand::DuplicateSlide { slide: 1 },
+    );
+    whole(&mut pair);
+    let copy = numbers(&pair.theirs.session, &copied)[1];
+    type_at(&pair.theirs.session, copy, "On the copy");
+    whole(&mut pair);
+    change(
+        &pair.mine.session,
+        StudioCommand::MoveSlide { from: 2, to: 4 },
+    );
+    whole(&mut pair);
+    let next = text_on(&pair.theirs.session, 2).0;
+    type_at(&pair.theirs.session, next, "On the next one");
+    whole(&mut pair);
+
+    let before = all_texts(&pair.mine.session);
+    change(&pair.mine.session, StudioCommand::DeleteSlide { slide: 1 });
+    let last = text_on(&pair.mine.session, 2).0;
+    type_at(&pair.mine.session, last, "After the deleted one");
+    let after = all_texts(&pair.mine.session);
+    whole(&mut pair);
+    undo(&pair.mine.session, 2);
+    whole(&mut pair);
+    assert_eq!(all_texts(&pair.theirs.session), before);
+    redo(&pair.mine.session, 2);
+    whole(&mut pair);
+    assert_eq!(all_texts(&pair.theirs.session), after);
+    pair.assert_kept(
+        &odp,
+        &["On the copy", "On the next one", "After the deleted one"],
+    );
 }
