@@ -364,7 +364,7 @@ struct State {
 
 /// A command as the journal keeps it.
 #[derive(Serialize, Deserialize)]
-struct Step {
+struct StudioStep {
     /// The typed texts the command was made on, as they were then.
     texts: Vec<StepText>,
     command: StudioCommand,
@@ -1574,7 +1574,7 @@ impl Core {
     }
 
     fn repeat(&mut self, data: &str) -> Result<(), MobileError> {
-        let step: Step = serde_json::from_str(data).map_err(|_| MobileError::Unsupported)?;
+        let step: StudioStep = serde_json::from_str(data).map_err(|_| MobileError::Unsupported)?;
         step.command.check()?;
         for known in &step.texts {
             let target = known.target().ok_or(MobileError::Unsupported)?;
@@ -1747,7 +1747,7 @@ impl Core {
                 Some(StepText::new(target, text))
             })
             .collect();
-        let step = Step {
+        let step = StudioStep {
             texts,
             command: command.clone(),
         };
