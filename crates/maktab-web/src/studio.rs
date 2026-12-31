@@ -1333,7 +1333,7 @@ impl StudioState {
                 let is_on = shown.on == Some(button);
                 let clears = is_on && shown.kind == FieldKind::CheckBox;
                 if !is_on || clears {
-                    let button = Some(button).filter(|_| !clears);
+                    let button = (!clears).then_some(button);
                     return self.edit(vec![StudioEdit::FieldMark { field, button }]);
                 }
             }

@@ -151,12 +151,11 @@ fn no_font() -> Arc<[u8]> {
 fn redact_code(error: &RedactError) -> WebErrorCode {
     match error {
         RedactError::Nothing => WebErrorCode::Conflict,
-        // Nobody can be sure that everything was removed, so nothing is done.
-        RedactError::Unreadable(_) | RedactError::NotDrawn(_) | RedactError::Unsure(_) => {
-            WebErrorCode::UnsafeExport
-        }
         RedactError::TooLarge => WebErrorCode::Limit,
         RedactError::Other(error) => map_wathaeq_error(error),
+        // Unreadable, not drawn or unsure: nobody can say that everything was removed, so
+        // nothing is done. The same goes for a reason that is not known here yet.
+        _ => WebErrorCode::UnsafeExport,
     }
 }
 
