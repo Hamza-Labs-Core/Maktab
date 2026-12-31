@@ -87,6 +87,10 @@ fn get_opt<'a, T>(
     }
 }
 
+fn read_tag<T>(r: &mut Reader<'_>, of: impl Fn(u8) -> Option<T>) -> Result<T> {
+    of(r.u8()?).ok_or(WebErrorCode::BadFrame)
+}
+
 /// An enum of plain names with one tag each, from 1.
 macro_rules! tags {
     ($(#[$meta:meta])* $name:ident { $($(#[$inner:meta])* $variant:ident = $tag:literal),+ $(,)? }) => {
@@ -110,10 +114,6 @@ macro_rules! tags {
                     $($tag => Some(Self::$variant),)+
                     _ => None,
                 }
-            }
-
-            fn read(r: &mut Reader<'_>) -> Result<Self> {
-                Self::from_tag(r.u8()?).ok_or(WebErrorCode::BadFrame)
             }
         }
     };
@@ -302,7 +302,9 @@ impl PivotLayout {
                     keep: read_list(r, MAX_STUDIO_CHOICES, name)?,
                 })
             })?,
-            values: read_list(r, MAX_PIVOT_FIELDS, |r| Ok((r.u8()?, Summary::read(r)?)))?,
+            values: read_list(r, MAX_PIVOT_FIELDS, |r| {
+                Ok((r.u8()?, read_tag(r, Summary::from_tag)?))
+            })?,
         })
     }
 }
@@ -347,7 +349,7 @@ impl DesignShape {
     fn read(r: &mut Reader<'_>) -> Result<Self> {
         Ok(Self {
             id: r.u32()?,
-            kind: DesignKind::read(r)?,
+            kind: read_tag(r, DesignKind::from_tag)?,
             name: name(r)?,
             bounds: [r.i32()?, r.i32()?, r.i32()?, r.i32()?],
             color: get_opt(r, Reader::array)?,
@@ -865,7 +867,7 @@ impl StudioEdit {
             },
             26 => Self::Arrange {
                 page: r.u32()?,
-                by: Arrange::read(r)?,
+                by: read_tag(r, Arrange::from_tag)?,
             },
             30 => Self::FieldText {
                 field: r.u16()?,
@@ -1346,7 +1348,7 @@ impl StudioView {
             6 => Self::Form(FormView {
                 fields: read_list(r, MAX_STUDIO_ITEMS, |r| {
                     Ok(FieldView {
-                        kind: FieldKind::read(r)?,
+                        kind: read_tag(r, FieldKind::from_tag)?,
                         label: name(r)?,
                         text: r.string(MAX_FIELD_TEXT_BYTES)?,
                         on: get_opt(r, Reader::u16)?,
