@@ -14,7 +14,7 @@ public struct CellPlace: Equatable, Sendable {
     /// Read a name such as `B12`. Digits of an Arabic keyboard are digits too.
     public init?(_ name: String) {
         let name = name.trimmingCharacters(in: .whitespaces).uppercased()
-        let letters = name.prefix { ("A"..."Z").contains($0) }
+        let letters = name.prefix { $0.isASCII && $0.isLetter }
         let digits = name.dropFirst(letters.count)
         guard (1...3).contains(letters.count), (1...7).contains(digits.count) else { return nil }
         var number = 0

@@ -133,7 +133,7 @@ final class ViewTests: XCTestCase {
         XCTAssertEqual(CellPlace(" b12 "), CellPlace(row: 11, col: 1))
         XCTAssertEqual(CellPlace("AB١٢"), CellPlace(row: 11, col: 27))
         XCTAssertEqual(CellPlace("XFD1048576"), CellPlace(row: 1_048_575, col: 16_383))
-        for name in ["", "B", "12", "B0", "B-1", "XFE1", "A1048577", "ABCD1", "ب1", "A1 B2"] {
+        for name in ["", "B", "12", "B0", "B-1", "XFE1", "A1048577", "ABCD1", "É1", "ب1", "A1 B2"] {
             XCTAssertNil(CellPlace(name), name)
         }
         XCTAssertEqual(CellRange("B1:A3"), CellRange("A1:B3"))
