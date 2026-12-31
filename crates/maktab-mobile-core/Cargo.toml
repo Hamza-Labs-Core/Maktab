@@ -49,8 +49,8 @@ zeroize = "1"
 # The engines at the commits the web workers use. `scripts/ci/engines.py` checks that they
 # stay equal. Without their bundled fonts: this crate registers its own.
 # A line stays between the engines, so that two of them can move at the same time.
-wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "0026e23b2f96b8faabb2be541ce8c16f165714c4", default-features = false }
-wathaeq-render = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "0026e23b2f96b8faabb2be541ce8c16f165714c4", default-features = false }
+wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "9277e9ae53af832c6119af8c14a071845a6a56a7", default-features = false }
+wathaeq-render = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "9277e9ae53af832c6119af8c14a071845a6a56a7", default-features = false }
 # Word documents.
 nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "d0830a7e5ece1ee29b223e32204fc0933d21ad5b", default-features = false }
 nosos-render = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "d0830a7e5ece1ee29b223e32204fc0933d21ad5b", default-features = false }
