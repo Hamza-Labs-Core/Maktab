@@ -65,6 +65,17 @@ class Fetch(unittest.TestCase):
             self.assertFalse((fonts / "nosos-text/src/code.rs").exists())
             with self.assertRaises(subprocess.CalledProcessError):
                 fetch(source.as_uri(), OTHER, Path(folder, "none"))
+            # The cache of a job brings the folder of an earlier run back, with the files that Git
+            # made read-only. The next commit starts from nothing.
+            (fonts / "nosos-text/fonts/left.ttf").write_text("left over")
+            kept = [path for path in (fonts / ".git").rglob("*") if path.is_file()]
+            self.assertTrue(kept)
+            for path in kept:
+                path.chmod(0o444)
+            fetch(source.as_uri(), commits[1], fonts)
+            self.assertEqual((fonts / "nosos-text/fonts/a.ttf").read_text(), "new")
+            self.assertFalse((fonts / "nosos-text/src/code.rs").exists())
+            self.assertFalse((fonts / "nosos-text/fonts/left.ttf").exists())
 
 
 if __name__ == "__main__":
