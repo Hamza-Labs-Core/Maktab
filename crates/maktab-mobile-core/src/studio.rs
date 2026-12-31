@@ -226,10 +226,16 @@ impl StudioCommand {
         match self {
             Self::StyleText { block, .. } => at == EditTarget::Paragraph { block: *block },
             Self::FillCells { area, .. } => area.holds(at),
-            // Every text after the slide gets another number.
-            Self::MoveSlide { .. } | Self::DuplicateSlide { .. } | Self::DeleteSlide { .. } => true,
             _ => false,
         }
+    }
+
+    /// Whether slides, and the texts on them, have other numbers afterwards.
+    pub(crate) const fn moves_slides(&self) -> bool {
+        matches!(
+            self,
+            Self::MoveSlide { .. } | Self::DuplicateSlide { .. } | Self::DeleteSlide { .. }
+        )
     }
 
     /// Where a pen stroke on `surface` is afterwards. `None`: gone with its slide.

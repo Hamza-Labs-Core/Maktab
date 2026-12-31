@@ -7,7 +7,10 @@
 
 use crate::adapters::{self, BlockEdit, DocumentEngine};
 use crate::budget::{MemoryGovernor, Permit};
-use crate::collab::{random_uuid, OfflineStore, SaveReport, Saved, Scope, StepChange, SyncStep};
+use crate::collab::{
+    mark_of, random_uuid, Layout, OfflineStore, SaveReport, SavedInk, SavedStep, SavedText, Scope,
+    StepChange, SyncStep,
+};
 use crate::demo::EngineKind;
 use crate::error::{contain, guard, lock, FailureCode, MobileError};
 use crate::ink::{flatten, InkCurve, InkStroke};
@@ -28,7 +31,7 @@ use maktab_protocol::mobile::{
 use maktab_protocol::{ActorId, HomeRegion};
 use maktab_sign_pki::{TrustSnapshot, UnixTime};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -397,13 +400,8 @@ impl StepText {
 
 /// A change that can be taken back.
 enum Past {
-    Text,
-    Step {
-        id: Uuid,
-        command: StudioCommand,
-        /// Strokes on a slide that was deleted.
-        parked: Vec<(Uuid, u32, InkStroke)>,
-    },
+    Text(EditTarget),
+    Step { id: Uuid, command: StudioCommand },
 }
 
 #[derive(Default)]
@@ -465,8 +463,11 @@ struct Core {
     steps: Vec<Uuid>,
     /// A step of the journal could not be made again.
     skipped: bool,
-    /// Typed texts whose slide was deleted by one of `steps`.
-    gone: HashSet<EditTarget>,
+    /// Those of `steps` that gave slides other numbers. The last one made the layout that the
+    /// document has now.
+    slides: Vec<(Uuid, StudioCommand)>,
+    /// The texts of the journal that this engine has seen, on every layout that it had.
+    seen: HashMap<(Layout, EditTarget), String>,
     history: History,
     edited: bool,
     _model: Permit,
@@ -599,7 +600,8 @@ impl MobileSession {
                         ink: Vec::new(),
                         steps: Vec::new(),
                         skipped: false,
-                        gone: HashSet::new(),
+                        slides: Vec::new(),
+                        seen: HashMap::new(),
                         history: History::default(),
                         edited: false,
                         _model: model,
@@ -1525,11 +1527,35 @@ impl Core {
 
     /// After changes from the server.
     fn show_saved(&mut self) -> Result<(), MobileError> {
-        if self.apply_saved()? {
-            lock(&self.shared.state).revision += 1;
-            self.publish();
+        match self.apply_saved() {
+            Ok(false) => Ok(()),
+            Ok(true) => {
+                lock(&self.shared.state).revision += 1;
+                self.publish();
+                Ok(())
+            }
+            Err(error) => {
+                // The journal went on, and what is on the screen did not.
+                self.skip();
+                self.publish();
+                Err(error)
+            }
         }
-        Ok(())
+    }
+
+    /// The layout that the document has now.
+    fn layout(&self) -> Layout {
+        self.slides.last().map(|(id, _)| *id)
+    }
+
+    /// How many of `slides` were made when the document had this layout. `None`: it never had
+    /// it, or the step that made it was taken back.
+    fn stage(&self, layout: Layout) -> Option<usize> {
+        let Some(layout) = layout else {
+            return Some(0);
+        };
+        let made = self.slides.iter().position(|(id, _)| *id == layout)?;
+        Some(made + 1)
     }
 
     /// Bring the document to the state of the journal. `true` when something changed.
@@ -1537,26 +1563,20 @@ impl Core {
         let Some(store) = &self.store else {
             return Ok(false);
         };
-        let (steps, saved) = (store.steps(), store.saved());
+        let (steps, stray) = store.steps();
+        let (texts, strokes) = (store.texts(), store.strokes());
         let skipped = self.skipped;
-        let mut changed = self.follow_steps(steps)?;
-        let mut ink = Vec::new();
-        for saved in saved {
-            match saved {
-                Saved::Text { target, text, late } => match self.put_text(target, &text)? {
-                    Some(new) => changed |= new,
-                    // A slide that was deleted takes its texts with it. No other text may go.
-                    None if !late && self.gone.contains(&target) => {}
-                    None => self.skip(),
-                },
-                Saved::Ink { surface, id, data } => {
-                    if let Some(stroke) = decode_ink(&data) {
-                        ink.push((id, surface, stroke));
-                    } else {
-                        self.skip();
-                    }
-                }
-            }
+        let mut changed = false;
+        if !self.goes_on(&steps, &texts) {
+            self.start_over()?;
+            changed = true;
+        }
+        changed |= self.follow(steps, &texts);
+        let (ink, lost) = self.place_ink(strokes);
+        // A number of a layout that is gone may stand for another text now. It is not used.
+        let homeless = |text: &SavedText| !text.untouched() && self.stage(text.layout).is_none();
+        if (stray || lost || texts.iter().any(homeless)) && !self.skipped {
+            self.skip();
         }
         if changed {
             // The steps of the engine are no longer the ones that were made here.
@@ -1566,6 +1586,154 @@ impl Core {
         changed |= self.ink != ink || skipped != self.skipped;
         self.ink = ink;
         Ok(changed)
+    }
+
+    /// Whether the engine only has to go on from where it is. Not when a step was taken back or
+    /// came before ours, or when somebody typed on an earlier layout and had not heard of the
+    /// steps after it.
+    fn goes_on(&self, steps: &[SavedStep], texts: &[SavedText]) -> bool {
+        let made = steps.iter().map(|step| &step.id).take(self.steps.len());
+        if !made.eq(self.steps.iter()) {
+            return false;
+        }
+        let now = self.layout();
+        let mut earlier = texts
+            .iter()
+            .filter(|text| text.layout != now && self.stage(text.layout).is_some());
+        earlier.all(|text| {
+            let seen = self.seen.get(&(text.layout, text.target));
+            seen.map_or_else(|| text.untouched(), |seen| *seen == text.text)
+        })
+    }
+
+    /// Only the file as it was opened is a place to start from.
+    fn start_over(&mut self) -> Result<(), MobileError> {
+        let bytes = self.original()?;
+        self.engine = adapters::open(self.shared.kind, self.shared.format, bytes)?;
+        self.steps.clear();
+        self.slides.clear();
+        self.seen.clear();
+        self.skipped = false;
+        Ok(())
+    }
+
+    /// Make the steps of the journal that this engine has not seen. Each text is typed while the
+    /// document has the layout that the text was typed on, and the engine carries it from there.
+    fn follow(&mut self, steps: Vec<SavedStep>, texts: &[SavedText]) -> bool {
+        let mut changed = false;
+        for step in steps.into_iter().skip(self.steps.len()) {
+            if step.slides {
+                changed |= self.show_texts(texts);
+            }
+            match self.repeat(&step) {
+                Ok(command) if step.slides => self.slides.push((step.id, command)),
+                Ok(_) => {}
+                Err(_) => {
+                    // The rest of the document is still worth reading.
+                    self.skip();
+                    if step.slides {
+                        // What comes after it is about slides that are not there.
+                        return changed;
+                    }
+                }
+            }
+            self.steps.push(step.id);
+            changed = true;
+        }
+        self.show_texts(texts) || changed
+    }
+
+    fn repeat(&mut self, saved: &SavedStep) -> Result<StudioCommand, MobileError> {
+        let step: StudioStep =
+            serde_json::from_str(&saved.data).map_err(|_| MobileError::Unsupported)?;
+        step.command.check()?;
+        if step.command.moves_slides() != saved.slides {
+            return Err(MobileError::Unsupported);
+        }
+        for known in &step.texts {
+            let target = known.target().ok_or(MobileError::Unsupported)?;
+            self.put_text(target, &known.text)?
+                .ok_or(MobileError::Stale)?;
+        }
+        self.engine.run(&step.command)?;
+        Ok(step.command)
+    }
+
+    /// Put the texts on the document that were typed on the layout that it has now. `true` when
+    /// that changed it.
+    fn show_texts(&mut self, texts: &[SavedText]) -> bool {
+        let layout = self.layout();
+        let mut changed = false;
+        for saved in texts.iter().filter(|saved| saved.layout == layout) {
+            let place = (layout, saved.target);
+            let seen = self.seen.insert(place, saved.text.clone());
+            let same = seen.as_ref().is_none_or(|seen| *seen == saved.text);
+            if same && saved.untouched() {
+                // The text of the layout before is the one that counts.
+                continue;
+            }
+            if seen.is_none() && self.hides(saved) {
+                self.skip();
+            }
+            match self.put_text(saved.target, &saved.text) {
+                Ok(Some(new)) => changed |= new,
+                Ok(None) | Err(_) => self.skip(),
+            }
+        }
+        changed
+    }
+
+    /// Whether `saved` would take the place of a change that its writer had not heard of:
+    /// somebody else typed in the same text on an earlier layout.
+    fn hides(&self, saved: &SavedText) -> bool {
+        let (Some(base), Some(block)) = (&saved.base, self.engine.block(saved.target)) else {
+            return false;
+        };
+        let under = mark_of(&block.text);
+        if under == *base || block.text == saved.text {
+            return false;
+        }
+        // On a copy that was just made, the change is still on the slide that was copied.
+        let (
+            Some((_, StudioCommand::DuplicateSlide { slide })),
+            EditTarget::Paragraph { block: at },
+        ) = (self.slides.last(), saved.target)
+        else {
+            return true;
+        };
+        let copy = self.engine.slide_blocks(slide.saturating_add(1));
+        let Some(copy) = copy.filter(|copy| copy.contains(&at)) else {
+            return true;
+        };
+        let block = at.checked_sub(copy.end - copy.start);
+        let first = block.and_then(|block| self.engine.block(EditTarget::Paragraph { block }));
+        first.is_none_or(|first| mark_of(&first.text) != under)
+    }
+
+    /// The strokes on the slides where they are now. `true` when one of them has no layout, or
+    /// cannot be read. A stroke that was on a deleted slide went with it.
+    fn place_ink(&self, strokes: Vec<SavedInk>) -> (Vec<(Uuid, u32, InkStroke)>, bool) {
+        let mut ink = Vec::with_capacity(strokes.len());
+        let mut lost = false;
+        for saved in strokes {
+            let (Some(stage), Some(stroke)) = (self.stage(saved.layout), decode_ink(&saved.data))
+            else {
+                lost = true;
+                continue;
+            };
+            let mut since = self.slides[stage..].iter();
+            let now = since.try_fold(saved.surface, |at, (_, command)| command.carries(at));
+            if let Some(surface) = now {
+                ink.push((saved.id, surface, stroke));
+            }
+        }
+        (ink, lost)
+    }
+
+    /// Put the strokes on their slides again, after a step that was made or taken back here.
+    fn carry_ink(&mut self) {
+        let strokes = self.store.as_ref().map(OfflineStore::strokes);
+        self.ink = self.place_ink(strokes.unwrap_or_default()).0;
     }
 
     /// Give a paragraph or a cell its text of the journal. `Some(true)` when that changed it,
@@ -1582,53 +1750,6 @@ impl Core {
         let edit = block_edit(target, &block.text, start, end, &change.text);
         self.engine.apply(&edit)?;
         Ok(Some(true))
-    }
-
-    /// Make the steps of the journal that this engine has not seen.
-    fn follow_steps(&mut self, steps: Vec<(Uuid, String)>) -> Result<bool, MobileError> {
-        let mut changed = false;
-        let seen = steps.iter().map(|(id, _)| id).take(self.steps.len());
-        if !seen.eq(self.steps.iter()) {
-            // One was taken back, or came before ours. Only the file as it was opened is a
-            // place to start from.
-            let bytes = self.original()?;
-            self.engine = adapters::open(self.shared.kind, self.shared.format, bytes)?;
-            self.steps.clear();
-            self.gone.clear();
-            self.skipped = false;
-            changed = true;
-        }
-        for (id, data) in steps.into_iter().skip(self.steps.len()) {
-            if self.repeat(&data).is_err() {
-                // The rest of the document is still worth reading.
-                self.skip();
-            }
-            self.steps.push(id);
-            changed = true;
-        }
-        Ok(changed)
-    }
-
-    fn repeat(&mut self, data: &str) -> Result<(), MobileError> {
-        let step: StudioStep = serde_json::from_str(data).map_err(|_| MobileError::Unsupported)?;
-        step.command.check()?;
-        for known in &step.texts {
-            let target = known.target().ok_or(MobileError::Unsupported)?;
-            self.put_text(target, &known.text)?
-                .ok_or(MobileError::Stale)?;
-        }
-        self.engine.run(&step.command)?;
-        if matches!(step.command, StudioCommand::DeleteSlide { .. }) {
-            // Each of them had its place before, or this would not have been reached.
-            self.lose(step.texts.iter().filter_map(StepText::target));
-        }
-        Ok(())
-    }
-
-    /// Remember which of the texts that had a place before a slide was deleted have none now.
-    fn lose(&mut self, before: impl Iterator<Item = EditTarget>) {
-        let gone = before.filter(|target| self.engine.block(*target).is_none());
-        self.gone.extend(gone);
     }
 
     fn edit(&mut self, edit: EditRequest) -> Result<EditReceipt, MobileError> {
@@ -1675,9 +1796,7 @@ impl Core {
             .engine
             .block(edit.target)
             .ok_or(MobileError::Internal)?;
-        let saved = self
-            .store()?
-            .record_text(edit.target, &before.text, &after.text, edit.ime);
+        let saved = self.keep_text(edit.target, &before.text, &after.text, edit.ime);
         if let Err(error) = saved {
             // Not on the device, so it must not look as if it were.
             self.engine.undo()?;
@@ -1685,7 +1804,7 @@ impl Core {
             self.publish();
             return Err(error);
         }
-        self.history.push(Past::Text);
+        self.history.push(Past::Text(edit.target));
         let revision = self.moved_on();
         let caret_utf16 = text_window::caret_from(&after.text, start + edit.text.len());
         let save = self.store()?.report();
@@ -1696,6 +1815,21 @@ impl Core {
             block: after,
             save,
         })
+    }
+
+    /// Write down what was typed on the layout that the document has now.
+    fn keep_text(
+        &mut self,
+        target: EditTarget,
+        before: &str,
+        after: &str,
+        ime: bool,
+    ) -> Result<(), MobileError> {
+        let layout = self.layout();
+        self.store()?
+            .record_text(layout, target, before, after, ime)?;
+        self.seen.insert((layout, target), after.to_owned());
+        Ok(())
     }
 
     /// Count a change that is in the journal, and show it.
@@ -1722,11 +1856,11 @@ impl Core {
             }
             command.check()?;
             core.check_whole()?;
-            let (step, known) = core.step_of(&command)?;
+            let step = core.step_of(&command)?;
             if !core.engine.run(&command)? {
                 return core.studio_receipt(false);
             }
-            let done = core.keep_step(command, &step, known);
+            let done = core.keep_step(command, &step);
             match done {
                 Ok(past) => core.history.push(past),
                 Err(error) => {
@@ -1778,22 +1912,19 @@ impl Core {
         })
     }
 
-    /// `command` as the journal keeps it, and the places of the texts it is made on. Made before
-    /// the engine runs it.
-    fn step_of(
-        &mut self,
-        command: &StudioCommand,
-    ) -> Result<(String, Vec<EditTarget>), MobileError> {
+    /// `command` as the journal keeps it, with the texts it is made on. Made before the engine
+    /// runs it.
+    fn step_of(&mut self, command: &StudioCommand) -> Result<String, MobileError> {
+        let layout = self.layout();
         let known = self.store()?.texts();
-        let texts: Vec<_> = known
+        let texts = known
             .into_iter()
-            .filter(|(target, _)| command.reads(*target))
-            .filter_map(|(target, _)| {
-                let text = self.engine.block(target)?.text;
-                Some(StepText::new(target, text))
+            .filter(|known| known.layout == layout && command.reads(known.target))
+            .filter_map(|known| {
+                let text = self.engine.block(known.target)?.text;
+                Some(StepText::new(known.target, text))
             })
             .collect();
-        let known = texts.iter().filter_map(StepText::target).collect();
         let step = StudioStep {
             texts,
             command: command.clone(),
@@ -1802,55 +1933,39 @@ impl Core {
         if data.len() > MAX_STEP_BYTES {
             return Err(MobileError::BudgetExceeded);
         }
-        Ok((data, known))
+        Ok(data)
     }
 
-    /// Write down what the engine did just now.
-    fn keep(
-        &mut self,
-        step: &StepChange<'_>,
-        ink: &[(Uuid, Option<u32>)],
-    ) -> Result<(), MobileError> {
-        let known = self.store()?.places();
-        let texts: Vec<_> = known
-            .into_iter()
-            .map(|target| (target, self.engine.block(target).map(|block| block.text)))
-            .collect();
-        self.store()?.record_step(step, &texts, ink)
-    }
-
-    /// `known` are the places of the texts that the command was made on.
-    fn keep_step(
-        &mut self,
-        command: StudioCommand,
-        step: &str,
-        known: Vec<EditTarget>,
-    ) -> Result<Past, MobileError> {
-        let id = random_uuid()?;
-        let ink: Vec<_> = self
-            .ink
-            .iter()
-            .map(|(id, surface, _)| (*id, command.carries(*surface)))
-            .collect();
-        self.keep(&StepChange::Add(id, step), &ink)?;
-        self.steps.push(id);
-        if matches!(command, StudioCommand::DeleteSlide { .. }) {
-            self.lose(known.into_iter());
-        }
-        let mut parked = Vec::new();
-        for ((stroke, surface, drawn), (_, next)) in
-            std::mem::take(&mut self.ink).into_iter().zip(ink)
-        {
-            match next {
-                Some(next) => self.ink.push((stroke, next, drawn)),
-                None => parked.push((stroke, surface, drawn)),
+    /// Write down a step, with what the engine made of the texts just now.
+    fn keep(&mut self, step: &StepChange<'_>) -> Result<(), MobileError> {
+        let layout = self.layout();
+        let mut texts = Vec::new();
+        // A step that moves slides changes no text, and the numbers of before are not theirs now.
+        if !matches!(step, StepChange::Add { slides: true, .. }) {
+            let known = self.store()?.texts().into_iter();
+            for known in known.filter(|known| known.layout == layout && !known.untouched()) {
+                if let Some(block) = self.engine.block(known.target) {
+                    texts.push((known.target, block.text));
+                }
             }
         }
-        Ok(Past::Step {
-            id,
-            command,
-            parked,
-        })
+        self.store()?.record_step(step, layout, &texts)?;
+        let texts = texts.into_iter();
+        self.seen
+            .extend(texts.map(|(target, text)| ((layout, target), text)));
+        Ok(())
+    }
+
+    fn keep_step(&mut self, command: StudioCommand, data: &str) -> Result<Past, MobileError> {
+        let id = random_uuid()?;
+        let slides = command.moves_slides();
+        self.keep(&StepChange::Add { id, data, slides })?;
+        self.steps.push(id);
+        if slides {
+            self.slides.push((id, command.clone()));
+            self.carry_ink();
+        }
+        Ok(Past::Step { id, command })
     }
 
     fn step_history(&mut self, again: bool) -> Result<StudioReceipt, MobileError> {
@@ -1895,58 +2010,66 @@ impl Core {
     }
 
     fn undo(&mut self, past: &Past) -> Result<Option<Past>, MobileError> {
-        let mut before = HashSet::new();
-        if matches!(past, Past::Step { .. }) {
-            let known = self.store()?.places().into_iter();
-            before.extend(known.filter(|target| self.engine.block(*target).is_some()));
+        let slides = matches!(past, Past::Step { command, .. } if command.moves_slides());
+        if slides && !matches!(past, Past::Step { id, .. } if self.layout() == Some(*id)) {
+            return Err(MobileError::Stale);
         }
+        let before = self.typed_at(past)?;
         // An engine keeps fewer steps when they are large.
         self.engine.undo().map_err(|_| MobileError::Stale)?;
-        let mut ink = Vec::new();
         let kept = match past {
-            Past::Text => self.keep(&StepChange::Keep, &[]),
-            Past::Step {
-                id,
-                command,
-                parked,
-            } => {
-                ink = self
-                    .ink
-                    .iter()
-                    .map(|(id, at, stroke)| (*id, command.carries_back(*at), stroke.clone()))
-                    .collect();
-                ink.extend(parked.iter().cloned());
-                let places: Vec<_> = ink.iter().map(|(id, at, _)| (*id, Some(*at))).collect();
-                self.keep(&StepChange::Remove(*id, &before), &places)
-            }
+            Past::Text(target) => self
+                .typed_at(past)
+                .and_then(|after| self.keep_text(*target, &before, &after, false)),
+            Past::Step { id, command } if slides => self.keep_slides_back(*id, command),
+            Past::Step { id, .. } => self.keep(&StepChange::Remove(*id)),
         };
         if let Err(error) = kept {
             self.engine.redo()?;
             return Err(error);
         }
         if let Past::Step { id, .. } = past {
-            self.ink = ink;
             self.steps.retain(|step| step != id);
-            // The texts of a slide that is there again are not gone any more.
-            self.gone
-                .retain(|target| self.engine.block(*target).is_none());
         }
         Ok(None)
     }
 
+    /// Go back to the layout before the last one. What was drawn on this one comes along.
+    fn keep_slides_back(&mut self, id: Uuid, command: &StudioCommand) -> Result<(), MobileError> {
+        let before = self.slides.iter().rev().nth(1).map(|(id, _)| *id);
+        self.store()?
+            .take_back(id, before, |surface| command.carries_back(surface))?;
+        self.slides.pop();
+        self.seen.retain(|(layout, _), _| *layout != Some(id));
+        self.carry_ink();
+        Ok(())
+    }
+
+    /// The text that a typed change is about. Empty for a step.
+    fn typed_at(&self, past: &Past) -> Result<String, MobileError> {
+        match past {
+            Past::Text(target) => {
+                let block = self.engine.block(*target).ok_or(MobileError::Stale)?;
+                Ok(block.text)
+            }
+            Past::Step { .. } => Ok(String::new()),
+        }
+    }
+
     /// A step that is made again gets another number in the journal.
     fn redo(&mut self, past: &Past) -> Result<Option<Past>, MobileError> {
+        let before = self.typed_at(past)?;
         let step = match past {
-            Past::Text => None,
-            Past::Step { command, .. } => {
-                let (step, known) = self.step_of(command)?;
-                Some((command.clone(), step, known))
-            }
+            Past::Text(_) => String::new(),
+            Past::Step { command, .. } => self.step_of(command)?,
         };
         self.engine.redo().map_err(|_| MobileError::Stale)?;
-        let kept = match step {
-            None => self.keep(&StepChange::Keep, &[]).map(|()| None),
-            Some((command, step, known)) => self.keep_step(command, &step, known).map(Some),
+        let kept = match past {
+            Past::Text(target) => self
+                .typed_at(past)
+                .and_then(|after| self.keep_text(*target, &before, &after, false))
+                .map(|()| None),
+            Past::Step { command, .. } => self.keep_step(command.clone(), &step).map(Some),
         };
         if kept.is_err() {
             self.engine.undo()?;
@@ -1989,8 +2112,9 @@ impl Core {
         if data.len() > MAX_INK_BYTES {
             return Err(MobileError::BudgetExceeded);
         }
+        let layout = self.layout();
         let store = self.store()?;
-        store.record_ink(surface, id, &data)?;
+        store.record_ink(layout, surface, id, &data)?;
         let report = store.report();
         self.ink.push((id, surface, stroke));
         Ok(report)

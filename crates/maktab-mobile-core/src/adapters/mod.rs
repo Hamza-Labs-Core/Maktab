@@ -18,6 +18,7 @@ use crate::pixels::BYTES_PER_PIXEL;
 use crate::studio::{FieldIssue, FormInfo, LayerInfo, SlideObject, StudioCommand, TextLook};
 use crate::text_window::{EditBlock, EditTarget};
 use crate::tiles::{PixelRect, Surface};
+use std::ops::Range;
 use std::sync::atomic::AtomicBool;
 
 /// Premultiplied RGBA8 rows of one tile, without padding.
@@ -126,6 +127,11 @@ pub(crate) trait DocumentEngine {
 
     fn slide_objects(&self, _slide: u32) -> Result<Vec<SlideObject>, MobileError> {
         Err(MobileError::Unsupported)
+    }
+
+    /// The numbers of the paragraphs on a slide, among those of the whole document.
+    fn slide_blocks(&self, _slide: u32) -> Option<Range<u32>> {
+        None
     }
 
     fn layers(&self, _page: u32) -> Result<Vec<LayerInfo>, MobileError> {

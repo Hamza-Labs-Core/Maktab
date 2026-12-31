@@ -25,7 +25,7 @@ use maktab_protocol::{ActorId, DocumentId, DocumentRole, HomeRegion, KeyId};
 use maktab_sdk::collab::{ClientAction, SaveStatus, SyncClient};
 use maktab_sdk::journal::sqlite::SqliteJournal;
 use maktab_sdk::journal::{JournalCipherKey, JournalError, JournalScope};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -38,8 +38,10 @@ const PARAGRAPH: &str = "paragraph";
 const CELL: &str = "cell";
 const INK: &str = "ink-stroke";
 const STEP: &str = "studio-step";
-/// Between the place of a text that was taken back and the mark of the text it had then.
-const PARKED: &str = "/gone/";
+/// A step that gives slides other numbers.
+const SLIDE_STEP: &str = "studio-slides";
+/// Attribute with the mark of the text that was in the document before somebody typed.
+const BASE: &str = "base";
 
 /// Whether the last edit is safe, in the words of the SDK.
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
@@ -98,34 +100,95 @@ pub(crate) struct Scope {
     pub(crate) source: [u8; 32],
 }
 
-/// A node as the document has to show it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum Saved {
-    Text {
-        target: EditTarget,
-        text: String,
-        /// Somebody changed it after its place was taken back.
-        late: bool,
-    },
-    Ink {
-        surface: u32,
-        id: Uuid,
-        data: String,
-    },
+/// The last step that gave slides other numbers. `None`: the file as it was opened.
+///
+/// Paragraphs and slides are known by their number, and such a step gives the same number to
+/// another one. So a number is only worth something together with the layout it was read on.
+pub(crate) type Layout = Option<Uuid>;
+
+/// A paragraph or a cell that somebody typed in.
+pub(crate) struct SavedText {
+    pub(crate) layout: Layout,
+    pub(crate) target: EditTarget,
+    pub(crate) text: String,
+    /// Mark of the text that was there before. Only on a layout that a step made.
+    pub(crate) base: Option<String>,
+}
+
+impl SavedText {
+    /// What was typed there was taken back again.
+    pub(crate) fn untouched(&self) -> bool {
+        self.base.as_ref() == Some(&mark_of(&self.text))
+    }
+}
+
+/// A pen stroke, on the slide that it was drawn on.
+pub(crate) struct SavedInk {
+    pub(crate) layout: Layout,
+    pub(crate) surface: u32,
+    pub(crate) id: Uuid,
+    pub(crate) data: String,
+}
+
+pub(crate) struct SavedStep {
+    pub(crate) id: Uuid,
+    pub(crate) data: String,
+    /// It makes a new [`Layout`].
+    pub(crate) slides: bool,
 }
 
 /// What happens to the steps of a document together with its texts.
 pub(crate) enum StepChange<'a> {
-    Keep,
-    Add(Uuid, &'a str),
-    /// With the places of typed texts that there were until now.
-    Remove(Uuid, &'a HashSet<EditTarget>),
+    Add {
+        id: Uuid,
+        data: &'a str,
+        slides: bool,
+    },
+    Remove(Uuid),
 }
 
+#[derive(Clone)]
 struct Node {
     reference: String,
     kind: String,
     text: String,
+    base: Option<String>,
+}
+
+impl Node {
+    fn layout(&self) -> Option<Layout> {
+        Some(read(&self.reference)?.1)
+    }
+
+    fn typed(&self) -> Option<SavedText> {
+        if !matches!(self.kind.as_str(), PARAGRAPH | CELL) {
+            return None;
+        }
+        let (place, layout) = read(&self.reference)?;
+        Some(SavedText {
+            layout,
+            target: target_of(place)?,
+            text: self.text.clone(),
+            base: self.base.clone(),
+        })
+    }
+
+    fn drawn(&self) -> Option<(Layout, u32)> {
+        if self.kind != INK {
+            return None;
+        }
+        let (place, layout) = read(&self.reference)?;
+        Some((layout, place.strip_prefix("i/")?.parse().ok()?))
+    }
+
+    /// The layout a step was made on, and its number.
+    fn step(&self) -> Option<(Layout, u64)> {
+        if !matches!(self.kind.as_str(), STEP | SLIDE_STEP) {
+            return None;
+        }
+        let (place, layout) = read(&self.reference)?;
+        Some((layout, place.strip_prefix("s/")?.parse().ok()?))
+    }
 }
 
 pub(crate) struct OfflineStore {
@@ -163,38 +226,29 @@ fn target_of(reference: &str) -> Option<EditTarget> {
     parts.next().is_none().then_some(target)
 }
 
-/// The place of a text, also when it is not in the document now.
-fn place_of(reference: &str) -> Option<EditTarget> {
-    let parked = reference.split_once(PARKED);
-    target_of(parked.map_or(reference, |(place, _)| place))
+/// The place that a reference names, and the layout on which it names it.
+fn read(reference: &str) -> Option<(&str, Layout)> {
+    match reference.split_once('@') {
+        Some((place, layout)) => Some((place, Some(Uuid::parse_str(layout).ok()?))),
+        None => Some((reference, None)),
+    }
 }
 
-/// Tells whether a parked text is still the one that was parked.
-fn mark_of(text: &str) -> String {
+/// The reference that [`read`] reads. On the file as it was opened it is only the place, which
+/// is the name that the other apps know.
+fn write(place: &str, layout: Layout) -> String {
+    layout.map_or_else(
+        || place.to_owned(),
+        |layout| format!("{place}@{}", layout.simple()),
+    )
+}
+
+/// Tells whether a text is still the same one.
+pub(crate) fn mark_of(text: &str) -> String {
     let digest = maktab_crypto::sha256(text.as_bytes());
     let bytes = digest.iter().take(8);
     let mark = bytes.fold(0u64, |mark, byte| (mark << 8) | u64::from(*byte));
     format!("{mark:016x}")
-}
-
-/// A typed text as the document has to show it. One that waits for its place is not shown, as
-/// long as nobody changed it since.
-fn saved_text(node: &Node) -> Option<Saved> {
-    let parked = node.reference.split_once(PARKED);
-    let late = parked.is_some_and(|(_, mark)| mark != mark_of(&node.text));
-    if parked.is_some() && !late {
-        return None;
-    }
-    Some(Saved::Text {
-        target: place_of(&node.reference)?,
-        text: node.text.clone(),
-        late,
-    })
-}
-
-/// A stroke whose slide was deleted keeps its number, so that undo finds it again.
-fn ink_reference(surface: Option<u32>) -> String {
-    surface.map_or_else(|| "i/gone".into(), |surface| format!("i/{surface}"))
 }
 
 pub(crate) fn random_uuid() -> Result<Uuid, MobileError> {
@@ -272,6 +326,7 @@ impl OfflineStore {
                     reference: node.attrs.get(REFERENCE)?.clone(),
                     kind: node.node_kind.clone(),
                     text: live.plain_text(*id).unwrap_or_default(),
+                    base: node.attrs.get(BASE).cloned(),
                 };
                 Some((*id, entry))
             })
@@ -279,20 +334,65 @@ impl OfflineStore {
         Ok(())
     }
 
-    /// Everything the document has to show on top of its file.
-    pub(crate) fn saved(&self) -> Vec<Saved> {
+    /// The paragraphs and cells that were typed in, on every layout.
+    pub(crate) fn texts(&self) -> Vec<SavedText> {
+        self.nodes.values().filter_map(Node::typed).collect()
+    }
+
+    /// The pen strokes, on every layout.
+    pub(crate) fn strokes(&self) -> Vec<SavedInk> {
         self.nodes
             .iter()
-            .filter_map(|(id, node)| match node.kind.as_str() {
-                PARAGRAPH | CELL => saved_text(node),
-                INK => Some(Saved::Ink {
-                    surface: node.reference.strip_prefix("i/")?.parse().ok()?,
+            .filter_map(|(id, node)| {
+                let (layout, surface) = node.drawn()?;
+                Some(SavedInk {
+                    layout,
+                    surface,
                     id: id.0,
                     data: node.text.clone(),
-                }),
-                _ => None,
+                })
             })
             .collect()
+    }
+
+    /// Every step in the order in which it can be made again: those on a layout come before the
+    /// one that makes the next layout. `true` when some have no place in it. They were made on a
+    /// layout that was taken back, or somebody else changed the same slides first.
+    pub(crate) fn steps(&self) -> (Vec<SavedStep>, bool) {
+        let mut waiting: BTreeMap<Layout, Vec<_>> = BTreeMap::new();
+        let mut left = 0usize;
+        for (id, node) in &self.nodes {
+            if let Some((layout, number)) = node.step() {
+                waiting
+                    .entry(layout)
+                    .or_default()
+                    .push((number, id.0, node));
+                left += 1;
+            }
+        }
+        let mut steps = Vec::with_capacity(left);
+        let mut layout = None;
+        while let Some(mut stage) = waiting.remove(&layout) {
+            // All devices have to choose the same order, and the same next layout.
+            stage.sort_unstable_by_key(|(number, id, _)| (*number, *id));
+            let (slides, others): (Vec<_>, Vec<_>) = stage
+                .into_iter()
+                .partition(|(_, _, node)| node.kind == SLIDE_STEP);
+            let next = slides.into_iter().next();
+            layout = next.map(|(_, id, _)| id);
+            steps.extend(
+                others
+                    .into_iter()
+                    .chain(next)
+                    .map(|(_, id, node)| SavedStep {
+                        id,
+                        data: node.text.clone(),
+                        slides: node.kind == SLIDE_STEP,
+                    }),
+            );
+        }
+        let stray = steps.len() != left;
+        (steps, stray)
     }
 
     fn commit(&mut self, intents: Vec<Intent>, source: ActionSource) -> Result<(), MobileError> {
@@ -320,32 +420,40 @@ impl OfflineStore {
     /// Nothing when the journal says so already.
     fn text_intents(
         &self,
+        layout: Layout,
         target: EditTarget,
         before: &str,
         after: &str,
         intents: &mut Vec<Intent>,
     ) -> Option<(EntityId, Node)> {
         let old = intents.len();
-        let (reference, kind) = reference_of(target);
+        let (place, kind) = reference_of(target);
+        let reference = write(&place, layout);
         let id = mint_entity_id(self.scope.doc_id, self.source, &reference);
+        let mut base = layout.map(|_| mark_of(before));
         let live = match self.nodes.get(&id) {
             Some(node) => {
-                if node.reference != reference {
+                if node.text == before {
+                    base.clone_from(&node.base);
+                } else if base != node.base {
+                    // It was typed over a text that came from an earlier layout.
                     intents.push(Intent::SetAttr {
                         id,
-                        key: REFERENCE.into(),
-                        value: Some(reference.clone()),
+                        key: BASE.into(),
+                        value: base.clone(),
                     });
                 }
                 node.text.clone()
             }
             None => {
+                let mut attrs = BTreeMap::from([(REFERENCE.into(), reference.clone())]);
+                attrs.extend(base.iter().map(|base| (BASE.into(), base.clone())));
                 intents.push(Intent::CreateNode {
                     id,
                     parent: None,
                     index: None,
                     node_kind: kind.into(),
-                    attrs: BTreeMap::from([(REFERENCE.into(), reference.clone())]),
+                    attrs,
                 });
                 if !before.is_empty() {
                     intents.push(Intent::TextInsert {
@@ -387,6 +495,7 @@ impl OfflineStore {
                 reference,
                 kind: kind.into(),
                 text: after.into(),
+                base,
             };
             (id, node)
         })
@@ -395,13 +504,15 @@ impl OfflineStore {
     /// Keep the change of one paragraph or cell from `before` to `after`.
     pub(crate) fn record_text(
         &mut self,
+        layout: Layout,
         target: EditTarget,
         before: &str,
         after: &str,
         ime: bool,
     ) -> Result<(), MobileError> {
         let mut intents = Vec::new();
-        let Some((id, node)) = self.text_intents(target, before, after, &mut intents) else {
+        let Some((id, node)) = self.text_intents(layout, target, before, after, &mut intents)
+        else {
             return Ok(());
         };
         let source = if ime {
@@ -414,96 +525,34 @@ impl OfflineStore {
         Ok(())
     }
 
-    /// The paragraphs and cells that were typed in, with their text.
-    pub(crate) fn texts(&self) -> Vec<(EditTarget, String)> {
-        self.saved()
-            .into_iter()
-            .filter_map(|saved| match saved {
-                Saved::Text { target, text, .. } => Some((target, text)),
-                Saved::Ink { .. } => None,
-            })
-            .collect()
-    }
-
-    /// Every place that was ever typed in, also those that are not in the document now.
-    pub(crate) fn places(&self) -> Vec<EditTarget> {
-        let texts = self.nodes.values();
-        let texts = texts.filter(|node| matches!(node.kind.as_str(), PARAGRAPH | CELL));
-        texts.filter_map(|node| place_of(&node.reference)).collect()
-    }
-
-    /// Keep a text for the time when its place comes back.
-    fn park(
-        &self,
-        target: EditTarget,
-        intents: &mut Vec<Intent>,
-        nodes: &mut Vec<(EntityId, Node)>,
-    ) {
-        let (reference, _) = reference_of(target);
-        let known = self.nodes.iter();
-        for (id, node) in known.filter(|(_, node)| node.reference == reference) {
-            let parked = format!("{reference}{PARKED}{}", mark_of(&node.text));
-            intents.push(Intent::SetAttr {
-                id: *id,
-                key: REFERENCE.into(),
-                value: Some(parked.clone()),
-            });
-            let node = Node {
-                reference: parked,
-                kind: node.kind.clone(),
-                text: node.text.clone(),
-            };
-            nodes.push((*id, node));
-        }
-    }
-
-    fn number_of(node: &Node) -> Option<u64> {
-        if node.kind != STEP {
-            return None;
-        }
-        node.reference.strip_prefix("s/")?.parse().ok()
-    }
-
-    /// Every step in the order in which they were made.
-    pub(crate) fn steps(&self) -> Vec<(Uuid, String)> {
-        let mut steps: Vec<_> = self
-            .nodes
-            .iter()
-            .filter_map(|(id, node)| Some((Self::number_of(node)?, id.0, &node.text)))
-            .collect();
-        steps.sort_unstable();
-        steps
-            .into_iter()
-            .map(|(_, id, text)| (id, text.clone()))
-            .collect()
-    }
-
-    /// Keep a step, or take one away, together with what it did to the texts and pen strokes
-    /// that are known here. A text without a place is `None`. All of it is kept, or nothing.
+    /// Keep a step, or take one away, together with what it did to the texts that are known on
+    /// this layout. All of it is kept, or nothing.
     pub(crate) fn record_step(
         &mut self,
         step: &StepChange<'_>,
-        texts: &[(EditTarget, Option<String>)],
-        ink: &[(Uuid, Option<u32>)],
+        layout: Layout,
+        texts: &[(EditTarget, String)],
     ) -> Result<(), MobileError> {
         let mut intents = Vec::new();
         let mut nodes = Vec::new();
         let mut gone = None;
-        match step {
-            StepChange::Keep => {}
-            StepChange::Add(id, text) => {
-                let last = self.nodes.values().filter_map(Self::number_of).max();
+        match *step {
+            StepChange::Add { id, data, slides } => {
+                let last = self.nodes.values().filter_map(Node::step);
+                let last = last.map(|(_, number)| number).max();
+                let number = last.map_or(0, |last| last.saturating_add(1));
                 let node = Node {
-                    reference: format!("s/{}", last.map_or(0, |last| last.saturating_add(1))),
-                    kind: STEP.into(),
-                    text: (*text).to_owned(),
+                    reference: write(&format!("s/{number}"), layout),
+                    kind: if slides { SLIDE_STEP } else { STEP }.into(),
+                    text: data.to_owned(),
+                    base: None,
                 };
-                let id = EntityId(*id);
+                let id = EntityId(id);
                 intents.push(Intent::CreateNode {
                     id,
                     parent: None,
                     index: None,
-                    node_kind: STEP.into(),
+                    node_kind: node.kind.clone(),
                     attrs: BTreeMap::from([(REFERENCE.into(), node.reference.clone())]),
                 });
                 intents.push(Intent::TextInsert {
@@ -513,8 +562,8 @@ impl OfflineStore {
                 });
                 nodes.push((id, node));
             }
-            StepChange::Remove(id, _) => {
-                let id = EntityId(*id);
+            StepChange::Remove(id) => {
+                let id = EntityId(id);
                 if !self.nodes.contains_key(&id) {
                     return Err(MobileError::Stale);
                 }
@@ -523,36 +572,7 @@ impl OfflineStore {
             }
         }
         for (target, text) in texts {
-            match text {
-                Some(text) => nodes.extend(self.text_intents(*target, text, text, &mut intents)),
-                // Only a text that lost its place just now waits for it. Of any other the reader
-                // has to hear.
-                None if matches!(step, StepChange::Remove(_, before) if before.contains(target)) => {
-                    self.park(*target, &mut intents, &mut nodes);
-                }
-                None => {}
-            }
-        }
-        for (stroke, surface) in ink {
-            let id = EntityId(*stroke);
-            let reference = ink_reference(*surface);
-            let Some(node) = self.nodes.get(&id).filter(|n| n.reference != reference) else {
-                continue;
-            };
-            intents.push(Intent::SetAttr {
-                id,
-                key: REFERENCE.into(),
-                value: Some(reference.clone()),
-            });
-            let node = Node {
-                reference,
-                kind: INK.into(),
-                text: node.text.clone(),
-            };
-            nodes.push((id, node));
-        }
-        if intents.is_empty() {
-            return Ok(());
+            nodes.extend(self.text_intents(layout, *target, text, text, &mut intents));
         }
         self.commit(intents, ActionSource::UserEdit)?;
         if let Some(id) = gone {
@@ -562,9 +582,51 @@ impl OfflineStore {
         Ok(())
     }
 
+    /// Take the step away that made the layout `id`, so that the layout before it, `to`, is the
+    /// last one again. `carry` tells on which slide of `to` a pen stroke is then. Texts do not
+    /// come along: nothing but this step may be left on the layout.
+    pub(crate) fn take_back(
+        &mut self,
+        id: Uuid,
+        to: Layout,
+        carry: impl Fn(u32) -> u32,
+    ) -> Result<(), MobileError> {
+        let step = EntityId(id);
+        if !self.nodes.contains_key(&step) {
+            return Err(MobileError::Stale);
+        }
+        let mut intents = Vec::new();
+        let mut nodes = Vec::new();
+        let here = self.nodes.iter();
+        for (at, node) in here.filter(|(_, node)| node.layout() == Some(Some(id))) {
+            if let Some((_, surface)) = node.drawn() {
+                let reference = write(&format!("i/{}", carry(surface)), to);
+                intents.push(Intent::SetAttr {
+                    id: *at,
+                    key: REFERENCE.into(),
+                    value: Some(reference.clone()),
+                });
+                let node = Node {
+                    reference,
+                    ..node.clone()
+                };
+                nodes.push((*at, node));
+            } else if node.typed().is_none_or(|text| !text.untouched()) {
+                return Err(MobileError::Stale);
+            }
+        }
+        // Last, so that no stroke is without its layout when a large change comes in parts.
+        intents.push(Intent::DeleteNode { id: step });
+        self.commit(intents, ActionSource::UserEdit)?;
+        self.nodes.remove(&step);
+        self.nodes.extend(nodes);
+        Ok(())
+    }
+
     /// Keep a pen stroke. The number of the stroke makes a second call do nothing.
     pub(crate) fn record_ink(
         &mut self,
+        layout: Layout,
         surface: u32,
         stroke: Uuid,
         data: &str,
@@ -573,7 +635,7 @@ impl OfflineStore {
         if self.nodes.contains_key(&id) {
             return Ok(());
         }
-        let reference = ink_reference(Some(surface));
+        let reference = write(&format!("i/{surface}"), layout);
         let intents = vec![
             Intent::CreateNode {
                 id,
@@ -593,6 +655,7 @@ impl OfflineStore {
             reference,
             kind: INK.into(),
             text: data.into(),
+            base: None,
         };
         self.nodes.insert(id, node);
         Ok(())

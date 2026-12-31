@@ -14,6 +14,7 @@ use maktab_protocol::web::LocalFormat;
 use shara2e7_core::edit::{DeckSession, ElementKind, TextParagraph};
 use shara2e7_core::{Box2, Deck, Item, Slide, Transform};
 use std::cell::OnceCell;
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Longest text that names an object, in bytes.
@@ -296,6 +297,21 @@ impl DocumentEngine for Shara2e7Engine {
             )
         })?
         .ok_or(MobileError::Stale)
+    }
+
+    fn slide_blocks(&self, slide: u32) -> Option<Range<u32>> {
+        self.read(|session| {
+            let slides = session.slides();
+            let before = |slide: usize| {
+                let elements = slides.iter().take(slide).flat_map(|slide| &slide.elements);
+                let texts = elements.filter(|e| matches!(e.kind, ElementKind::Shape { .. }));
+                texts.count() as u32
+            };
+            let slide = slide as usize;
+            (slide < slides.len()).then(|| before(slide)..before(slide + 1))
+        })
+        .ok()
+        .flatten()
     }
 
     fn export(&self) -> Result<Vec<u8>, MobileError> {
