@@ -5,7 +5,9 @@ import stat
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
+import nosos_fonts
 from nosos_fonts import MANIFEST, fetch, pinned, remove
 
 GOOD, OTHER = "a" * 40, "b" * 40
@@ -68,6 +70,8 @@ class Fetch(unittest.TestCase):
 
         (source / "nosos-text/fonts").mkdir(parents=True)
         (source / "nosos-text/src").mkdir()
+        for name in ("Cargo.toml", "nosos-text/Cargo.toml"):
+            (source / name).write_text("[package]")
         git("init", "--quiet", "--initial-branch=main")
         git("config", "uploadpack.allowFilter", "true")
         git("config", "uploadpack.allowAnySHA1InWant", "true")
@@ -86,8 +90,7 @@ class Fetch(unittest.TestCase):
 
     def assert_fonts(self, words: str):
         self.assertEqual((self.fonts / "nosos-text/fonts/a.ttf").read_text(), words)
-        self.assertFalse((self.fonts / "nosos-text/src/code.rs").exists())
-        self.assertFalse((self.fonts / "nosos-text/fonts/left.ttf").exists())
+        self.assertEqual([name for name in files(self.fonts) if not name.startswith(".git/")], ["nosos-text/fonts/a.ttf"])
         self.assert_only("fonts")
 
     def assert_only(self, *names: str):
@@ -126,21 +129,58 @@ class Fetch(unittest.TestCase):
         self.assertEqual(files(self.fonts), before)
         self.assert_only("fonts")
 
+    def test_the_old_fonts_come_back_when_the_new_ones_cannot_take_their_place(self):
+        fetch(self.source, self.commits[0], self.fonts)
+        before, move, failures = files(self.fonts), os.replace, [PermissionError("in use")]
+
+        def replace(source, target):
+            if Path(target) == self.fonts and failures:
+                raise failures.pop()
+            move(source, target)
+
+        with mock.patch.object(nosos_fonts.os, "replace", replace), self.assertRaisesRegex(PermissionError, "in use"):
+            fetch(self.source, self.commits[1], self.fonts)
+        self.assertEqual(failures, [])
+        self.assertEqual(files(self.fonts), before)
+        self.assert_only("fonts")
+
+    def test_the_old_fonts_go_only_when_the_new_ones_are_in_place(self):
+        fetch(self.source, self.commits[0], self.fonts)
+        seen = []
+
+        def look(folder: Path) -> None:
+            seen.append([(place / "nosos-text/fonts/a.ttf").read_text() for place in (self.fonts, folder)])
+            remove(folder)
+
+        with mock.patch.object(nosos_fonts, "remove", look):
+            fetch(self.source, self.commits[1], self.fonts)
+        self.assertEqual(seen, [["new", "old"]])
+        self.assert_fonts("new")
+
     def test_a_folder_of_something_else_is_refused(self):
-        for why, names in {
-            "a file": ["mine.txt"],
-            "a file deep in folders": ["a/b/mine.txt"],
-            "another repository": [".git/config", "mine.txt"],
-            "another sparse repository": [".git/info/sparse-checkout", "mine.txt"],
+        config, sparse, font = ".git/config", ".git/info/sparse-checkout", "nosos-text/fonts/a.ttf"
+        ours = {config: "[core]", sparse: "nosos-text/fonts\n", font: "font"}
+        for why, content in {
+            "a file": {"mine.txt": "mine"},
+            "a file deep in folders": {"a/b/mine.txt": "mine"},
+            "another repository": {config: "[core]", "mine.txt": "mine"},
+            "another sparse repository": {**ours, sparse: "/mine/\n"},
+            "a folder with a longer name": {config: "[core]", sparse: "nosos-text/fonts-backup\n", "nosos-text/fonts-backup/a.ttf": "mine"},
+            "more than the fonts": {**ours, sparse: "nosos-text/fonts\ndocs\n"},
+            "nothing chosen": {**ours, sparse: "\n"},
+            "no repository": {sparse: ours[sparse], font: "font"},
+            "a file beside the fonts": {**ours, "nosos-text/mine.txt": "mine"},
+            "a file at the top": {**ours, "mine.txt": "mine"},
         }.items():
             with self.subTest(why):
                 self.fonts = self.fonts.parent.parent / why / "fonts"
-                for name in names:
+                for name, text in content.items():
                     (self.fonts / name).parent.mkdir(parents=True, exist_ok=True)
-                    (self.fonts / name).write_text("/mine/")
+                    (self.fonts / name).write_bytes(text.encode())
+                # No commit is needed: the folder is refused before anything is fetched.
                 with self.assertRaises(FileExistsError):
-                    fetch(self.source, self.commits[0], self.fonts)
-                self.assertEqual(files(self.fonts), dict.fromkeys(names, b"/mine/"))
+                    fetch(self.source, OTHER, self.fonts)
+                self.assertEqual(files(self.fonts), {name: text.encode() for name, text in content.items()})
                 self.assert_only("fonts")
 
     def test_a_file_is_refused(self):
@@ -170,6 +210,48 @@ class Fetch(unittest.TestCase):
                 self.assertEqual(files(target), before)
                 self.assertTrue(os.path.lexists(self.fonts))
                 self.assert_only("fonts", "target")
+
+
+class Remove(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.file = self.folder / "file"
+        self.file.write_text("x")
+
+    def failing(self, path: Path, error: OSError) -> mock.Mock:
+        """Remove a folder in which the deletion of the path fails once with the error."""
+        again = mock.Mock()
+
+        def rmtree(_folder, onexc=None, onerror=None):
+            onexc(again, str(path), error) if onexc else onerror(again, str(path), (type(error), error, None))
+
+        with mock.patch.object(nosos_fonts.shutil, "rmtree", rmtree):
+            remove(self.folder)
+        return again
+
+    def test_a_read_only_file_is_deleted_at_the_second_try(self):
+        self.file.chmod(0o444)
+        before = stat.S_IMODE(self.file.stat().st_mode)
+        self.failing(self.file, PermissionError("read-only")).assert_called_once_with(str(self.file))
+        after = stat.S_IMODE(self.file.stat().st_mode)
+        self.assertTrue(after & stat.S_IWRITE)
+        self.assertEqual(after & before, before)
+
+    def test_any_other_error_stops_and_changes_no_mode(self):
+        for why, path, mode, error in [
+            ("a read-only file, but another error", self.file, 0o444, OSError("disk")),
+            ("a file that can be written", self.file, 0o644, PermissionError("in use")),
+            ("a folder", self.folder, 0o755, PermissionError("in use")),
+        ]:
+            with self.subTest(why):
+                path.chmod(mode)
+                before = path.stat().st_mode
+                with self.assertRaises(OSError) as raised:
+                    self.failing(path, error)
+                self.assertIs(raised.exception, error)
+                self.assertEqual(path.stat().st_mode, before)
 
 
 if __name__ == "__main__":
