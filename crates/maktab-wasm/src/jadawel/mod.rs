@@ -11,6 +11,7 @@
 
 pub mod clock;
 pub mod grid;
+mod pivot;
 
 use crate::dispatch::EngineSession;
 use crate::fonts::{sha256, FontStore};
@@ -41,6 +42,7 @@ use maktab_protocol::web::sheet::{
     GridNavDirection, GridPatch, GridRange, GridViewport, RowId, SheetCacheState, SheetExportMode,
     SheetId, WorkbookSummary,
 };
+use maktab_protocol::web::studio::{StudioAsk, StudioView};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use std::sync::Arc;
 
@@ -871,6 +873,15 @@ impl EngineSession for JadawelSession {
                     (None, status)
                 }
             },
+            Command::Studio(edit) => {
+                self.apply_pivot(edit)?;
+                let status = if self.session()?.recalc_report().incomplete() {
+                    PatchStatus::Partial
+                } else {
+                    PatchStatus::Complete
+                };
+                (None, status)
+            }
             _ => return Err(WebErrorCode::Unsupported),
         };
 
@@ -1137,6 +1148,13 @@ impl EngineSession for JadawelSession {
         self.fingerprint_cache = None;
         self.editable = false;
         self.cache_only = true;
+    }
+
+    fn studio_ask(&mut self, ask: &StudioAsk, _bytes: &[u8]) -> Result<StudioView, WebErrorCode> {
+        match ask {
+            StudioAsk::Pivot(area) => self.pivot_view(area).map(StudioView::Pivot),
+            _ => Err(WebErrorCode::Unsupported),
+        }
     }
 
     fn sheet_inspect(&self) -> Result<WorkbookSummary, WebErrorCode> {

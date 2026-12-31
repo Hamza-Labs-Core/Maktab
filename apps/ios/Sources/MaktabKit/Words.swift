@@ -12,6 +12,17 @@ public enum Word: String, CaseIterable, Sendable {
     case signInDone, theme, themeSystem, themeLight, themeDark, hideContent, hideContentDetail
     case errorUnsupported, errorPermission, errorBudget, errorKey, errorStale, errorOffline, errorInternal
     case errorNoCamera, inbox, inboxPdf, inboxOffice, inboxDiagram, inboxImage, inboxOther, inboxRemove
+    case undoEdit, redoEdit, changeRefused, bold, italic, underline, strikethrough, textKind, bodyText
+    case headingLevel, alignStart, alignCenter, alignEnd, alignJustify, bulletedList, numberedList, textLtr
+    case textRtl, fillTools, fillFrom, fillTo, fillCopy, fillSeries, fillWrong, fillDone, slideTools
+    case slideNow, slideEarlier, slideLater, slideCopy, slideDelete, slidePrevious, slideNext, objectLeft
+    case objectRight, objectUp, objectDown, objectWider, objectNarrower, objectTaller, objectShorter
+    case objectShape, objectTable, objectPicture, objectChart, objectOther, objectsEmpty, layerTools
+    case layerFirst, layerItems, layerShow, layerHide, layerLock, layerUnlock, layerName, layerAdd, arrange
+    case arrangeTopDown, arrangeLeftToRight, arrangeRightToLeft, arrangeTree, arrangeOrganization
+    case arrangeCircle, arrangeOrganic, arrangeMindMap, arrangeCompact, formTools, formMissing, formMore
+    case formClear, formRequired, formChoose, formBox, issueReadOnly, issueDate, issueNumber, issueDigits
+    case issueLetter, issueTooLong
 }
 
 /// Speaks one of the two languages, whatever the device speaks.
@@ -36,6 +47,12 @@ public struct Words: Sendable {
         case .offline: self(.errorOffline)
         case .internal: self(.errorInternal)
         }
+    }
+
+    /// Why a change was not made. Unlike a file, a change that is not supported is not damaged.
+    public func refusal(_ error: any Error) -> String {
+        let code = FailureCode(error)
+        return code == .unsupported ? self(.changeRefused) : self(code)
     }
 
     static func bundle(_ language: Language) -> Bundle? {

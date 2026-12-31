@@ -28,6 +28,7 @@ use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_NODE_TEXT_BYTES,
     MAX_PATCH_NODES,
 };
+use maktab_protocol::web::studio::{StudioAsk, StudioView};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use nosos_core::edit::{
     next_paragraph_format, typed_format, DocPos, DocRange, EditChange, EditSession,
@@ -40,6 +41,7 @@ use std::sync::atomic::AtomicBool;
 use unicode_segmentation::UnicodeSegmentation;
 
 mod caret;
+mod merge;
 use caret::{Drawn, Place};
 
 /// The shell cuts a long text into parts of this size.
@@ -138,6 +140,8 @@ pub struct NososAdapter {
     max_export_bytes: usize,
     clock: fn() -> u64,
     rich: Option<Open>,
+    /// Who the letter goes to. It is only kept here, and only until the letter is closed.
+    recipients: Option<merge::List>,
 }
 
 fn is_rtl(ch: char) -> bool {
@@ -1674,6 +1678,7 @@ impl NososAdapter {
             max_export_bytes: limits.max_export_bytes,
             clock,
             rich: None,
+            recipients: None,
         }
     }
 
@@ -2152,6 +2157,20 @@ impl EngineSession for NososAdapter {
 
     fn close(&mut self) {
         self.rich = None;
+        self.recipients = None;
         self.plain.close();
+    }
+
+    fn studio_ask(&mut self, ask: &StudioAsk, bytes: &[u8]) -> Result<StudioView, WebErrorCode> {
+        self.merge_ask(ask, bytes)
+    }
+
+    fn studio_letters(
+        &mut self,
+        first: u32,
+        count: u32,
+        arabic: bool,
+    ) -> Result<Vec<u8>, WebErrorCode> {
+        self.merge_letters(first, count, arabic)
     }
 }

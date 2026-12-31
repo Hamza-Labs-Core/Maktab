@@ -331,3 +331,54 @@ pub const ALL: [&str; 62] = [
     JUSTIFY,
     NONE,
 ];
+
+/// Add: a plus sign.
+pub const ADD: &str =
+    icon!(r#"<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>"#);
+
+/// Locked: a closed padlock.
+pub const LOCKED: &str = icon!(
+    r#"<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>"#
+);
+
+/// The one before (directional).
+pub const PREVIOUS: &str = icon!(dir r#"<polyline points="15 5 8 12 15 19"/>"#);
+
+/// The one after (directional).
+pub const FOLLOWING: &str = icon!(dir r#"<polyline points="9 5 16 12 9 19"/>"#);
+
+/// Rows: a table with one row filled.
+pub const ROWS: &str = icon!(
+    r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9.5h18v5H3z" fill="currentColor"/>"#
+);
+
+/// Columns: a table with one column filled.
+pub const COLUMNS: &str = icon!(
+    r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4h6v16H9z" fill="currentColor"/>"#
+);
+
+/// Filter: a funnel.
+pub const FILTER: &str = icon!(r#"<polygon points="3 4 21 4 14 12.5 14 20 10 18 10 12.5 3 4"/>"#);
+
+/// Sum: a sigma.
+pub const SUM: &str = icon!(r#"<polyline points="18 7 18 4 6 4 13 12 6 20 18 20 18 17"/>"#);
+
+/// Mail merge: an envelope before a second one.
+pub const LETTERS: &str = icon!(
+    r#"<rect x="2" y="8" width="16" height="12" rx="2"/><polyline points="2 10 10 15.5 18 10"/><path d="M6 4h14a2 2 0 0 1 2 2v9"/>"#
+);
+
+/// PivotTable: a table with its headings filled.
+pub const PIVOT: &str = icon!(
+    r#"<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="3" y1="9" x2="21" y2="9"/><path d="M9 3h10a2 2 0 0 1 2 2v4H9z" fill="currentColor"/>"#
+);
+
+/// Slide layout: a slide with a title and two parts.
+pub const LAYOUT: &str = icon!(
+    r#"<rect x="3" y="4" width="18" height="16" rx="2"/><line x1="7" y1="8" x2="17" y2="8"/><rect x="6.5" y="11.5" width="4.5" height="5"/><rect x="13" y="11.5" width="4.5" height="5"/>"#
+);
+
+/// Form: a page with a line to fill in and a ticked box.
+pub const FORM: &str = icon!(
+    r#"<rect x="4" y="3" width="16" height="18" rx="2"/><line x1="8" y1="8" x2="16" y2="8"/><rect x="8" y="12" width="5" height="5"/><polyline points="9.2 14.4 10.3 15.5 14.5 11"/>"#
+);

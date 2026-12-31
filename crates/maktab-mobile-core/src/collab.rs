@@ -37,6 +37,7 @@ const REFERENCE: &str = "ref";
 const PARAGRAPH: &str = "paragraph";
 const CELL: &str = "cell";
 const INK: &str = "ink-stroke";
+const STEP: &str = "studio-step";
 
 /// Whether the last edit is safe, in the words of the SDK.
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
@@ -109,6 +110,13 @@ pub(crate) enum Saved {
     },
 }
 
+/// What happens to the steps of a document together with its texts.
+pub(crate) enum StepChange<'a> {
+    Keep,
+    Add(Uuid, &'a str),
+    Remove(Uuid),
+}
+
 struct Node {
     reference: String,
     kind: String,
@@ -150,7 +158,12 @@ fn target_of(reference: &str) -> Option<EditTarget> {
     parts.next().is_none().then_some(target)
 }
 
-fn random_uuid() -> Result<Uuid, MobileError> {
+/// A stroke whose slide was deleted keeps its number, so that undo finds it again.
+fn ink_reference(surface: Option<u32>) -> String {
+    surface.map_or_else(|| "i/gone".into(), |surface| format!("i/{surface}"))
+}
+
+pub(crate) fn random_uuid() -> Result<Uuid, MobileError> {
     let random: [u8; 16] = random_array(&OsRandom).map_err(|_| MobileError::Internal)?;
     Ok(uuid::Builder::from_random_bytes(random).into_uuid())
 }
@@ -272,17 +285,18 @@ impl OfflineStore {
         Ok(())
     }
 
-    /// Keep the change of one paragraph or cell from `before` to `after`.
-    pub(crate) fn record_text(
-        &mut self,
+    /// The change of one paragraph or cell from `before` to `after`, and its node after that.
+    /// Nothing when the journal says so already.
+    fn text_intents(
+        &self,
         target: EditTarget,
         before: &str,
         after: &str,
-        ime: bool,
-    ) -> Result<(), MobileError> {
+        intents: &mut Vec<Intent>,
+    ) -> Option<(EntityId, Node)> {
+        let old = intents.len();
         let (reference, kind) = reference_of(target);
         let id = mint_entity_id(self.scope.doc_id, self.source, &reference);
-        let mut intents = Vec::new();
         let known = self.nodes.get(&id).map(|node| node.text.clone());
         let live = match known {
             Some(text) => text,
@@ -329,21 +343,143 @@ impl OfflineStore {
                 });
             }
         }
-        if intents.is_empty() {
+        (intents.len() > old).then(|| {
+            let node = Node {
+                reference,
+                kind: kind.into(),
+                text: after.into(),
+            };
+            (id, node)
+        })
+    }
+
+    /// Keep the change of one paragraph or cell from `before` to `after`.
+    pub(crate) fn record_text(
+        &mut self,
+        target: EditTarget,
+        before: &str,
+        after: &str,
+        ime: bool,
+    ) -> Result<(), MobileError> {
+        let mut intents = Vec::new();
+        let Some((id, node)) = self.text_intents(target, before, after, &mut intents) else {
             return Ok(());
-        }
+        };
         let source = if ime {
             ActionSource::ImeComposition
         } else {
             ActionSource::UserEdit
         };
         self.commit(intents, source)?;
-        let node = Node {
-            reference,
-            kind: kind.into(),
-            text: after.into(),
-        };
         self.nodes.insert(id, node);
+        Ok(())
+    }
+
+    /// The paragraphs and cells that were typed in, with their text.
+    pub(crate) fn texts(&self) -> Vec<(EditTarget, String)> {
+        self.saved()
+            .into_iter()
+            .filter_map(|saved| match saved {
+                Saved::Text { target, text } => Some((target, text)),
+                Saved::Ink { .. } => None,
+            })
+            .collect()
+    }
+
+    fn number_of(node: &Node) -> Option<u64> {
+        if node.kind != STEP {
+            return None;
+        }
+        node.reference.strip_prefix("s/")?.parse().ok()
+    }
+
+    /// Every step in the order in which they were made.
+    pub(crate) fn steps(&self) -> Vec<(Uuid, String)> {
+        let mut steps: Vec<_> = self
+            .nodes
+            .iter()
+            .filter_map(|(id, node)| Some((Self::number_of(node)?, id.0, &node.text)))
+            .collect();
+        steps.sort_unstable();
+        steps
+            .into_iter()
+            .map(|(_, id, text)| (id, text.clone()))
+            .collect()
+    }
+
+    /// Keep a step, or take one away, together with what it did to the texts and pen strokes
+    /// that are known here. All of it is kept, or nothing.
+    pub(crate) fn record_step(
+        &mut self,
+        step: &StepChange<'_>,
+        texts: &[(EditTarget, String)],
+        ink: &[(Uuid, Option<u32>)],
+    ) -> Result<(), MobileError> {
+        let mut intents = Vec::new();
+        let mut nodes = Vec::new();
+        let mut gone = None;
+        match step {
+            StepChange::Keep => {}
+            StepChange::Add(id, text) => {
+                let last = self.nodes.values().filter_map(Self::number_of).max();
+                let node = Node {
+                    reference: format!("s/{}", last.map_or(0, |last| last.saturating_add(1))),
+                    kind: STEP.into(),
+                    text: (*text).to_owned(),
+                };
+                let id = EntityId(*id);
+                intents.push(Intent::CreateNode {
+                    id,
+                    parent: None,
+                    index: None,
+                    node_kind: STEP.into(),
+                    attrs: BTreeMap::from([(REFERENCE.into(), node.reference.clone())]),
+                });
+                intents.push(Intent::TextInsert {
+                    target: id,
+                    pos: 0,
+                    text: node.text.clone(),
+                });
+                nodes.push((id, node));
+            }
+            StepChange::Remove(id) => {
+                let id = EntityId(*id);
+                if !self.nodes.contains_key(&id) {
+                    return Err(MobileError::Stale);
+                }
+                intents.push(Intent::DeleteNode { id });
+                gone = Some(id);
+            }
+        }
+        for (target, text) in texts {
+            nodes.extend(self.text_intents(*target, text, text, &mut intents));
+        }
+        for (stroke, surface) in ink {
+            let id = EntityId(*stroke);
+            let reference = ink_reference(*surface);
+            let Some(node) = self.nodes.get(&id).filter(|n| n.reference != reference) else {
+                continue;
+            };
+            intents.push(Intent::SetAttr {
+                id,
+                key: REFERENCE.into(),
+                value: Some(reference.clone()),
+            });
+            let node = Node {
+                reference,
+                kind: INK.into(),
+                text: node.text.clone(),
+            };
+            nodes.push((id, node));
+        }
+        if intents.is_empty() {
+            return Ok(());
+        }
+        self.commit(intents, ActionSource::UserEdit)?;
+        if let Some(id) = gone {
+            self.nodes.remove(&id);
+        }
+        self.nodes.extend(nodes);
         Ok(())
     }
 
@@ -358,7 +494,7 @@ impl OfflineStore {
         if self.nodes.contains_key(&id) {
             return Ok(());
         }
-        let reference = format!("i/{surface}");
+        let reference = ink_reference(Some(surface));
         let intents = vec![
             Intent::CreateNode {
                 id,

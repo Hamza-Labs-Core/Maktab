@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.fragment.app.FragmentActivity
 import dev.hamzalabs.maktab.R
+import dev.hamzalabs.maktab.core.generated.EngineKind
 import dev.hamzalabs.maktab.core.generated.ExportChoice
 import dev.hamzalabs.maktab.core.generated.MobileException
 import dev.hamzalabs.maktab.core.generated.SaveReport
@@ -60,7 +61,7 @@ import dev.hamzalabs.maktab.ui.ToolSwitch
 import dev.hamzalabs.maktab.ui.words
 import kotlinx.coroutines.launch
 
-private enum class Panel { NONE, EDIT, SIGN }
+private enum class Panel { NONE, EDIT, STUDIO, SIGN }
 
 @Composable
 fun ViewerScreen(model: ViewerModel, activity: FragmentActivity, onBack: () -> Unit) {
@@ -76,7 +77,17 @@ fun ViewerScreen(model: ViewerModel, activity: FragmentActivity, onBack: () -> U
     val sheets = info.surfaces.firstOrNull()?.sheet == true
 
     fun tell(error: MobileException) {
-        scope.launch { notes.showSnackbar(context.getString(words(ViewerModel.code(error)))) }
+        scope.launch { notes.showSnackbar(context.getString(refusal(error))) }
+    }
+
+    fun step(work: suspend () -> Boolean) {
+        scope.launch {
+            try {
+                work()
+            } catch (error: MobileException) {
+                tell(error)
+            }
+        }
     }
 
     var choosing by remember { mutableStateOf(false) }
@@ -117,6 +128,14 @@ fun ViewerScreen(model: ViewerModel, activity: FragmentActivity, onBack: () -> U
                     )
                 },
                 actions = {
+                    if (model.history.canUndo || model.history.canRedo) {
+                        ToolButton(R.drawable.ic_undo, R.string.undo_edit, enabled = model.history.canUndo) {
+                            step(model::undoEdit)
+                        }
+                        ToolButton(R.drawable.ic_redo, R.string.redo_edit, enabled = model.history.canRedo) {
+                            step(model::redoEdit)
+                        }
+                    }
                     ToolSwitch(R.drawable.ic_page_dark, R.string.page_colour, darkPages) { darkPages = it }
                     Box {
                         ToolButton(R.drawable.ic_export, R.string.export) {
@@ -156,6 +175,11 @@ fun ViewerScreen(model: ViewerModel, activity: FragmentActivity, onBack: () -> U
                         }
                         if (info.editable) {
                             ToolButton(R.drawable.ic_edit, R.string.edit, Modifier.testTag("edit")) { panel = Panel.EDIT }
+                        }
+                        // The look of a paragraph is changed where its text is.
+                        if (info.studio && info.engine != EngineKind.NOSOS) {
+                            val (icon, name) = studioTool(info.engine)
+                            ToolButton(icon, name, Modifier.testTag("studio")) { panel = Panel.STUDIO }
                         }
                         model.signatures?.let { SignatureBadge(it) { panel = Panel.SIGN } }
                         Spacer(Modifier.weight(1f))
@@ -201,6 +225,7 @@ fun ViewerScreen(model: ViewerModel, activity: FragmentActivity, onBack: () -> U
     when (panel) {
         Panel.NONE -> Unit
         Panel.EDIT -> EditSheet(model, ::tell) { panel = Panel.NONE }
+        Panel.STUDIO -> StudioSheet(model, page, ::tell) { panel = Panel.NONE }
         Panel.SIGN -> SignSheet(model, activity) { panel = Panel.NONE }
     }
 }

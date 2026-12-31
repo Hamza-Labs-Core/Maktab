@@ -14,6 +14,7 @@ use crate::fonts::{sha256, FontStore};
 use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{checked_len, Surface};
 use crate::rosoom_hold::{Hand, Moved};
+use crate::rosoom_layers::{self, ActiveLayer};
 use crate::rosoom_line::LineParts;
 use crate::{rosoom_line, rosoom_look, rosoom_sharp};
 use maktab_protocol::web::frame::{Command, Meta, Op, Point, Viewport, Window};
@@ -30,6 +31,7 @@ use maktab_protocol::web::scene::{
     TextStyle, TypeJoin, MAX_DIAGRAM_PAGES, MAX_EDGE_POINTS, MAX_SCENE_NAME_BYTES,
     MAX_SUMMARY_EDGES, MAX_SUMMARY_NODES,
 };
+use maktab_protocol::web::studio::{StudioAsk, StudioView};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use rosoom_core::edit::{
     Cell, DiagramPage, DiagramSession, Held, Lettering, Look, NodeKind, Port, RouteKind, Terminal,
@@ -76,6 +78,8 @@ pub struct RosoomSession {
     source_digest: [u8; 32],
     doc: Option<RosoomDoc>,
     active_page: usize,
+    /// Where new shapes go.
+    active_layer: ActiveLayer,
     rev: u32,
     dirty: bool,
     last_partial: bool,
@@ -611,6 +615,7 @@ impl RosoomSession {
             source_digest: [0; 32],
             doc: None,
             active_page: 0,
+            active_layer: ActiveLayer::default(),
             rev: 0,
             dirty: false,
             last_partial: false,
@@ -635,10 +640,11 @@ impl RosoomSession {
 
     pub fn fingerprint(&self) -> [u8; 32] {
         let mut buf = Vec::new();
-        buf.extend_from_slice(b"rosoom-v7");
+        buf.extend_from_slice(b"rosoom-v8");
         buf.extend_from_slice(self.format.as_str().as_bytes());
         buf.extend_from_slice(&self.source_digest);
         buf.extend_from_slice(&(self.active_page as u32).to_le_bytes());
+        self.active_layer.hash(&mut buf);
         match &self.doc {
             Some(RosoomDoc::Editable(session)) => {
                 buf.push(1);
@@ -649,6 +655,11 @@ impl RosoomSession {
                     buf.extend_from_slice(page.name.as_bytes());
                     buf.extend_from_slice(&page.width.to_bits().to_le_bytes());
                     buf.extend_from_slice(&page.height.to_bits().to_le_bytes());
+                    buf.extend_from_slice(&(page.layers.len() as u32).to_le_bytes());
+                    for layer in &page.layers {
+                        hash_text(&mut buf, &layer.name);
+                        buf.push(u8::from(layer.hidden) | (u8::from(layer.locked) << 1));
+                    }
                     buf.extend_from_slice(&(page.nodes.len() as u32).to_le_bytes());
                     for node in &page.nodes {
                         buf.extend_from_slice(&node.id.to_le_bytes());
@@ -864,9 +875,11 @@ impl RosoomSession {
                         rtl,
                     } => {
                         let p = *page as usize;
+                        let layer = self.active_layer.on(session, p);
                         let id = session
-                            .add_node(
+                            .insert_node(
                                 p,
+                                layer,
                                 to_node_kind(*kind),
                                 Box2::new(bounds.x(), bounds.y(), bounds.w(), bounds.h()),
                                 label.clone(),
@@ -1028,6 +1041,10 @@ impl RosoomSession {
                 };
                 (name, focus_id)
             }
+            Command::Studio(edit) => (
+                edit.scene_action(),
+                rosoom_layers::apply(session, edit, &mut self.active_layer)?,
+            ),
             _ => return Err(WebErrorCode::Unsupported),
         };
 
@@ -1547,6 +1564,7 @@ impl EngineSession for RosoomSession {
         self.original_bytes = bytes.to_vec();
         self.source_digest = sha256(bytes);
         self.active_page = 0;
+        self.active_layer = ActiveLayer::default();
         self.rev = 0;
         self.forget_pictures();
         self.line = None;
@@ -1671,6 +1689,7 @@ impl EngineSession for RosoomSession {
         self.source_digest = [0; 32];
         self.doc = Some(RosoomDoc::Editable(Box::new(session)));
         self.active_page = 0;
+        self.active_layer = ActiveLayer::default();
         self.rev = 0;
         self.forget_pictures();
         self.line = None;
@@ -1843,6 +1862,7 @@ impl EngineSession for RosoomSession {
         self.original_bytes.clear();
         self.source_digest = [0; 32];
         self.active_page = 0;
+        self.active_layer = ActiveLayer::default();
         self.rev = 0;
         self.forget_pictures();
         self.line = None;
@@ -1858,6 +1878,18 @@ impl EngineSession for RosoomSession {
         self.saved_plain.clear();
         self.look = None;
         self.text_open = None;
+    }
+
+    fn studio_ask(&mut self, ask: &StudioAsk, _bytes: &[u8]) -> Result<StudioView, WebErrorCode> {
+        let StudioAsk::Layers { page } = *ask else {
+            return Err(WebErrorCode::Unsupported);
+        };
+        match self.doc.as_ref().ok_or(WebErrorCode::Conflict)? {
+            RosoomDoc::Editable(session) => {
+                rosoom_layers::view(session, page, self.active_layer).map(StudioView::Layers)
+            }
+            RosoomDoc::ReadOnly(_) => Err(WebErrorCode::Permission),
+        }
     }
 
     fn scene_inspect(&self) -> Result<SceneReply, WebErrorCode> {

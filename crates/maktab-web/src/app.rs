@@ -64,8 +64,10 @@ use crate::shell_views::{
     QueuedFilesView, SideRailView, StatusBarView, SuiteMenuView,
 };
 use crate::step_keys;
+use crate::studio::{self, Act, Effect as StudioEffect, Place, StudioState};
+use crate::studio_views::{icon_of, MarkLayer, StudioPanel};
 use crate::suite::SuiteApp;
-use crate::supervisor::EngineStatus;
+use crate::supervisor::{EngineStatus, StudioTopic};
 use crate::theme::{Theme, THEME_STORAGE_KEY};
 use crate::tooltip::{self, tip};
 use crate::wathaeq::search::WathaeqSearchState;
@@ -73,8 +75,8 @@ use crate::wathaeq::semantics::{format_page_position, PdfSemanticsStore};
 use crate::wathaeq::viewer::{PageFailed, PageNavOutcome, SummaryFollowup, WathaeqViewerState};
 use crate::wathaeq::views::{PdfOverlayView, WathaeqViewActions, WathaeqViewerView};
 use crate::worker_host::{
-    EngineEvent, EngineHost, EngineView, PdfHostEvent, SceneHostEvent, SheetHostEvent, CANVAS_ID,
-    SEMANTICS_ID, SHARP_ID,
+    EngineEvent, EngineHost, EngineView, PdfHostEvent, SceneHostEvent, SheetHostEvent,
+    StudioHostEvent, CANVAS_ID, SEMANTICS_ID, SHARP_ID,
 };
 use js_sys::{Array, Date, Object, Reflect, Uint8Array};
 use leptos::ev;
@@ -85,6 +87,7 @@ use maktab_protocol::web::pdf::UnlockInput;
 use maktab_protocol::web::scene::{
     AudienceEvent, SceneFallbackReason, SceneOp, ScenePoint, SceneTarget,
 };
+use maktab_protocol::web::studio::{GridArea, StudioAsk};
 use maktab_protocol::web::{
     LocalFormat, WebEngine, WebErrorCode, DEFAULT_SESSION_MEMORY_ALLOWANCE,
 };
@@ -464,6 +467,7 @@ pub fn AppShell() -> impl IntoView {
     let rosoom_state = RwSignal::new(RosoomEditorState::default());
     let shara2e7_state = RwSignal::new(Shara2e7EditorState::default());
     let present_elapsed_ms = RwSignal::new(0u64);
+    let studio = RwSignal::new(StudioState::default());
     let audience_popup = StoredValue::new_local(None::<web_sys::Window>);
     let audience_handshake = StoredValue::new_local(None::<AudienceHandshake>);
     let pdf_viewer = RwSignal::new(WathaeqViewerState::default());
@@ -2529,6 +2533,7 @@ pub fn AppShell() -> impl IntoView {
                     shara2e7_state.update(Shara2e7EditorState::reset);
                     close_audience_popup();
                     rich.reset();
+                    studio.update(StudioState::reset);
                     ime_draft.set(None);
                     export_pending.set_value(None);
                     export_refused.set_value(None);
@@ -2605,6 +2610,7 @@ pub fn AppShell() -> impl IntoView {
                 if engine_session.get_value().is_some() {
                     engine_session.set_value(None);
                     rich.reset();
+                    studio.update(StudioState::reset);
                     ime_draft.set(None);
                     export_pending.set_value(None);
                     export_refused.set_value(None);
@@ -4323,6 +4329,249 @@ pub fn AppShell() -> impl IntoView {
         }
     };
 
+    // The panel beside the document. Each app has one of its own.
+    let studio_engine = Memo::new(move |_| {
+        if is_sheet_document.get() {
+            Some(WebEngine::Jadawel)
+        } else if is_pdf_document.get() {
+            Some(WebEngine::Wathaeq)
+        } else if is_rosoom_document.get() {
+            rosoom_state
+                .with(RosoomEditorState::can_edit)
+                .then_some(WebEngine::Rosoom)
+        } else if is_shara2e7_document.get() {
+            let presents = shara2e7_state.with(|d| d.presenter.is_presenting());
+            (!presents).then_some(WebEngine::Shara2e7)
+        } else {
+            let view = engine_view.get();
+            (view.rich && !view.opening).then_some(WebEngine::Nosos)
+        }
+    });
+    let studio_place = StoredValue::new_local(Box::new(move || {
+        let mut place = Place {
+            arabic: locale.get() == Locale::Ar,
+            today: local_civil_date(),
+            ..Place::default()
+        };
+        match studio_engine.get() {
+            Some(WebEngine::Jadawel) => sheet_grid.with(|grid| {
+                let (start_row, start_col, end_row, end_col) = grid.selection_bounds();
+                place.cells = GridArea {
+                    sheet: grid.active_sheet,
+                    start_row,
+                    start_col,
+                    end_row,
+                    end_col,
+                };
+            }),
+            Some(WebEngine::Wathaeq) => {
+                pdf_viewer.with(|viewer| {
+                    place.slot = viewer.active_slot;
+                    place.can_edit = viewer.can_organize();
+                    // Of a very long document only some pages are known here.
+                    if viewer.pages().len() == viewer.total_pages() as usize {
+                        place.slots = viewer.pages().iter().map(|page| page.slot).collect();
+                    }
+                });
+                place.found = pdf_search.with(|search| {
+                    let found = search.results.matches.iter();
+                    found
+                        .flat_map(|found| found.rects.iter().map(|rect| (found.slot, *rect)))
+                        .collect()
+                });
+            }
+            Some(WebEngine::Rosoom) => place.page = rosoom_state.with(|st| st.active_page),
+            Some(WebEngine::Shara2e7) => shara2e7_state.with(|deck| {
+                place.slide = deck.active_slide;
+                let summary = deck.summary.as_ref();
+                place.can_edit = summary.is_some_and(|summary| summary.editing);
+                place.slides = summary.map_or_else(Vec::new, |summary| {
+                    summary.slides.iter().map(|slide| slide.id).collect()
+                });
+            }),
+            _ => {}
+        }
+        place
+    }) as Box<dyn Fn() -> Place>);
+    let studio_place_now = move || untrack(|| studio_place.with_value(|place| place()));
+    let press_id = move |id: &str| {
+        if let Some(input) = input_by_id(id) {
+            input.click();
+        }
+    };
+    let run_studio = keep(move |effects: Vec<StudioEffect>| {
+        let host = engine_host.get_value();
+        for effect in effects {
+            match effect {
+                StudioEffect::Ask(ask) => {
+                    let topic = StudioTopic::of(&ask);
+                    if let Err(code) = host.studio_ask(ask, None) {
+                        studio.update(|state| state.failed(topic, code));
+                    }
+                }
+                StudioEffect::List(tabs, list) => {
+                    let len = list.len() as u32;
+                    let ask = StudioAsk::Recipients { tabs, len };
+                    if let Err(code) = host.studio_ask(ask, Some(list)) {
+                        studio.update(|state| state.failed(StudioTopic::Recipients, code));
+                    }
+                }
+                StudioEffect::Edit(edits) => {
+                    // What is being typed on a slide or diagram goes first.
+                    if !save_scene_text() {
+                        studio.update(StudioState::unchanged);
+                    } else if let Err(code) = host.studio_edit(edits) {
+                        studio.update(|state| state.refused(code));
+                    }
+                }
+                StudioEffect::Insert(text) => rich.insert(&text),
+                StudioEffect::PickList => press_id("studioListFile"),
+                StudioEffect::PickPdf => press_id("studioPdfFile"),
+                StudioEffect::EditSlides => {
+                    apply_scene_op.with_value(|f| f(SceneOp::BeginDeckEdit));
+                }
+                StudioEffect::SaveVisio => export_scene.with_value(|f| f(LocalFormat::Vsdx)),
+            }
+        }
+    });
+    let act_in_studio = StoredValue::new_local(Box::new(move |act: Act, value: String| {
+        let place = studio_place_now();
+        let effects = studio.try_update(|state| state.act(act, &value, &place));
+        run_studio(effects.unwrap_or_default());
+    }) as Box<dyn Fn(Act, String)>);
+    let close_studio = StoredValue::new_local(Box::new(move || {
+        studio.update(StudioState::close);
+        focus_by_id("btnStudio");
+    }) as Box<dyn Fn()>);
+    let toggle_studio = move || {
+        if studio.with_untracked(StudioState::is_open) {
+            return close_studio.with_value(|close| close());
+        }
+        if let Some(engine) = studio_engine.get_untracked() {
+            let place = studio_place_now();
+            let effects = studio.try_update(|state| state.show(engine, &place));
+            run_studio(effects.unwrap_or_default());
+        }
+    };
+    engine_host.get_value().set_studio_listener(move |event| {
+        let effects = match event {
+            StudioHostEvent::View { topic, view, .. } => {
+                let place = studio_place_now();
+                studio.try_update(|state| state.answered(topic, *view, &place))
+            }
+            StudioHostEvent::Failed { topic, code } => {
+                studio.update(|state| state.failed(topic, code));
+                None
+            }
+            StudioHostEvent::Refused(code) => {
+                studio.update(|state| state.refused(code));
+                None
+            }
+            StudioHostEvent::Unchanged => {
+                studio.update(StudioState::unchanged);
+                None
+            }
+            StudioHostEvent::Letters(bytes) => {
+                let format = LocalFormat::Docx;
+                let own = supervisor
+                    .read_value()
+                    .active_source()
+                    .map_or_else(String::new, |source| source.display_name.clone());
+                let (stem, _) = split_filename(&own);
+                let letters = text_now(strings, |s| &s.studio_letters);
+                let name = sanitize_download_name(&format!("{stem} - {letters}.docx"), format);
+                if downloads.offer(&bytes, &name, format.mime_type()).is_ok() {
+                    studio.update(StudioState::letters_done);
+                    say(|s| &s.toast_download_offered);
+                } else {
+                    studio.update(|state| {
+                        state.failed(StudioTopic::Letters, WebErrorCode::Conflict);
+                    });
+                    say(|s| &s.save_failed);
+                }
+                None
+            }
+        };
+        run_studio(effects.unwrap_or_default());
+    });
+    // The panel follows the document: every change, another page, and the start of editing.
+    Effect::new(move |was: Option<Option<(u32, u32, u32, bool)>>| {
+        if !studio.with(StudioState::is_open) {
+            return None;
+        }
+        let view = engine_view.get();
+        let (page, can_edit) = studio_place.with_value(|place| {
+            let place = place();
+            (place.page, place.can_edit)
+        });
+        let old = was.flatten();
+        if view.status != EngineStatus::Ready || view.busy {
+            return old;
+        }
+        let now = Some((view.generation, view.rev, page, can_edit));
+        if old.is_some() && old != now {
+            untrack(|| {
+                let place = studio_place_now();
+                let effects = studio.try_update(|state| state.changed(&place));
+                run_studio(effects.unwrap_or_default());
+            });
+        }
+        now
+    });
+    let studio_problem =
+        Memo::new(move |_| strings.with(|t| studio.with(|state| state.problem(t))));
+    Effect::new(move |_| {
+        if let Some(problem) = studio_problem.get() {
+            announce_error(problem);
+        }
+    });
+    // A file for the panel: a list of recipients, or a PDF whose pages are added.
+    let on_studio_file = move |ev: ev::Event, is_list: bool| {
+        let input = ev.target().and_then(|target| {
+            let input = target.dyn_into::<web_sys::HtmlInputElement>();
+            input.ok()
+        });
+        let Some(input) = input else {
+            return;
+        };
+        let file = input.files().and_then(|files| files.get(0));
+        input.set_value("");
+        let Some(file) = file else {
+            return;
+        };
+        let of = engine_session.get_value();
+        spawn_local(async move {
+            // Far more than either can be is not read at all.
+            const MOST: f64 = 16.0 * 1024.0 * 1024.0;
+            let bytes = if file.size() > MOST {
+                vec![0; MOST as usize / 2]
+            } else {
+                let read = wasm_bindgen_futures::JsFuture::from(file.array_buffer());
+                match read.await {
+                    Ok(buffer) => Uint8Array::new(&buffer).to_vec(),
+                    Err(_) => Vec::new(),
+                }
+            };
+            if engine_session.get_value() != of {
+                return;
+            }
+            let effects = studio.try_update(|state| {
+                if is_list {
+                    state.take_list(&file.name(), bytes)
+                } else {
+                    state.take_pdf(&bytes)
+                }
+            });
+            run_studio(effects.unwrap_or_default());
+        });
+    };
+
+    let studio_name = move || {
+        let engine = studio_engine.get();
+        engine.map_or_else(String::new, |engine| {
+            strings.with(|t| studio::title(engine, t).clone())
+        })
+    };
     let is_editor_open = move || filename.get().is_some();
     let current_app = move || match route.get() {
         Route::Local(WebEngine::Jadawel) => SuiteApp::Jadawel,
@@ -4784,6 +5033,21 @@ pub fn AppShell() -> impl IntoView {
                         on:click=move |_| keep_editing_action()
                     ></button>
                     {tip("tip-keep-top", tr(|s| &s.keep_editing), shortcut_label(CommandId::KeepEditing))}
+                    <Show when=live(move || studio_engine.get().is_some())>
+                        <button
+                            type="button"
+                            class="icon-btn"
+                            id="btnStudio"
+                            aria-label=live(studio_name)
+                            aria-expanded=live(move || studio.with(StudioState::is_open).to_string())
+                            aria-controls="studioPanel"
+                            aria-describedby="tip-studio"
+                            data-tip="tip-studio"
+                            inner_html=live(move || studio_engine.get().map_or("", icon_of))
+                            on:click=move |_| toggle_studio()
+                        ></button>
+                        {tip("tip-studio", studio_name, None)}
+                    </Show>
                 </nav>
                 <span class="tb-divider" aria-hidden="true"></span>
                 <span class="tb-doc-title" class:has-file=live(is_editor_open) id="tbDocTitle">
@@ -5348,6 +5612,7 @@ pub fn AppShell() -> impl IntoView {
                                         strings=strings
                                         actions=wathaeq_view_actions
                                     />
+                                    <MarkLayer studio=studio viewer=pdf_viewer strings=strings />
                                 </Show>
                             </div>
                             <DraftReview
@@ -5364,6 +5629,20 @@ pub fn AppShell() -> impl IntoView {
                             <div class="engine-semantics" id=SEMANTICS_ID aria-hidden=live(move || editable.get().to_string())></div>
                         </section>
                         </Show>
+                        <Show when=live(move || studio.with(StudioState::is_open) && studio_engine.get().is_some())>
+                            <StudioPanel
+                                engine=Signal::derive(move || studio_engine.get())
+                                studio=studio
+                                place=studio_place
+                                strings=strings
+                                on_act=act_in_studio
+                                on_close=close_studio
+                            />
+                        </Show>
+                        <input type="file" id="studioListFile" hidden accept=".csv,.tsv,.tab,.txt,.json"
+                            on:change=move |ev: ev::Event| on_studio_file(ev, true) />
+                        <input type="file" id="studioPdfFile" hidden accept=".pdf"
+                            on:change=move |ev: ev::Event| on_studio_file(ev, false) />
                     </div>
                 </div>
 

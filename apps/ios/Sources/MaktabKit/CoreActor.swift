@@ -150,7 +150,7 @@ public actor CoreActor {
         }
     }
 
-    // MARK: Text, pen and copies
+    // MARK: Text
 
     public func blocks(_ id: UInt64, first: UInt32, limit: UInt32) throws -> [EditBlock] {
         try opened(id).editBlocks(first: first, limit: limit)
@@ -167,6 +167,36 @@ public actor CoreActor {
             ime: ime
         ))
     }
+
+    public func block(_ id: UInt64, _ target: EditTarget) throws -> EditBlock { try opened(id).editBlock(target: target) }
+
+    // MARK: Everything else that can be changed
+
+    /// Do `command` on the document as it is now.
+    public func change(_ id: UInt64, _ command: StudioCommand) throws -> StudioReceipt {
+        let session = try opened(id)
+        return try session.applyStudio(command: command, baseRevision: session.info().revision)
+    }
+
+    public func undoEdit(_ id: UInt64) throws -> StudioReceipt { try opened(id).undoEdit() }
+    public func redoEdit(_ id: UInt64) throws -> StudioReceipt { try opened(id).redoEdit() }
+    public func history(_ id: UInt64) throws -> EditHistory { try opened(id).editHistory() }
+
+    /// How a paragraph looks, or the part of it from `start` to `end`.
+    public func look(_ id: UInt64, block: UInt32, start: UInt32, end: UInt32) throws -> TextLook {
+        try opened(id).textLook(block: block, startUtf16: start, endUtf16: end)
+    }
+
+    public func objects(_ id: UInt64, slide: UInt32) throws -> [SlideObject] { try opened(id).slideObjects(slide: slide) }
+    public func layers(_ id: UInt64, page: UInt32) throws -> [LayerInfo] { try opened(id).layers(page: page) }
+    public func form(_ id: UInt64) throws -> FormInfo { try opened(id).formFields() }
+
+    /// What keeps a field from taking `text`, if anything does.
+    public func check(_ id: UInt64, field: UInt32, text: String) throws -> FieldIssue? {
+        try opened(id).checkField(field: field, text: text)
+    }
+
+    // MARK: Pen and copies
 
     public func keep(_ id: UInt64, stroke: PlacedStroke) throws -> SaveReport {
         try opened(id).commitInkStroke(surface: stroke.surface, opId: stroke.id, stroke: stroke.stroke)

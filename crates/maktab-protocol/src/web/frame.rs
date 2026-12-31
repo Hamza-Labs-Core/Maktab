@@ -17,6 +17,7 @@ pub use super::pdf::{PdfEdit, PdfReply, PdfRequest};
 use super::scene::Redrawn;
 pub use super::scene::{SceneOp, SceneReply, SceneRequest};
 pub use super::sheet::{GridEdit, SheetReply, SheetRequest};
+pub use super::studio::{StudioAsk, StudioEdit, StudioView};
 use super::{LocalFormat, WebEngine, WebErrorCode};
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -238,6 +239,8 @@ pub enum Command {
     Grid(GridEdit),
     /// Rich Rosoom/Shara2e7 scene mutations (`S01-06`), using fresh wire tag 40.
     SceneOp(SceneOp),
+    /// A change made in a side panel (wire tag `41`).
+    Studio(StudioEdit),
 }
 
 /// Command family accepted by an engine.
@@ -265,6 +268,7 @@ impl Command {
     pub fn text_bytes(&self) -> usize {
         match self {
             Self::Pdf(PdfEdit::ImportXfdf(data)) => data.len(),
+            Self::Studio(StudioEdit::PagesAppend { bytes, .. }) => bytes.len(),
             Self::Text(edit) | Self::Type(Typed { edit, .. }) => edit.text.len(),
             Self::Span(SpanEdit {
                 change: SpanChange::Replace(text) | SpanChange::More(text),
@@ -297,6 +301,7 @@ impl Command {
             Self::Pdf(_) => CommandFamily::Pdf,
             Self::Sheet(_) | Self::Grid(_) => CommandFamily::Sheet,
             Self::Scene(_) | Self::SceneOp(_) => CommandFamily::Scene,
+            Self::Studio(edit) => CommandFamily::of_engine(edit.engine()),
         }
     }
 }
@@ -512,6 +517,8 @@ pub enum Request {
     Caret(CaretRequest),
     /// Rosoom/Shara2e7 inspect, hit-test, and bounded slide/page render requests (tag 40).
     Scene(SceneRequest),
+    /// What a side panel wants to know (wire tag `41`).
+    Studio(StudioAsk),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -544,6 +551,8 @@ pub enum Reply {
     Sheet(SheetReply),
     /// Rosoom/Shara2e7 inspect and hit-test replies (tag 40).
     Scene(SceneReply),
+    /// What a side panel shows (wire tag `41`).
+    Studio(StudioView),
 }
 
 /// The typed transferable that accompanies one header.
@@ -562,6 +571,7 @@ impl Request {
         match self {
             Self::Install(pack) => Attachment::Bytes(pack.br_len),
             Self::Open { len, .. } => Attachment::Bytes(*len),
+            Self::Studio(ask) => ask.attachment(),
             _ => Attachment::None,
         }
     }
@@ -585,6 +595,7 @@ impl Request {
             Self::Pdf(_) => "pdf",
             Self::Sheet(_) => "sheet",
             Self::Scene(_) => "scene",
+            Self::Studio(_) => "studio",
         }
     }
 }
@@ -1008,6 +1019,10 @@ fn write_command(w: &mut Writer, command: &Command) {
             w.u8(40);
             edit.write(w);
         }
+        Command::Studio(edit) => {
+            w.u8(41);
+            edit.write(w);
+        }
         Command::Doc(edit) => {
             w.u8(5);
             match edit {
@@ -1255,6 +1270,7 @@ fn read_command(r: &mut Reader<'_>, tag: u8) -> Result<Command, WebErrorCode> {
         7 => Command::Grid(GridEdit::read(r)?),
         8 => Command::Span(SpanEdit::read(r, MAX_COMMAND_TEXT_BYTES)?),
         40 => Command::SceneOp(SceneOp::read(r)?),
+        41 => Command::Studio(StudioEdit::read(r)?),
         _ => return Err(WebErrorCode::BadFrame),
     })
 }
@@ -1397,6 +1413,10 @@ impl WireBody for Request {
                 w.u8(40);
                 scene.write(w);
             }
+            Self::Studio(studio) => {
+                w.u8(41);
+                studio.write(w);
+            }
         }
     }
 
@@ -1436,6 +1456,7 @@ impl WireBody for Request {
             16 => Self::Sheet(SheetRequest::read(r)?),
             17 => Self::Caret(CaretRequest::read(r)?),
             40 => Self::Scene(SceneRequest::read(r)?),
+            41 => Self::Studio(StudioAsk::read(r)?),
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -1519,6 +1540,10 @@ impl WireBody for Reply {
                 w.u8(40);
                 scene.write(w);
             }
+            Self::Studio(studio) => {
+                w.u8(41);
+                studio.write(w);
+            }
         }
     }
 
@@ -1566,6 +1591,7 @@ impl WireBody for Reply {
             15 => Self::View(CaretView::read(r)?),
             14 => Self::Sheet(SheetReply::read(r)?),
             40 => Self::Scene(SceneReply::read(r)?),
+            41 => Self::Studio(StudioView::read(r)?),
             _ => return Err(WebErrorCode::BadFrame),
         })
     }

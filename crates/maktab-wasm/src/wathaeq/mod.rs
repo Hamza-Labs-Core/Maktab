@@ -5,6 +5,7 @@
 //! `wathaeq-core` and `wathaeq-render`, while maintaining deterministic `PageSlotId`
 //! identities and strict browser resource budgets.
 
+mod form;
 pub mod slots;
 pub mod tiles;
 
@@ -24,6 +25,7 @@ use maktab_protocol::web::pdf::{
     MAX_PARTIAL_REASONS, MAX_PDF_SUMMARY_LINKS, MAX_PDF_SUMMARY_PAGES, MAX_SEARCH_MATCHES,
     TILE_SIZE_PX,
 };
+use maktab_protocol::web::studio::{StudioAsk, StudioView};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use slots::SlotTable;
 use std::collections::BTreeSet;
@@ -85,6 +87,8 @@ pub struct WathaeqSession {
     labels: Vec<wathaeq_core::PageLabelRange>,
     edit_session: Option<EditSession>,
     slots: Option<SlotTable>,
+    /// Changes that wrote the file anew.
+    rewrites: form::Rewrites,
     doc_partial_reasons: Vec<PartialReason>,
     page_preflight: Vec<OnceLock<CachedPagePreflight>>,
     page_image_only: Vec<OnceLock<bool>>,
@@ -108,6 +112,7 @@ impl WathaeqSession {
             labels: Vec::new(),
             edit_session: None,
             slots: None,
+            rewrites: form::Rewrites::default(),
             doc_partial_reasons: Vec::new(),
             page_preflight: Vec::new(),
             page_image_only: Vec::new(),
@@ -129,10 +134,11 @@ impl WathaeqSession {
             return None;
         }
         let mut buf = Vec::new();
-        buf.extend_from_slice(b"wathaeq-state-v2");
+        buf.extend_from_slice(b"wathaeq-state-v3");
         buf.extend_from_slice(&self.digest);
         buf.push(u8::from(self.locked_bytes.is_some()));
         slots.write_fingerprint(&mut buf);
+        self.rewrites.write_fingerprint(&mut buf);
         Some(sha256(&buf))
     }
 
@@ -266,6 +272,7 @@ impl WathaeqSession {
         self.document = Some(Arc::new(doc));
         self.edit_session = None;
         self.slots = Some(slots);
+        self.rewrites = form::Rewrites::default();
         self.doc_partial_reasons = doc_reasons;
         self.page_preflight = (0..page_count).map(|_| OnceLock::new()).collect();
         self.page_image_only = (0..page_count).map(|_| OnceLock::new()).collect();
@@ -505,10 +512,11 @@ impl WathaeqSession {
             security,
             pages,
             links,
-            can_undo: self.locked_bytes.is_none() && slots.can_undo(),
-            can_redo: self.locked_bytes.is_none() && slots.can_redo(),
+            can_undo: self.locked_bytes.is_none() && (slots.can_undo() || self.rewrites.can_undo()),
+            can_redo: self.locked_bytes.is_none() && (slots.can_redo() || self.rewrites.can_redo()),
             dirty: self.locked_bytes.is_none()
                 && (slots.is_dirty()
+                    || self.rewrites.can_undo()
                     || self
                         .edit_session
                         .as_ref()
@@ -593,6 +601,17 @@ impl WathaeqSession {
 
     /// Map a slot-based organizer edit onto both `EditSession` and `SlotTable` atomically.
     fn apply_organizer_edit(&mut self, edit: &PdfEdit) -> Result<Vec<u64>, WebErrorCode> {
+        // Steps in the page table came after the file was last written anew.
+        let slots = self.slots.as_ref().ok_or(WebErrorCode::Conflict)?;
+        let turns_file = match edit {
+            PdfEdit::Undo if !slots.can_undo() => self.rewrites.can_undo().then_some(true),
+            PdfEdit::Redo if !slots.can_redo() => self.rewrites.can_redo().then_some(false),
+            _ => None,
+        };
+        if let Some(back) = turns_file {
+            self.turn_file(back)?;
+            return Ok(Vec::new());
+        }
         let (slots, session) = self.editor()?;
         let before_ids: Vec<u64> = slots.live().iter().map(|s| s.id.semantic_id()).collect();
 
@@ -813,6 +832,7 @@ impl EngineSession for WathaeqSession {
                 self.labels.clear();
                 self.edit_session = None;
                 self.slots = Some(SlotTable::from_page_count(&self.digest, 0));
+                self.rewrites = form::Rewrites::default();
                 self.doc_partial_reasons.clear();
                 self.page_preflight.clear();
                 self.page_image_only.clear();
@@ -875,12 +895,15 @@ impl EngineSession for WathaeqSession {
 
     fn apply(&mut self, op: &Op, _fonts: &FontStore) -> Result<Patch, WebErrorCode> {
         let started = (self.clock)();
-        let Command::Pdf(edit) = &op.command else {
-            return Err(WebErrorCode::Unsupported);
+        let op_kind = match &op.command {
+            Command::Pdf(edit) => edit.op_kind(),
+            Command::Studio(edit) => edit.pdf_kind(),
+            _ => return Err(WebErrorCode::Unsupported),
         };
-        if self.slots.is_none() {
+        let Some(slots) = self.slots.as_ref() else {
             return Err(WebErrorCode::Conflict);
-        }
+        };
+        let before: Vec<PageSlotId> = slots.live().iter().map(|slot| slot.id).collect();
         let security = self.security_report();
         if self.locked_bytes.is_some()
             || !security.can_save_incremental
@@ -892,7 +915,7 @@ impl EngineSession for WathaeqSession {
             tracing::warn!(
                 name: "pdf.organize",
                 engine = WebEngine::Wathaeq.as_str(),
-                op_kind = edit.op_kind().as_str(),
+                op_kind = op_kind.as_str(),
                 read_only_reason = security.read_only_reason.as_str(),
                 outcome = "denied",
                 code = WebErrorCode::Permission.as_str(),
@@ -901,13 +924,22 @@ impl EngineSession for WathaeqSession {
             );
             return Err(WebErrorCode::Permission);
         }
-        let removed = match self.apply_organizer_edit(edit) {
+        let done = match &op.command {
+            Command::Pdf(edit) => self.apply_organizer_edit(edit).inspect(|_| {
+                if !matches!(edit, PdfEdit::Undo | PdfEdit::Redo) {
+                    self.rewrites.forget_redo();
+                }
+            }),
+            Command::Studio(edit) => self.apply_studio(op, edit),
+            _ => Err(WebErrorCode::Unsupported),
+        };
+        let mut removed = match done {
             Ok(removed) => removed,
             Err(code) => {
                 tracing::warn!(
                     name: "pdf.organize",
                     engine = WebEngine::Wathaeq.as_str(),
-                    op_kind = edit.op_kind().as_str(),
+                    op_kind = op_kind.as_str(),
                     outcome = "failed",
                     code = code.as_str(),
                     elapsed_bucket = self.elapsed_bucket_since(started),
@@ -917,12 +949,17 @@ impl EngineSession for WathaeqSession {
             }
         };
         self.rev = self.rev.saturating_add(1);
+        if let Some(slots) = self.slots.as_ref().filter(|_| removed.is_empty()) {
+            // Another file can have other pages.
+            let gone = before.iter().filter(|id| slots.position_of(**id).is_none());
+            removed.extend(gone.map(|id| id.semantic_id()));
+        }
         let page_count = self.slots.as_ref().map_or(0, |s| s.live().len() as u64);
 
         tracing::info!(
             name: "pdf.organize",
             engine = WebEngine::Wathaeq.as_str(),
-            op_kind = edit.op_kind().as_str(),
+            op_kind = op_kind.as_str(),
             page_count,
             outcome = "ok",
             elapsed_bucket = self.elapsed_bucket_since(started),
@@ -1181,10 +1218,15 @@ impl EngineSession for WathaeqSession {
         self.digest = [0; 32];
         self.edit_session = None;
         self.slots = None;
+        self.rewrites = form::Rewrites::default();
         self.doc_partial_reasons.clear();
         self.page_preflight.clear();
         self.page_image_only.clear();
         self.rev = 0;
+    }
+
+    fn studio_ask(&mut self, ask: &StudioAsk, _bytes: &[u8]) -> Result<StudioView, WebErrorCode> {
+        self.form_ask(ask)
     }
 
     fn pdf_inspect(&self) -> Result<PdfDocumentSummary, WebErrorCode> {

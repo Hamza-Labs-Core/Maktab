@@ -1536,6 +1536,13 @@ mod wired {
             self.focus();
         }
 
+        /// Put text where the caret is, for a button beside the page.
+        pub fn insert(&self, text: &str) {
+            let select = self.selection();
+            self.act(&mut |doc| doc.text(text, select));
+            self.focus();
+        }
+
         /// Insert the kept draft at the caret, after the user asked for it.
         pub fn apply_draft(&self) {
             let select = self.selection();

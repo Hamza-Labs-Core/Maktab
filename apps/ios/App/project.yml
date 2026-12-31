@@ -94,7 +94,7 @@ targets:
           - CFBundleTypeName: Diagram
             CFBundleTypeRole: Editor
             LSHandlerRank: Alternate
-            LSItemContentTypes: [com.jgraph.drawio]
+            LSItemContentTypes: [com.jgraph.drawio, org.openxmlformats.visio.drawing]
         UTImportedTypeDeclarations:
           - UTTypeIdentifier: org.oasis-open.opendocument.text
             UTTypeConformsTo: [public.data]
@@ -127,6 +127,12 @@ targets:
             UTTypeTagSpecification:
               public.filename-extension: [drawio, dio]
               public.mime-type: [application/vnd.jgraph.mxfile]
+          - UTTypeIdentifier: org.openxmlformats.visio.drawing
+            UTTypeDescription: Diagram
+            UTTypeConformsTo: [public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [vsdx]
+              public.mime-type: [application/vnd.ms-visio.drawing, application/vnd.ms-visio.drawing.main+xml]
     entitlements:
       path: Maktab/Maktab.entitlements
       properties:

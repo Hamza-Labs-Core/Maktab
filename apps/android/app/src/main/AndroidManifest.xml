@@ -47,6 +47,9 @@
                 <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
                 <data android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.presentation" />
                 <data android:mimeType="application/vnd.jgraph.mxfile" />
+                <data android:mimeType="application/vnd.ms-visio.drawing" />
+                <data android:mimeType="application/vnd.ms-visio.drawing.main+xml" />
+                <data android:mimeType="application/vnd.visio" />
             </intent-filter>
 
             <intent-filter>
@@ -68,6 +71,9 @@
                 <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
                 <data android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.presentation" />
                 <data android:mimeType="application/vnd.jgraph.mxfile" />
+                <data android:mimeType="application/vnd.ms-visio.drawing" />
+                <data android:mimeType="application/vnd.ms-visio.drawing.main+xml" />
+                <data android:mimeType="application/vnd.visio" />
             </intent-filter>
 
             <!-- Where the browser comes back to after a sign-in. Saudi accounts use the address

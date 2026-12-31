@@ -7,6 +7,7 @@ struct ToolButton: View {
     let name: Word
     var on = false
     let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
     @Environment(\.words) private var words
     @Environment(\.palette) private var palette
 
@@ -17,6 +18,7 @@ struct ToolButton: View {
                 .frame(width: 44, height: 44)
                 .foregroundStyle(on ? palette.onFill : palette.text)
                 .background(on ? palette.fill : .clear, in: .rect(cornerRadius: 12))
+                .opacity(enabled ? 1 : 0.4)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)

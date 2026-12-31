@@ -88,6 +88,7 @@ impl Journal {
             Command::Text(edit) | Command::Type(Typed { edit, .. }) => edit.text.capacity(),
             Command::Sheet(edit) => edit.input.capacity(),
             Command::Pdf(edit) => edit.heap_bytes(),
+            Command::Studio(edit) => edit.heap_bytes(),
             Command::Scene(_) => 0,
             Command::SceneOp(op) => op.heap_bytes(),
             Command::Doc(_) => 0,

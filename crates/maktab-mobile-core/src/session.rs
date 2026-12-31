@@ -7,7 +7,7 @@
 
 use crate::adapters::{self, BlockEdit, DocumentEngine};
 use crate::budget::{MemoryGovernor, Permit};
-use crate::collab::{OfflineStore, SaveReport, Saved, Scope, SyncStep};
+use crate::collab::{random_uuid, OfflineStore, SaveReport, Saved, Scope, StepChange, SyncStep};
 use crate::demo::EngineKind;
 use crate::error::{contain, guard, lock, FailureCode, MobileError};
 use crate::ink::{flatten, InkCurve, InkStroke};
@@ -15,6 +15,9 @@ use crate::pixels::{self, byte_len, PixelSlab};
 use crate::scheduler::{Cancel, Job, JobQueue, Wanted};
 use crate::sign::{approval_for, ApprovalRequest, SignatureSummary};
 use crate::source::{self, new_staging_id};
+use crate::studio::{
+    EditHistory, FieldIssue, FormInfo, LayerInfo, SlideObject, StudioCommand, TextLook,
+};
 use crate::text_window::{self, EditBlock, EditTarget};
 use crate::tiles::{
     plan_viewport, tile_edge, tile_rect, CacheKey, PixelRect, Surface, TileCache, TileKey,
@@ -24,6 +27,7 @@ use maktab_protocol::mobile::{
 };
 use maktab_protocol::{ActorId, HomeRegion};
 use maktab_sign_pki::{TrustSnapshot, UnixTime};
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs::OpenOptions;
 use std::io::Write as _;
@@ -51,6 +55,10 @@ const MAX_INK_POINTS: usize = 32_768;
 const MAX_STROKES: usize = 4_096;
 /// Most edit blocks in one answer.
 const MAX_BLOCKS: u32 = 200;
+/// Most changes that can be taken back.
+const MAX_HISTORY: usize = 100;
+/// Longest step in the journal: a command and the texts it was made on.
+const MAX_STEP_BYTES: usize = 256 * 1024;
 
 /// Keys and folder of what this device keeps.
 pub(crate) struct Vault {
@@ -162,6 +170,7 @@ fn export_choices(original: maktab_protocol::web::LocalFormat) -> Vec<ExportChoi
                 F::Odg,
                 F::Drawio,
                 F::Svg,
+                F::Vsdx,
             ]
             .into_iter()
             .filter(|f| *f != original && f.engine() == original.engine()),
@@ -189,6 +198,8 @@ pub struct DocumentInfo {
     /// Something in the file was left out to stay inside a limit. The reader must be told.
     pub partial: bool,
     pub editable: bool,
+    /// The document takes [`StudioCommand`]s.
+    pub studio: bool,
     /// Counts the edits. An edit names the revision it was made on.
     pub revision: u64,
 }
@@ -282,6 +293,16 @@ pub struct EditReceipt {
     pub save: SaveReport,
 }
 
+/// The state after a [`StudioCommand`], an undo or a redo.
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct StudioReceipt {
+    pub revision: u64,
+    /// False when the document was like that before.
+    pub changed: bool,
+    pub history: EditHistory,
+    pub save: SaveReport,
+}
+
 /// A stroke with the number it is undone by.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct PlacedStroke {
@@ -333,11 +354,84 @@ struct State {
     complete: bool,
     partial: bool,
     editable: bool,
+    studio: bool,
     queue: JobQueue,
     inflight: Option<Inflight>,
     ring: VecDeque<Ready>,
     changed: Changed,
     commands: VecDeque<Command>,
+}
+
+/// A command as the journal keeps it.
+#[derive(Serialize, Deserialize)]
+struct Step {
+    /// The typed texts the command was made on, as they were then.
+    texts: Vec<StepText>,
+    command: StudioCommand,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StepText {
+    /// Paragraph, or sheet, row and column.
+    at: Vec<u32>,
+    text: String,
+}
+
+impl StepText {
+    fn new(target: EditTarget, text: String) -> Self {
+        let at = match target {
+            EditTarget::Paragraph { block } => vec![block],
+            EditTarget::Cell { sheet, row, col } => vec![sheet, row, col],
+        };
+        Self { at, text }
+    }
+
+    fn target(&self) -> Option<EditTarget> {
+        match self.at[..] {
+            [block] => Some(EditTarget::Paragraph { block }),
+            [sheet, row, col] => Some(EditTarget::Cell { sheet, row, col }),
+            _ => None,
+        }
+    }
+}
+
+/// A change that can be taken back.
+enum Past {
+    Text,
+    Step {
+        id: Uuid,
+        command: StudioCommand,
+        /// Strokes on a slide that was deleted.
+        parked: Vec<(Uuid, u32, InkStroke)>,
+    },
+}
+
+#[derive(Default)]
+struct History {
+    past: Vec<Past>,
+    next: Vec<Past>,
+}
+
+impl History {
+    fn push(&mut self, done: Past) {
+        if self.past.len() >= MAX_HISTORY {
+            self.past.remove(0);
+        }
+        self.past.push(done);
+        self.next.clear();
+    }
+
+    fn clear(&mut self) {
+        self.past.clear();
+        self.next.clear();
+    }
+
+    fn state(&self) -> EditHistory {
+        EditHistory {
+            can_undo: !self.past.is_empty(),
+            can_redo: !self.next.is_empty(),
+        }
+    }
 }
 
 type Command = Box<dyn FnOnce(&mut Core) + Send>;
@@ -367,6 +461,11 @@ struct Core {
     scope: Scope,
     store: Option<OfflineStore>,
     ink: Vec<(Uuid, u32, InkStroke)>,
+    /// The steps of the journal that this engine has seen, in their order.
+    steps: Vec<Uuid>,
+    /// A step of the journal could not be made again.
+    skipped: bool,
+    history: History,
     edited: bool,
     _model: Permit,
 }
@@ -470,6 +569,7 @@ impl MobileSession {
                 complete: false,
                 partial: false,
                 editable: false,
+                studio: false,
                 queue: JobQueue::default(),
                 inflight: None,
                 ring: VecDeque::with_capacity(MAX_COMPLETIONS),
@@ -495,6 +595,9 @@ impl MobileSession {
                         scope,
                         store: None,
                         ink: Vec::new(),
+                        steps: Vec::new(),
+                        skipped: false,
+                        history: History::default(),
                         edited: false,
                         _model: model,
                     };
@@ -589,6 +692,7 @@ impl MobileSession {
             complete: state.complete,
             partial: state.partial,
             editable: state.editable,
+            studio: state.studio,
             revision: state.revision,
         }
     }
@@ -867,6 +971,58 @@ impl MobileSession {
     /// made at all.
     pub fn apply_edit(&self, edit: EditRequest) -> Result<EditReceipt, MobileError> {
         self.ask(move |core| core.edit(edit))
+    }
+
+    /// Change more than text. Like an edit, it is on the device before this returns, or it was
+    /// not made at all.
+    pub fn apply_studio(
+        &self,
+        command: StudioCommand,
+        base_revision: u64,
+    ) -> Result<StudioReceipt, MobileError> {
+        self.ask(move |core| core.studio(command, base_revision))
+    }
+
+    /// Take the last edit or command of this run back.
+    pub fn undo_edit(&self) -> Result<StudioReceipt, MobileError> {
+        self.ask(|core| core.step_history(false))
+    }
+
+    pub fn redo_edit(&self) -> Result<StudioReceipt, MobileError> {
+        self.ask(|core| core.step_history(true))
+    }
+
+    pub fn edit_history(&self) -> Result<EditHistory, MobileError> {
+        self.ask(|core| Ok(core.history.state()))
+    }
+
+    /// How a paragraph looks, or a part of it. Without a part the whole paragraph is meant.
+    pub fn text_look(
+        &self,
+        block: u32,
+        start_utf16: u32,
+        end_utf16: u32,
+    ) -> Result<TextLook, MobileError> {
+        self.ask(move |core| core.engine.text_look(block, start_utf16, end_utf16))
+    }
+
+    /// What can be moved on a slide.
+    pub fn slide_objects(&self, slide: u32) -> Result<Vec<SlideObject>, MobileError> {
+        self.ask(move |core| core.engine.slide_objects(slide))
+    }
+
+    pub fn layers(&self, page: u32) -> Result<Vec<LayerInfo>, MobileError> {
+        self.ask(move |core| core.engine.layers(page))
+    }
+
+    /// The fields of a PDF form.
+    pub fn form_fields(&self) -> Result<FormInfo, MobileError> {
+        self.ask(|core| core.engine.form())
+    }
+
+    /// What keeps a field from taking `text`, if anything does.
+    pub fn check_field(&self, field: u32, text: String) -> Result<Option<FieldIssue>, MobileError> {
+        self.ask(move |core| core.engine.check_field(field, &text))
     }
 
     /// Keep a finished pen stroke. `op_id` is a UUID made by the host: with the same one, a
@@ -1263,13 +1419,15 @@ impl Core {
     /// Tell the host side what the engine has now, and make every older tile invalid.
     fn publish(&mut self) {
         let surfaces = self.engine.surfaces();
-        let editable =
-            self.shared.env.vault.is_some() && self.engine.editable() && !self.engine.truncated();
+        let writable = self.shared.env.vault.is_some() && !self.engine.truncated();
+        let editable = writable && self.engine.editable();
+        let studio = writable && self.engine.has_studio();
         let mut state = lock(&self.shared.state);
         state.surfaces = surfaces;
         state.complete = self.engine.complete();
-        state.partial = self.engine.truncated();
+        state.partial = self.engine.truncated() || self.skipped;
         state.editable = editable;
+        state.studio = studio;
         state.picture += 1;
         state.changed.pending = true;
         state.changed.redraw = true;
@@ -1352,27 +1510,12 @@ impl Core {
         let Some(store) = &self.store else {
             return Ok(false);
         };
-        let mut changed = false;
+        let (steps, saved) = (store.steps(), store.saved());
+        let mut changed = self.follow_steps(steps)?;
         let mut ink = Vec::new();
-        for saved in store.saved() {
+        for saved in saved {
             match saved {
-                Saved::Text { target, text } => {
-                    let Some(block) = self.engine.block(target) else {
-                        continue;
-                    };
-                    let Some(change) = text_window::minimal_change(&block.text, &text) else {
-                        continue;
-                    };
-                    let (start, end) = text_window::checked_range(
-                        &block.text,
-                        change.start_utf16,
-                        change.end_utf16,
-                    )?;
-                    let edit = block_edit(target, &block.text, start, end, &change.text);
-                    self.engine.apply(&edit)?;
-                    self.edited = true;
-                    changed = true;
-                }
+                Saved::Text { target, text } => changed |= self.put_text(target, &text)?,
                 Saved::Ink { surface, id, data } => {
                     if let Some(stroke) = decode_ink(&data) {
                         ink.push((id, surface, stroke));
@@ -1380,9 +1523,65 @@ impl Core {
                 }
             }
         }
+        if changed {
+            // The steps of the engine are no longer the ones that were made here.
+            self.history.clear();
+            self.edited = true;
+        }
         changed |= self.ink != ink;
         self.ink = ink;
         Ok(changed)
+    }
+
+    /// Give a paragraph or a cell its text of the journal.
+    fn put_text(&mut self, target: EditTarget, text: &str) -> Result<bool, MobileError> {
+        let Some(block) = self.engine.block(target) else {
+            return Ok(false);
+        };
+        let Some(change) = text_window::minimal_change(&block.text, text) else {
+            return Ok(false);
+        };
+        let (start, end) =
+            text_window::checked_range(&block.text, change.start_utf16, change.end_utf16)?;
+        let edit = block_edit(target, &block.text, start, end, &change.text);
+        self.engine.apply(&edit)?;
+        Ok(true)
+    }
+
+    /// Make the steps of the journal that this engine has not seen.
+    fn follow_steps(&mut self, steps: Vec<(Uuid, String)>) -> Result<bool, MobileError> {
+        let mut changed = false;
+        let seen = steps.iter().map(|(id, _)| id).take(self.steps.len());
+        if !seen.eq(self.steps.iter()) {
+            // One was taken back, or came before ours. Only the file as it was opened is a
+            // place to start from.
+            let bytes = self.original()?;
+            self.engine = adapters::open(self.shared.kind, self.shared.format, bytes)?;
+            self.steps.clear();
+            self.skipped = false;
+            changed = true;
+        }
+        for (id, data) in steps.into_iter().skip(self.steps.len()) {
+            if self.repeat(&data).is_err() {
+                // The rest of the document is still worth reading, and the reader is told.
+                self.skipped = true;
+                tracing::warn!(name: "studio.skipped", session = self.shared.id);
+            }
+            self.steps.push(id);
+            changed = true;
+        }
+        Ok(changed)
+    }
+
+    fn repeat(&mut self, data: &str) -> Result<(), MobileError> {
+        let step: Step = serde_json::from_str(data).map_err(|_| MobileError::Unsupported)?;
+        step.command.check()?;
+        for known in &step.texts {
+            let target = known.target().ok_or(MobileError::Unsupported)?;
+            self.put_text(target, &known.text)?;
+        }
+        self.engine.run(&step.command)?;
+        Ok(())
     }
 
     fn edit(&mut self, edit: EditRequest) -> Result<EditReceipt, MobileError> {
@@ -1418,6 +1617,14 @@ impl Core {
         let (start, end) =
             text_window::checked_range(&before.text, edit.start_utf16, edit.end_utf16)?;
         self.store()?;
+        if before.text[start..end] == edit.text {
+            return Ok(EditReceipt {
+                revision,
+                caret_utf16: text_window::caret_from(&before.text, end),
+                block: before,
+                save: self.store()?.report(),
+            });
+        }
         let change = block_edit(edit.target, &before.text, start, end, &edit.text);
         self.engine.apply(&change)?;
         let after = self
@@ -1429,17 +1636,13 @@ impl Core {
             .record_text(edit.target, &before.text, &after.text, edit.ime);
         if let Err(error) = saved {
             // Not on the device, so it must not look as if it were.
-            self.engine.revert()?;
+            self.engine.undo()?;
+            self.history.next.clear();
             self.publish();
             return Err(error);
         }
-        self.edited = true;
-        let revision = {
-            let mut state = lock(&self.shared.state);
-            state.revision += 1;
-            state.revision
-        };
-        self.publish();
+        self.history.push(Past::Text);
+        let revision = self.moved_on();
         let caret_utf16 = text_window::caret_from(&after.text, start + edit.text.len());
         let save = self.store()?.report();
         tracing::info!(name: "sync.enqueue", session = self.shared.id, outbox = save.outbox);
@@ -1449,6 +1652,238 @@ impl Core {
             block: after,
             save,
         })
+    }
+
+    /// Count a change that is in the journal, and show it.
+    fn moved_on(&mut self) -> u64 {
+        self.edited = true;
+        let revision = {
+            let mut state = lock(&self.shared.state);
+            state.revision += 1;
+            state.revision
+        };
+        self.publish();
+        revision
+    }
+
+    fn studio(
+        &mut self,
+        command: StudioCommand,
+        base_revision: u64,
+    ) -> Result<StudioReceipt, MobileError> {
+        let kind = command.kind();
+        self.traced(kind, |core| {
+            if base_revision != lock(&core.shared.state).revision {
+                return Err(MobileError::Stale);
+            }
+            command.check()?;
+            if core.engine.truncated() {
+                return Err(MobileError::Partial);
+            }
+            let step = core.step_of(&command)?;
+            if !core.engine.run(&command)? {
+                return core.studio_receipt(false);
+            }
+            let done = core.keep_step(command, &step);
+            match done {
+                Ok(past) => core.history.push(past),
+                Err(error) => {
+                    // Not on the device, so it must not look as if it were.
+                    core.engine.undo()?;
+                    core.history.next.clear();
+                    core.publish();
+                    return Err(error);
+                }
+            }
+            core.moved_on();
+            core.studio_receipt(true)
+        })
+    }
+
+    /// Run a change under a span that says what it was, and never what is in it.
+    fn traced(
+        &mut self,
+        kind: &'static str,
+        change: impl FnOnce(&mut Self) -> Result<StudioReceipt, MobileError>,
+    ) -> Result<StudioReceipt, MobileError> {
+        let span = tracing::info_span!(
+            "studio.edit",
+            session = self.shared.id,
+            engine = self.shared.kind.as_str(),
+            kind = kind,
+            outcome = tracing::field::Empty,
+        );
+        let _entered = span.enter();
+        let result = change(self);
+        span.record(
+            "outcome",
+            match &result {
+                Ok(receipt) if receipt.changed => "saved",
+                Ok(_) => "unchanged",
+                Err(error) => error.as_str(),
+            },
+        );
+        result
+    }
+
+    fn studio_receipt(&mut self, changed: bool) -> Result<StudioReceipt, MobileError> {
+        let save = self.store()?.report();
+        Ok(StudioReceipt {
+            revision: lock(&self.shared.state).revision,
+            changed,
+            history: self.history.state(),
+            save,
+        })
+    }
+
+    /// `command` as the journal keeps it. Made before the engine runs it.
+    fn step_of(&mut self, command: &StudioCommand) -> Result<String, MobileError> {
+        let known = self.store()?.texts();
+        let texts = known
+            .into_iter()
+            .filter(|(target, _)| command.reads(*target))
+            .filter_map(|(target, _)| {
+                let text = self.engine.block(target)?.text;
+                Some(StepText::new(target, text))
+            })
+            .collect();
+        let step = Step {
+            texts,
+            command: command.clone(),
+        };
+        let data = serde_json::to_string(&step).map_err(|_| MobileError::Internal)?;
+        if data.len() > MAX_STEP_BYTES {
+            return Err(MobileError::BudgetExceeded);
+        }
+        Ok(data)
+    }
+
+    /// Write down what the engine did just now.
+    fn keep(
+        &mut self,
+        step: &StepChange<'_>,
+        ink: &[(Uuid, Option<u32>)],
+    ) -> Result<(), MobileError> {
+        let known = self.store()?.texts();
+        let texts: Vec<_> = known
+            .into_iter()
+            .filter_map(|(target, _)| Some((target, self.engine.block(target)?.text)))
+            .collect();
+        self.store()?.record_step(step, &texts, ink)
+    }
+
+    fn keep_step(&mut self, command: StudioCommand, step: &str) -> Result<Past, MobileError> {
+        let id = random_uuid()?;
+        let ink: Vec<_> = self
+            .ink
+            .iter()
+            .map(|(id, surface, _)| (*id, command.carries(*surface)))
+            .collect();
+        self.keep(&StepChange::Add(id, step), &ink)?;
+        self.steps.push(id);
+        let mut parked = Vec::new();
+        for ((stroke, surface, drawn), (_, next)) in
+            std::mem::take(&mut self.ink).into_iter().zip(ink)
+        {
+            match next {
+                Some(next) => self.ink.push((stroke, next, drawn)),
+                None => parked.push((stroke, surface, drawn)),
+            }
+        }
+        Ok(Past::Step {
+            id,
+            command,
+            parked,
+        })
+    }
+
+    fn step_history(&mut self, again: bool) -> Result<StudioReceipt, MobileError> {
+        self.traced(if again { "redo" } else { "undo" }, |core| {
+            let from = if again {
+                &mut core.history.next
+            } else {
+                &mut core.history.past
+            };
+            let past = from.pop().ok_or(MobileError::Stale)?;
+            let moved = if again {
+                core.redo(&past)
+            } else {
+                core.undo(&past)
+            };
+            match moved {
+                Ok(replaced) => {
+                    let past = replaced.unwrap_or(past);
+                    if again {
+                        core.history.past.push(past);
+                    } else {
+                        core.history.next.push(past);
+                    }
+                    core.moved_on();
+                    core.studio_receipt(true)
+                }
+                Err(error) => {
+                    if error == MobileError::Stale {
+                        // The engine or the journal went on without us.
+                        core.history.clear();
+                    } else if again {
+                        core.history.next.push(past);
+                    } else {
+                        core.history.past.push(past);
+                    }
+                    core.publish();
+                    Err(error)
+                }
+            }
+        })
+    }
+
+    fn undo(&mut self, past: &Past) -> Result<Option<Past>, MobileError> {
+        // An engine keeps fewer steps when they are large.
+        self.engine.undo().map_err(|_| MobileError::Stale)?;
+        let mut ink = Vec::new();
+        let kept = match past {
+            Past::Text => self.keep(&StepChange::Keep, &[]),
+            Past::Step {
+                id,
+                command,
+                parked,
+            } => {
+                ink = self
+                    .ink
+                    .iter()
+                    .map(|(id, at, stroke)| (*id, command.carries_back(*at), stroke.clone()))
+                    .collect();
+                ink.extend(parked.iter().cloned());
+                let places: Vec<_> = ink.iter().map(|(id, at, _)| (*id, Some(*at))).collect();
+                self.keep(&StepChange::Remove(*id), &places)
+            }
+        };
+        if let Err(error) = kept {
+            self.engine.redo()?;
+            return Err(error);
+        }
+        if let Past::Step { id, .. } = past {
+            self.ink = ink;
+            self.steps.retain(|step| step != id);
+        }
+        Ok(None)
+    }
+
+    /// A step that is made again gets another number in the journal.
+    fn redo(&mut self, past: &Past) -> Result<Option<Past>, MobileError> {
+        let step = match past {
+            Past::Text => None,
+            Past::Step { command, .. } => Some((command.clone(), self.step_of(command)?)),
+        };
+        self.engine.redo().map_err(|_| MobileError::Stale)?;
+        let kept = match step {
+            None => self.keep(&StepChange::Keep, &[]).map(|()| None),
+            Some((command, step)) => self.keep_step(command, &step).map(Some),
+        };
+        if kept.is_err() {
+            self.engine.undo()?;
+        }
+        kept
     }
 
     fn add_ink(

@@ -37,6 +37,7 @@ use maktab_protocol::web::sheet::{
     CellDetail, CellRef, ColId, GridEdge, GridHit, GridNavDirection, GridPatch, GridViewport,
     RowId, SheetId, SheetReply, SheetRequest, WorkbookSummary,
 };
+use maktab_protocol::web::studio::{StudioAsk, StudioView, MAX_RECIPIENT_BYTES};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_protocol::{OperationId, RequestId};
 use maktab_telemetry::LocalWebContext;
@@ -154,6 +155,36 @@ pub enum Arrived {
     Bitmap,
     /// Anything else, including an oversized buffer.
     Other,
+}
+
+/// What a side panel asked for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StudioTopic {
+    Merge,
+    Recipients,
+    Recipient(u32),
+    Letters,
+    Pivot,
+    Designs,
+    Layers(u32),
+    Form,
+    Check(u16),
+}
+
+impl StudioTopic {
+    pub const fn of(ask: &StudioAsk) -> Self {
+        match ask {
+            StudioAsk::Merge => Self::Merge,
+            StudioAsk::Recipients { .. } => Self::Recipients,
+            StudioAsk::Recipient { index, .. } => Self::Recipient(*index),
+            StudioAsk::Letters { .. } => Self::Letters,
+            StudioAsk::Pivot(_) => Self::Pivot,
+            StudioAsk::Designs => Self::Designs,
+            StudioAsk::Layers { page } => Self::Layers(*page),
+            StudioAsk::Form => Self::Form,
+            StudioAsk::Check { field, .. } => Self::Check(*field),
+        }
+    }
 }
 
 /// One step for the host to perform.
@@ -337,6 +368,24 @@ pub enum HostAction {
     Sharpen {
         ms: u32,
     },
+    /// The answer for a side panel, at this revision.
+    Studio {
+        topic: StudioTopic,
+        rev: u32,
+        view: Box<StudioView>,
+    },
+    StudioFailed {
+        topic: StudioTopic,
+        code: WebErrorCode,
+    },
+    /// The payload of the message being handled is the file with all letters.
+    StudioLetters {
+        len: u32,
+    },
+    /// The worker refused a change of a side panel, and left the document as it was.
+    StudioRefused(WebErrorCode),
+    /// A change of a side panel was already there.
+    StudioUnchanged,
 }
 
 /// The worker tries a slide in its full size again once nobody changed it for 5 seconds. Its
@@ -405,6 +454,7 @@ enum Pending {
         format: LocalFormat,
         rtl: bool,
     },
+    Studio(StudioTopic),
 }
 
 /// A picture of a slide the worker is asked for.
@@ -562,6 +612,9 @@ pub struct WorkerSupervisor {
     /// The shell was told what a file in this format would lose, and has not said yet
     /// whether to write it. Later saves come after it.
     asking: Option<LocalFormat>,
+    /// The recipient list the worker has, and whether tabs part its columns. A fresh worker
+    /// is given it again. It is never journaled or stored.
+    recipients: Option<(bool, Rc<[u8]>)>,
     /// Formats of the saves that ended in [`HostAction::ExportFailed`].
     failed_saves: Vec<LocalFormat>,
     drafts: Vec<Op>,
@@ -672,6 +725,7 @@ impl WorkerSupervisor {
             redescribe: false,
             export_waiting: VecDeque::new(),
             asking: None,
+            recipients: None,
             failed_saves: Vec::new(),
             drafts: Vec::new(),
             tiles: VecDeque::new(),
@@ -906,6 +960,7 @@ impl WorkerSupervisor {
         self.lose_sent_saves(&mut out, false);
         self.drop_waiting_export(&mut out, WebErrorCode::Cancelled);
         self.asking = None;
+        self.recipients = None;
         self.source = Some(source);
         self.journal.clear();
         self.ledger.abandon();
@@ -1079,7 +1134,7 @@ impl WorkerSupervisor {
         };
         self.stage = Stage::Replaying;
         self.weigh(&op);
-        let timeout = if matches!(op.command, Command::Grid(_)) {
+        let timeout = if matches!(op.command, Command::Grid(_) | Command::Studio(_)) {
             CALC_WATCHDOG_MS
         } else {
             EDIT_WATCHDOG_MS
@@ -1157,6 +1212,7 @@ impl WorkerSupervisor {
         if self.scene_text.is_some() {
             self.ask_text_style(out);
         }
+        self.send_recipients(out);
         self.ask_line(out);
         self.schedule_paint(out);
         self.pump_edits(out);
@@ -1339,6 +1395,7 @@ impl WorkerSupervisor {
         self.drop_waiting_export(&mut out, WebErrorCode::Cancelled);
         self.stage = Stage::Idle;
         self.source = None;
+        self.recipients = None;
         self.journal.clear();
         self.drafts.clear();
         self.meta = None;
@@ -1401,7 +1458,11 @@ impl WorkerSupervisor {
     /// the worker would refuse never leaves the shell.
     pub fn edit_all(&mut self, commands: Vec<Command>) -> Result<Vec<HostAction>, WebErrorCode> {
         let family = CommandFamily::of_engine(self.engine);
-        if commands.iter().any(|command| command.family() != family) {
+        let fits = |command: &Command| match command {
+            Command::Studio(edit) => edit.engine() == self.engine,
+            _ => command.family() == family,
+        };
+        if !commands.iter().all(fits) {
             return Err(WebErrorCode::Unsupported);
         }
         if !matches!(self.stage, Stage::Ready | Stage::Replaying | Stage::Opening)
@@ -1424,6 +1485,7 @@ impl WorkerSupervisor {
                 Command::Sheet(edit) => edit.input.len() > MAX_COMMAND_TEXT_BYTES,
                 Command::Pdf(edit) => !edit.is_within_limits(),
                 Command::Grid(edit) => !edit.is_within_limits(),
+                Command::Studio(edit) => !edit.is_within_limits(),
                 Command::SceneOp(op) => !op.is_within_limits(),
                 Command::Scene(_) | Command::Doc(_) => false,
                 Command::Span(edit) => {
@@ -1483,7 +1545,7 @@ impl WorkerSupervisor {
             }
         };
         self.weigh(&op);
-        let timeout = if matches!(op.command, Command::Grid(_)) {
+        let timeout = if matches!(op.command, Command::Grid(_) | Command::Studio(_)) {
             CALC_WATCHDOG_MS
         } else {
             EDIT_WATCHDOG_MS
@@ -2135,6 +2197,51 @@ impl WorkerSupervisor {
         for (format, _) in std::mem::take(&mut self.export_waiting) {
             self.save_failed(out, format, code);
         }
+    }
+
+    /// Ask something for a side panel. A recipient list comes with its bytes.
+    pub fn studio_ask(
+        &mut self,
+        ask: StudioAsk,
+        list: Option<Rc<[u8]>>,
+    ) -> Result<Vec<HostAction>, WebErrorCode> {
+        if self.stage != Stage::Ready || ask.engine() != self.engine {
+            return Err(WebErrorCode::Conflict);
+        }
+        let mut out = Vec::new();
+        if let StudioAsk::Recipients { tabs, .. } = ask {
+            let list = list.ok_or(WebErrorCode::BadFrame)?;
+            if list.is_empty() || list.len() > MAX_RECIPIENT_BYTES as usize {
+                return Err(WebErrorCode::Limit);
+            }
+            self.recipients = Some((tabs, list));
+            self.send_recipients(&mut out);
+            return Ok(out);
+        }
+        let topic = StudioTopic::of(&ask);
+        self.send(
+            &mut out,
+            Request::Studio(ask),
+            None,
+            Some((Pending::Studio(topic), OPEN_WATCHDOG_MS)),
+        )?;
+        Ok(out)
+    }
+
+    fn send_recipients(&mut self, out: &mut Vec<HostAction>) {
+        let Some((tabs, list)) = self.recipients.clone() else {
+            return;
+        };
+        let ask = StudioAsk::Recipients {
+            tabs,
+            len: u32::try_from(list.len()).unwrap_or(u32::MAX),
+        };
+        let _ = self.send(
+            out,
+            Request::Studio(ask),
+            Some(list),
+            Some((Pending::Studio(StudioTopic::Recipients), OPEN_WATCHDOG_MS)),
+        );
     }
 
     /// Request a fresh Wathaeq PDF document summary and security report.
@@ -2933,6 +3040,9 @@ impl WorkerSupervisor {
             ) => {
                 if let Some(edit) = self.in_flight.take() {
                     self.journal.release(edit.reserved);
+                    if matches!(edit.op.command, Command::Studio(_)) {
+                        out.push(HostAction::StudioUnchanged);
+                    }
                 }
                 out.push(HostAction::EditUnchanged {
                     rev: self.rev.saturating_add(1),
@@ -2954,14 +3064,26 @@ impl WorkerSupervisor {
                 }
             }
             (Pending::Edit, Reply::Failed { code, .. }) => {
+                let mut refused = Vec::new();
                 if let Some(edit) = self.in_flight.take() {
                     self.journal.release(edit.reserved);
-                    self.refused.push(edit.op);
+                    refused.push(edit.op);
                 }
                 // Later edits were typed on top of the refused one. They are not sent, but
                 // kept for the shell to offer again.
-                self.refused.extend(self.queued.drain(..));
-                out.push(HostAction::EditRejected(code));
+                refused.extend(self.queued.drain(..));
+                // A panel says itself that its change was not made. Other edits behind it are
+                // offered again as usual.
+                let studio = |op: &Op| matches!(op.command, Command::Studio(_));
+                let of_panel = refused.first().is_some_and(studio);
+                if of_panel {
+                    out.push(HostAction::StudioRefused(code));
+                    refused.retain(|op| !studio(op));
+                }
+                if !of_panel || !refused.is_empty() {
+                    out.push(HostAction::EditRejected(code));
+                }
+                self.refused.append(&mut refused);
                 self.drop_waiting_export(&mut out, code);
                 self.request_scene_inspect(&mut out);
                 self.line_after_edit(&mut out);
@@ -3285,6 +3407,22 @@ impl WorkerSupervisor {
             (Pending::SceneLosses { format, .. }, Reply::Failed { code, .. }) => {
                 self.save_failed(&mut out, format, code);
                 self.send_waiting_export(&mut out);
+            }
+            (Pending::Studio(StudioTopic::Letters), Reply::Bytes { len }) => {
+                out.push(HostAction::StudioLetters { len });
+            }
+            (Pending::Studio(topic), Reply::Studio(view)) if topic != StudioTopic::Letters => {
+                out.push(HostAction::Studio {
+                    topic,
+                    rev: envelope.rev,
+                    view: Box::new(view),
+                });
+            }
+            (Pending::Studio(topic), Reply::Failed { code, .. }) => {
+                if topic == StudioTopic::Recipients {
+                    self.recipients = None;
+                }
+                out.push(HostAction::StudioFailed { topic, code });
             }
             // A reply of the wrong kind for its request is a protocol violation.
             (pending, _) => {

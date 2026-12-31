@@ -41,6 +41,9 @@ pub mod shell_views;
 pub mod sign;
 #[cfg(target_arch = "wasm32")]
 mod step_keys;
+pub mod studio;
+#[cfg(target_arch = "wasm32")]
+pub mod studio_views;
 pub mod suite;
 pub mod supervisor;
 pub mod theme;

@@ -41,7 +41,7 @@
    "crates": ["rosoom-core", "rosoom-render"],
    "native": "mktb",
    "formats": ["mktb", "drawio", "vsdx", "svg", "odg", "fodg"],
-   "mobile_exports": ["odg", "drawio", "svg"],
+   "mobile_exports": ["odg", "drawio", "svg", "vsdx"],
    "live_exports": ["drawio", "svg"],
    "shared_original": "vsdx"
   }

@@ -27,6 +27,7 @@ use maktab_protocol::web::sheet::{
     CellDetail, CellRef, ColId, GridEdge, GridHit, GridNavDirection, GridPatch, GridViewport,
     RowId, SheetId, SheetReply, SheetRequest, WorkbookSummary,
 };
+use maktab_protocol::web::studio::{StudioAsk, StudioView};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_protocol::{OperationId, RequestId};
 use maktab_telemetry::LocalWebContext;
@@ -176,6 +177,21 @@ pub trait EngineSession {
         _nav_epoch: u32,
         _nav_seq: u64,
     ) -> Result<GridEdge, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
+
+    /// What a side panel shows. `bytes` is what came with the question.
+    fn studio_ask(&mut self, _ask: &StudioAsk, _bytes: &[u8]) -> Result<StudioView, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
+
+    /// One document with a letter for each of `count` recipients.
+    fn studio_letters(
+        &mut self,
+        _first: u32,
+        _count: u32,
+        _arabic: bool,
+    ) -> Result<Vec<u8>, WebErrorCode> {
         Err(WebErrorCode::Unsupported)
     }
 
@@ -631,6 +647,7 @@ impl<E: EngineSession> Dispatcher<E> {
             Request::Pdf(pdf) => self.handle_pdf(&head, pdf, started),
             Request::Sheet(sheet) => self.handle_sheet(&head, sheet),
             Request::Scene(scene) => self.handle_scene(&head, scene, started),
+            Request::Studio(ask) => self.handle_studio(&head, &ask, bytes, started),
         };
         Some(match result {
             Ok((reply, payload)) => self.encode(head, reply, payload),
@@ -732,6 +749,14 @@ impl<E: EngineSession> Dispatcher<E> {
                 return Err(WebErrorCode::BadFrame);
             }
         }
+        if let Command::Studio(edit) = &op.command {
+            if edit.engine() != self.engine {
+                return Err(WebErrorCode::Unsupported);
+            }
+            if !edit.is_within_limits() {
+                return Err(WebErrorCode::BadFrame);
+            }
+        }
         let digest = op_digest(op);
         if let Some(done) = self.applied.iter().find(|done| done.id == op.id) {
             // A retry of an acknowledged operation returns the same acknowledgement.
@@ -766,7 +791,13 @@ impl<E: EngineSession> Dispatcher<E> {
         let next = self.rev.checked_add(steps).ok_or(WebErrorCode::Limit)?;
         let mut patch = {
             let _guard = Self::context(head, Some(&op.id)).span().entered();
-            self.document.apply(op, &self.fonts)?
+            let started = (self.clock)();
+            let applied = self.document.apply(op, &self.fonts);
+            if matches!(op.command, Command::Studio(_)) {
+                let code = applied.as_ref().err().copied();
+                self.log_studio("studio.edit", started, 0, code);
+            }
+            applied?
         };
         // The transport revision advances on every commit, including an undo.
         self.rev = next;
@@ -1028,6 +1059,93 @@ impl<E: EngineSession> Dispatcher<E> {
                 )
                 .map(|edge| (Reply::Sheet(SheetReply::Edge(edge)), Payload::None)),
         }
+    }
+
+    /// A side panel was asked something or changed something. Only that, how it went and
+    /// how long it took are logged, never what it was about.
+    fn log_studio(&self, event: &str, started: u64, byte_len: usize, code: Option<WebErrorCode>) {
+        let engine = self.engine.as_str();
+        let duration_bucket = duration_bucket((self.clock)().saturating_sub(started));
+        let byte_len = byte_len as u64;
+        match (event, code) {
+            ("studio.edit", None) => tracing::info!(
+                name: "studio.edit",
+                engine,
+                duration_bucket,
+                outcome = "ok",
+                "panel edit applied"
+            ),
+            ("studio.edit", Some(code)) => tracing::warn!(
+                name: "studio.edit",
+                engine,
+                duration_bucket,
+                outcome = "failed",
+                code = code.as_str(),
+                "panel edit refused"
+            ),
+            (_, None) => tracing::info!(
+                name: "studio.ask",
+                engine,
+                byte_len,
+                duration_bucket,
+                outcome = "ok",
+                "panel answered"
+            ),
+            (_, Some(code)) => tracing::warn!(
+                name: "studio.ask",
+                engine,
+                byte_len,
+                duration_bucket,
+                outcome = "failed",
+                code = code.as_str(),
+                "panel question refused"
+            ),
+        }
+    }
+
+    fn handle_studio(
+        &mut self,
+        head: &EnvelopeHead,
+        ask: &StudioAsk,
+        bytes: &[u8],
+        started: u64,
+    ) -> Result<(Reply, Payload), WebErrorCode> {
+        if ask.engine() != self.engine {
+            return Err(WebErrorCode::Unsupported);
+        }
+        self.opened()?;
+        let _guard = Self::context(head, None).span().entered();
+        let answer = match *ask {
+            StudioAsk::Letters {
+                first,
+                count,
+                arabic,
+            } => self
+                .document
+                .studio_letters(first, count, arabic)
+                .and_then(|letters| {
+                    if letters.len() > self.limits.max_export_bytes {
+                        return Err(WebErrorCode::Limit);
+                    }
+                    let len = u32::try_from(letters.len()).map_err(|_| WebErrorCode::Limit)?;
+                    Ok((Reply::Bytes { len }, Payload::Bytes(letters)))
+                }),
+            _ => self
+                .document
+                .studio_ask(ask, bytes)
+                .map(|view| (Reply::Studio(view), Payload::None)),
+        };
+        let byte_len = match &answer {
+            Ok((Reply::Bytes { len }, _)) => *len as usize,
+            _ => bytes.len(),
+        };
+        self.log_studio(
+            "studio.ask",
+            started,
+            byte_len,
+            answer.as_ref().err().copied(),
+        );
+        answer
     }
 
     fn handle_scene(

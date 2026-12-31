@@ -23,6 +23,7 @@ pub mod scheduler;
 pub mod session;
 pub mod sign;
 pub mod source;
+pub mod studio;
 pub mod text_window;
 pub mod tiles;
 
@@ -32,5 +33,6 @@ pub use error::{FailureCode, MobileError};
 pub use runtime::{MobileRuntime, RuntimeConfig, ScanSession, TrimLevel};
 pub use session::{MobileEvent, MobileSession};
 pub use source::DocumentSource;
+pub use studio::StudioCommand;
 
 uniffi::setup_scaffolding!();
