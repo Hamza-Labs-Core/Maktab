@@ -1,5 +1,6 @@
 // What lasts of a room: rows in Neon, whole copies in R2.
 import { neon } from "@neondatabase/serverless";
+import { logged, organizationOf } from "./audit.ts";
 import { bytesOf, hex } from "./room.ts";
 import type { Mark, Row, Source, Store } from "./room.ts";
 
@@ -62,7 +63,8 @@ export function database(sql:Sql,blobs:Blobs,room:string):Store {
     },
     async signedIn(digests) {
       const rows=await sql`SELECT digest FROM maktab_live.sessions
-        WHERE digest IN (SELECT jsonb_array_elements_text(${JSON.stringify(digests)}::jsonb)) AND expires>now()`;
+        WHERE digest IN (SELECT jsonb_array_elements_text(${JSON.stringify(digests)}::jsonb)) AND expires>now()
+        AND (tenant IS NULL OR EXISTS(SELECT 1 FROM maktab_live.organizations o WHERE o.id=tenant AND o.enabled))`;
       return new Set(rows.map(row=>row.digest));
     },
     async source() {
@@ -91,7 +93,7 @@ export function database(sql:Sql,blobs:Blobs,room:string):Store {
     /** One statement: the row of the change and the new number of the room, or neither. `written`
         has the policy as it is under the lock of the row, whatever the room read before. The table
         of mentions is only in the statement when somebody is named. */
-    async commit({rev,id,subject,digest,kind,peer,counter,offer,update,bytes,conflicts=[],restored=[],thread=id,mentions=[],editorOnly}) {
+    async commit({rev,id,subject,digest,kind,peer,counter,offer,update,bytes,conflicts=[],restored=[],thread=id,mentions=[],editorOnly,restoredFrom}) {
       // The database takes no zero character in JSON.
       const clean=(value:string|null)=>value && value.replaceAll("\0","\ufffd");
       const event={kind,...conflicts.length && {conflicts:conflicts.map(c=>({...c,lost:clean(c.lost),kept:clean(c.kept)}))},
@@ -114,6 +116,10 @@ export function database(sql:Sql,blobs:Blobs,room:string):Store {
             OR (written.policy->'grants'->m.subject->>'expires')::bigint>extract(epoch FROM clock_timestamp())*1000)
           ON CONFLICT DO NOTHING RETURNING subject)
         SELECT written.policy,(SELECT coalesce(jsonb_agg(subject),'[]') FROM named) AS mentions FROM change,written`)
+        :restoredFrom!==undefined?join(sql,change,part`,
+        version AS (INSERT INTO maktab_live.versions(room,rev,kind,subject,restored_from)
+          SELECT room,rev,'restore',${subject}::text,${restoredFrom}::bigint FROM change RETURNING rev)
+        SELECT written.policy FROM change,written,version`)
         :join(sql,change,part` SELECT written.policy FROM change,written`));
       return row?{policy:row.policy,mentions:row.mentions??[]}:null;
     },
@@ -132,6 +138,23 @@ export function database(sql:Sql,blobs:Blobs,room:string):Store {
         WHERE c.room=${room} AND c.event->'conflicts' IS NOT NULL`;
       return rows.map(({target,cell})=>({target,cell}));
     },
+    async versions(limit,before) {
+      const rows=await sql`SELECT rev,kind,label,subject,restored_from,created_at FROM maktab_live.versions
+        WHERE room=${room} AND (${before??null}::bigint IS NULL OR rev<${before??null}::bigint) ORDER BY rev DESC LIMIT ${limit}`;
+      return rows.map(row=>({rev:Number(row.rev),kind:row.kind,label:row.label??undefined,subject:row.subject??undefined,
+        restoredFrom:row.restored_from===null?undefined:Number(row.restored_from),at:new Date(row.created_at).getTime()}));
+    },
+    /** A name replaces an older one of the same version. A version that is there already is none anew. */
+    async keepVersion({rev,label,subject}) {
+      await (label?sql`INSERT INTO maktab_live.versions(room,rev,kind,label,subject) VALUES(${room},${rev},'named',${label},${subject})
+          ON CONFLICT(room,rev) DO UPDATE SET label=EXCLUDED.label,subject=EXCLUDED.subject,
+            kind=CASE WHEN versions.kind='restore' THEN 'restore' ELSE 'named' END`
+        :sql`INSERT INTO maktab_live.versions(room,rev,kind) VALUES(${room},${rev},'auto') ON CONFLICT DO NOTHING`);
+    },
+    async later(rev) {
+      const rows=await sql`SELECT peer,min(counter) AS counter FROM maktab_live.changes WHERE room=${room} AND rev>${rev} GROUP BY peer`;
+      return rows.map(row=>({peer:Number(row.peer),counter:Number(row.counter)}));
+    },
     async mentioned(subject,limit,last) {
       const at=last?.at??null, comment=last?.comment??null;
       const rows=await sql`SELECT thread,comment,(extract(epoch FROM created_at)*1000000)::bigint::text AS at FROM maktab_live.mentions
@@ -149,10 +172,17 @@ export function database(sql:Sql,blobs:Blobs,room:string):Store {
       await sql`UPDATE maktab_live.rooms SET checkpoint=${JSON.stringify(mark)}::jsonb WHERE id=${room} AND purge_after IS NULL`;
       if(previous) await blobs.delete(blob(room,previous));
     },
-    async policy(policy,rev) {
-      const rows=await sql`UPDATE maktab_live.rooms SET policy=${JSON.stringify(policy)}::jsonb,
+    /** In an organization, a change of access and its record in the audit log are one statement. */
+    async policy(policy,rev,event) {
+      const tenant=event && organizationOf(policy.owner);
+      const change=part`WITH changed AS (UPDATE maktab_live.rooms SET policy=${JSON.stringify(policy)}::jsonb,
         purge_after=CASE WHEN ${!!policy.stopped}::boolean THEN now() ELSE NULL END
-        WHERE id=${room} AND rev=${rev} AND purge_after IS NULL RETURNING id`;
+        WHERE id=${room} AND rev=${rev} AND purge_after IS NULL RETURNING id)`;
+      const rows=await (tenant?logged(sql,tenant,{...event,outcome:"success",target:room},r=>join(sql,change,part`,
+        logged AS (INSERT INTO maktab_live.audit_events(tenant,seq,prev,time_ms,actor,event,target,outcome,policy,op,hash)
+          SELECT ${tenant}::uuid,${r.seq}::bigint,decode(${r.prev},'hex'),${r.time_ms}::bigint,${r.actor}::uuid,${r.event}::text,${r.target}::uuid,
+            ${r.outcome}::text,${r.policy}::integer,${r.op}::uuid,decode(${r.hash},'hex') FROM changed)
+        SELECT id FROM changed`)):join(sql,change,part` SELECT id FROM changed`));
       return rows.length===1;
     },
   };

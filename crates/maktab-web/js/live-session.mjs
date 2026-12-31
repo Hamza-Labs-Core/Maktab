@@ -81,7 +81,7 @@ export class Session {
     const collab=edits(info.role), waiting=info.role==="viewer" && info.waiting===true;
     const wasWaiting=this.waiting;
     let unsent=0;
-    Object.assign(this,{role:info.role,waiting,app:info.app,actor:info.actor,policy:info.policy_rev});
+    Object.assign(this,{role:info.role,waiting,app:info.app,actor:info.actor,policy:info.policy_rev,history:info.history});
     if(!waiting && info.role!=="viewer" && this.journal.listBranches) {
       // Recheck rights before exposing a local copy. A projection must never open a writer's history.
       let branches;
@@ -417,6 +417,25 @@ export class Session {
   async cellConflicts(){ return (await this.ask("conflicts")).cellConflicts; }
   /** Put one of them back. What stands there now is then the older one. */
   restore({target,cell,lost}){ return this.edit(model=>model.set(target,{[cell]:lost})); }
+  /** Keep what stands there now. Nobody is asked about this one again. */
+  settle({target,cell,lost}){ return this.ask("settle",{id:crypto.randomUUID(),target,cell,lost}); }
+
+  // ---- Earlier versions ----
+  versions(before){ return this.ask("versions"+(before==null?"":"?before="+before)); }
+  /** What was on the page then, to read. */
+  async version(rev) {
+    const then=await this.ask("versions?rev="+rev), outline=new Outline(then.app,then.revision);
+    outline.apply({upserts:then.nodes,removed:[]});
+    return outline;
+  }
+  nameVersion(label){ return this.ask("versions",{label,...this.rev>0 && {rev:this.rev}}); }
+  /** Bring a version back, as a new change on top of what this person sees now. */
+  restoreVersion(rev) {
+    // What only this device has would come after it, and look as if it had not been put away.
+    if(this.frozen || !this.synced || this.unsaved || this.outbox.length) throw Error("409");
+    return this.ask("restore",{id:crypto.randomUUID(),rev,expected:this.rev});
+  }
+
   /** The comments that name this person and that they have not seen yet, newest first. `nextCursor`
       gives the page after this one, and is null on the last. */
   mentionPage(cursor){ return this.ask("mentions"+(cursor?"?cursor="+encodeURIComponent(cursor):"")); }

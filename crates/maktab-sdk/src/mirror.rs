@@ -13,6 +13,8 @@ use std::{path::Path, time::Duration};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+pub mod folder;
+
 #[derive(Serialize)]
 pub struct Scope {
     pub environment: String,
@@ -184,12 +186,16 @@ impl Mirror {
                     "INSERT INTO header VALUES(1,?)",
                     [cipher.seal(b"mirror-v1", b"")?],
                 )?;
+                tx.execute_batch(include_str!("../migrations/002_folder.sql"))?;
             }
-            1 => {
+            version @ (1 | 2) => {
                 let seal: Vec<u8> = tx
                     .query_row("SELECT seal FROM header WHERE id=1", [], |r| r.get(0))
                     .map_err(|_| Error::Recovery)?;
                 cipher.open(b"mirror-v1", &seal)?;
+                if version == 1 {
+                    tx.execute_batch(include_str!("../migrations/002_folder.sql"))?;
+                }
             }
             _ => return Err(Error::Recovery),
         }

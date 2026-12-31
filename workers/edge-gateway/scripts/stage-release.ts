@@ -61,6 +61,10 @@ export function minifyCss(input: string): string {
   return out.trim();
 }
 
+// What the two subsets of the panel's fonts have, so that one is not fetched for the other's text.
+const LATIN = "U+0-FF,U+131,U+152-153,U+2BB-2BC,U+2C6,U+2DA,U+2DC,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD";
+const ARABIC = "U+600-6FF,U+750-77F,U+870-88E,U+890-891,U+898-8E1,U+8E3-8FF,U+200C-200E,U+2010-2011,U+204F,U+2E41,U+FB50-FDFF,U+FE70-FEFC";
+
 export const ENGINES = ["nosos", "wathaeq", "jadawel", "rosoom", "shara2e7"] as const;
 
 /** Lazy document runtime: per-engine wasm-bindgen output and the pinned upstream fonts. */
@@ -109,19 +113,20 @@ export function stageRelease(build: string, dir = output, engines?: EngineInputs
     // fontTools.varLib.instancer with wght=400:700 on the original Alexandria WOFF2.
     ["alexandria", "Alexandria", "ui-ar-en", "400 700"],
   ];
-  let css = "";
-  for (const [file, family, stem, weights] of fonts) {
+  /** Emit a font with its license, and give the style that names both. */
+  function face(file: string, family: string, stem: string, weights: string, put: typeof emitLazy, range?: string) {
     const font = readFileSync(join(web, "fonts", file + ".woff2"));
     if (font.subarray(0, 4).toString() !== "wOF2") throw Error("Invalid UI font");
-    const path = emit(stem, "woff2", "font/woff2", font);
+    const path = put(stem, "woff2", "font/woff2", font);
     // The license goes with the font as a text file, which it allows, and the style says where.
     const license = readFileSync(join(web, "fonts", file + "-OFL.txt"), "utf8");
     const notice = license.match(/^Copyright .*$/m)?.[0];
     if (!notice || notice.includes("*/")) throw Error("No copyright notice for " + family);
     const terms = emitLazy(file + "-license", "txt", "text/plain; charset=utf-8", license);
-    css += `/* ${family}: ${notice} SIL Open Font License 1.1, ${terms} */\n`;
-    css += `@font-face{font-family:'${family}';font-weight:${weights};font-display:swap;src:url('${path}') format('woff2')}\n`;
+    return `/* ${family}: ${notice} SIL Open Font License 1.1, ${terms} */\n` +
+      `@font-face{font-family:'${family}';font-weight:${weights};font-display:swap;src:url('${path}') format('woff2')${range ? ";unicode-range:" + range : ""}}\n`;
   }
+  const css = fonts.map(([file, family, stem, weights]) => face(file, family, stem, weights, emit)).join("");
   const style = emit("style", "css", "text/css; charset=utf-8", css + minifyCss(readFileSync(join(web, "style.css"), "utf8")));
   const wasm = readFileSync(join(build, "maktab-web_bg.wasm"));
   if (!WebAssembly.validate(wasm)) throw Error("Invalid launcher WASM");
@@ -159,10 +164,14 @@ export function stageRelease(build: string, dir = output, engines?: EngineInputs
     // Its glue would look for the WASM beside itself. The panel hands it the pinned path.
     module("loro_wasm.js", readFileSync(join(loro, "loro_wasm.js"), "utf8").replaceAll("loro_wasm_bg.wasm", library), "live-loro-glue");
     const loroPath = module("loro.js", readFileSync(join(loro, "index.js"), "utf8").replace(/^\/\/# sourceMappingURL=.*$/m, ""), "live-loro");
-    for (const name of ["live-wire", "live-document", "live-engine", "live-files", "live-journal", "live-session", "live-view"])
+    for (const name of ["live-wire", "live-document", "live-engine", "live-files", "live-journal", "live-session", "live-view",
+      "live-tools", "live-audit", "live-access", "live-company", "live-conflicts", "live-history", "live-mentions"])
       module(name + ".mjs", readFileSync(join(web, "js", name + ".mjs"), "utf8"));
     const panel = module("live", readFileSync(join(web, "js/live.mjs"), "utf8"), "live-panel");
-    const style = emitLazy("live-panel", "css", "text/css; charset=utf-8", minifyCss(readFileSync(join(web, "js/live.css"), "utf8")));
+    // The faces of the panel's tools. A browser fetches one when there is something to write with it.
+    const faces = [["inter", "Inter", "400 700", LATIN], ["arimo", "Arimo", "400 700", LATIN], ["noto-sans-arabic", "Noto Sans Arabic", "400 700", ARABIC]]
+      .map(([file, family, weights, range]) => face(file, family, "live-" + file, weights, emitLazy, range)).join("");
+    const style = emitLazy("live-panel", "css", "text/css; charset=utf-8", faces + minifyCss(readFileSync(join(web, "js/live.css"), "utf8")));
     liveBoot = `const share=document.createElement("button");
 share.type="button";share.className="btn";share.id="liveShare";
 share.textContent=document.documentElement.lang==="ar"?"مشاركة":"Share";

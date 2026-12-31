@@ -15,6 +15,44 @@ INSERT INTO maktab_live.settings DEFAULT VALUES ON CONFLICT DO NOTHING;
 CREATE TABLE IF NOT EXISTS maktab_live.sessions (
     digest text PRIMARY KEY, subject text NOT NULL, expires timestamptz NOT NULL
 );
+-- An organization that signs in with its own identity provider. The operator adds the row. Its
+-- client secret is a secret of the deployment and never in here. `domains` are the domains of
+-- verified addresses that may sign in, `admins` the accounts that may read the audit log.
+CREATE TABLE IF NOT EXISTS maktab_live.organizations (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    handle text NOT NULL UNIQUE CHECK (handle ~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'),
+    issuer text NOT NULL CHECK (issuer ~ '^https://[^/?#@]+(/[^?#]*)?$'), client_id text NOT NULL,
+    domains jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(domains)='array'),
+    admins jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(admins)='array'),
+    enabled boolean NOT NULL DEFAULT true
+);
+ALTER TABLE maktab_live.sessions
+    ADD COLUMN IF NOT EXISTS tenant uuid REFERENCES maktab_live.organizations(id) ON DELETE CASCADE,
+    ADD COLUMN IF NOT EXISTS mfa boolean NOT NULL DEFAULT false;
+-- One chain of hashes for each organization. A record is only ever added, and only behind the
+-- last one. No name, address, title or text goes in here.
+CREATE TABLE IF NOT EXISTS maktab_live.audit_events (
+    tenant uuid NOT NULL REFERENCES maktab_live.organizations(id) ON DELETE RESTRICT,
+    seq bigint NOT NULL CHECK (seq > 0), prev bytea NOT NULL CHECK (octet_length(prev)=32),
+    time_ms bigint NOT NULL, actor uuid NOT NULL, event text NOT NULL, target uuid NOT NULL, outcome text NOT NULL,
+    policy integer NOT NULL, op uuid NOT NULL, hash bytea NOT NULL CHECK (octet_length(hash)=32),
+    PRIMARY KEY(tenant,seq)
+);
+CREATE OR REPLACE FUNCTION maktab_live.guard_audit() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,maktab_live AS $$
+DECLARE prior bytea := decode(repeat('00',32),'hex');
+BEGIN
+    IF TG_OP<>'INSERT' THEN RAISE EXCEPTION 'append only' USING ERRCODE='23514'; END IF;
+    IF NEW.seq>1 THEN
+        SELECT hash INTO prior FROM maktab_live.audit_events WHERE tenant=NEW.tenant AND seq=NEW.seq-1;
+    END IF;
+    IF NEW.prev IS DISTINCT FROM prior THEN
+        RAISE EXCEPTION 'broken chain' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER audit_guard BEFORE INSERT OR UPDATE OR DELETE ON maktab_live.audit_events
+    FOR EACH ROW EXECUTE FUNCTION maktab_live.guard_audit();
 CREATE TABLE IF NOT EXISTS maktab_live.owners (
     subject text PRIMARY KEY, active integer NOT NULL DEFAULT 0 CHECK (active >= 0)
 );
@@ -124,6 +162,15 @@ CREATE TABLE IF NOT EXISTS maktab_live.mentions (
     PRIMARY KEY(room,comment,subject)
 );
 CREATE INDEX IF NOT EXISTS live_mentioned ON maktab_live.mentions(room,subject,created_at,comment) WHERE seen_at IS NULL;
+-- The versions that the history shows. A version is a number of the document: what it looked like
+-- then follows from the changes, so nothing is stored twice and nothing is ever written over.
+CREATE TABLE IF NOT EXISTS maktab_live.versions (
+    room uuid NOT NULL REFERENCES maktab_live.rooms(id) ON DELETE CASCADE,
+    rev bigint NOT NULL CHECK (rev >= 0), kind text NOT NULL CHECK (kind IN ('auto','named','restore')),
+    label text CHECK (char_length(label) BETWEEN 1 AND 120), subject text, restored_from bigint,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY(room,rev), CHECK (kind<>'named' OR label IS NOT NULL), CHECK (restored_from < rev)
+);
 -- Recovery is private to the current grant. Only one input to the device's KDF
 -- is held here. Neither the device key nor the document key reaches the service.
 CREATE TABLE IF NOT EXISTS maktab_live.recovery_envelopes (

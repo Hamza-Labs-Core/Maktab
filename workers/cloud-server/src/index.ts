@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import * as loro from "loro-crdt";
-import { account, auth } from "./auth.ts";
+import { append, page } from "./audit.ts";
+import { account, auth, organization } from "./auth.ts";
 import { allows } from "./policy.ts";
 import { Room, TOKEN, bounded, denied, fault, payload, respond, roomOf } from "./room.ts";
 import { connect, database, share, sweep } from "./store.ts";
@@ -31,7 +32,27 @@ export interface Env {
   LIVE_ENABLED:string;
   OIDC_CLIENT_ID:string;
   OIDC_CLIENT_SECRET:string;
+  /** JSON, from the name of an organization to its client secret. */
+  OIDC_ORG_SECRETS?:string;
   ORIGIN:string;
+}
+
+/** What the panel shows of somebody's organization, and its audit log for those who may read it. */
+async function company(req:Request,env:Env,url:URL) {
+  const who=await account(req,env);
+  if(!who) return respond({error:"login"},401);
+  const org=await organization(env,who.sub), about=url.pathname==="/v1/live/organization";
+  // Most accounts have none, and to ask is no mistake.
+  if(!org) return about?respond({handle:null}):respond({error:"missing"},404);
+  const admin=org.admins.includes(who.sub);
+  if(about) return respond({handle:org.handle,admin,...admin && {mfa:who.mfa,issuer:org.issuer,clientId:org.client_id}});
+  const after=url.searchParams.get("after")??"0";
+  if(!/^\d{1,15}$/.test(after)) return respond({error:"invalid"},400);
+  const sql=connect(env.DATABASE_URL), allowed=admin && who.mfa;
+  // Reading it is an event of its own, and so is being refused.
+  await append(sql,org.id,{event:"audit_read",outcome:allowed?"success":"denied",actor:who.sub});
+  console.info("live.audit.read",{allowed});
+  return allowed?respond(await page(sql,org.id,Number(after))):respond({error:admin?"mfa":"denied"},403);
 }
 
 export default {
@@ -41,6 +62,7 @@ export default {
     if((req.method!=="GET" || req.headers.has("upgrade")) && req.headers.get("origin")!==env.ORIGIN) return denied();
     try {
       if(/^\/v1\/live\/(login|callback|logout)$/.test(url.pathname)) return await auth(req,env);
+      if(/^\/v1\/live\/(organization|audit)$/.test(url.pathname) && req.method==="GET") return await company(req,env,url);
       if(url.pathname==="/v1/live" && ["GET","POST"].includes(req.method)) {
         const owner=await account(req,env);
         if(!owner) return respond({error:"login"},401);

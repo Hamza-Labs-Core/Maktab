@@ -3,8 +3,8 @@
 import { CODEC, EPOCH, GENESIS_PEER, Inbound, LIMITS, Outbound, PROTOCOL as COLLAB, SCHEMA_VERSION, decodeFrame, handles, isUuid, opId, same, sha256 }
   from "../../../crates/maktab-web/js/live-wire.mjs";
 import { Model } from "../../../crates/maktab-web/js/live-document.mjs";
-import { PROTOCOL as LIVE, authorize, edits, identify, seat, validateUpgrade } from "./live.ts";
-import type { Identity, Meta, Role } from "./live.ts";
+import { PROTOCOL as LIVE, authorize, edits, identify, seat, tenantOf, validateUpgrade } from "./live.ts";
+import type { Grant, Identity, Meta, Role } from "./live.ts";
 
 /** A snapshot in the blob store, and what a client needs to know to trust it. */
 export type Mark = {rev:number,id:string,size:number,digest:string,vector:string,frontier:string};
@@ -17,9 +17,11 @@ export type Conflict = {target:string,cell:string,lost:string,kept:string|null};
 export type Restored = Omit<Conflict,"kept">;
 /** `at` is when it was written, in microseconds. With the comment it is a place in the list. */
 export type Mention = {thread:string,comment:string,at:string};
-/** `editorOnly` is a decision that a commenter may not make. */
+/** A version that the history shows. The first one has no row: every document has it. */
+export type Version = {rev:number,kind:"original"|"auto"|"named"|"restore",label?:string,subject?:string,restoredFrom?:number,at?:number};
+/** `editorOnly` is a decision that a commenter may not make. `restoredFrom` makes it a version. */
 export type Commit = Entry & {subject:string,digest?:string,kind:string,peer:number,counter:number,bytes:number,
-  conflicts?:Conflict[],restored?:Restored[],thread?:string,mentions?:string[],editorOnly?:boolean};
+  conflicts?:Conflict[],restored?:Restored[],thread?:string,mentions?:string[],editorOnly?:boolean,restoredFrom?:number};
 export interface Store {
   read():Promise<Row|null>;
   envelope(subject:string,generation:string,material:string):Promise<{generation:string,material:string}>;
@@ -44,7 +46,13 @@ export interface Store {
   mentioned(subject:string,limit:number,last?:Pick<Mention,"at"|"comment">):Promise<Mention[]>;
   seen(subject:string,comment:string):Promise<void>;
   checkpoint(mark:Mark,bytes:Uint8Array,previous:number):Promise<void>;
-  policy(policy:Meta,rev:number):Promise<boolean>;
+  /** `event` goes into the audit log of the organization that the document belongs to, if any. */
+  policy(policy:Meta,rev:number,event?:{event:"acl_change"|"revocation",actor?:string}):Promise<boolean>;
+  /** Newest first, from before `before` on. */
+  versions(limit:number,before?:number):Promise<Version[]>;
+  keepVersion(version:Pick<Version,"rev"|"label"|"subject">):Promise<void>;
+  /** Each writer of a change after `rev`, with the number of their first operation in those. */
+  later(rev:number):Promise<{peer:number,counter:number}[]>;
 }
 export interface Socket {
   send(data:Uint8Array):void;
@@ -69,6 +77,7 @@ type Options = {id:string,loro:any,store:Store,storage:Storage,origin:string,soc
 
 // What one change may leave behind of what it replaced. The history of the document has the rest.
 const CONFLICTS=1000, CONFLICT_BYTES=1000000, SHOWN=100;
+const GIVEN=["viewer","commenter","editor"], LABEL=120;
 const TAIL=500, CHECKPOINT=200, REMEMBERED=1000, LIGHT=5000;
 const ROLE=4001, REFUSED=4002, REVOKED=4003;
 const encoder=new TextEncoder(), strict=new TextDecoder("utf-8",{fatal:true,ignoreBOM:false});
@@ -115,7 +124,7 @@ const decodeOffer=(bytes:Uint8Array)=>decodeFrame(bytes).body;
 const spot=({target,cell}:{target:string,cell:string})=>target+" "+cell;
 const only=(value:object,...keys:string[])=>Object.keys(value).every(key=>keys.includes(key));
 const uuid=(s:string)=>[s.slice(0,8),s.slice(8,12),s.slice(12,16),s.slice(16,20),s.slice(20)].join("-");
-const ROUTE=/^\/v1\/live\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(room|checkpoint|source|projection|comments|mentions|conflicts|invite|link|stop|revoke|recovery(?:\/(key|[0-9a-f-]{36}))?)$/;
+const ROUTE=/^\/v1\/live\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(room|checkpoint|source|projection|comments|mentions|conflicts|versions|restore|settle|people|access|invite|link|stop|revoke|recovery(?:\/(key|[0-9a-f-]{36}))?)$/;
 export const TOKEN=/^\/s\/([0-9a-f]{32})([0-9a-f]{64})$/;
 /** The room that a path is about. */
 export const roomOf=(path:string)=>{ const token=TOKEN.exec(path); return token?uuid(token[1]):ROUTE.exec(path)?.[1]; };
@@ -327,7 +336,14 @@ export class Room {
       await this.o.store.checkpoint(mark,bytes,row.checkpoint.rev);
       row.checkpoint=mark;
       console.info("live.checkpoint.ok");
-    } catch { console.warn("live.checkpoint.failed"); }
+    } catch { return console.warn("live.checkpoint.failed"); }
+    await this.milestone(row.rev);
+  }
+  /** The history also shows versions that nobody named. Without one the document is as whole. */
+  private async milestone(rev:number) {
+    if(!rev) return;
+    try { await this.o.store.keepVersion({rev}); console.info("live.version.kept"); }
+    catch { console.warn("live.version.failed"); }
   }
   /** The store failed. Whether a change was written may not be known: then all connect again,
       and get what they miss by its number. */
@@ -375,9 +391,7 @@ export class Room {
       if(conflicts.length===CONFLICTS || kept>CONFLICT_BYTES){ console.warn("live.cell.conflict.limit"); break; }
       conflicts.push(clash);
     }
-    const restored:Restored[]=[];
-    if(this.contested.size) for(const {id:target,attrs} of patch.upserts) for(const [cell,lost] of Object.entries(attrs??{}))
-      if(typeof lost==="string" && this.contested.has(spot({target,cell}))) restored.push({target,cell,lost});
+    const restored=this.revived(patch);
     try {
       await this.commit(row,peer,{id:op_id,kind:"edit",peer:writer,counter,update,conflicts,restored},
         {op_id,peer:writer,counter,base,intent,bytes,sha256},patch,socket);
@@ -393,6 +407,13 @@ export class Room {
       this.model=null;
       refuse("budget_exceeded");
     }
+  }
+  /** The values of a change that lost somewhere before and stand in their cells again. */
+  private revived(patch:any) {
+    const restored:Restored[]=[];
+    if(this.contested.size) for(const {id:target,attrs} of patch.upserts) for(const [cell,lost] of Object.entries(attrs??{}))
+      if(typeof lost==="string" && this.contested.has(spot({target,cell}))) restored.push({target,cell,lost});
+    return restored;
   }
   /** What came after `rev`, or the checkpoint and what came after that. */
   private async catchUp(socket:Socket,row:Row,rev:number|null) {
@@ -513,17 +534,110 @@ export class Room {
         if(model.locate(place).detached) throw Error("stale");
       }
     } catch { return respond({error:"stale"},409); }
-    const {vector,...base}=model.stamp(), counter=model.doc.oplogVersion().get(String(GENESIS_PEER))??0;
+    const before=this.stand();
     let update:Uint8Array;
     try { update=model.review({id,kind,anchor:place,thread,accepted,resolved,text,suggestion},person.actor); }
     catch { this.model=null; return respond({error:"invalid"},400); }
     const mentions=await this.named(text,person.sub!,row.policy);
-    const rev=await this.commit(row,person,{id,kind,peer:GENESIS_PEER,counter,update,thread:thread??id,mentions,editorOnly},{op_id:id,peer:GENESIS_PEER,counter,
-      base:{...base,vector},intent:json({kind:"review",id}),bytes:update.length,sha256:await sha256(update)},{upserts:[],removed:[]});
+    const rev=await this.write(row,person,before,{id,kind,update,thread:thread??id,mentions,editorOnly},{kind:"review",id});
     return respond({rev});
   }
-  /** The formulas that lost to another one, without those that were put back. */
-  private async lost(row:Row) {
+  /** Where the document is before the room itself writes something. */
+  private stand() {
+    const {vector,...base}=this.model.stamp();
+    return {base:{...base,vector},counter:this.model.doc.oplogVersion().get(String(GENESIS_PEER))??0};
+  }
+  /** A change that the room made, in the name of somebody who asked for it. */
+  private async write(row:Row,person:Person,{base,counter}:{base:any,counter:number},change:Omit<Commit,"rev"|"offer"|"subject"|"digest"|"bytes"|"peer"|"counter">,
+    intent:unknown,patch:any={upserts:[],removed:[]}) {
+    const {id,update}=change;
+    return this.commit(row,person,{...change,peer:GENESIS_PEER,counter},{op_id:id,peer:GENESIS_PEER,counter,base,intent:json(intent),
+      bytes:update.length,sha256:await sha256(update)},patch);
+  }
+
+  // ---- Versions ----
+  /** Where the document was at a version, as a place in its history. */
+  private async then(row:Row,rev:number) {
+    const model=await this.load(row);
+    return rev===row.rev?model.doc.frontiers():model.past(await this.o.store.later(rev));
+  }
+  private async history(req:Request,row:Row,person:Person,role:Role) {
+    const {store,id}=this.o;
+    if(req.method==="POST") {
+      const {label,rev,...rest}=await payload(req,2048), name=typeof label==="string"?label.trim():"";
+      if(Object.keys(rest).length || !name || [...name].length>LABEL || /\p{Cc}/u.test(name)) return respond({error:"invalid"},400);
+      if(rev!==undefined && !(Number.isSafeInteger(rev) && rev>0 && rev<=row.rev)) return respond({error:"invalid"},400);
+      // The first version has a place of its own in the list.
+      if(!row.rev) return respond({error:"unchanged"},409);
+      await store.keepVersion({rev:rev??row.rev,label:name,subject:person.sub});
+      console.info("live.version.named");
+      return respond({rev:rev??row.rev});
+    }
+    // Readers get what is there now. Earlier words are theirs only if the owner says so.
+    if(!edits(role) && !row.policy.history) return denied();
+    const query=new URL(req.url).searchParams, asked=query.get("rev"), cursor=query.get("before");
+    if([asked,cursor].some(n=>n!==null && !/^\d{1,15}$/.test(n)) || Number(asked)>row.rev) return respond({error:"invalid"},400);
+    if(asked!==null) {
+      const model=await this.load(row), nodes=model.at(await this.then(row,Number(asked)));
+      console.info("live.version.shown");
+      return respond({rev:Number(asked),head:row.rev,app:model.app,revision:model.revision,nodes});
+    }
+    const found=await store.versions(SHOWN+1,cursor===null?undefined:Number(cursor)), page=found.slice(0,SHOWN), more=found.length>SHOWN;
+    const versions=await Promise.all(page.map(async({subject,...version})=>({...version,...subject && {actor:(await identify(id+subject)).slice(0,12)}})));
+    return respond({head:row.rev,versions:more?versions:[...versions,{rev:0,kind:"original"}],before:more?page.at(-1)!.rev:null});
+  }
+  /** What a version looked like becomes the newest change. All that came between stays in the
+      history, and so do the comments: they are about the document and not a part of it. */
+  private async restore(req:Request,row:Row,person:Person) {
+    const {id,rev,expected,...rest}=await payload(req,1024);
+    if(!isUuid(id) || Object.keys(rest).length || !Number.isSafeInteger(rev) || rev<0 || rev>row.rev || !Number.isSafeInteger(expected)) return respond({error:"invalid"},400);
+    const prior=await this.o.store.find(id);
+    if(prior) return prior.subject===person.sub?respond({rev:prior.rev}):denied();
+    // Somebody wrote since this person looked. They should see that before it is put away.
+    if(expected!==row.rev) return respond({error:"changed",head:row.rev},409);
+    const model=await this.load(row), before=this.stand(), target=await this.then(row,rev);
+    let made;
+    try { made=model.back(target); } catch(error) { this.model=null; throw error; }
+    if(!made) return respond({error:"unchanged"},409);
+    if(made.update.length>LIMITS.max_update_bytes){ this.model=null; return respond({error:"limit"},413); }
+    await this.milestone(row.rev);
+    const next=await this.write(row,person,before,{id,kind:"restore",update:made.update,restored:this.revived(made.patch),editorOnly:true,restoredFrom:rev},
+      {kind:"restore",rev},made.patch);
+    console.info("live.version.restored");
+    return respond({rev:next});
+  }
+  /** Whoever settles a conflict keeps what stands in the cell. Then nobody is asked again. */
+  private async settle(req:Request,row:Row,person:Person) {
+    const {id,target,cell,lost,...rest}=await payload(req);
+    if(!isUuid(id) || Object.keys(rest).length || ![target,cell,lost].every(value=>typeof value==="string")) return respond({error:"invalid"},400);
+    const prior=await this.o.store.find(id);
+    if(prior) return prior.subject===person.sub?respond({rev:prior.rev}):denied();
+    if(!(await this.open(row)).some(c=>c.target===target && c.cell===cell && c.lost===lost)) return respond({error:"settled"},409);
+    const model=await this.load(row), before=this.stand(), update=model.settle(id,{target,cell});
+    const rev=await this.write(row,person,before,{id,kind:"settle",update,restored:[{target,cell,lost}],editorOnly:true},{kind:"settle",id});
+    console.info("live.cell.settled");
+    return respond({rev});
+  }
+  /** Who may be here, by the names that a comment can call them with. */
+  private async people(row:Row,sub:string|undefined) {
+    const now=Date.now(), here=new Set(this.peers().map(({peer})=>peer.actor)), people=[];
+    for(const who of [row.policy.owner,...Object.keys(row.policy.grants)]) {
+      const role=authorize(row.policy,{sub:who},now);
+      if(!role || people.length===SHOWN*5) continue;
+      const handle=(await identify(this.o.id+who)).slice(0,12);
+      people.push({handle,role,you:who===sub,online:here.has(handle)});
+    }
+    return respond({people});
+  }
+  /** Everything that the owner has given away. A link is its hash: the secret is not kept. */
+  private access({policy}:Row) {
+    const now=Date.now(), {grants,links}=policy;
+    return respond({history:!!policy.history,
+      people:Object.entries(grants).filter(([,g])=>g.expires>now).map(([subject,{role,expires,link}])=>({subject,role,expires,...link && {link}})),
+      links:Object.entries(links).filter(([,l])=>l.expires>now).map(([link,{role="viewer",expires,pass}])=>({link,role,expires,pass:!!pass}))});
+  }
+  /** The formulas that lost to another one, without those that were put back or settled. */
+  private async open(row:Row) {
     const model=await this.load(row), {store,id}=this.o, seen=new Set<string>(), cellConflicts=[];
     for(const {rev,subject,conflicts} of await store.conflicts(SHOWN)) {
       const actor=(await identify(id+subject)).slice(0,12);
@@ -534,7 +648,7 @@ export class Room {
         cellConflicts.push({rev,actor,target,cell,lost,kept});
       }
     }
-    return respond({cellConflicts});
+    return cellConflicts;
   }
   private async noticed(req:Request,sub:string|undefined) {
     const {store}=this.o;
@@ -551,7 +665,7 @@ export class Room {
     await store.seen(sub,comment);
     return respond({ok:true});
   }
-  private async manage(action:string,row:Row,body:any) {
+  private async manage(action:string,row:Row,person:Identity,body:any) {
     const policy=structuredClone(row.policy), {expires}=body;
     let result={};
     if(action==="stop") {
@@ -559,29 +673,42 @@ export class Room {
       Object.assign(policy,{stopped:true,links:{},grants:{}});
     } else if(action==="revoke") {
       if(typeof body.subject==="string") delete policy.grants[body.subject];
-      if(typeof body.link==="string") delete policy.links[body.link];
+      if(typeof body.link==="string") {
+        delete policy.links[body.link];
+        for(const [subject,{link}] of Object.entries(policy.grants)) if(link===body.link) delete policy.grants[subject];
+      }
+    } else if(action==="access") {
+      if(typeof body.history!=="boolean" || !only(body,"history")) return respond({error:"invalid"},400);
+      policy.history=body.history;
     } else {
       if(!Number.isSafeInteger(expires) || expires<=Date.now()) return denied();
       if(action==="invite") {
-        if(typeof body.subject!=="string" || !["viewer","editor","commenter"].includes(body.role) || !/^[a-zA-Z0-9_.@:-]{1,200}$/.test(body.subject)
+        if(typeof body.subject!=="string" || !GIVEN.includes(body.role) || !/^[a-zA-Z0-9_.@:-]{1,200}$/.test(body.subject)
           || Object.hasOwn(Object.prototype,body.subject)) return denied();
+        if(tenantOf(body.subject)!==tenantOf(policy.owner)) return respond({error:"organization"},422);
         policy.grants[body.subject]={role:body.role,expires};
         result={url:this.o.origin+"/#live/"+this.o.id};
       } else {
-        const {password}=body;
+        const {password,role="viewer"}=body;
+        if(!GIVEN.includes(role)) return denied();
         if(password!==undefined && (typeof password!=="string" || encoder.encode(password).length>512)) return denied();
         const secret=this.o.id.replaceAll("-","")+hex(crypto.getRandomValues(new Uint8Array(32)));
         const digest=await identify(secret);
-        policy.links[digest]={expires,pass:password?await passcode(password,digest):undefined};
+        policy.links[digest]={expires,pass:password?await passcode(password,digest):undefined,...role!=="viewer" && {role}};
         result={url:this.o.origin+"/s/"+secret,link:digest};
       }
     }
+    if(!await this.rule(row,policy,person,action==="stop" || action==="revoke"?"revocation":"acl_change")) return respond({error:"changed"},409);
+    return respond(result);
+  }
+  /** A new policy counts for everybody who is here, from now on. */
+  private async rule(row:Row,policy:Meta,person:Identity,event:"acl_change"|"revocation") {
     policy.rev=(policy.rev??0)+1;
-    if(!await this.o.store.policy(policy,row.rev)) return respond({error:"changed"},409);
+    if(!await this.o.store.policy(policy,row.rev,{event,actor:person.sub})) return false;
     row.policy=policy;
     await this.review(row);
-    console.info("live.policy.ok");
-    return respond(result);
+    console.info("live.policy.ok",{event});
+    return true;
   }
   /** Open a share link: a passcode if it has one, then a ticket for this browser. */
   private async enter(token:string,row:Row,req:Request) {
@@ -599,9 +726,18 @@ export class Room {
       }
       await storage.delete(bucket);
     }
+    // To write takes an account, so that every change has somebody's name. For one, a link that
+    // lets people comment or edit is an invitation. It never takes away what they have already.
+    const {role:offered="viewer"}=link, who=offered==="viewer"?null:await this.o.account(req);
+    const now=authorize(row.policy,who??{},Date.now());
+    if(who?.sub && tenantOf(who.sub)===tenantOf(row.policy.owner) && !(now && [...GIVEN,"owner"].indexOf(now)>=GIVEN.indexOf(offered))) {
+      const policy=structuredClone(row.policy);
+      policy.grants[who.sub]={role:offered,expires:link.expires,link:digest} satisfies Grant;
+      if(!await this.rule(row,policy,who,"acl_change")) return respond({error:"changed"},409);
+    }
     const ticket=crypto.randomUUID();
     await this.remember("ticket/"+await identify(ticket),{link:digest,expires:Math.min(link.expires,Date.now()+3600000)});
-    return new Response(JSON.stringify({id}),{headers:{"content-type":"application/json","cache-control":"no-store",
+    return new Response(JSON.stringify({id,...offered!=="viewer" && !who && {offered}}),{headers:{"content-type":"application/json","cache-control":"no-store",
       "set-cookie":"__Host-live_"+id+"="+ticket+"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=3600"}});
   }
   private async remember(key:string,value:{expires:number,link?:string,count?:number}) {
@@ -677,7 +813,8 @@ export class Room {
       if(action==="room") {
         const place=seat(role,this.peers().filter(({peer})=>peer.mode==="collab").length), waiting=place!==role;
         if(!req.headers.has("upgrade")) return respond({role:place,waiting,rev:row.rev,app:(await this.load(row)).app,
-          ...edits(place) && row.source && {sourceFormat:row.source.format},policy_rev:row.policy.rev??0,actor});
+          ...edits(place) && row.source && {sourceFormat:row.source.format},policy_rev:row.policy.rev??0,actor,
+          history:!!identity.sub && (edits(role) || !!row.policy.history)});
         if(!upgrade || upgrade===COLLAB && !edits(place)) return denied();
         const session=uuid(actor+hex(crypto.getRandomValues(new Uint8Array(10))));
         const {sub,link,expires,digest}=identity;
@@ -687,19 +824,27 @@ export class Room {
       }
       if(action==="checkpoint") return new Response(await store.base(row.checkpoint.rev) as BodyInit,{headers:{"content-type":"application/octet-stream",
         "cache-control":"no-store","x-content-type-options":"nosniff"}});
-      if(action==="conflicts") return this.lost(row);
+      if(action==="conflicts") return respond({cellConflicts:await this.open(row)});
       if(action==="mentions") return this.noticed(req,identity.sub);
+      if(action==="people") return this.people(row,identity.sub);
+      if(action==="access" && req.method==="GET") return role==="owner"?this.access(row):denied();
+      const person={...identity,actor};
+      // The right to write may be gone by the time that it is written.
+      const asked=(work:Promise<Response>)=>work.catch(async error=>{
+        if(error?.code!=="MK401") throw error;
+        await this.withdrawn();
+        return denied();
+      });
+      if(action==="versions") return this.history(req,row,person,role);
+      if(action==="restore") return asked(this.restore(req,row,person));
+      if(action==="settle") return asked(this.settle(req,row,person));
       if(req.method==="GET") {
         const model=await this.load(row);
         return respond({rev:row.rev,role,app:model.app,revision:model.revision,nodes:model.outline.whole().upserts,threads:model.threads()});
       }
       const body=await payload(req);
-      if(action==="comments") return this.remark({...identity,actor},role,row,body).catch(async error=>{
-        if(error?.code!=="MK401") throw error;
-        await this.withdrawn();
-        return denied();
-      });
-      return role==="owner"?this.manage(action!,row,body):denied();
+      if(action==="comments") return asked(this.remark(person,role,row,body));
+      return role==="owner"?this.manage(action!,row,identity,body):denied();
     }).catch(error=>{ this.broken(); return fault(error); });
   }
 }

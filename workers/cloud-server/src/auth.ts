@@ -1,30 +1,81 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
-import { identify } from "./live.ts";
+import { append, logged, organizationOf } from "./audit.ts";
+import type { Entry } from "./audit.ts";
+import { identify, tenantOf } from "./live.ts";
 import type { Env } from "./index.ts";
 import { neon } from "@neondatabase/serverless";
+import type { Sql } from "./store.ts";
 
 const issuer = "https://auth.hamzalabs.dev";
 const session = "__Host-maktab_live";
+const transaction = "__Host-maktab_flow";
+const HANDLE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const random = () => crypto.randomUUID().replaceAll("-","") + crypto.randomUUID().replaceAll("-","");
 const cookie = (key:string,value:string,age:number) =>
   key+"="+value+"; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age="+age;
+const database = (env:Env) => neon(env.DATABASE_URL) as unknown as Sql;
 function read(request:Request,key:string) {
   const pairs = (request.headers.get("cookie")??"").split(";").map(v=>v.trim()).filter(s=>s.startsWith(key+"="));
   return pairs.length===1 ? pairs[0].slice(key.length+1) : "";
 }
-export async function account(request:Request,env:Env) {
+/** An organization that signs in with its own provider. `domains` are those of its people's addresses. */
+export type Organization = {id:string,handle:string,issuer:string,client_id:string,domains:string[],admins:string[]};
+export type Account = {sub:string,expires:number,digest:string,mfa:boolean};
+
+export async function account(request:Request,env:Env):Promise<Account|null> {
   const value=read(request,session);
   if (!/^[0-9a-f]{64}$/.test(value)) return null;
   const digest=await identify(value);
-  const sql=neon(env.DATABASE_URL);
-  const [row]=await sql`SELECT subject,expires FROM maktab_live.sessions WHERE digest=${digest} AND expires>now()`;
-  return row ? {sub:row.subject,expires:new Date(row.expires).getTime(),digest} : null;
+  const [row]=await database(env)`SELECT s.subject,s.expires,s.tenant,s.mfa FROM maktab_live.sessions s WHERE s.digest=${digest} AND s.expires>now()
+    AND (s.tenant IS NULL OR EXISTS(SELECT 1 FROM maktab_live.organizations o WHERE o.id=s.tenant AND o.enabled))`;
+  // A session belongs to the organization that its account is of, or it is none.
+  if (!row || (row.tenant??null)!==organizationOf(row.subject)) return null;
+  return {sub:row.subject,expires:new Date(row.expires).getTime(),digest,mfa:row.mfa===true};
+}
+/** The organization of an account, for those who belong to one. */
+export async function organization(env:Env,sub:string):Promise<Organization|null> {
+  const id=organizationOf(sub);
+  if (!id) return null;
+  const [row]=await database(env)`SELECT id,handle,issuer,client_id,domains,admins FROM maktab_live.organizations WHERE id=${id} AND enabled`;
+  return row??null;
+}
+/** By the name that people type. An unknown one and a disabled one look the same. */
+async function named(sql:Sql,handle:string):Promise<Organization> {
+  if (!HANDLE.test(handle)) throw Error("organization");
+  const [row]=await sql`SELECT id,handle,issuer,client_id,domains,admins FROM maktab_live.organizations WHERE handle=${handle} AND enabled`;
+  if (!row) throw Error("organization");
+  return row as Organization;
+}
+/** Secrets come from the deployment alone. They are in no table, no answer and no log. */
+function secretOf(env:Env,handle:string) {
+  let secrets:any;
+  try { secrets=JSON.parse(env.OIDC_ORG_SECRETS??"{}"); } catch { throw Error("secret"); }
+  const secret=secrets && Object.hasOwn(secrets,handle) && secrets[handle];
+  if (typeof secret!=="string" || !secret) throw Error("secret");
+  return secret;
+}
+const https = (value:unknown) => { try { return new URL(String(value)).protocol==="https:"; } catch { return false; } };
+async function discover(expected:string,own:boolean) {
+  if (!https(expected)) throw Error("issuer");
+  const found=await fetch(expected.replace(/\/$/,"")+"/.well-known/openid-configuration",{redirect:"error"});
+  if (!found.ok) throw Error("discovery");
+  const info:any=await found.json();
+  // The issuer has to call itself exactly what was configured. Ours has all of it in one place.
+  if (info.issuer!==expected || ![info.authorization_endpoint,info.token_endpoint,info.jwks_uri]
+      .every(e=>https(e) && (!own || new URL(e).origin===issuer))) throw Error("issuer");
+  return info;
+}
+/** Which address somebody has decides nothing unless their provider has checked it. */
+function belongs(payload:any,domains:string[]) {
+  if (!domains.length) return true;
+  const domain=payload.email_verified===true && typeof payload.email==="string" && /^[^@\s]+@([^@\s]+)$/.exec(payload.email)?.[1].toLowerCase();
+  return !!domain && domains.includes(domain);
 }
 
 export async function auth(request:Request,env:Env) {
   const url = new URL(request.url);
   const headers = new Headers({"Cache-Control":"no-store","Referrer-Policy":"no-referrer"});
-  const sql=neon(env.DATABASE_URL);
+  const sql=database(env);
   if (url.pathname==="/v1/live/logout" && request.method==="POST") {
     const digest=await identify(read(request,session));
     await sql`DELETE FROM maktab_live.sessions WHERE digest=${digest}`;
@@ -32,39 +83,58 @@ export async function auth(request:Request,env:Env) {
     return new Response(null,{status:204,headers});
   }
   if (request.method!=="GET") return new Response(null,{status:405});
-  const discovery=await fetch(issuer+"/.well-known/openid-configuration",{redirect:"error"});
-  if (!discovery.ok) throw Error("discovery");
-  const info:any=await discovery.json();
-  if (info.issuer!==issuer || ![info.authorization_endpoint,info.token_endpoint,info.jwks_uri]
-      .every(e=>new URL(e).origin===issuer)) throw Error("issuer");
+  const login=url.pathname==="/v1/live/login";
+  const [state,nonce,code_verifier,flow]=login?[]:read(request,transaction).split(".");
+  if (!login && (!state || !nonce || !code_verifier || flow===undefined || state!==url.searchParams.get("state"))) throw Error("flow");
+  // On the way back it is the organization that the way began with, whatever the address says.
+  const handle=login?url.searchParams.get("org")??"":flow, org=handle?await named(sql,handle):null;
+  const expected=org?.issuer??issuer, client_id=org?.client_id??env.OIDC_CLIENT_ID;
+  const info=await discover(expected,!org);
   const redirect_uri=env.ORIGIN+"/v1/live/callback";
-  const client_id=env.OIDC_CLIENT_ID;
-  const transaction="__Host-maktab_flow";
-  if (url.pathname==="/v1/live/login") {
+  if (login) {
     const state=random(), nonce=random(), verifier=random();
     const sha=new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier)));
     const code_challenge=btoa(String.fromCharCode(...sha)).replaceAll("+","-").replaceAll("/","_").replaceAll("=","");
     const target=new URL(info.authorization_endpoint);
-    target.search=new URLSearchParams({client_id,state,nonce,redirect_uri,scope:"openid",response_type:"code",
-      code_challenge,code_challenge_method:"S256"}).toString();
+    for (const [key,value] of Object.entries({client_id,state,nonce,redirect_uri,scope:org?.domains.length?"openid email":"openid",response_type:"code",
+      code_challenge,code_challenge_method:"S256"})) target.searchParams.set(key,value);
     headers.set("Location",target.href);
-    headers.append("Set-Cookie",cookie(transaction,[state,nonce,verifier].join("."),300));
-  } else {
-    const [state,nonce,code_verifier]=read(request,transaction).split(".");
-    const code=url.searchParams.get("code");
-    if (!state || !nonce || !code_verifier || !code || state!==url.searchParams.get("state")) throw Error("flow");
+    headers.append("Set-Cookie",cookie(transaction,[state,nonce,verifier,handle].join("."),300));
+    console.info("live.login.started",{organization:!!org});
+    return new Response(null,{status:302,headers});
+  }
+  let payload:any;
+  try {
+    const code=url.searchParams.get("code"), from=url.searchParams.get("iss");
+    if (!code || from!==null && from!==expected) throw Error("flow");
     const token=await fetch(info.token_endpoint,{method:"POST",redirect:"error",
-      body:new URLSearchParams({client_id,client_secret:env.OIDC_CLIENT_SECRET,code,code_verifier,redirect_uri,grant_type:"authorization_code"})});
+      body:new URLSearchParams({client_id,client_secret:org?secretOf(env,org.handle):env.OIDC_CLIENT_SECRET,code,code_verifier,redirect_uri,grant_type:"authorization_code"})});
     if (!token.ok) throw Error("exchange");
     const {id_token}:any=await token.json();
-    const {payload}=await jwtVerify(id_token,createRemoteJWKSet(new URL(info.jwks_uri)),{
-      issuer,audience:client_id,algorithms:["RS256","ES256"],requiredClaims:["sub","iat","exp","nonce"]});
-    if (payload.nonce!==nonce || !payload.sub || (payload.azp && payload.azp!==client_id)) throw Error("claims");
-    const handle=random(),digest=await identify(handle);
-    await sql`INSERT INTO maktab_live.sessions(digest,subject,expires) VALUES(${digest},${payload.sub},now()+interval '1 hour')`;
-    headers.append("Set-Cookie",cookie(transaction,"",0));
-    headers.append("Set-Cookie",cookie(session,handle,3600));
-    headers.set("Location",env.ORIGIN+"/");
+    // The signature, `iss`, `aud`, `exp` and `nbf`. A token that is not fresh was not made for this.
+    ({payload}=await jwtVerify(id_token,createRemoteJWKSet(new URL(info.jwks_uri)),{issuer:expected,audience:client_id,
+      algorithms:["RS256","ES256"],requiredClaims:["sub","iat","exp","nonce"],...org && {maxTokenAge:600,clockTolerance:30}}));
+    const several=Array.isArray(payload.aud) && payload.aud.length>1;
+    if (payload.nonce!==nonce || !payload.sub || (payload.azp!==undefined || several) && payload.azp!==client_id) throw Error("claims");
+    if (org?!belongs(payload,org.domains):tenantOf(payload.sub)) throw Error("claims");
+  } catch(error) {
+    console.info("live.login.refused",{organization:!!org});
+    if (org) await append(sql,org.id,{event:"login_denied",outcome:"denied"});
+    throw error;
   }
+  // The same person at two providers is two accounts, and neither can be written by hand.
+  const subject=org?"o."+org.id.replaceAll("-","")+"."+(await identify(expected+"\n"+payload.sub)).slice(0,32):payload.sub;
+  const mfa=Array.isArray(payload.amr) && payload.amr.includes("mfa");
+  const value=random(),digest=await identify(value);
+  if (org) await logged(sql,org.id,{event:"login",outcome:"success",actor:subject},(r:Entry)=>sql`WITH written AS (
+      INSERT INTO maktab_live.sessions(digest,subject,expires,tenant,mfa) VALUES(${digest},${subject},now()+interval '1 hour',${org.id},${mfa}) RETURNING tenant)
+    INSERT INTO maktab_live.audit_events(tenant,seq,prev,time_ms,actor,event,target,outcome,policy,op,hash)
+    SELECT tenant,${r.seq}::bigint,decode(${r.prev},'hex'),${r.time_ms}::bigint,${r.actor}::uuid,${r.event}::text,${r.target}::uuid,${r.outcome}::text,
+      ${r.policy}::integer,${r.op}::uuid,decode(${r.hash},'hex') FROM written`);
+  else await sql`INSERT INTO maktab_live.sessions(digest,subject,expires) VALUES(${digest},${subject},now()+interval '1 hour')`;
+  headers.append("Set-Cookie",cookie(transaction,"",0));
+  headers.append("Set-Cookie",cookie(session,value,3600));
+  headers.set("Location",env.ORIGIN+"/");
+  console.info("live.login.ok",{organization:!!org,mfa});
   return new Response(null,{status:302,headers});
 }

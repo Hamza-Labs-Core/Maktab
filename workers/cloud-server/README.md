@@ -30,6 +30,29 @@ The `cloud-dry-run` job in the edge workflow installs the schema twice on dispos
 - The database checks the right to write once more in the statement that writes. If a grant was taken back or ran out after the room had read it, nothing is written, the person is disconnected and everybody else goes on. The statement also gives back the policy of that moment, and whoever lost their access by then gets nothing of the change.
 - A comment or a reply that has `@` before an account ID, or before the short name that the panel shows for somebody, is recorded for that person in `maktab_live.mentions`, together with the comment. Only somebody who may read the document at that moment is recorded, once for each comment, and the author does not learn of the others. Whether they may read is asked again in the statement that writes. `GET /v1/live/<id>/mentions` lists what the signed-in person has not seen, newest first and 100 at a time. `nextCursor` is the `cursor` of the next page. A `POST` with the comment marks it as seen. This service sends no mail or push message.
 - When two people write one cell at the same time, the later value stays. The other one is kept with the change and listed by `GET /v1/live/<id>/conflicts`, for the owner and editors only, until somebody puts it back. That is written with the change that did it, so it stays settled when the cell changes again. One change keeps up to 1,000 of them.
+- `POST /v1/live/<id>/settle` settles such a conflict for everybody: the later value stays, or the other one is put back as a new edit. It names the value that the person saw, and is refused when the cell has another one by then. Dismissing only hides it for that person.
+- Versions are numbers of the document and nothing is copied for them. A checkpoint keeps one by itself, and an editor can name the current one. `GET /v1/live/<id>/versions` lists them, newest first, and `?rev=` shows what the page looked like, without history. Restoring is a new change on top of all others, so nothing is ever removed. It is refused when somebody has changed the document since the person looked. The owner decides whether commenters and viewers may see earlier versions. They may not at first.
+- The owner's list of people and links is at `GET /v1/live/<id>/access`. A link has a role too. Without signing in it always means reading only. Who signs in and opens a link for commenters or editors gets that role for as long as the link has, and loses it when the link is revoked. A changed role or a revocation reaches open connections at once.
+- `GET /v1/live/<id>/people` lists who may read the document, for the names after `@`. It goes to the owner, editors and commenters.
+
+## Organizations and the audit log
+
+Somebody can sign in with the identity provider of their organization at `/v1/live/login?org=<handle>`. The operator adds a row to `maktab_live.organizations`:
+
+| Column | Meaning |
+|---|---|
+| `handle` | What people type to sign in |
+| `issuer` | The exact `https` issuer. Its discovery document has to name the same one |
+| `client_id` | The client that is registered there, with `/v1/live/callback` as its redirect address |
+| `domains` | The domains of verified e-mail addresses that may sign in, as a JSON array. An empty one lets in every account of the provider |
+| `admins` | The account IDs that may read the audit log |
+| `enabled` | `false` ends every session of the organization |
+
+The client secrets are one secret binding of the Worker, `OIDC_ORG_SECRETS`, a JSON object from `handle` to secret. They are never in the database.
+
+A token is accepted only when its signature is one of the keys of that issuer (RS256 or ES256), and issuer, audience, authorized party, expiry, start, age and nonce are right. The session belongs to that organization, and its accounts have IDs that no other organization can have. A document of an organization cannot be shared by name with accounts outside it.
+
+Sign-ins, refused sign-ins, changes of access, revocations and readings of the log are recorded for each organization in `maktab_live.audit_events`. Each record has the hash of the one before it, in the format of `crates/maktab-crypto/src/audit.rs`. A change of access and its record are written in one statement. There are only hashes of account and document IDs and fixed words in it, and the database refuses to change or delete a record. `GET /v1/live/audit?after=<seq>` gives it to an administrator who signed in with a second factor. The panel computes every hash again and shows the number of the first record that does not fit. That proves that the records follow from each other. Somebody who controls the database could still write a new chain from the start, so export the log now and then and keep it somewhere else.
 
 ## What is shared
 
@@ -54,4 +77,5 @@ Edits are first kept in IndexedDB, encrypted with a key that only this tab has, 
 - The history of a document grows until sharing stops. Nothing is compacted.
 - Large documents open slowly. With 20,000 paragraphs, creating one took about 14 seconds in a local workerd and opening it about 17 seconds, on a busy computer. An edit after that took 0.1 seconds. Measure processor time and the memory of the Durable Object (128 MB) on staging before raising any limit: workerd does not enforce them locally.
 - An owner invites by account ID. The person who is invited sees that ID in the panel after signing in.
+- There is no form for organizations and their administrators. The regional servers have audit chains of their own, which this service does not read, and they do not have the endpoints for versions, people and access yet.
 - Restoring from the Trash, the end of an account, an independent security review and a restore drill are still open. Do not enable production traffic.
