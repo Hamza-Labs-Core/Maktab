@@ -805,6 +805,63 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_query_is_one_question_that_the_path_answers() {
+        const DOC: &str = "/v1/live/af81117a-bc7c-411e-b777-12f9af801171";
+        let get = |method: &str, path: &str| {
+            let req = axum::http::Request::builder().uri(path).method(method);
+            allowed(&req.body(Body::empty()).unwrap())
+        };
+        for path in [
+            "/v1/live/login?org=example",
+            "/v1/live/callback?code=a&state=b&iss=https%3A%2F%2Fa.example",
+            "/v1/live/organization?handle=example",
+            "/v1/audit",
+            "/v1/audit?after=500",
+            "/v1/live/audit?after=500",
+        ] {
+            assert!(get("GET", path), "{path}");
+            assert!(!get("DELETE", path), "{path}");
+        }
+        assert!(get("POST", "/v1/live/organization"));
+        assert!(!get("POST", "/v1/live/organization?handle=example"));
+        assert!(!get("POST", "/v1/audit"));
+        for (leaf, right) in [
+            ("versions", true),
+            ("versions?rev=1", true),
+            ("versions?before=1", true),
+            ("versions?rev=1&before=2", false),
+            ("versions?rev=1=2", false),
+            ("versions?rev", false),
+            ("versions?", false),
+            ("versions?after=1", false),
+            (
+                "mentions?cursor=1_af81117a-bc7c-411e-b777-12f9af801171",
+                true,
+            ),
+            ("mentions?rev=1", false),
+            ("people", true),
+            ("people?rev=1", false),
+            ("conflicts", true),
+            ("access", true),
+            ("room?rev=1", false),
+            ("restore", false),
+            ("settle", false),
+            ("unknown", false),
+        ] {
+            assert_eq!(get("GET", &format!("{DOC}/{leaf}")), right, "{leaf}");
+        }
+        for leaf in ["versions", "restore", "settle", "access", "mentions"] {
+            assert!(get("POST", &format!("{DOC}/{leaf}")), "{leaf}");
+            assert!(!get("POST", &format!("{DOC}/{leaf}?rev=1")), "{leaf}");
+        }
+        for leaf in ["people", "conflicts"] {
+            assert!(!get("POST", &format!("{DOC}/{leaf}")), "{leaf}");
+        }
+        let long = format!("/v1/live/login?org={}", "a".repeat(260));
+        assert!(!get("GET", &long));
+    }
+
+    #[test]
     fn regional_outcomes_are_redacted_by_the_server_subscriber() {
         let dir = tempfile::tempdir().unwrap();
         let subscriber = maktab_telemetry::subscriber(maktab_telemetry::TelemetryConfig {
@@ -818,6 +875,12 @@ mod tests {
             ("POST", "/revoke", "live.policy.revoke", 403),
             ("POST", "/stop", "live.policy.stop", 409),
             ("POST", "/comments", "live.comment", 200),
+            ("POST", "/access", "live.policy.access", 200),
+            ("POST", "/versions", "live.version.named", 200),
+            ("POST", "/restore", "live.version.restored", 409),
+            ("POST", "/settle", "live.cell.settled", 409),
+            ("POST", "/mentions", "live.mention.seen", 200),
+            ("POST", "/organization", "live.organization.saved", 422),
             ("GET", "/login", "live.oidc.login", 302),
             ("GET", "/callback?code=canary", "live.oidc.callback", 403),
             ("POST", "/logout", "live.oidc.logout", 204),
@@ -828,7 +891,17 @@ mod tests {
             for (method, leaf, _, status) in cases {
                 let doc = if matches!(
                     leaf,
-                    "/invite" | "/link" | "/revoke" | "/stop" | "/comments" | "/room"
+                    "/invite"
+                        | "/link"
+                        | "/revoke"
+                        | "/stop"
+                        | "/comments"
+                        | "/access"
+                        | "/versions"
+                        | "/restore"
+                        | "/settle"
+                        | "/mentions"
+                        | "/room"
                 ) {
                     "/af81117a-bc7c-411e-b777-12f9af801171"
                 } else {

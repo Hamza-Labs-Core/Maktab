@@ -120,6 +120,27 @@ test("a restore does not run over somebody who is writing",async t=>{
   assert.deepEqual(texts(a.view.list()),["First","Second","written offline"]);
   assert.deepEqual(texts(b.view.list()),texts(a.view.list()));
 });
+test("whoever looked at a version puts it back over what they saw, and nothing newer",async t=>{
+  const net=await paper(); t.after(()=>net.close());
+  net.grant("bob","editor");
+  const a=net.join("alice"), b=net.join("bob");
+  await net.settle();
+  a.edit((m:any)=>m.edit(at(a,"a"),"One"));
+  await net.settle();
+  const shown=await a.version(0);
+  assert.deepEqual([shown.head,texts(shown.outline.list())],[1,["First","Second"]]);
+  b.edit((m:any)=>m.edit(at(b,"b"),"Two"));
+  await net.settle(()=>[a,b].every(s=>s.status==="saved" && s.rev===2));
+  // Alice's own page has what Bob wrote, but not the preview that she decides by.
+  await assert.rejects(a.restoreVersion(0,shown.head),(e:any)=>e.reason==="changed");
+  assert.deepEqual([net.store.row.rev,texts(b.view.list())],[2,["One","Two"]]);
+  const again=await a.version(0);
+  await a.restoreVersion(0,again.head);
+  await net.settle(()=>[a,b].every(s=>s.status==="saved" && s.rev===3));
+  assert.deepEqual(texts(b.view.list()),["First","Second"]);
+  // It is the same as what is there: that is not somebody else's change.
+  await assert.rejects(a.restoreVersion(0,(await a.version(0)).head),(e:any)=>e.reason==="unchanged");
+});
 test("a lost answer does not restore twice, and what is there already is no change",async t=>{
   const net=await paper(); t.after(()=>net.close());
   const a=net.join("alice");
@@ -130,7 +151,7 @@ test("a lost answer does not restore twice, and what is there already is no chan
   assert.deepEqual(await restore(net,"alice",0,1,id),{status:200,rev:2});
   assert.deepEqual(await restore(net,"alice",0,1,id),{status:200,rev:2});
   assert.equal(net.store.entries.length,2);
-  assert.equal((await restore(net,"alice",0)).status,409);
+  assert.deepEqual(await restore(net,"alice",0),{status:409,error:"unchanged"});
   for(const bad of [{rev:0,expected:2},{id,rev:-1,expected:2},{id,rev:9,expected:2},{id,rev:0,expected:2,force:true}])
     assert.equal((await ask(net,"alice","restore",{...bad,...bad.id && {id:crypto.randomUUID()}})).status,400);
 });

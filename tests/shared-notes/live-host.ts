@@ -34,8 +34,9 @@ const TYPES:Record<string,string>={js:"text/javascript; charset=utf-8",css:"text
 export async function host(out:string) {
   if(process.env.MAKTAB_LOCAL_SHARED!=="1") throw Error("Set MAKTAB_LOCAL_SHARED=1");
   const rooms=new Map<string,any>(), away=new Set<string>(), problems:string[]=[], pages=new Map<string,Buffer>();
-  /** The organization of somebody, and what the server says is in its audit log. */
-  const companies=new Map<string,{about:any,log:(after:number)=>any}>();
+  /** The organization of somebody, what the server says is in its audit log, and what it answers
+      to a question about one organization or to new settings. */
+  const companies=new Map<string,{about:any,log?:(after:number)=>any,ask?:(handle:string|null,settings?:any)=>[number,any]}>();
   const server=createServer((req,res)=>{ answer(req,res).catch(error=>{ problems.push(String(error)); res.destroy(); }); });
   server.listen(0,"127.0.0.1");
   await once(server,"listening");
@@ -77,8 +78,14 @@ export async function host(out:string) {
         open(id,store);
         reply=Response.json({id},{status:201});
       }
-    } else if(url.pathname==="/v1/live/organization") reply=Response.json(name && companies.get(name)?.about || {handle:null});
-    else if(url.pathname==="/v1/live/audit") reply=name && companies.has(name)?Response.json(companies.get(name)!.log(Number(url.searchParams.get("after")))):Response.json({},{status:404});
+    } else if(url.pathname==="/v1/live/organization") {
+      const company=name?companies.get(name):undefined, handle=url.searchParams.get("handle"), asked=req.method==="POST" || handle!==null;
+      const [status,body]=asked?company?.ask?.(handle,req.method==="POST"?await request.json():undefined)??[403,{error:"denied"}]:[200,company?.about??{handle:null}];
+      reply=Response.json(body,{status});
+    } else if(url.pathname==="/v1/audit") {
+      const log=name?companies.get(name)?.log:undefined;
+      reply=log?Response.json(log(Number(url.searchParams.get("after")))):Response.json({},{status:404});
+    }
     else {
       const found=rooms.get(roomOf(url.pathname)??"");
       reply=found?await found.room.fetch(request):Response.json({},{status:404});

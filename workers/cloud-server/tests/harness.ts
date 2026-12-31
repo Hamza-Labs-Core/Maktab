@@ -1,6 +1,7 @@
 // The real room and the real client session. Only the database, the blob store, sign-in and
 // the network between them are replaced, by the ones in this file.
 import { Room } from "../src/room.ts";
+import { authorize, edits } from "../src/live.ts";
 import { Model } from "../../../crates/maktab-web/js/live-document.mjs";
 import { Session } from "../../../crates/maktab-web/js/live-session.mjs";
 import { createRequire } from "node:module";
@@ -44,13 +45,13 @@ export class MemoryStore {
     this.race?.(); this.race=null;
     if(this.trash || entry.rev!==this.row.rev+1) return null;
     if(entry.bytes>25000000 && entry.bytes>this.row.bytes) throw Object.assign(Error("size"),{code:"MK413"});
-    // `guard_change` of schema.sql.
-    const {owner,grants}=this.row.policy, grant=grants[entry.subject];
-    if(entry.subject!==owner && !(grant?.expires>Date.now() && (grant.role==="editor" || grant.role==="commenter" && entry.kind!=="edit" && !entry.editorOnly)))
+    // `guard_change` and `role_of` of schema.sql.
+    const may=(sub:string)=>authorize(this.row.policy,{sub},Date.now()), role=may(entry.subject);
+    if(!edits(role) && !(role==="commenter" && entry.kind!=="edit" && !entry.editorOnly))
       throw Object.assign(Error("permission"),{code:"MK401"});
     this.entries.push(structuredClone(entry));
     if(entry.restoredFrom!==undefined) this.versionRows.push({rev:entry.rev,kind:"restore",subject:entry.subject,restoredFrom:entry.restoredFrom,at:Date.now()});
-    const mentions=(entry.mentions??[]).filter((sub:string)=>sub!==entry.subject && (sub===owner || grants[sub]?.expires>Date.now()));
+    const mentions=(entry.mentions??[]).filter((sub:string)=>sub!==entry.subject && may(sub));
     for(const subject of mentions) this.mentions.push({subject,thread:entry.thread,comment:entry.id,seen:false});
     Object.assign(this.row,{rev:entry.rev,bytes:entry.bytes});
     this.trip("answer");
@@ -82,8 +83,7 @@ export class MemoryStore {
   async policy(policy:any,rev:number,event?:any){
     if(rev!==this.row.rev) return false;
     this.events.push(event);
-    for(const sub of this.envelopes.keys()) if(policy.stopped || sub!==policy.owner &&
-      (policy.grants[sub]?.role!=="editor" || this.row.policy.grants[sub]?.expires<=Date.now())) this.envelopes.delete(sub);
+    for(const sub of this.envelopes.keys()) if([policy,this.row.policy].some(p=>!edits(authorize(p,{sub},Date.now())))) this.envelopes.delete(sub);
     this.row.policy=structuredClone(policy);
     if(policy.stopped) this.trash=true;
     return true;

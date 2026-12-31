@@ -1207,9 +1207,22 @@ const WRITES: &[Write] = &[
     (
         "drive/pg/live.rs::live_grant",
         &[(
-            "bin/maktab-server/live_policy.rs::manage",
+            "drive/pg/live.rs::live_regrant",
             Rows(&["live invite revoked", "live editor downgraded"]),
         )],
+    ),
+    (
+        "drive/pg/live.rs::live_regrant",
+        &[
+            (
+                "bin/maktab-server/live_policy.rs::manage",
+                Rows(&["live invite revoked", "live editor downgraded"]),
+            ),
+            (
+                "bin/maktab-server/live_policy.rs::enter",
+                No("adds what a link gives next to what somebody has"),
+            ),
+        ],
     ),
     (
         "drive/pg/live.rs::live_stop",

@@ -393,6 +393,21 @@ mod tests {
         }
     }
 
+    /// Without it everything else works, so it is not missing. With it its login is checked
+    /// like the others.
+    #[test]
+    fn the_login_of_the_audit_log_is_optional() {
+        let mut all = good();
+        let login = AUDIT_LOGIN;
+        all.insert(login.setting, url(login.name, "db-pooler.example", ""));
+        let settings = serve(&|name| all.get(name).cloned()).ok().unwrap();
+        assert_eq!(settings.logins.len(), LOGINS.len() + 1);
+        all.insert(login.setting, url("canary", "db-pooler.example", ""));
+        let found = problems(&all);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].starts_with(login.setting), "{found:?}");
+    }
+
     #[test]
     fn sharing_needs_a_regional_origin_and_independent_keys() {
         use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -418,11 +433,27 @@ mod tests {
             ("MAKTAB_LIVE_KEY", STANDARD.encode([4; 32])),
             ("MAKTAB_SESSION_KEY", STANDARD.encode([5; 32])),
         ]);
-        assert!(serve(&|name| all.get(name).cloned())
+        let live = serve(&|name| all.get(name).cloned())
             .ok()
             .unwrap()
             .live
-            .is_some());
+            .unwrap();
+        assert!(live.operators.is_empty() && live.organization_secret.is_none());
+        all.insert("MAKTAB_LIVE_OPERATORS", r#"["user-1"]"#.into());
+        all.insert("MAKTAB_ORGANIZATION_SECRET", SECRET.into());
+        let live = serve(&|name| all.get(name).cloned())
+            .ok()
+            .unwrap()
+            .live
+            .unwrap();
+        assert_eq!(live.operators, ["user-1"]);
+        assert!(live.organization_secret.is_some());
+        all.insert("MAKTAB_LIVE_OPERATORS", SECRET.into());
+        assert_eq!(
+            problems(&all),
+            ["MAKTAB_LIVE_OPERATORS must be a JSON list of account IDs"]
+        );
+        all.remove("MAKTAB_LIVE_OPERATORS");
         all.insert(
             "MAKTAB_LIVE_ORIGIN",
             "https://us.maktab.qa.hamzalabs.dev".into(),

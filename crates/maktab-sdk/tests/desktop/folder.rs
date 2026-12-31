@@ -33,6 +33,8 @@ struct Drive {
     refuse: Option<RemoteError>,
     /// Runs in the middle of the next download, or before the next upload is looked at.
     meanwhile: Option<Hook>,
+    /// Runs before the next answer about what changed: after the pass has begun.
+    begun: Option<Hook>,
     calls: Vec<&'static str>,
 }
 impl Drive {
@@ -81,6 +83,9 @@ impl Drive {
 impl Remote for Drive {
     fn changes(&mut self, after: Option<&str>) -> Result<Page, RemoteError> {
         self.calls.push("changes");
+        if let Some(mut hook) = self.begun.take() {
+            hook(self);
+        }
         if self.offline {
             return Err(RemoteError::Offline);
         }
@@ -494,6 +499,86 @@ fn a_folder_that_is_not_there_is_not_a_deletion() {
 }
 
 #[test]
+fn a_folder_that_goes_away_during_a_pass_is_not_a_deletion() {
+    let mut desk = Desk::new();
+    for id in 1..=3 {
+        desk.drive.put(id, &format!("{id}.md"), b"first");
+    }
+    desk.pass();
+    let (here, away) = (root(desk.dir.path()), desk.dir.path().join("away"));
+    let leave = |desk: &mut Desk| {
+        let (here, away) = (here.clone(), away.clone());
+        desk.drive.begun = Some(Box::new(move |_| {
+            fs::rename(&here, &away).unwrap();
+            fs::create_dir(&here).unwrap();
+        }));
+    };
+    let back = || {
+        fs::remove_dir_all(&here).unwrap();
+        fs::rename(&away, &here).unwrap();
+    };
+    // Nothing is new in Drive: every file is just missing.
+    leave(&mut desk);
+    assert_eq!(desk.try_pass(), Err(Error::Recovery));
+    assert_eq!(desk.drive.count("remove"), 0);
+    assert_eq!(desk.drive.files().len(), 3);
+    assert_eq!(desk.phase(), Phase::Attention);
+    back();
+    assert_eq!(desk.pass(), Report::default());
+    assert_eq!(desk.phase(), Phase::UpToDate);
+
+    // Drive has a new revision and a deletion. Neither is noted as done in the wrong place.
+    desk.drive.put(1, "1.md", b"second");
+    desk.drive.delete(2);
+    leave(&mut desk);
+    assert_eq!(desk.try_pass(), Err(Error::Recovery));
+    assert_eq!(fs::read_dir(&here).unwrap().count(), 0);
+    back();
+    let report = desk.pass();
+    assert_eq!(
+        (report.downloaded, report.removed, report.uploaded),
+        (1, 1, 0)
+    );
+    assert_eq!(desk.files(), desk.drive.files());
+    assert_eq!(desk.files()["1.md"], b"second");
+}
+
+#[test]
+fn what_was_replaced_stays_until_it_is_known_to_be_safe() {
+    let mut desk = Desk::new();
+    desk.drive.put(1, "a/Plan.docx", b"first");
+    desk.pass();
+    // The second name of the file from when it was replaced: what was in it, and its name.
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
+    let mark = &hex(&digest(b"Plan.docx"))[..16];
+    let old = format!("a/.maktab-{}-{mark}", hex(&digest(b"before")));
+
+    // It cannot be read: nothing takes it away, and somebody has to look.
+    fs::create_dir(desk.at(&old)).unwrap();
+    for _ in 0..2 {
+        assert_eq!(desk.pass().blocked, 1);
+        assert_eq!(desk.phase(), Phase::Attention);
+        assert!(desk.at(&old).exists());
+    }
+    fs::remove_dir(desk.at(&old)).unwrap();
+
+    // It can, and it was written to in the last moment: that is kept like any conflict.
+    desk.write(&old, b"late words");
+    let report = desk.pass();
+    assert_eq!((report.conflicts, report.blocked), (1, 0));
+    assert!(!desk.at(&old).exists());
+    let copy = copy_of("a/Plan", ".docx", b"late words");
+    assert_eq!(desk.files()[&copy], b"late words");
+    assert_eq!(desk.files(), desk.drive.files());
+
+    // It is as it was: there is nothing to keep.
+    desk.write(&old, b"before");
+    assert_eq!(desk.pass(), Report::default());
+    assert!(!desk.at(&old).exists());
+    assert_eq!(desk.phase(), Phase::UpToDate);
+}
+
+#[test]
 fn names_from_drive_cannot_leave_the_folder() {
     let mut desk = Desk::new();
     desk.drive.put(1, "../outside.md", b"1");
@@ -588,15 +673,19 @@ fn a_mirror_of_the_first_version_keeps_its_edits() {
     assert_eq!((status.phase, status.last), (Phase::Pending, None));
 }
 
+/// What `neither_the_log_nor_the_database_has_a_name_or_contents` looks at. It runs in a
+/// process of its own.
 #[test]
-fn neither_the_log_nor_the_database_has_a_name_or_contents() {
-    let logs = tempfile::tempdir().unwrap();
+fn folder_log_child() {
+    let Some(logs) = std::env::var_os("MAKTAB_TEST_FOLDER_LOG_ROOT") else {
+        return;
+    };
     let subscriber = maktab_telemetry::subscriber(maktab_telemetry::TelemetryConfig {
-        log_dir: logs.path().into(),
+        log_dir: logs.into(),
     })
     .unwrap();
-    let mut desk = Desk::new();
     tracing::subscriber::with_default(subscriber, || {
+        let mut desk = Desk::new();
         desk.write("SECRET folder/SECRET name.docx", b"SECRET words");
         desk.drive.put(1, "SECRET plan.docx", b"SECRET first");
         desk.pass();
@@ -607,7 +696,25 @@ fn neither_the_log_nor_the_database_has_a_name_or_contents() {
         desk.pass();
         desk.drive.offline = true;
         desk.pass();
+        for name in ["mirror", "mirror-wal"] {
+            let bytes = fs::read(desk.dir.path().join(name)).unwrap_or_default();
+            assert!(!bytes.windows(6).any(|part| part == b"SECRET"), "{name}");
+        }
     });
+}
+
+#[test]
+fn neither_the_log_nor_the_database_has_a_name_or_contents() {
+    // Whether an event is wanted is remembered for the whole process, and the other tests
+    // run passes without a subscriber. So this one is alone, and its log is complete when
+    // it has ended.
+    let logs = tempfile::tempdir().unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "folder::folder_log_child"])
+        .env("MAKTAB_TEST_FOLDER_LOG_ROOT", logs.path())
+        .status()
+        .unwrap();
+    assert!(status.success(), "folder log child exited with {status}");
     let mut log = String::new();
     for entry in fs::read_dir(logs.path()).unwrap() {
         log += &fs::read_to_string(entry.unwrap().path()).unwrap();
@@ -629,10 +736,6 @@ fn neither_the_log_nor_the_database_has_a_name_or_contents() {
     assert_eq!(of("folder.conflict")[0]["code"], "conflict");
     assert_eq!(of("folder.upload")[0]["byte_len"], 12);
     assert_eq!(of("folder.download")[0]["outcome"], "written");
-    for name in ["mirror", "mirror-wal"] {
-        let bytes = fs::read(desk.dir.path().join(name)).unwrap_or_default();
-        assert!(!bytes.windows(6).any(|part| part == b"SECRET"), "{name}");
-    }
 }
 
 #[test]

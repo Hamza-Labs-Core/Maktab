@@ -21,6 +21,8 @@ test("the check before a deploy asks for every object of the schema, and only re
   for(const [kind,name,place] of [["table","mentions"],["index","live_mentioned","mentions"],["index","live_conflicts","changes"],
     ["index","live_restored","changes"],["trigger","change_guard","changes"],["trigger","live_limit","rooms"],["column","offer","changes"]])
     assert.ok(stdout.includes(`('${kind}','${name}',${place?`'${place}'`:"NULL::text"},`),name);
+  // One that takes arguments is asked for like the others.
+  assert.match(stdout,/\('function','role_of',NULL::text,/);
   // The rule itself, so that an older one does not pass.
   assert.match(stdout,/\('function','guard_change',NULL::text,'[^;]*;[\s\S]*editor_only/);
   const questions=stdout.replace(/'(?:[^']|'')*'/g,"''");

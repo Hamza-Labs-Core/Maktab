@@ -769,17 +769,22 @@ fn the_audit_api_serves_whole_records_to_auditors_only() {
     assert_eq!(rest["head"]["seq"], 503);
     assert_eq!(rest["head"]["hash"], rest["records"][2]["hash"]);
 
+    // The same under the paths of live sharing, for a host that passes on nothing else.
+    let (status, tail) = ask(true, true, Method::Get, "/v1/live/audit?after=503");
+    assert_eq!((status, &tail["records"][0]["seq"]), (200, &504.into()));
+
     let refused = |approved, mfa| ask(approved, mfa, Method::Get, "/v1/audit");
     assert_eq!(refused(false, true).0, 403);
     assert_eq!(refused(false, true).1["error"], "denied");
     let (status, body) = refused(true, false);
     assert_eq!((status, &body["error"]), (403, &"mfa".into()));
     assert!(body.get("records").is_none());
-    assert_eq!(p.audit.head(tenant).unwrap().seq, 506);
+    assert_eq!(p.audit.head(tenant).unwrap().seq, 507);
 
     // What is not a question about a place in the chain is not read, and not recorded.
     for (method, target, status) in [
         (Method::Post, "/v1/audit", 405),
+        (Method::Post, api::LIVE_PATH, 405),
         (Method::Get, "/v1/audit/", 404),
         (Method::Get, "/v1/audit?after=", 400),
         (Method::Get, "/v1/audit?after=-1", 400),
@@ -788,7 +793,7 @@ fn the_audit_api_serves_whole_records_to_auditors_only() {
     ] {
         assert_eq!(ask(true, true, method, target).0, status, "{target}");
     }
-    assert_eq!(p.audit.head(tenant).unwrap().seq, 506);
+    assert_eq!(p.audit.head(tenant).unwrap().seq, 507);
     p.audit_store.set_unavailable(true);
     assert_eq!(refused(true, true).0, 503);
 }

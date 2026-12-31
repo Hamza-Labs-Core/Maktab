@@ -273,7 +273,7 @@ test("two formulas for one cell at the same time: one shows, the other can be pu
   assert.equal(more.length,0);
   assert.deepEqual({...entry,actor:undefined},{rev:2,actor:undefined,target:target(),cell:"c:1:0",lost,kept});
   assert.equal(entry.actor,b.actor);
-  a.restore(entry);
+  await a.settle(entry,true);
   await net.settle(()=>[a,b,v].every(s=>s.status==="saved" && s.rev===3));
   assert.equal(v.view.get(target()).attrs["c:1:0"],lost);
   // It is what stands there now, so nothing is lost any more.
@@ -284,23 +284,58 @@ test("two formulas for one cell at the same time: one shows, the other can be pu
 test("a formula that was put back stays settled when the cell changes again",async t=>{
   const {net,target,a,b,v}=await clash(t);
   const [entry]=await a.cellConflicts();
-  const write=async(value:string)=>{
-    const rev=net.store.row.rev+1;
-    a.edit((m:any)=>m.set(target(),{"c:1:0":value}));
-    await net.settle(()=>[a,b,v].every(s=>s.status==="saved" && s.rev===rev));
-  };
-  // Another formula on top of the one that won does not settle it.
-  await write("=A1");
-  assert.equal((await a.cellConflicts()).length,1);
-  // A new object knows of it as well.
-  net.wake();
-  a.restore(entry);
+  await a.settle(entry,true);
+  await net.settle(()=>[a,b,v].every(s=>s.status==="saved" && s.rev===3));
+  assert.deepEqual(await a.cellConflicts(),[]);
+  a.edit((m:any)=>m.set(target(),{"c:1:0":"=A1+5"}));
   await net.settle(()=>[a,b,v].every(s=>s.status==="saved" && s.rev===4));
   assert.deepEqual(await a.cellConflicts(),[]);
-  await write("=A1+5");
-  assert.deepEqual(await a.cellConflicts(),[]);
   net.wake();
   assert.deepEqual(await a.cellConflicts(),[]);
+});
+
+test("nobody puts a formula back over one that was written since",async t=>{
+  const {net,target,a,b,v}=await clash(t);
+  const shown=()=>net.store.row.rev, all=(rev:number)=>net.settle(()=>[a,b,v].every(s=>s.status==="saved" && s.rev===rev));
+  // Both have the same one on the screen. Bob keeps what stands there and goes on writing.
+  const [mine]=await a.cellConflicts(), [theirs]=await b.cellConflicts();
+  await b.settle(theirs,false);
+  await all(3);
+  b.edit((m:any)=>m.set(target(),{"c:1:0":"=4"}));
+  await all(4);
+  await assert.rejects(a.settle(mine,true),(e:any)=>e.reason==="settled");
+  await assert.rejects(a.settle(mine,false),(e:any)=>e.reason==="settled");
+  assert.deepEqual([shown(),a.view.get(target()).attrs["c:1:0"]],[4,"=4"]);
+});
+test("a conflict that is open gives its formula back only to the cell that it was about",async t=>{
+  const {net,target,a,b,v}=await clash(t);
+  const all=(rev:number)=>net.settle(()=>[a,b,v].every(s=>s.status==="saved" && s.rev===rev)), at=()=>v.view.get(target()).attrs["c:1:0"];
+  const [entry]=await a.cellConflicts();
+  // Nobody settled it, but another formula stands where the one that won was.
+  b.edit((m:any)=>m.set(target(),{"c:1:0":"=4"}));
+  await all(3);
+  assert.equal((await a.cellConflicts()).length,1);
+  await assert.rejects(a.settle(entry,true),(e:any)=>e.reason==="changed");
+  await assert.rejects(a.settle(entry,false),(e:any)=>e.reason==="changed");
+  // Not even for somebody who has seen the new one: it is no longer the pair of the conflict.
+  await assert.rejects(a.settle({...entry,kept:"=4"},true),(e:any)=>e.reason==="changed");
+  assert.deepEqual([net.store.row.rev,at()],[3,"=4"]);
+  // To keep what is there needs that they saw it.
+  await a.settle({...entry,kept:"=4"},false);
+  await all(4);
+  assert.deepEqual([at(),(await a.cellConflicts()).length],["=4",0]);
+});
+test("to settle a conflict says all that it is about, and one answer counts once",async t=>{
+  const {net,path,a}=await clash(t);
+  const [{target,cell,lost,kept}]=await a.cellConflicts(), id=crypto.randomUUID(), whole={id,target,cell,lost,kept,restore:true};
+  const post=async(body:any,who="alice")=>{ const res=await net.http(who,path("settle"),body); return [res.status,await res.json() as any]; };
+  for(const bad of [{restore:"yes"},{kept:undefined},{kept:7},{lost:undefined},{target:7},{id:"x"},{rev:2}]) assert.equal((await post({...whole,...bad}))[0],400,JSON.stringify(bad));
+  for(const who of ["vera","carl","mallory"]) assert.equal((await post(whole,who))[0],403,who);
+  assert.deepEqual(await post({...whole,lost:"=never()"}),[409,{error:"settled"}]);
+  assert.deepEqual(await post(whole),[200,{rev:3}]);
+  assert.deepEqual(await post(whole),[200,{rev:3}]);
+  assert.equal((await post(whole,"bob"))[0],403);
+  assert.equal(net.store.entries.length,3);
 });
 
 test("a formula that lost is only for those who may edit",async t=>{

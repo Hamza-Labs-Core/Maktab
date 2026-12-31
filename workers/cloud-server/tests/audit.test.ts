@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { csv, follow, jsonExport, recordHash, verify } from "../../../crates/maktab-web/js/live-audit.mjs";
+import { whole } from "../../../crates/maktab-web/js/live-company.mjs";
 
 const id=(byte:string)=>"00000000-0000-0000-0000-0000000000"+byte, nil=id("00");
 const region="me-ksa", tenant=id("11");
@@ -51,4 +52,40 @@ test("the files have every record, and no cell that a spreadsheet would run",asy
   assert.match(csv([{...log.records[0],event:'=HYPERLINK("x")',outcome:"a,b"}]),/,"'=HYPERLINK\(""x""\)","a,b",/);
   const again=JSON.parse(jsonExport(log));
   assert.deepEqual([again.format,await verify(again)],["maktab.audit.v1",{ok:true,seq:3}]);
+});
+test("a log without a last record has nothing in it",async()=>{
+  assert.deepEqual(await verify({region,tenant,head:null,records:[]}),{ok:true,seq:0});
+  assert.deepEqual(await verify({region,tenant,head:null,records:[first]}),{ok:false,seq:1});
+});
+test("no cell runs as a formula, whatever stands before the sign",async()=>{
+  const [record]=(await chain(1)).records, event=(words:string)=>csv([{...record,event:words}]).split("\r\n").slice(1).join("\r\n");
+  for(const start of ["=","+","-","@"," =","  @","\t=","\n=","\r=","\r\n +","\t","\n","\r"]) assert.ok(/,"?'/.test(event(start+"1+1")),JSON.stringify(start));
+  for(const words of ["login","a=b"," plain","1-1"]) assert.ok(!event(words).includes("'"),words);
+});
+/** A server that has `count` records, gives `size` at a time and writes one for each time it is asked. */
+async function server(count:number,size:number) {
+  const all=(await chain(count)).records, asked:number[]=[];
+  return {all,asked,get:async(after:number)=>{
+    asked.push(after);
+    all.push(await follow({region,tenant},all.at(-1),{time_ms:1800000001000,actor:id("22"),event:"audit_read",target:nil,outcome:"success",policy:1,op:id("44")}));
+    return structuredClone({region,tenant,head:{seq:all.length,hash:all.at(-1).hash},records:all.filter(r=>r.seq>after).slice(0,size)});
+  }};
+}
+test("the whole chain is read, page by page, while it grows",async()=>{
+  const {all,asked,get}=await server(25,10), log=await whole(get);
+  assert.deepEqual(asked,[0,10,20]);
+  assert.equal(log.records.length,28);
+  assert.deepEqual(await verify(log),{ok:true,seq:28});
+  assert.equal(all.length,28);
+});
+test("a server that repeats itself or never ends is not asked for ever",async()=>{
+  // The same page again: what it says is there is not what it gives, and the check finds that.
+  const good=await chain(5), stuck={...good,head:{seq:9,hash:good.head.hash}};
+  let asked=0;
+  const log=await whole(async()=>{ asked++; return structuredClone(stuck); });
+  assert.equal(asked,2);
+  assert.equal((await verify(log)).ok,false);
+  const [record]=good.records;
+  await assert.rejects(whole(async(after:number)=>({region,tenant,head:{seq:after+2,hash:record.hash},records:[{...record,seq:after+1}]})),{message:"long"});
+  assert.deepEqual((await whole(async()=>({region,tenant,head:null,records:[]}))).records,[]);
 });

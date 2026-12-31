@@ -288,7 +288,10 @@ mod tests {
         let own = [site.host()];
         let wrong: [&[&str]; 3] = [&[], &["us.maktab.qa.hamzalabs.dev"], &[own[0], own[0]]];
         for path in [
+            "/v1/audit",
             "/v1/live",
+            "/v1/live/audit",
+            "/v1/live/organization",
             "/v1/live/login",
             "/v1/live/callback",
             "/v1/live/logout",
