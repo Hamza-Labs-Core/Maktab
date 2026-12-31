@@ -398,6 +398,15 @@ impl StepText {
     }
 }
 
+/// A text of the journal as the engine was given it.
+struct Seen {
+    text: String,
+    /// See [`SavedText::base`].
+    base: Option<String>,
+    /// Mark of the text that the paragraph had from the layout before. `None` on the first one.
+    under: Option<String>,
+}
+
 /// A change that can be taken back.
 enum Past {
     Text(EditTarget),
@@ -461,13 +470,15 @@ struct Core {
     ink: Vec<(Uuid, u32, InkStroke)>,
     /// The steps of the journal that this engine has seen, in their order.
     steps: Vec<Uuid>,
-    /// A step of the journal could not be made again.
+    /// The reader is told that a saved change is not on the document.
     skipped: bool,
+    /// The engine could not be given a step or a text of the journal.
+    broken: bool,
     /// Those of `steps` that gave slides other numbers. The last one made the layout that the
     /// document has now.
     slides: Vec<(Uuid, StudioCommand)>,
     /// The texts of the journal that this engine has seen, on every layout that it had.
-    seen: HashMap<(Layout, EditTarget), String>,
+    seen: HashMap<(Layout, EditTarget), Seen>,
     history: History,
     edited: bool,
     _model: Permit,
@@ -600,6 +611,7 @@ impl MobileSession {
                         ink: Vec::new(),
                         steps: Vec::new(),
                         skipped: false,
+                        broken: false,
                         slides: Vec::new(),
                         seen: HashMap::new(),
                         history: History::default(),
@@ -1536,6 +1548,7 @@ impl Core {
             }
             Err(error) => {
                 // The journal went on, and what is on the screen did not.
+                self.broken = true;
                 self.skip();
                 self.publish();
                 Err(error)
@@ -1559,6 +1572,9 @@ impl Core {
     }
 
     /// Bring the document to the state of the journal. `true` when something changed.
+    ///
+    /// It is always the state that the document has when it is opened again with the same
+    /// journal. Where going on from here could end elsewhere, it starts over.
     fn apply_saved(&mut self) -> Result<bool, MobileError> {
         let Some(store) = &self.store else {
             return Ok(false);
@@ -1566,22 +1582,28 @@ impl Core {
         let (steps, stray) = store.steps();
         let (texts, strokes) = (store.texts(), store.strokes());
         let skipped = self.skipped;
-        let mut changed = false;
-        if !self.goes_on(&steps, &texts) {
+        let (known, was_broken) = (self.goes_on(&steps, &texts), self.broken);
+        if !known {
             self.start_over()?;
+        }
+        let mut changed = self.follow(&steps, &texts) || !known;
+        if known && self.broken && !was_broken {
+            // It may be possible in the order in which it is made when the document is opened.
+            self.start_over()?;
+            self.follow(&steps, &texts);
             changed = true;
         }
-        changed |= self.follow(steps, &texts);
         let (ink, lost) = self.place_ink(strokes);
         // A number of a layout that is gone may stand for another text now. It is not used.
         let homeless = |text: &SavedText| !text.untouched() && self.stage(text.layout).is_none();
-        if (stray || lost || texts.iter().any(homeless)) && !self.skipped {
+        let incomplete = self.broken || stray || lost || texts.iter().any(homeless);
+        if incomplete && !self.skipped {
             self.skip();
         }
+        self.skipped = incomplete;
         if changed {
             // The steps of the engine are no longer the ones that were made here.
             self.history.clear();
-            self.edited = true;
         }
         changed |= self.ink != ink || skipped != self.skipped;
         self.ink = ink;
@@ -1589,20 +1611,41 @@ impl Core {
     }
 
     /// Whether the engine only has to go on from where it is. Not when a step was taken back or
-    /// came before ours, or when somebody typed on an earlier layout and had not heard of the
-    /// steps after it.
+    /// came before ours, and not when a text is another one now that a later layout got from
+    /// here, or that stands in the place of one from the layout before.
     fn goes_on(&self, steps: &[SavedStep], texts: &[SavedText]) -> bool {
         let made = steps.iter().map(|step| &step.id).take(self.steps.len());
         if !made.eq(self.steps.iter()) {
             return false;
         }
+        let new = &steps[self.steps.len()..];
+        let mut here = new.iter().take_while(|step| !step.slides);
+        if (self.broken && !new.is_empty()) || here.any(|step| self.is_late(step)) {
+            return false;
+        }
         let now = self.layout();
-        let mut earlier = texts
-            .iter()
-            .filter(|text| text.layout != now && self.stage(text.layout).is_some());
-        earlier.all(|text| {
-            let seen = self.seen.get(&(text.layout, text.target));
-            seen.map_or_else(|| text.untouched(), |seen| *seen == text.text)
+        texts.iter().all(|text| {
+            let open = !self.broken && text.layout == now;
+            match self.seen.get(&(text.layout, text.target)) {
+                Some(seen) => {
+                    let same = seen.text == text.text && seen.base == text.base;
+                    same || (open && now.is_none())
+                }
+                None => open || text.untouched() || self.stage(text.layout).is_none(),
+            }
+        })
+    }
+
+    /// Whether a step reads a text that was typed here and that its writer had not heard of.
+    fn is_late(&self, saved: &SavedStep) -> bool {
+        let Ok(step) = serde_json::from_str::<StudioStep>(&saved.data) else {
+            return false;
+        };
+        let now = self.layout();
+        self.seen.iter().any(|((layout, target), seen)| {
+            let is_known =
+                |known: &StepText| known.target() == Some(*target) && known.text == seen.text;
+            *layout == now && step.command.reads(*target) && !step.texts.iter().any(is_known)
         })
     }
 
@@ -1613,26 +1656,30 @@ impl Core {
         self.steps.clear();
         self.slides.clear();
         self.seen.clear();
-        self.skipped = false;
+        self.broken = false;
+        self.edited = false;
         Ok(())
     }
 
     /// Make the steps of the journal that this engine has not seen. Each text is typed while the
     /// document has the layout that the text was typed on, and the engine carries it from there.
-    fn follow(&mut self, steps: Vec<SavedStep>, texts: &[SavedText]) -> bool {
+    fn follow(&mut self, steps: &[SavedStep], texts: &[SavedText]) -> bool {
         let mut changed = false;
-        for step in steps.into_iter().skip(self.steps.len()) {
+        let new = &steps[self.steps.len()..];
+        for (at, step) in new.iter().enumerate() {
             if step.slides {
                 changed |= self.show_texts(texts);
             }
-            match self.repeat(&step) {
+            match self.repeat(step) {
                 Ok(command) if step.slides => self.slides.push((step.id, command)),
                 Ok(_) => {}
                 Err(_) => {
                     // The rest of the document is still worth reading.
-                    self.skip();
+                    self.broken = true;
                     if step.slides {
                         // What comes after it is about slides that are not there.
+                        self.steps.extend(new[at..].iter().map(|step| step.id));
+                        self.edited |= changed;
                         return changed;
                     }
                 }
@@ -1640,7 +1687,9 @@ impl Core {
             self.steps.push(step.id);
             changed = true;
         }
-        self.show_texts(texts) || changed
+        changed |= self.show_texts(texts);
+        self.edited |= changed;
+        changed
     }
 
     fn repeat(&mut self, saved: &SavedStep) -> Result<StudioCommand, MobileError> {
@@ -1666,31 +1715,49 @@ impl Core {
         let mut changed = false;
         for saved in texts.iter().filter(|saved| saved.layout == layout) {
             let place = (layout, saved.target);
-            let seen = self.seen.insert(place, saved.text.clone());
-            let same = seen.as_ref().is_none_or(|seen| *seen == saved.text);
-            if same && saved.untouched() {
+            if layout.is_some() && self.seen.contains_key(&place) {
+                // It is there. If it were another one now, this would be a new start.
+                continue;
+            }
+            let seen = Seen {
+                text: saved.text.clone(),
+                base: saved.base.clone(),
+                under: self.inherited(saved.target),
+            };
+            self.seen.insert(place, seen);
+            if saved.untouched() {
                 // The text of the layout before is the one that counts.
                 continue;
             }
-            if seen.is_none() && self.hides(saved) {
-                self.skip();
+            if self.hides(saved) {
+                self.broken = true;
             }
             match self.put_text(saved.target, &saved.text) {
                 Ok(Some(new)) => changed |= new,
-                Ok(None) | Err(_) => self.skip(),
+                Ok(None) | Err(_) => self.broken = true,
             }
         }
         changed
     }
 
+    /// Mark of the text that a paragraph has from the layout before, also when something else
+    /// was typed there since.
+    fn inherited(&self, target: EditTarget) -> Option<String> {
+        let layout = self.layout();
+        layout?;
+        match self.seen.get(&(layout, target)) {
+            Some(seen) => seen.under.clone(),
+            None => Some(mark_of(&self.engine.block(target)?.text)),
+        }
+    }
+
     /// Whether `saved` would take the place of a change that its writer had not heard of:
     /// somebody else typed in the same text on an earlier layout.
     fn hides(&self, saved: &SavedText) -> bool {
-        let (Some(base), Some(block)) = (&saved.base, self.engine.block(saved.target)) else {
+        let (Some(base), Some(under)) = (&saved.base, self.inherited(saved.target)) else {
             return false;
         };
-        let under = mark_of(&block.text);
-        if under == *base || block.text == saved.text {
+        if under == *base || under == mark_of(&saved.text) {
             return false;
         }
         // On a copy that was just made, the change is still on the slide that was copied.
@@ -1706,8 +1773,8 @@ impl Core {
             return true;
         };
         let block = at.checked_sub(copy.end - copy.start);
-        let first = block.and_then(|block| self.engine.block(EditTarget::Paragraph { block }));
-        first.is_none_or(|first| mark_of(&first.text) != under)
+        let first = block.and_then(|block| self.inherited(EditTarget::Paragraph { block }));
+        first != Some(under)
     }
 
     /// The strokes on the slides where they are now. `true` when one of them has no layout, or
@@ -1826,9 +1893,20 @@ impl Core {
         ime: bool,
     ) -> Result<(), MobileError> {
         let layout = self.layout();
+        // Whoever types here sees the text that came from the layout before, or what was typed
+        // over it. So nothing that is under it now is hidden from them.
+        let under = match self.seen.get(&(layout, target)) {
+            Some(seen) => seen.under.clone(),
+            None => layout.map(|_| mark_of(before)),
+        };
         self.store()?
-            .record_text(layout, target, before, after, ime)?;
-        self.seen.insert((layout, target), after.to_owned());
+            .record_text(layout, target, before, after, under.clone(), ime)?;
+        let seen = Seen {
+            text: after.to_owned(),
+            base: under.clone(),
+            under,
+        };
+        self.seen.insert((layout, target), seen);
         Ok(())
     }
 
@@ -1940,19 +2018,24 @@ impl Core {
     fn keep(&mut self, step: &StepChange<'_>) -> Result<(), MobileError> {
         let layout = self.layout();
         let mut texts = Vec::new();
-        // A step that moves slides changes no text, and the numbers of before are not theirs now.
-        if !matches!(step, StepChange::Add { slides: true, .. }) {
+        // A step that moves slides changes no text, and neither does any other step on them.
+        if layout.is_none() && !matches!(step, StepChange::Add { slides: true, .. }) {
             let known = self.store()?.texts().into_iter();
-            for known in known.filter(|known| known.layout == layout && !known.untouched()) {
+            for known in known.filter(|known| known.layout.is_none()) {
                 if let Some(block) = self.engine.block(known.target) {
                     texts.push((known.target, block.text));
                 }
             }
         }
         self.store()?.record_step(step, layout, &texts)?;
-        let texts = texts.into_iter();
-        self.seen
-            .extend(texts.map(|(target, text)| ((layout, target), text)));
+        for (target, text) in texts {
+            let seen = Seen {
+                text,
+                base: None,
+                under: None,
+            };
+            self.seen.insert((layout, target), seen);
+        }
         Ok(())
     }
 

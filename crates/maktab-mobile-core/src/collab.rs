@@ -111,7 +111,8 @@ pub(crate) struct SavedText {
     pub(crate) layout: Layout,
     pub(crate) target: EditTarget,
     pub(crate) text: String,
-    /// Mark of the text that was there before. Only on a layout that a step made.
+    /// Mark of the text that came from the layout before, as the last writer knew it. Only on a
+    /// layout that a step made.
     pub(crate) base: Option<String>,
 }
 
@@ -424,19 +425,16 @@ impl OfflineStore {
         target: EditTarget,
         before: &str,
         after: &str,
+        base: Option<String>,
         intents: &mut Vec<Intent>,
     ) -> Option<(EntityId, Node)> {
         let old = intents.len();
         let (place, kind) = reference_of(target);
         let reference = write(&place, layout);
         let id = mint_entity_id(self.scope.doc_id, self.source, &reference);
-        let mut base = layout.map(|_| mark_of(before));
         let live = match self.nodes.get(&id) {
             Some(node) => {
-                if node.text == before {
-                    base.clone_from(&node.base);
-                } else if base != node.base {
-                    // It was typed over a text that came from an earlier layout.
+                if node.base != base {
                     intents.push(Intent::SetAttr {
                         id,
                         key: BASE.into(),
@@ -501,17 +499,19 @@ impl OfflineStore {
         })
     }
 
-    /// Keep the change of one paragraph or cell from `before` to `after`.
+    /// Keep the change of one paragraph or cell from `before` to `after`. For `base` see
+    /// [`SavedText::base`].
     pub(crate) fn record_text(
         &mut self,
         layout: Layout,
         target: EditTarget,
         before: &str,
         after: &str,
+        base: Option<String>,
         ime: bool,
     ) -> Result<(), MobileError> {
         let mut intents = Vec::new();
-        let Some((id, node)) = self.text_intents(layout, target, before, after, &mut intents)
+        let Some((id, node)) = self.text_intents(layout, target, before, after, base, &mut intents)
         else {
             return Ok(());
         };
@@ -525,8 +525,8 @@ impl OfflineStore {
         Ok(())
     }
 
-    /// Keep a step, or take one away, together with what it did to the texts that are known on
-    /// this layout. All of it is kept, or nothing.
+    /// Keep a step, or take one away, together with what it did to the texts that are known.
+    /// All of it is kept, or nothing. Only on the file as it was opened does a step change texts.
     pub(crate) fn record_step(
         &mut self,
         step: &StepChange<'_>,
@@ -572,7 +572,7 @@ impl OfflineStore {
             }
         }
         for (target, text) in texts {
-            nodes.extend(self.text_intents(layout, *target, text, text, &mut intents));
+            nodes.extend(self.text_intents(None, *target, text, text, None, &mut intents));
         }
         self.commit(intents, ActionSource::UserEdit)?;
         if let Some(id) = gone {
