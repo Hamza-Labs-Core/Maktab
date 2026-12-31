@@ -3,7 +3,7 @@
 use crate::rosoom::map_rosoom_err;
 use maktab_protocol::web::studio::{
     clipped, Arrange, LaneView, LayerView, LayersView, PoolView, StudioEdit, MAX_STUDIO_CHOICES,
-    MAX_STUDIO_ITEMS, MAX_STUDIO_NAME_BYTES,
+    MAX_STUDIO_ITEMS, MAX_STUDIO_NAME_BYTES, MAX_STUDIO_TEXT_BYTES,
 };
 use maktab_protocol::web::WebErrorCode;
 use rosoom_core::edit::{DiagramPage, DiagramSession, Layer, PoolText};
@@ -55,18 +55,41 @@ fn short(text: &str) -> String {
     clipped(text, MAX_STUDIO_NAME_BYTES)
 }
 
-fn pools_of(page: &DiagramPage) -> Vec<PoolView> {
+/// The room one answer has for lists. When it is used up, the rest is left out.
+struct Room {
+    left: usize,
+    /// Something was left out.
+    more: bool,
+}
+
+impl Room {
+    fn fits(&mut self, name: &str) -> bool {
+        // The other parts of an entry are never more than this.
+        let rest = self.left.checked_sub(name.len() + 20);
+        self.left = rest.unwrap_or(0);
+        self.more |= rest.is_none();
+        rest.is_some()
+    }
+}
+
+fn pools_of(page: &DiagramPage, room: &mut Room) -> Vec<PoolView> {
     let mut pools = Vec::new();
     for node in &page.nodes {
         let is_pool = page
             .pool_part(node.id)
             .is_some_and(|part| part.lane.is_none());
-        if !is_pool || pools.len() >= MAX_STUDIO_CHOICES {
+        if !is_pool {
             continue;
         }
+        let name = short(&node.label);
+        if pools.len() >= MAX_STUDIO_CHOICES || !room.fits(&name) {
+            room.more = true;
+            break;
+        }
         let down = page.pool_part(node.id).is_some_and(|part| part.down);
-        let lanes = page
-            .pool_lanes(node.id)
+        let lanes = page.pool_lanes(node.id);
+        let is_long = lanes.len() > MAX_STUDIO_CHOICES;
+        let lanes = lanes
             .into_iter()
             .take(MAX_STUDIO_CHOICES)
             .filter_map(|id| page.nodes.iter().find(|lane| lane.id == id))
@@ -75,10 +98,12 @@ fn pools_of(page: &DiagramPage) -> Vec<PoolView> {
                 name: short(&lane.label),
                 size: if down { lane.bounds.h } else { lane.bounds.w }.round() as u32,
             })
+            .take_while(|lane| room.fits(&lane.name))
             .collect();
+        room.more |= is_long;
         pools.push(PoolView {
             id: node.id,
-            name: short(&node.label),
+            name,
             down,
             lanes,
         });
@@ -94,7 +119,11 @@ pub(crate) fn view(
 ) -> Result<LayersView, WebErrorCode> {
     let index = page as usize;
     let shown = session.pages().get(index).ok_or(WebErrorCode::Conflict)?;
-    let layers = shown
+    let mut room = Room {
+        left: MAX_STUDIO_TEXT_BYTES,
+        more: false,
+    };
+    let layers: Vec<LayerView> = shown
         .layers
         .iter()
         .enumerate()
@@ -109,12 +138,16 @@ pub(crate) fn view(
                 items: (nodes + edges) as u32,
             }
         })
+        .take_while(|layer| room.fits(&layer.name))
         .collect();
+    room.more |= shown.layers.len() > MAX_STUDIO_ITEMS;
+    let pools = pools_of(shown, &mut room);
     Ok(LayersView {
         page,
         active: active.on(session, index) as u16,
         layers,
-        pools: pools_of(shown),
+        pools,
+        more: room.more,
     })
 }
 

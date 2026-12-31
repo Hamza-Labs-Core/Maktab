@@ -8,6 +8,7 @@
 use crate::commands::{StepKey, StepLine};
 use crate::graphemes::diff_edit;
 use crate::overlay::is_rtl_text;
+use crate::small::{angle_of, distance, sin_cos};
 use maktab_protocol::web::line::{LineHold, LineRoute};
 use maktab_protocol::web::look::{Look, LookChange};
 use maktab_protocol::web::scene::{
@@ -160,7 +161,7 @@ impl SceneTransform {
 /// Rotate `(x, y)` around `(cx, cy)` by `degrees` clockwise (matching canvas/SVG/Rosoom).
 pub fn rotate_point(pt: (f32, f32), center: (f32, f32), degrees: f32) -> (f32, f32) {
     let rad = degrees.to_radians();
-    let (s, c) = rad.sin_cos();
+    let (s, c) = sin_cos(rad);
     let dx = pt.0 - center.0;
     let dy = pt.1 - center.1;
     (center.0 + dx * c - dy * s, center.1 + dx * s + dy * c)
@@ -907,7 +908,7 @@ pub fn field_box(
         return (x, y, w);
     }
     let wide = 6.0 * letter + 2.0 * margin;
-    let (sin, cos) = deg.to_radians().sin_cos();
+    let (sin, cos) = sin_cos(deg.to_radians());
     let inside = |middle: f32, half: f32, size: f32| middle.min(size - half).max(half);
     let middle = x + w / 2.0;
     let across = inside(middle, cos.abs() * wide / 2.0, page.0);
@@ -1195,7 +1196,7 @@ impl Gesture {
         let mut dx = latest.x() - self.start.x();
         let mut dy = latest.y() - self.start.y();
         if !self.started {
-            if dx.hypot(dy) < input.threshold {
+            if distance(dx.into(), dy.into()) < input.threshold.into() {
                 return Ok(Vec::new());
             }
             self.started = true;
@@ -1388,9 +1389,7 @@ impl Gesture {
 }
 
 fn pointer_deg(point: ScenePoint, center: ScenePoint) -> f32 {
-    (point.y() - center.y())
-        .atan2(point.x() - center.x())
-        .to_degrees()
+    angle_of(point.y() - center.y(), point.x() - center.x()).to_degrees()
 }
 
 /// How a resize treats the shape.

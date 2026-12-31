@@ -5,6 +5,7 @@
 use super::RosoomEditorState;
 use crate::locale::LocaleStrings;
 use crate::scene::{arrow_delta, hit_test_rotated_rect, DragInput, Gesture, GestureKind};
+use crate::small::distance;
 use maktab_protocol::web::line::{
     LineAct, LineAsk, LineHandle, LineHold, LineLook, LineMark, LineMove, LinePart, LineView,
     NEAR_PARTS, PIXEL_PARTS,
@@ -140,11 +141,14 @@ impl RosoomEditorState {
 
     /// The handle nearest to `point` within `reach`: its place among them.
     pub fn line_handle_near(&self, point: ScenePoint, reach: f32) -> Option<usize> {
-        let gap = |mark: &LineMark| (mark.at.x() - point.x()).hypot(mark.at.y() - point.y());
+        let gap = |mark: &LineMark| {
+            let (x, y) = (mark.at.x() - point.x(), mark.at.y() - point.y());
+            distance(x.into(), y.into())
+        };
         self.line_marks()
             .iter()
             .enumerate()
-            .filter(|(_, mark)| !mark.away && gap(mark) <= reach)
+            .filter(|(_, mark)| !mark.away && gap(mark) <= reach.into())
             .min_by(|(_, a), (_, b)| gap(a).total_cmp(&gap(b)))
             .map(|(index, _)| index)
     }

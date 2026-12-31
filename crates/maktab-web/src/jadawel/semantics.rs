@@ -4,11 +4,11 @@
 use crate::jadawel::a1_address;
 use crate::jadawel::queue::Dropped;
 use crate::locale::{format_localized_count, isolate_bidi_text, Locale, LocaleStrings};
+use crate::small::put_in_order;
 use maktab_protocol::web::sheet::{
     CellRef, CellSummary, CellValueState, GridPatch, RecalcStatus, SheetTabSummary,
 };
 use maktab_protocol::web::WebErrorCode;
-use std::collections::BTreeMap;
 
 /// Stable DOM element ID for a projected grid cell (`grid-cell-r{row}-c{col}`).
 pub fn cell_dom_id(row: u32, col: u32) -> String {
@@ -64,14 +64,23 @@ pub fn project_accessible_rows_with_selection(
     selection: (u32, u32, u32, u32),
 ) -> Vec<ProjectedRow> {
     let (sel_r0, sel_c0, sel_r1, sel_c1) = selection;
-    let mut by_row: BTreeMap<u32, Vec<&CellSummary>> = BTreeMap::new();
+    let mut by_row: Vec<(u32, Vec<&CellSummary>)> = Vec::new();
     for cell in &patch.cells {
-        by_row.entry(cell.row_index).or_default().push(cell);
+        // The cells of a row mostly come one after the other.
+        match by_row
+            .iter_mut()
+            .rev()
+            .find(|(row, _)| *row == cell.row_index)
+        {
+            Some((_, cells)) => cells.push(cell),
+            None => by_row.push((cell.row_index, vec![cell])),
+        }
     }
+    put_in_order(&mut by_row, |a, b| a.0 < b.0);
     by_row
         .into_iter()
         .map(|(row_index, mut cells)| {
-            cells.sort_by_key(|c| c.col_index);
+            put_in_order(&mut cells, |a, b| a.col_index < b.col_index);
             let projected = cells
                 .into_iter()
                 .map(|c| {

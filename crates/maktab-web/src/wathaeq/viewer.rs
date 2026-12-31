@@ -127,6 +127,24 @@ impl WathaeqViewerState {
         *self = Self::default();
     }
 
+    /// Whether pages show another part of themselves than before, so that places on them,
+    /// like those a search has found, are not where they were. Only the first pages of a very
+    /// long document are listed. A change of the others is not seen here, so any change may
+    /// be one.
+    pub fn is_recropped(&self, new: &PdfDocumentSummary) -> bool {
+        let Some(old) = &self.summary else {
+            return false;
+        };
+        let unlisted = new.page_count as usize > new.pages.len();
+        (unlisted && old.rev != new.rev)
+            || new.pages.iter().enumerate().any(|(at, page)| {
+                let same = |was: &&PageSummary| was.slot == page.slot;
+                let was = old.pages.get(at).filter(same);
+                let was = was.or_else(|| old.pages.iter().find(same));
+                was.is_some_and(|was| was.crop != page.crop)
+            })
+    }
+
     /// Apply a freshly inspected document summary. Preserves the active page by
     /// `PageSlotId` across organizer edits and worker crash recoveries. When the active
     /// slot lies beyond the initial 512-page summary window, returns

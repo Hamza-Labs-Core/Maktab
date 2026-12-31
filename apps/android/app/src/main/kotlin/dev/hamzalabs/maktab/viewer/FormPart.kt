@@ -99,6 +99,8 @@ private fun TextPart(studio: Studio, at: UInt, field: FormFieldInfo, onError: (M
     val model = studio.model
     var value by remember(field.text) { mutableStateOf(field.text) }
     var issue by remember { mutableStateOf<FieldIssue?>(null) }
+    // The text that `issue` is about. The answer comes a moment after the text was typed.
+    var checked by remember { mutableStateOf(field.text) }
     var focused by remember { mutableStateOf(false) }
     LaunchedEffect(value) {
         issue = if (value == field.text) null else try {
@@ -106,14 +108,18 @@ private fun TextPart(studio: Studio, at: UInt, field: FormFieldInfo, onError: (M
         } catch (_: MobileException) {
             null
         }
+        checked = value
     }
 
+    // Text that was refused is never sent, not even when the sheet goes away.
+    fun ready() = value != field.text && (issue == null || checked != value)
+
     fun save() {
-        if (value != field.text && issue == null) studio.act(StudioCommand.FillText(at, value)) {}
+        if (ready()) studio.act(StudioCommand.FillText(at, value)) {}
     }
     // The sheet was pulled down, or the field was scrolled away, before the field was left.
     val left by rememberUpdatedState(newValue = {
-        if (value != field.text) model.changeLater(StudioCommand.FillText(at, value), onError)
+        if (ready()) model.changeLater(StudioCommand.FillText(at, value), onError)
     })
     DisposableEffect(Unit) { onDispose { left() } }
     OutlinedTextField(

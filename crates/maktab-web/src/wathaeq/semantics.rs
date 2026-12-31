@@ -4,9 +4,9 @@
 //! All text is rendered strictly as DOM text nodes; worker text is never parsed as markup.
 
 use crate::locale::{format_localized_count, Locale};
+use crate::small::SmallMap;
 use maktab_protocol::web::patch::Patch;
 use maktab_protocol::web::pdf::{PartialReason, PdfDocumentSummary};
-use std::collections::BTreeMap;
 
 /// Projected accessible reading section for one live PDF page slot.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -24,7 +24,7 @@ pub struct PageSection {
 /// Accumulate bounded semantic text nodes from worker `Patch` replies.
 #[derive(Clone, Debug, Default)]
 pub struct PdfSemanticsStore {
-    nodes: BTreeMap<u64, (bool, String)>,
+    nodes: SmallMap<u64, (bool, String)>,
 }
 
 impl PdfSemanticsStore {
@@ -34,7 +34,7 @@ impl PdfSemanticsStore {
 
     pub fn apply_patch(&mut self, patch: &Patch) {
         for id in &patch.removed {
-            self.nodes.remove(id);
+            self.nodes.remove(*id);
         }
         for node in &patch.upserts {
             self.nodes.insert(node.id, (node.rtl, node.text.clone()));
@@ -51,7 +51,7 @@ impl PdfSemanticsStore {
                 let semantic_id = page.slot.semantic_id();
                 let (rtl, text) = self
                     .nodes
-                    .get(&semantic_id)
+                    .get(semantic_id)
                     .cloned()
                     .unwrap_or((false, String::new()));
                 PageSection {

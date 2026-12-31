@@ -13,6 +13,7 @@ use crate::tiles::{scale_of, PixelRect, Rounding, Surface};
 use maktab_protocol::web::LocalFormat;
 use shara2e7_core::edit::{DeckSession, ElementKind, TextParagraph};
 use shara2e7_core::{Box2, Deck, Item, Slide, Transform};
+use std::cell::OnceCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Longest text that names an object, in bytes.
@@ -23,6 +24,9 @@ pub(super) struct Shara2e7Engine {
     format: LocalFormat,
     /// Made with the first change, because it takes as long as opening the file.
     live: Option<DeckSession>,
+    /// Whether all of the opened file becomes objects that can be changed. Asked once, because
+    /// the answer takes as long as opening the file.
+    whole: OnceCell<bool>,
     size: (f32, f32),
     /// The slide shown last, with its items in one group.
     prepared: Option<(u32, Slide)>,
@@ -41,6 +45,12 @@ impl Shara2e7Engine {
             return Err(MobileError::Unsupported);
         }
         Ok(session)
+    }
+
+    /// `false` when a change would make pictures of slides, or lose a part of them. Such a
+    /// presentation is only shown.
+    fn changeable(&self) -> bool {
+        self.live.is_some() || *self.whole.get_or_init(|| self.session().is_ok())
     }
 
     /// Look at the deck as it can be changed.
@@ -115,6 +125,7 @@ impl Shara2e7Engine {
             deck,
             format,
             live: None,
+            whole: OnceCell::new(),
             size,
             prepared: None,
         })
@@ -128,7 +139,7 @@ fn text_of(lines: &[TextParagraph]) -> String {
 
 impl DocumentEngine for Shara2e7Engine {
     fn editable(&self) -> bool {
-        self.format == LocalFormat::Odp && self.read(|_| ()).is_ok()
+        self.format == LocalFormat::Odp && self.changeable()
     }
 
     fn blocks(&self, first: u32, limit: u32) -> Vec<EditBlock> {
@@ -210,7 +221,7 @@ impl DocumentEngine for Shara2e7Engine {
     }
 
     fn has_studio(&self) -> bool {
-        matches!(self.format, LocalFormat::Pptx | LocalFormat::Odp) && !self.deck.any_truncated()
+        matches!(self.format, LocalFormat::Pptx | LocalFormat::Odp) && self.changeable()
     }
 
     fn run(&mut self, command: &StudioCommand) -> Result<bool, MobileError> {

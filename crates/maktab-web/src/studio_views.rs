@@ -11,7 +11,6 @@ use crate::wathaeq::viewer::WathaeqViewerState;
 use leptos::ev;
 use leptos::html::Div;
 use leptos::prelude::*;
-use maktab_protocol::web::pdf::{PageSlotId, SlotRect};
 use maktab_protocol::web::WebEngine;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{
@@ -59,6 +58,32 @@ struct Shown {
     acts: Vec<Act>,
 }
 
+/// A new part at the end of another one.
+#[inline(never)]
+fn part(d: &Document, parent: &Element, tag: &str, class: &str, text: &str) -> Element {
+    let el = mk(d, tag, class, "");
+    if !text.is_empty() {
+        // What people write runs in its own direction.
+        attr(&el, "dir", "auto");
+        set_text(&el, text);
+    }
+    add(parent, &el);
+    el
+}
+
+#[inline(never)]
+fn add(parent: &Element, child: &Element) {
+    let _ = parent.append_child(child);
+}
+
+fn yes(on: bool) -> &'static str {
+    if on {
+        "true"
+    } else {
+        "false"
+    }
+}
+
 /// Builds one row. Each control gets its number in the row as `data-act`.
 struct Maker<'a> {
     d: &'a Document,
@@ -85,37 +110,33 @@ impl Maker<'_> {
         self.note_act(&el, button.act);
         set_flag(&el, "disabled", button.off);
         if let Some(on) = button.on {
-            attr(&el, "aria-pressed", if on { "true" } else { "false" });
+            attr(&el, "aria-pressed", yes(on));
         }
         if let Some(icon) = button.icon {
             with_tip(self.d, parent, &el);
             dress(&el, drawing_of(icon), &button.label);
         } else {
             set_text(&el, &button.label);
-            let _ = parent.append_child(&el);
+            add(parent, &el);
         }
     }
 
     /// A control below its name. The name belongs to it, so a press there goes to it too.
     fn labelled(&self, parent: &Element, label: &str, must: bool, control: &Element) {
-        let wrap = mk(self.d, "label", "studio-field", "");
-        let name = mk(self.d, "span", "studio-label", "");
-        set_text(&name, label);
-        let _ = wrap.append_child(&name);
-        if must {
+        let wrap = part(self.d, parent, "label", "studio-field", "");
+        let class = if must {
             attr(control, "aria-required", "true");
-            let _ = name.class_list().add_1("must");
-        }
-        let _ = wrap.append_child(control);
-        let _ = parent.append_child(&wrap);
+            "studio-label must"
+        } else {
+            "studio-label"
+        };
+        part(self.d, &wrap, "span", class, label);
+        add(&wrap, control);
     }
 
     fn field(&mut self, parent: &Element, field: &Field) {
-        let el = if field.lines {
-            mk(self.d, "textarea", "studio-input", "")
-        } else {
-            mk(self.d, "input", "studio-input", "")
-        };
+        let tag = if field.lines { "textarea" } else { "input" };
+        let el = mk(self.d, tag, "studio-input", "");
         self.note_act(&el, field.act);
         attr(&el, "autocomplete", "off");
         attr(&el, "spellcheck", "false");
@@ -131,26 +152,21 @@ impl Maker<'_> {
         problem.set_id(&format!("{}-problem", el.id()));
         attr(&el, "aria-describedby", &problem.id());
         if let Some(wrap) = el.parent_element() {
-            let _ = wrap.append_child(&problem);
+            add(&wrap, &problem);
         }
         fill(&el, field);
     }
 
     fn check(&mut self, parent: &Element, act: Act, label: &str, on: bool, off: bool) {
-        let wrap = mk(self.d, "label", "studio-check", "");
-        let el = mk(self.d, "input", "", "");
+        let wrap = part(self.d, parent, "label", "studio-check", "");
+        let el = part(self.d, &wrap, "input", "", "");
         attr(&el, "type", "checkbox");
         self.note_act(&el, act);
         set_flag(&el, "disabled", off);
         if let Some(input) = el.dyn_ref::<HtmlInputElement>() {
             input.set_checked(on);
         }
-        let name = mk(self.d, "span", "", "");
-        attr(&name, "dir", "auto");
-        set_text(&name, label);
-        let _ = wrap.append_child(&el);
-        let _ = wrap.append_child(&name);
-        let _ = parent.append_child(&wrap);
+        part(self.d, &wrap, "span", "", label);
     }
 
     fn build(&mut self, row: &Row) -> Element {
@@ -190,32 +206,24 @@ impl Maker<'_> {
             }
             Row::Items(items) => {
                 for item in items {
-                    let line = mk(d, "li", "studio-item", "");
-                    let name = if let Some(act) = item.pick {
-                        let name = mk(d, "button", "studio-pick", "");
-                        attr(&name, "type", "button");
-                        attr(
-                            &name,
-                            "aria-pressed",
-                            if item.on { "true" } else { "false" },
-                        );
-                        self.note_act(&name, act);
-                        name
+                    let line = part(d, &el, "li", "studio-item", "");
+                    let tag = if item.pick.is_some() {
+                        "button"
                     } else {
-                        mk(d, "span", "studio-pick", "")
+                        "span"
                     };
-                    attr(&name, "dir", "auto");
-                    set_text(&name, &item.label);
-                    let _ = line.append_child(&name);
+                    let name = part(d, &line, tag, "studio-pick", &item.label);
+                    if let Some(act) = item.pick {
+                        attr(&name, "type", "button");
+                        attr(&name, "aria-pressed", yes(item.on));
+                        self.note_act(&name, act);
+                    }
                     if !item.meta.is_empty() {
-                        let meta = mk(d, "span", "studio-meta", "");
-                        set_text(&meta, &item.meta);
-                        let _ = line.append_child(&meta);
+                        part(d, &line, "span", "studio-meta", &item.meta);
                     }
                     for button in &item.tools {
                         self.button(&line, button);
                     }
-                    let _ = el.append_child(&line);
                 }
             }
             Row::Field(field) => self.field(&el, field),
@@ -235,10 +243,9 @@ impl Maker<'_> {
                 let list = mk(d, "select", "studio-input", "");
                 self.note_act(&list, *act);
                 for (index, name) in options.iter().enumerate() {
-                    let option = mk(d, "option", "", "");
+                    let name = if name.is_empty() { "\u{2014}" } else { name };
+                    let option = part(d, &list, "option", "", name);
                     attr(&option, "value", &index.to_string());
-                    set_text(&option, if name.is_empty() { "\u{2014}" } else { name });
-                    let _ = list.append_child(&option);
                 }
                 if let Some(list) = list.dyn_ref::<HtmlSelectElement>() {
                     list.set_selected_index(*at as i32);
@@ -285,12 +292,8 @@ impl Maker<'_> {
             }
             Row::Pairs(pairs) => {
                 for (name, value) in pairs {
-                    for (tag, text) in [("dt", name), ("dd", value)] {
-                        let part = mk(d, tag, "", "");
-                        attr(&part, "dir", "auto");
-                        set_text(&part, text);
-                        let _ = el.append_child(&part);
-                    }
+                    part(d, &el, "dt", "", name);
+                    part(d, &el, "dd", "", value);
                 }
             }
         }
@@ -309,15 +312,7 @@ fn fill(el: &Element, field: &Field) {
             area.set_value(&field.value);
         }
     }
-    attr(
-        el,
-        "aria-invalid",
-        if field.problem.is_some() {
-            "true"
-        } else {
-            "false"
-        },
-    );
+    attr(el, "aria-invalid", yes(field.problem.is_some()));
     if let Some(problem) = el
         .parent_element()
         .and_then(|wrap| wrap.last_element_child())
@@ -347,6 +342,18 @@ fn fields_of(row: &Row) -> &[Field] {
         Row::Field(field) => std::slice::from_ref(field),
         Row::Fields(fields) => fields,
         _ => &[],
+    }
+}
+
+/// What is typed into a field of the panel counts once the field is left. A save does not
+/// leave it, so the field is left and entered again for that.
+pub fn finish_typing() {
+    let d = web_sys::window().and_then(|w| w.document());
+    let active = d.and_then(|d| d.active_element());
+    let field = active.filter(|el| el.class_name() == "studio-input");
+    if let Some(field) = field.and_then(|el| el.dyn_into::<HtmlElement>().ok()) {
+        let _ = field.blur();
+        let _ = field.focus();
     }
 }
 
@@ -392,7 +399,7 @@ fn draw(d: &Document, host: &Element, shown: &mut Vec<Shown>, rows: Vec<Row>) {
         let el = maker.build(&row);
         let acts = maker.acts;
         let Some(old) = shown.get_mut(at) else {
-            let _ = host.append_child(&el);
+            add(host, &el);
             shown.push(Shown { row, el, acts });
             continue;
         };
@@ -437,7 +444,7 @@ pub fn StudioPanel(
         let rows = strings.with(|t| studio.with(|state| state.rows(&now, t)));
         let host: Element = host.into();
         let busy = studio.with(StudioState::is_busy);
-        attr(&host, "aria-busy", if busy { "true" } else { "false" });
+        attr(&host, "aria-busy", yes(busy));
         shown.update_value(|shown| draw(&d, &host, shown, rows));
     });
     // The row an event comes from is known by its place among the rows.
@@ -564,16 +571,23 @@ pub fn MarkLayer(
         host.set_inner_html("");
         let (slot, turned, [pw, ph, x, y, w, h]) =
             viewer.with(|v| (v.active_slot, v.active_effective_rotation(), window_of(v)));
-        let mut boxes: Vec<(f64, f64, f64, f64)> = studio.with(|state| {
-            let marks = state.marks().iter();
-            let here = marks.filter(|(page, _): &&(PageSlotId, SlotRect)| Some(*page) == slot);
-            here.map(|(_, area)| area.rotated_unit(turned)).collect()
+        let mut boxes: Vec<(bool, (f64, f64, f64, f64))> = studio.with(|state| {
+            let chosen = state.chosen_mark();
+            let marks = state.marks().iter().enumerate();
+            let here = marks.filter(|(_, (page, _))| Some(*page) == slot);
+            here.map(|(at, (_, area))| (chosen == Some(at), area.rotated_unit(turned)))
+                .collect()
         });
         if let Some([x0, y0, x1, y1]) = drag.get() {
-            boxes.push((x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)));
+            boxes.push((false, (x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1))));
         }
-        for (x0, y0, x1, y1) in boxes {
-            let mark = mk(&d, "span", "studio-mark", "");
+        for (is_chosen, (x0, y0, x1, y1)) in boxes {
+            let class = if is_chosen {
+                "studio-mark chosen"
+            } else {
+                "studio-mark"
+            };
+            let mark = part(&d, &host, "span", class, "");
             if let Some(mark) = mark.dyn_ref::<HtmlElement>() {
                 let style = mark.style();
                 for (name, part) in [
@@ -585,7 +599,6 @@ pub fn MarkLayer(
                     let _ = style.set_property(name, &format!("{:.3}%", part * 100.0));
                 }
             }
-            let _ = host.append_child(&mark);
         }
     });
     let is_drawing = move || studio.with(StudioState::is_drawing);

@@ -11,6 +11,7 @@ pub mod viewer;
 #[cfg(target_arch = "wasm32")]
 pub mod views;
 
+use crate::small::put_in_order;
 use maktab_protocol::web::frame::Viewport;
 use maktab_protocol::web::pdf::{
     sanitize_safe_external_link, CropKey, LinkKind, PageSlotId, PageSummary, PdfCacheOutcome,
@@ -210,10 +211,13 @@ pub fn plan_viewport_tiles(
         }
     }
 
-    // One closure for both, so that the launcher has the code for sorting once.
-    let nearest = |(d, req): &(i64, PdfTileRequest)| (*d, req.key.y, req.key.x);
-    visible.sort_by_key(nearest);
-    margin.sort_by_key(nearest);
+    // One function for both, so that the launcher has the code for this once.
+    fn nearest_first(tiles: &mut [(i64, PdfTileRequest)]) {
+        let place = |(d, req): &(i64, PdfTileRequest)| (*d, req.key.y, req.key.x);
+        put_in_order(tiles, |a, b| place(a) < place(b));
+    }
+    nearest_first(&mut visible);
+    nearest_first(&mut margin);
 
     visible
         .into_iter()

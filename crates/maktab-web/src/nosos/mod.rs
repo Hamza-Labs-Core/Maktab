@@ -26,6 +26,7 @@ mod wired {
     use super::semantics;
     use crate::commands::shortcut_key;
     use crate::locale::{Locale, LocaleStrings};
+    use crate::small::distance;
     use crate::supervisor::EngineStatus;
     use crate::worker_host::{EngineEvent, EngineHost, EngineView, CANVAS_ID};
     use js_sys::{Array, Function, Object, Promise, Reflect};
@@ -208,7 +209,7 @@ mod wired {
     /// How far apart two fingers are, and their middle.
     fn spread([a, b]: [f64; 2], [c, d]: [f64; 2]) -> (f64, [f64; 2]) {
         (
-            (a - c).hypot(b - d).max(1.0),
+            distance(a - c, b - d).max(1.0),
             [(a + c) / 2.0, (b + d) / 2.0],
         )
     }

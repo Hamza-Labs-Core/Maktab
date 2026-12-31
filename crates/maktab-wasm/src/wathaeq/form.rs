@@ -9,7 +9,7 @@ use super::tiles::map_wathaeq_error;
 use super::{web_wathaeq_limits, CachedPagePreflight, WathaeqSession};
 use crate::fonts::sha256;
 use maktab_protocol::web::frame::Op;
-use maktab_protocol::web::pdf::{PageSlotId, PartialReason, SlotRect};
+use maktab_protocol::web::pdf::{CropKey, PageSlotId, PartialReason, SlotRect};
 use maktab_protocol::web::studio::{
     clipped, FieldFault, FieldKind, FieldView, FormView, StudioAsk, StudioEdit, StudioView,
     MAX_FIELD_TEXT_BYTES, MAX_IMPORT_BYTES, MAX_STUDIO_CHOICES, MAX_STUDIO_ITEMS,
@@ -160,10 +160,35 @@ fn redact_code(error: &RedactError) -> WebErrorCode {
 }
 
 impl WathaeqSession {
+    /// Stands for the pages and how each is cropped. Marked areas are parts of a cropped page,
+    /// so with another stamp the same numbers are another place. Turning pages or giving them
+    /// another order moves nothing on them, and leaves it as it is.
+    fn stamp(&self) -> u64 {
+        let (Some(document), Some(slots)) = (&self.document, &self.slots) else {
+            return 0;
+        };
+        slots.live().iter().fold(0, |all, slot| {
+            let crop = Self::effective_crop_key(document, slot.source_page as usize);
+            let CropKey {
+                x0_q,
+                y0_q,
+                x1_q,
+                y1_q,
+            } = crop;
+            let mut page = slot.id.0.to_vec();
+            for edge in [x0_q, y0_q, x1_q, y1_q] {
+                page.extend_from_slice(&edge.to_le_bytes());
+            }
+            let [a, b, c, d, e, f, g, h, ..] = sha256(&page);
+            all ^ u64::from_le_bytes([a, b, c, d, e, f, g, h])
+        })
+    }
+
     pub(super) fn form_ask(&mut self, ask: &StudioAsk) -> Result<StudioView, WebErrorCode> {
         if self.locked_bytes.is_some() {
             return Err(WebErrorCode::Permission);
         }
+        let stamp = self.stamp();
         let (_, session) = self.editor()?;
         match ask {
             StudioAsk::Form => {
@@ -185,9 +210,10 @@ impl WathaeqSession {
                     fields,
                     missing,
                     adobe_only: form.adobe_only,
+                    stamp,
                 }))
             }
-            StudioAsk::Check { field, text } => {
+            StudioAsk::Check { field, draft, text } => {
                 let form = session.form();
                 let known = form.fields.get(usize::from(*field));
                 let id = known.ok_or(WebErrorCode::Conflict)?.id;
@@ -200,6 +226,7 @@ impl WathaeqSession {
                 };
                 Ok(StudioView::Checked {
                     field: *field,
+                    draft: *draft,
                     fault,
                 })
             }
@@ -233,7 +260,7 @@ impl WathaeqSession {
                 let whole = std::mem::take(&mut self.rewrites.incoming);
                 self.append(whole, &mut pages)?
             }
-            StudioEdit::Redact { page, areas } => self.redacted(*page, areas)?,
+            StudioEdit::Redact { stamp, areas } => self.redacted(*stamp, areas)?,
             StudioEdit::PagesCrop {
                 pages: chosen,
                 edges,
@@ -309,11 +336,24 @@ impl WathaeqSession {
         change: impl FnOnce(&mut EditSession) -> Result<bool, WebErrorCode>,
     ) -> Result<Vec<u8>, WebErrorCode> {
         let (slots, session) = self.editor()?;
+        if slots.can_redo() {
+            // The engine forgets what can be done again with every change, and the new file may
+            // still turn out to be too large. So the change is made in a copy.
+            let now = session
+                .save_bytes(SaveMode::Incremental)
+                .and_then(|bytes| Document::open(bytes, web_wathaeq_limits()))
+                .map_err(|error| map_wathaeq_error(&error))?;
+            let mut copy = Self::new_edit_session(&Arc::new(now));
+            if !change(&mut copy)? {
+                return Err(WebErrorCode::Unchanged);
+            }
+            return copy
+                .save_bytes(SaveMode::Incremental)
+                .map_err(|error| map_wathaeq_error(&error));
+        }
         if !change(session)? {
             return Err(WebErrorCode::Unchanged);
         }
-        // The change took the place of what could be done again.
-        slots.forget_redo();
         let bytes = session.save_bytes(SaveMode::Incremental);
         session.undo();
         bytes.map_err(|error| map_wathaeq_error(&error))
@@ -344,35 +384,43 @@ impl WathaeqSession {
         Ok(whole)
     }
 
-    fn redacted(&mut self, page: PageSlotId, areas: &[SlotRect]) -> Result<Vec<u8>, WebErrorCode> {
+    /// The file without what is in these areas. They are removed together: when one cannot be,
+    /// none is.
+    fn redacted(
+        &mut self,
+        stamp: u64,
+        areas: &[(PageSlotId, SlotRect)],
+    ) -> Result<Vec<u8>, WebErrorCode> {
+        // Marked on pages that were cropped in another way, these would be other places.
+        if stamp != self.stamp() {
+            return Err(WebErrorCode::Conflict);
+        }
         let document = Arc::clone(self.document.as_ref().ok_or(WebErrorCode::Conflict)?);
         let (slots, session) = self.editor()?;
-        let index = slots.position_of(page).ok_or(WebErrorCode::Conflict)?;
-        let slot = slots.live()[index];
-        let info = document
-            .page_info(slot.source_page as usize)
-            .map_err(|error| map_wathaeq_error(&error))?;
-        let (width, height) = if slot.rotation % 180 == 0 {
-            (info.width, info.height)
-        } else {
-            (info.height, info.width)
-        };
-        let turned = (info.rotation + slot.rotation) % 360;
-        let marked: Vec<RedactArea> = areas
-            .iter()
-            .map(|area| {
-                let (x0, y0, x1, y1) = area.rotated_unit(turned);
-                RedactArea {
-                    page: index,
-                    rect: Rect {
-                        x: x0 as f32 * width,
-                        y: y0 as f32 * height,
-                        w: (x1 - x0) as f32 * width,
-                        h: (y1 - y0) as f32 * height,
-                    },
-                }
-            })
-            .collect();
+        let mut marked = Vec::with_capacity(areas.len());
+        for (page, area) in areas {
+            let index = slots.position_of(*page).ok_or(WebErrorCode::Conflict)?;
+            let slot = slots.live()[index];
+            let info = document
+                .page_info(slot.source_page as usize)
+                .map_err(|error| map_wathaeq_error(&error))?;
+            let (width, height) = if slot.rotation % 180 == 0 {
+                (info.width, info.height)
+            } else {
+                (info.height, info.width)
+            };
+            let turned = (info.rotation + slot.rotation) % 360;
+            let (x0, y0, x1, y1) = area.rotated_unit(turned);
+            marked.push(RedactArea {
+                page: index,
+                rect: Rect {
+                    x: x0 as f32 * width,
+                    y: y0 as f32 * height,
+                    w: (x1 - x0) as f32 * width,
+                    h: (y1 - y0) as f32 * height,
+                },
+            });
+        }
         session
             .redact(&marked, &RedactOptions::default(), None)
             .map(|done| done.bytes)

@@ -1416,16 +1416,29 @@ impl Core {
         self.shared.events.notify_all();
     }
 
+    /// The file was not read whole, or a saved change could not be made again. What would be
+    /// written now is less than what the reader has.
+    fn incomplete(&self) -> bool {
+        self.engine.truncated() || self.skipped
+    }
+
+    /// Remember that a saved change is not on the document. The reader is told.
+    fn skip(&mut self) {
+        self.skipped = true;
+        tracing::warn!(name: "studio.skipped", session = self.shared.id);
+    }
+
     /// Tell the host side what the engine has now, and make every older tile invalid.
     fn publish(&mut self) {
         let surfaces = self.engine.surfaces();
-        let writable = self.shared.env.vault.is_some() && !self.engine.truncated();
+        // Changes on top of a document that is not whole could not be saved with it.
+        let writable = self.shared.env.vault.is_some() && !self.incomplete();
         let editable = writable && self.engine.editable();
         let studio = writable && self.engine.has_studio();
         let mut state = lock(&self.shared.state);
         state.surfaces = surfaces;
         state.complete = self.engine.complete();
-        state.partial = self.engine.truncated() || self.skipped;
+        state.partial = self.incomplete();
         state.editable = editable;
         state.studio = studio;
         state.picture += 1;
@@ -1511,14 +1524,22 @@ impl Core {
             return Ok(false);
         };
         let (steps, saved) = (store.steps(), store.saved());
+        let skipped = self.skipped;
         let mut changed = self.follow_steps(steps)?;
         let mut ink = Vec::new();
         for saved in saved {
             match saved {
-                Saved::Text { target, text } => changed |= self.put_text(target, &text)?,
+                Saved::Text { target, text } => match self.put_text(target, &text)? {
+                    Some(new) => changed |= new,
+                    // A slide that was deleted takes its texts with it. No other text may go.
+                    None if self.shared.kind == EngineKind::Shara2e7 => {}
+                    None => self.skip(),
+                },
                 Saved::Ink { surface, id, data } => {
                     if let Some(stroke) = decode_ink(&data) {
                         ink.push((id, surface, stroke));
+                    } else {
+                        self.skip();
                     }
                 }
             }
@@ -1528,24 +1549,25 @@ impl Core {
             self.history.clear();
             self.edited = true;
         }
-        changed |= self.ink != ink;
+        changed |= self.ink != ink || skipped != self.skipped;
         self.ink = ink;
         Ok(changed)
     }
 
-    /// Give a paragraph or a cell its text of the journal.
-    fn put_text(&mut self, target: EditTarget, text: &str) -> Result<bool, MobileError> {
+    /// Give a paragraph or a cell its text of the journal. `Some(true)` when that changed it,
+    /// `None` when the document has no such place.
+    fn put_text(&mut self, target: EditTarget, text: &str) -> Result<Option<bool>, MobileError> {
         let Some(block) = self.engine.block(target) else {
-            return Ok(false);
+            return Ok(None);
         };
         let Some(change) = text_window::minimal_change(&block.text, text) else {
-            return Ok(false);
+            return Ok(Some(false));
         };
         let (start, end) =
             text_window::checked_range(&block.text, change.start_utf16, change.end_utf16)?;
         let edit = block_edit(target, &block.text, start, end, &change.text);
         self.engine.apply(&edit)?;
-        Ok(true)
+        Ok(Some(true))
     }
 
     /// Make the steps of the journal that this engine has not seen.
@@ -1563,9 +1585,8 @@ impl Core {
         }
         for (id, data) in steps.into_iter().skip(self.steps.len()) {
             if self.repeat(&data).is_err() {
-                // The rest of the document is still worth reading, and the reader is told.
-                self.skipped = true;
-                tracing::warn!(name: "studio.skipped", session = self.shared.id);
+                // The rest of the document is still worth reading.
+                self.skip();
             }
             self.steps.push(id);
             changed = true;
@@ -1578,7 +1599,8 @@ impl Core {
         step.command.check()?;
         for known in &step.texts {
             let target = known.target().ok_or(MobileError::Unsupported)?;
-            self.put_text(target, &known.text)?;
+            self.put_text(target, &known.text)?
+                .ok_or(MobileError::Stale)?;
         }
         self.engine.run(&step.command)?;
         Ok(())
@@ -1609,7 +1631,7 @@ impl Core {
         if !self.engine.editable() || !text_window::is_plain_insert(&edit.text) {
             return Err(MobileError::Unsupported);
         }
-        if self.engine.truncated() {
+        if self.incomplete() {
             // Writing back a file that was not read whole would lose the rest.
             return Err(MobileError::Partial);
         }
@@ -1677,7 +1699,7 @@ impl Core {
                 return Err(MobileError::Stale);
             }
             command.check()?;
-            if core.engine.truncated() {
+            if core.incomplete() {
                 return Err(MobileError::Partial);
             }
             let step = core.step_of(&command)?;
@@ -1956,6 +1978,10 @@ impl Core {
         let _scratch = env
             .governor
             .reserve(MemoryPool::Scratch, SCRATCH_PER_RENDER)?;
+        if self.skipped {
+            // The copy would lack a change that its reader believes is in it.
+            return Err(MobileError::Partial);
+        }
         // An unchanged document leaves exactly as it came.
         let mut bytes = if let Some(output) = format.filter(|f| *f != self.shared.format) {
             if self.engine.truncated() {

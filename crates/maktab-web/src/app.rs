@@ -63,6 +63,7 @@ use crate::shell_views::{
     AppGridView, CommandPaletteView, EngineBarActions, EngineBarView, PaletteAction, PaletteItem,
     QueuedFilesView, SideRailView, StatusBarView, SuiteMenuView,
 };
+use crate::small::distance;
 use crate::step_keys;
 use crate::studio::{self, Act, Effect as StudioEffect, Place, StudioState};
 use crate::studio_views::{icon_of, MarkLayer, StudioPanel};
@@ -721,6 +722,10 @@ pub fn AppShell() -> impl IntoView {
         .set_pdf_listener(move |event| match event {
             PdfHostEvent::Document(summary) => {
                 worker_content_changed(summary.dirty);
+                if pdf_viewer.with_untracked(|viewer| viewer.is_recropped(&summary)) {
+                    // What was found is somewhere else on these pages now.
+                    pdf_search.update(|search| search.on_results(Default::default()));
+                }
                 let followup = pdf_viewer
                     .try_update(|viewer| viewer.on_summary(summary))
                     .unwrap_or(SummaryFollowup::None);
@@ -3175,7 +3180,8 @@ pub fn AppShell() -> impl IntoView {
             return false;
         };
         let span = |(ax, ay, bx, by): (f32, f32, f32, f32)| {
-            ((ax - bx).hypot(ay - by), (ax + bx) * 0.5, (ay + by) * 0.5)
+            let apart = distance((ax - bx).into(), (ay - by).into()) as f32;
+            (apart, (ax + bx) * 0.5, (ay + by) * 0.5)
         };
         let (d0, mx0, my0) = span(before);
         let (d1, mx1, my1) = span(after);
@@ -3224,7 +3230,7 @@ pub fn AppShell() -> impl IntoView {
                 let t = &mut st.transform;
                 if ev.ctrl_key() || ev.meta_key() {
                     // Ctrl+wheel, and a pinch on a touchpad, zoom around the pointer.
-                    let factor = (-dy * 0.002).exp().clamp(0.5, 2.0) as f32;
+                    let factor = js_sys::Math::exp(-dy * 0.002).clamp(0.5, 2.0) as f32;
                     if let Some(at) = at {
                         let _ = t.zoom_at(factor, at);
                     }
@@ -3607,6 +3613,11 @@ pub fn AppShell() -> impl IntoView {
     let trigger_save_copy = keep(move || {
         // A size or a font the user has not left yet belongs in the file.
         crate::scene_format::finish_begun();
+        crate::studio_views::finish_typing();
+        if studio.try_update_untracked(StudioState::hold_save) == Some(true) {
+            // It goes on once the worker has looked at what was typed into a form.
+            return;
+        }
         let waited = save_waited.get_value();
         save_waited.set_value(false);
         if !enabled(CommandId::SaveCopy) {
@@ -4367,6 +4378,7 @@ pub fn AppShell() -> impl IntoView {
             Some(WebEngine::Wathaeq) => {
                 pdf_viewer.with(|viewer| {
                     place.slot = viewer.active_slot;
+                    place.turned = viewer.active_effective_rotation();
                     place.can_edit = viewer.can_organize();
                     // Of a very long document only some pages are known here.
                     if viewer.pages().len() == viewer.total_pages() as usize {
@@ -4419,9 +4431,15 @@ pub fn AppShell() -> impl IntoView {
                 StudioEffect::Edit(edits) => {
                     // What is being typed on a slide or diagram goes first.
                     if !save_scene_text() {
-                        studio.update(StudioState::unchanged);
-                    } else if let Err(code) = host.studio_edit(edits) {
-                        studio.update(|state| state.refused(code));
+                        return studio.update(StudioState::unchanged);
+                    }
+                    if let Err(code) = host.studio_edit(edits) {
+                        // A save after it would be without the change.
+                        return studio.update(|state| state.refused(code));
+                    }
+                    if is_pdf_document.get_untracked() {
+                        // A save waits until the change is in the document.
+                        pdf_edit_pending.set(true);
                     }
                 }
                 StudioEffect::Insert(text) => rich.insert(&text),
@@ -4431,6 +4449,7 @@ pub fn AppShell() -> impl IntoView {
                     apply_scene_op.with_value(|f| f(SceneOp::BeginDeckEdit));
                 }
                 StudioEffect::SaveVisio => export_scene.with_value(|f| f(LocalFormat::Vsdx)),
+                StudioEffect::Save => trigger_save_copy(),
             }
         }
     });
@@ -4460,15 +4479,25 @@ pub fn AppShell() -> impl IntoView {
                 studio.try_update(|state| state.answered(topic, *view, &place))
             }
             StudioHostEvent::Failed { topic, code } => {
-                studio.update(|state| state.failed(topic, code));
-                None
+                studio.try_update(|state| state.failed(topic, code))
             }
             StudioHostEvent::Refused(code) => {
                 studio.update(|state| state.refused(code));
+                if is_pdf_document.get_untracked() {
+                    pdf_edit_pending.set(false);
+                    if save_waits.get_untracked() {
+                        // The file would be without the change the save was to come after.
+                        save_waits.set(false);
+                        say(|s| &s.save_failed);
+                    }
+                }
                 None
             }
             StudioHostEvent::Unchanged => {
                 studio.update(StudioState::unchanged);
+                if is_pdf_document.get_untracked() {
+                    pdf_edit_pending.set(false);
+                }
                 None
             }
             StudioHostEvent::Letters(bytes) => {
@@ -4773,7 +4802,10 @@ pub fn AppShell() -> impl IntoView {
         if !editable.get() {
             return filename
                 .get()
-                .and_then(|file| file.rsplit_once('.').map(|(_, ext)| ext.to_uppercase()))
+                .and_then(|file| {
+                    file.rsplit_once('.')
+                        .map(|(_, ext)| ext.to_ascii_uppercase())
+                })
                 .unwrap_or_default();
         }
         let words = count_words(&editor_text.get());

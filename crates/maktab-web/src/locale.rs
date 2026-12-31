@@ -171,11 +171,20 @@ macro_rules! texts {
                 vec![$(&self.$field),*]
             }
 
-            fn slots_mut(&mut self) -> [&mut String; [$(stringify!($field)),*].len()] {
-                [$(&mut self.$field),*]
+            /// Fill in every field in its order. A list of them all would be built entry by
+            /// entry, with more code than the texts of a panel take.
+            fn fill(&mut self, mut raw: std::str::Split<'_, char>) {
+                $(take(&mut self.$field, &mut raw);)*
             }
         }
     };
+}
+
+#[inline(never)]
+fn take(slot: &mut String, raw: &mut std::str::Split<'_, char>) {
+    if let Some(text) = raw.next() {
+        text.clone_into(slot);
+    }
 }
 
 texts! {
@@ -650,6 +659,7 @@ pub struct Texts {
     pub studio_insert_field: String,
     pub studio_field_name: String,
     pub studio_fields_unknown: String,
+    pub studio_more: String,
     pub studio_preview: String,
     pub studio_recipient_of: String,
     pub studio_previous: String,
@@ -679,6 +689,8 @@ pub struct Texts {
     pub studio_largest: String,
     pub studio_summed_by: String,
     pub studio_kept_of: String,
+    pub studio_blank: String,
+    pub studio_values_partial: String,
     pub studio_pivot_at: String,
     pub studio_pivot_values: String,
     pub studio_cell_wrong: String,
@@ -749,6 +761,7 @@ pub struct Texts {
     pub studio_fault_digits: String,
     pub studio_fault_letter: String,
     pub studio_fault_long: String,
+    pub studio_save_fault: String,
     pub studio_crop: String,
     pub studio_crop_hint: String,
     pub studio_all_pages: String,
@@ -762,8 +775,12 @@ pub struct Texts {
     pub studio_redact_hint: String,
     pub studio_mark_area: String,
     pub studio_mark_found: String,
+    pub studio_add_area: String,
+    pub studio_area_number: String,
+    pub studio_area_hint: String,
     pub studio_marks: String,
     pub studio_drop_marks: String,
+    pub studio_marks_dropped: String,
     pub studio_redact_now: String,
     pub studio_redact_none: String,
     pub studio_redact_unsure: String,
@@ -813,9 +830,7 @@ impl LocaleStrings {
         };
         Self(texts.get_or_init(|| {
             let mut texts = Texts::default();
-            for (slot, text) in texts.slots_mut().into_iter().zip(raw.split('\0')) {
-                text.clone_into(slot);
-            }
+            texts.fill(raw.split('\0'));
             texts
         }))
     }

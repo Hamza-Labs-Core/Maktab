@@ -17,6 +17,8 @@ struct Palette: Sendable {
     let fill: Color
     let onFill: Color
     let line: Color
+    /// The border of something to type in. It must be seen against `card` (3:1 or more).
+    let edge: Color
     let alarm: Color
     let onAlarm: Color
 
@@ -33,6 +35,7 @@ struct Palette: Sendable {
         fill = pick(0xEDE4FD, 0x7C3AED)
         onFill = pick(0x3B1382, 0xFFFFFF)
         line = pick(0xDDD5CC, 0x443E40)
+        edge = pick(0x8A7F78, 0x857B7C)
         alarm = pick(0xFBE4E1, 0x5C1914)
         onAlarm = pick(0x6B120C, 0xFBE4E1)
     }

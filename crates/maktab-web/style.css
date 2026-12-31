@@ -3312,9 +3312,9 @@ li:hover > .item-menu:not([open]), li:focus-within > .item-menu:not([open]) { op
   --s-main: #ffffff;
   --s-on-main: #111111;
   --s-ink: #ffffff;
-  --s-muted: #9a9a9a;
+  --s-muted: #a3a3a3;
   --s-line: #333333;
-  --s-strong: #6a6a6a;
+  --s-strong: #7e7e7e;
   --s-rule: #252525;
   --s-bad: #ff9a9a;
   position: absolute;
@@ -3343,7 +3343,7 @@ html[data-theme="light"] .studio {
   --s-ink: #050505;
   --s-muted: #5f5f5f;
   --s-line: #dddddd;
-  --s-strong: #8a8a8a;
+  --s-strong: #757575;
   --s-rule: #e2e2e2;
   --s-bad: #a61b1b;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.06);
@@ -3398,9 +3398,9 @@ html[dir="rtl"] .studio-head h2 { letter-spacing: 0; }
   border: 1px solid var(--s-rule);
   border-radius: 3px;
 }
-.studio-item { display: flex; align-items: center; gap: 4px; padding: 3px 5px; min-height: 34px; }
+.studio-item { display: flex; align-items: center; gap: 4px; padding: 3px 5px; min-height: 34px; border-inline-start: 3px solid transparent; }
 .studio-item + .studio-item { border-block-start: 1px solid var(--s-rule); }
-.studio-item:has(> .studio-pick[aria-pressed="true"]) { background: var(--s-on); }
+.studio-item:has(> .studio-pick[aria-pressed="true"]) { background: var(--s-on); border-inline-start-color: var(--s-main); }
 .studio-pick {
   flex: 1;
   min-width: 0;
@@ -3475,6 +3475,7 @@ textarea.studio-input { height: 68px; resize: vertical; }
 .studio-marks { position: absolute; inset: 0; overflow: clip; pointer-events: none; }
 .studio-marks.drawing { pointer-events: auto; cursor: crosshair; touch-action: none; }
 .studio-mark { position: absolute; background: rgba(0, 0, 0, 0.55); border: 2px solid #c81e1e; }
+.studio-mark.chosen { outline: 3px solid #ffffff; box-shadow: 0 0 0 5px #111111; }
 
 @media (max-width: 850px) {
   .active.editor-view:has(> .studio) { padding-inline-end: 0; }

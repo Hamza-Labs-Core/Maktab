@@ -39,8 +39,10 @@ const FAST = {
     "jadawel-render", "nosos-text",
     "rustybuzz", "tiny-skia", "tiny-skia-path", "ttf-parser", "sha2",
   ],
+  // `wathaeq-core` reads, changes and writes files. Drawing a page does not wait for it, so it
+  // is built for size, like `jadawel-core`.
   wathaeq: [
-    "maktab-wasm", "wathaeq-core", "wathaeq-render",
+    "maktab-wasm", "wathaeq-render",
     "tiny-skia", "tiny-skia-path", "ttf-parser", "sha2",
   ],
 };

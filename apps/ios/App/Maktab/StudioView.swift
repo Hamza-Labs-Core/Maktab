@@ -114,7 +114,7 @@ struct NamedField: View {
             TextField(name, text: $text, prompt: Text(verbatim: ""))
                 .padding(12)
                 .background(palette.card, in: .rect(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(palette.line))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(palette.edge))
         }
     }
 }

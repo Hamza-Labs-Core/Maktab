@@ -153,6 +153,8 @@ private struct FieldText: View {
     let refused: @MainActor (any Error) -> Void
     @State private var value: String
     @State private var issue: FieldIssue?
+    /// The text that `issue` is about. The answer comes a moment after the text was typed.
+    @State private var checked: String?
     @FocusState private var focused: Bool
     @Environment(\.words) private var words
     @Environment(\.palette) private var palette
@@ -173,7 +175,7 @@ private struct FieldText: View {
                 .focused($focused)
                 .padding(12)
                 .background(palette.card, in: .rect(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(issue == nil ? palette.line : palette.onAlarm))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(issue == nil ? palette.edge : palette.onAlarm))
                 .accessibilityIdentifier("field-text")
                 .onSubmit(save)
             if let issue {
@@ -186,19 +188,25 @@ private struct FieldText: View {
                 return
             }
             let next = try? await studio.model.check(field: at, text: value)
-            if !Task.isCancelled { issue = next }
+            if !Task.isCancelled {
+                issue = next
+                checked = value
+            }
         }
         .onChange(of: focused) { if !focused { save() } }
         // The document may write the text in another way, or take it back.
         .onChange(of: field.text) { value = field.text }
         // Pulled down before the field was left.
         .onDisappear {
-            if value != field.text { studio.model.changeLater(.fillText(field: at, text: value), refused: refused) }
+            if ready { studio.model.changeLater(.fillText(field: at, text: value), refused: refused) }
         }
     }
 
+    /// Text that was refused is never sent, not even when the sheet goes away.
+    private var ready: Bool { value != field.text && (issue == nil || checked != value) }
+
     private func save() {
-        guard value != field.text, issue == nil else { return }
+        guard ready else { return }
         studio.change(.fillText(field: at, text: value))
     }
 }

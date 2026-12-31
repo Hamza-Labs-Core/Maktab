@@ -37,7 +37,8 @@ fn note_fields(paragraph: &Paragraph, used: &mut Vec<String>) {
             break;
         };
         rest = after;
-        let is_new = !used.iter().any(|known| known == key);
+        // The writer finds a column whichever way its name is written.
+        let is_new = !used.iter().any(|known| known.eq_ignore_ascii_case(key));
         if is_new && !key.is_empty() && key.len() <= MAX_STUDIO_NAME_BYTES {
             used.push(key.to_owned());
         }

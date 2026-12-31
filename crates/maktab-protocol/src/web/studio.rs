@@ -32,8 +32,8 @@ pub const MAX_MERGE_LETTERS: u32 = 1000;
 pub const MAX_IMPORT_CHUNK_BYTES: usize = 176 * 1024;
 /// Largest PDF that can be added to the open one.
 pub const MAX_IMPORT_BYTES: usize = 6 * 1024 * 1024;
-/// Most areas of one redaction.
-pub const MAX_REDACT_AREAS: usize = 128;
+/// Most areas of one redaction, on all pages together.
+pub const MAX_REDACT_AREAS: usize = 2048;
 /// Largest coordinate or size in slide or diagram pixels.
 pub const MAX_STUDIO_PX: i32 = 20_000;
 /// Text of one reply. Longer lists are cut, and say so.
@@ -185,7 +185,7 @@ tags!(
 );
 
 /// Cells of one sheet, ends included.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct GridArea {
     pub sheet: SheetId,
     pub start_row: u32,
@@ -347,15 +347,24 @@ impl DesignShape {
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Self> {
-        Ok(Self {
-            id: r.u32()?,
-            kind: read_tag(r, DesignKind::from_tag)?,
-            name: name(r)?,
-            bounds: [r.i32()?, r.i32()?, r.i32()?, r.i32()?],
-            color: get_opt(r, Reader::array)?,
-            points: r.u16()?,
-            rtl: r.bool()?,
-        })
+        let mut soft = Soft { r, bad: None };
+        let shape = Self::read_softly(&mut soft);
+        match soft.bad {
+            None => Ok(shape),
+            Some(code) => Err(code),
+        }
+    }
+
+    fn read_softly(r: &mut Soft<'_, '_>) -> Self {
+        Self {
+            id: r.u32(),
+            kind: r.tag(DesignKind::from_tag, DesignKind::Other),
+            name: r.name(),
+            bounds: [0; 4].map(|_| r.u32() as i32),
+            color: r.hard(|r| get_opt(r, Reader::array)),
+            points: r.u16(),
+            rtl: r.bool(),
+        }
     }
 }
 
@@ -482,10 +491,11 @@ pub enum StudioEdit {
         last: bool,
         bytes: Vec<u8>,
     },
-    /// Remove everything in these areas of one page from the file.
+    /// Remove everything in these areas from the file, on all their pages or on none.
     Redact {
-        page: PageSlotId,
-        areas: Vec<SlotRect>,
+        /// The [`FormView::stamp`] of the pages the areas were marked on.
+        stamp: u64,
+        areas: Vec<(PageSlotId, SlotRect)>,
     },
 }
 
@@ -570,7 +580,9 @@ impl StudioEdit {
             Self::FieldItems { items, .. } => items.capacity() * 2,
             Self::PagesCrop { pages, .. } => pages.capacity() * 16,
             Self::PagesAppend { bytes, .. } => bytes.capacity(),
-            Self::Redact { areas, .. } => areas.capacity() * core::mem::size_of::<SlotRect>(),
+            Self::Redact { areas, .. } => {
+                areas.capacity() * core::mem::size_of::<(PageSlotId, SlotRect)>()
+            }
             Self::PivotRefresh { .. }
             | Self::DesignBackground { .. }
             | Self::DesignColors { .. }
@@ -785,10 +797,13 @@ impl StudioEdit {
                 w.u32(bytes.len() as u32);
                 w.raw(bytes);
             }
-            Self::Redact { page, areas } => {
+            Self::Redact { stamp, areas } => {
                 w.u8(36);
-                page.write(w);
-                list(w, areas, |w, area| area.write(w));
+                w.u64(*stamp);
+                list(w, areas, |w, (page, area)| {
+                    page.write(w);
+                    area.write(w);
+                });
             }
         }
     }
@@ -898,8 +913,10 @@ impl StudioEdit {
                 },
             },
             36 => Self::Redact {
-                page: PageSlotId::read(r)?,
-                areas: read_list(r, MAX_REDACT_AREAS, SlotRect::read)?,
+                stamp: r.u64()?,
+                areas: read_list(r, MAX_REDACT_AREAS, |r| {
+                    Ok((PageSlotId::read(r)?, SlotRect::read(r)?))
+                })?,
             },
             _ => return Err(WebErrorCode::BadFrame),
         };
@@ -948,9 +965,10 @@ pub enum StudioAsk {
         page: u32,
     },
     Form,
-    /// Whether a form field takes this text.
+    /// Whether a form field takes this text. The answer names the same draft.
     Check {
         field: u16,
+        draft: u32,
         text: String,
     },
 }
@@ -1010,9 +1028,10 @@ impl StudioAsk {
                 w.u32(*page);
             }
             Self::Form => w.u8(8),
-            Self::Check { field, text } => {
+            Self::Check { field, draft, text } => {
                 w.u8(9);
                 w.u16(*field);
+                w.u32(*draft);
                 w.str(text);
             }
         }
@@ -1050,6 +1069,7 @@ impl StudioAsk {
             8 => Self::Form,
             9 => Self::Check {
                 field: r.u16()?,
+                draft: r.u32()?,
                 text: r.string(MAX_FIELD_TEXT_BYTES)?,
             },
             _ => return Err(WebErrorCode::BadFrame),
@@ -1057,11 +1077,15 @@ impl StudioAsk {
     }
 }
 
-/// One heading of the source of a PivotTable, with some of the values below it.
+/// One heading of the source of a PivotTable, with the values below it. An empty cell is an
+/// empty value.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct PivotField {
     pub name: String,
     pub values: Vec<String>,
+    /// These are all the values. Of others only some are listed, and to keep a few of those
+    /// would leave out rows nobody was asked about.
+    pub whole: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1095,6 +1119,8 @@ pub struct DesignsView {
     pub accent: [u8; 3],
     /// Width and height of a slide in pixels.
     pub size: [u32; 2],
+    /// The file has more than is listed.
+    pub more: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1127,6 +1153,8 @@ pub struct LayersView {
     pub active: u16,
     pub layers: Vec<LayerView>,
     pub pools: Vec<PoolView>,
+    /// The page has more than is listed.
+    pub more: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1163,6 +1191,9 @@ pub struct FormView {
     pub more: bool,
     /// The form can only be filled in with Adobe's own program.
     pub adobe_only: bool,
+    /// Stands for the pages and how each is cropped. An area that was marked on others is not
+    /// the same area any more.
+    pub stamp: u64,
 }
 
 /// What a side panel shows.
@@ -1185,6 +1216,7 @@ pub enum StudioView {
     Form(FormView),
     Checked {
         field: u16,
+        draft: u32,
         fault: Option<FieldFault>,
     },
 }
@@ -1213,6 +1245,7 @@ impl StudioView {
                 list(w, &view.fields, |w, field| {
                     w.str(&field.name);
                     list(w, &field.values, |w, text| w.str(text));
+                    w.bool(field.whole);
                 });
                 put_opt(w, view.layout.as_ref(), |w, layout| layout.write(w));
                 w.bool(view.ready);
@@ -1230,6 +1263,7 @@ impl StudioView {
                 w.raw(&view.accent);
                 w.u32(view.size[0]);
                 w.u32(view.size[1]);
+                w.bool(view.more);
             }
             Self::Layers(view) => {
                 w.u8(5);
@@ -1251,6 +1285,7 @@ impl StudioView {
                         w.u32(lane.size);
                     });
                 });
+                w.bool(view.more);
             }
             Self::Form(view) => {
                 w.u8(6);
@@ -1274,106 +1309,210 @@ impl StudioView {
                 w.u32(view.missing);
                 w.bool(view.more);
                 w.bool(view.adobe_only);
+                w.u64(view.stamp);
             }
-            Self::Checked { field, fault } => {
+            Self::Checked {
+                field,
+                draft,
+                fault,
+            } => {
                 w.u8(7);
                 w.u16(*field);
+                w.u32(*draft);
                 w.u8(fault.map_or(0, FieldFault::tag));
             }
         }
     }
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self> {
-        Ok(match r.u8()? {
+        let mut soft = Soft { r, bad: None };
+        let view = Self::read_softly(&mut soft);
+        match soft.bad {
+            None => Ok(view),
+            Some(code) => Err(code),
+        }
+    }
+
+    fn read_softly(r: &mut Soft<'_, '_>) -> Self {
+        match r.u8() {
             1 => Self::Merge {
-                columns: read_list(r, MAX_STUDIO_COLUMNS, name)?,
-                rows: r.u32()?,
-                used: read_list(r, MAX_STUDIO_COLUMNS, name)?,
+                columns: r.names(MAX_STUDIO_COLUMNS),
+                rows: r.u32(),
+                used: r.names(MAX_STUDIO_COLUMNS),
             },
             2 => Self::Recipient {
-                index: r.u32()?,
-                values: read_list(r, MAX_STUDIO_COLUMNS, name)?,
+                index: r.u32(),
+                values: r.names(MAX_STUDIO_COLUMNS),
             },
             3 => Self::Pivot(PivotView {
-                source: GridArea::read(r)?,
-                fields: read_list(r, MAX_STUDIO_COLUMNS, |r| {
-                    Ok(PivotField {
-                        name: name(r)?,
-                        values: read_list(r, MAX_STUDIO_CHOICES, name)?,
-                    })
-                })?,
-                layout: get_opt(r, PivotLayout::read)?,
-                ready: r.bool()?,
-                at: read_cell(r)?,
+                source: r.hard(GridArea::read),
+                fields: r.list(MAX_STUDIO_COLUMNS, |r| PivotField {
+                    name: r.name(),
+                    values: r.names(MAX_STUDIO_CHOICES),
+                    whole: r.bool(),
+                }),
+                layout: r.hard(|r| get_opt(r, PivotLayout::read)),
+                ready: r.bool(),
+                at: CellRef {
+                    sheet: SheetId(r.u32()),
+                    row: RowId(r.u32()),
+                    col: ColId(r.u32()),
+                },
             }),
             4 => Self::Designs(DesignsView {
-                layouts: read_list(r, MAX_STUDIO_ITEMS, name)?,
-                designs: read_list(r, MAX_STUDIO_ITEMS, |r| {
-                    Ok(DesignView {
-                        name: name(r)?,
-                        master: r.bool()?,
-                        background: get_opt(r, Reader::array)?,
-                        shapes: read_list(r, MAX_STUDIO_CHOICES, DesignShape::read)?,
-                    })
-                })?,
-                accent: r.array()?,
-                size: [r.u32()?, r.u32()?],
+                layouts: r.names(MAX_STUDIO_ITEMS),
+                designs: r.list(MAX_STUDIO_ITEMS, |r| DesignView {
+                    name: r.name(),
+                    master: r.bool(),
+                    background: r.hard(|r| get_opt(r, Reader::array)),
+                    shapes: r.list(MAX_STUDIO_CHOICES, DesignShape::read_softly),
+                }),
+                accent: r.hard(Reader::array),
+                size: [r.u32(), r.u32()],
+                more: r.bool(),
             }),
             5 => Self::Layers(LayersView {
-                page: r.u32()?,
-                active: r.u16()?,
-                layers: read_list(r, MAX_STUDIO_ITEMS, |r| {
-                    Ok(LayerView {
-                        name: name(r)?,
-                        hidden: r.bool()?,
-                        locked: r.bool()?,
-                        items: r.u32()?,
-                    })
-                })?,
-                pools: read_list(r, MAX_STUDIO_CHOICES, |r| {
-                    Ok(PoolView {
-                        id: r.u64()?,
-                        name: name(r)?,
-                        down: r.bool()?,
-                        lanes: read_list(r, MAX_STUDIO_CHOICES, |r| {
-                            Ok(LaneView {
-                                id: r.u64()?,
-                                name: name(r)?,
-                                size: r.u32()?,
-                            })
-                        })?,
-                    })
-                })?,
+                page: r.u32(),
+                active: r.u16(),
+                layers: r.list(MAX_STUDIO_ITEMS, |r| LayerView {
+                    name: r.name(),
+                    hidden: r.bool(),
+                    locked: r.bool(),
+                    items: r.u32(),
+                }),
+                pools: r.list(MAX_STUDIO_CHOICES, |r| PoolView {
+                    id: r.u64(),
+                    name: r.name(),
+                    down: r.bool(),
+                    lanes: r.list(MAX_STUDIO_CHOICES, |r| LaneView {
+                        id: r.u64(),
+                        name: r.name(),
+                        size: r.u32(),
+                    }),
+                }),
+                more: r.bool(),
             }),
             6 => Self::Form(FormView {
-                fields: read_list(r, MAX_STUDIO_ITEMS, |r| {
-                    Ok(FieldView {
-                        kind: read_tag(r, FieldKind::from_tag)?,
-                        label: name(r)?,
-                        text: r.string(MAX_FIELD_TEXT_BYTES)?,
-                        on: get_opt(r, Reader::u16)?,
-                        items: read_list(r, MAX_STUDIO_CHOICES, Reader::u16)?,
-                        options: read_list(r, MAX_STUDIO_CHOICES, name)?,
-                        required: r.bool()?,
-                        read_only: r.bool()?,
-                        multiline: r.bool()?,
-                        multiple: r.bool()?,
-                        page: get_opt(r, Reader::u32)?,
-                    })
-                })?,
-                missing: r.u32()?,
-                more: r.bool()?,
-                adobe_only: r.bool()?,
+                fields: r.list(MAX_STUDIO_ITEMS, |r| FieldView {
+                    kind: r.tag(FieldKind::from_tag, FieldKind::Text),
+                    label: r.name(),
+                    text: r.text(MAX_FIELD_TEXT_BYTES),
+                    on: r.hard(|r| get_opt(r, Reader::u16)),
+                    items: r.list(MAX_STUDIO_CHOICES, Soft::u16),
+                    options: r.names(MAX_STUDIO_CHOICES),
+                    required: r.bool(),
+                    read_only: r.bool(),
+                    multiline: r.bool(),
+                    multiple: r.bool(),
+                    page: r.hard(|r| get_opt(r, Reader::u32)),
+                }),
+                missing: r.u32(),
+                more: r.bool(),
+                adobe_only: r.bool(),
+                stamp: r.u64(),
             }),
             7 => Self::Checked {
-                field: r.u16()?,
-                fault: match r.u8()? {
+                field: r.u16(),
+                draft: r.u32(),
+                fault: match r.u8() {
                     0 => None,
-                    tag => Some(FieldFault::from_tag(tag).ok_or(WebErrorCode::BadFrame)?),
+                    tag => {
+                        let fault = FieldFault::from_tag(tag);
+                        if fault.is_none() {
+                            r.fail(WebErrorCode::BadFrame);
+                        }
+                        fault
+                    }
                 },
             },
-            _ => return Err(WebErrorCode::BadFrame),
+            _ => {
+                r.fail(WebErrorCode::BadFrame);
+                Self::Form(FormView::default())
+            }
+        }
+    }
+}
+
+/// Reads on after a fault with empty values, and keeps the first fault for the end. What a
+/// panel shows has very many parts, and going back from each of them is a lot of code for
+/// the page that reads it.
+struct Soft<'r, 'a> {
+    r: &'r mut Reader<'a>,
+    bad: Option<WebErrorCode>,
+}
+
+impl<'a> Soft<'_, 'a> {
+    fn fail(&mut self, code: WebErrorCode) {
+        self.bad.get_or_insert(code);
+    }
+
+    fn hard<T: Default>(&mut self, read: impl FnOnce(&mut Reader<'a>) -> Result<T>) -> T {
+        if self.bad.is_some() {
+            return T::default();
+        }
+        read(self.r).unwrap_or_else(|code| {
+            self.bad = Some(code);
+            T::default()
         })
+    }
+
+    #[inline(never)]
+    fn u8(&mut self) -> u8 {
+        self.hard(Reader::u8)
+    }
+
+    #[inline(never)]
+    fn bool(&mut self) -> bool {
+        self.hard(Reader::bool)
+    }
+
+    #[inline(never)]
+    fn u16(&mut self) -> u16 {
+        self.hard(Reader::u16)
+    }
+
+    #[inline(never)]
+    fn u32(&mut self) -> u32 {
+        self.hard(Reader::u32)
+    }
+
+    #[inline(never)]
+    fn u64(&mut self) -> u64 {
+        self.hard(Reader::u64)
+    }
+
+    #[inline(never)]
+    fn text(&mut self, most: usize) -> String {
+        self.hard(|r| r.string(most))
+    }
+
+    fn name(&mut self) -> String {
+        self.text(MAX_STUDIO_NAME_BYTES)
+    }
+
+    #[inline(never)]
+    fn names(&mut self, most: usize) -> Vec<String> {
+        self.list(most, Self::name)
+    }
+
+    fn tag<T>(&mut self, of: impl Fn(u8) -> Option<T>, or: T) -> T {
+        let tag = self.u8();
+        of(tag).unwrap_or_else(|| {
+            self.fail(WebErrorCode::BadFrame);
+            or
+        })
+    }
+
+    fn list<T>(&mut self, most: usize, each: impl Fn(&mut Self) -> T) -> Vec<T> {
+        let count = usize::from(self.u16());
+        if count > most {
+            self.fail(WebErrorCode::Limit);
+        }
+        let mut items = Vec::new();
+        while items.len() < count && self.bad.is_none() {
+            items.push(each(self));
+        }
+        items
     }
 }
 

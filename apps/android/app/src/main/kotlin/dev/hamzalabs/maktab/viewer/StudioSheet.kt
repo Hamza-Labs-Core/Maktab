@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -187,11 +186,15 @@ private fun SlidePart(studio: Studio, page: Int) {
         }
     }
     val at = slide.toUInt()
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    // Seven things in a row are wider than a small phone, and wider again with large text.
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("slide-tools"),
+        Arrangement.SpaceBetween,
+        Alignment.CenterVertically,
+    ) {
         ToolButton(R.drawable.ic_previous, R.string.slide_previous, enabled = slide > 0) { wanted = slide - 1 }
         Text(stringResource(R.string.slide_now, "${slide + 1}", "$count"), Modifier.testTag("slide"))
         ToolButton(R.drawable.ic_next, R.string.slide_next, enabled = slide < count - 1) { wanted = slide + 1 }
-        Spacer(Modifier.weight(1f))
         ToolButton(R.drawable.ic_earlier, R.string.slide_earlier, enabled = slide > 0) {
             studio.act(StudioCommand.MoveSlide(at, at - 1u)) { wanted = slide - 1 }
         }

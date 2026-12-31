@@ -351,5 +351,9 @@ pub fn shortcut_label(cmd: CommandId) -> Option<&'static str> {
 /// ignoring surrounding whitespace; an empty query matches everything).
 pub fn palette_matches(label: &str, query: &str) -> bool {
     let query = query.trim();
-    query.is_empty() || label.to_lowercase().contains(&query.to_lowercase())
+    // Labels are Arabic, which has no capitals, or English.
+    query.is_empty()
+        || label
+            .to_ascii_lowercase()
+            .contains(&query.to_ascii_lowercase())
 }

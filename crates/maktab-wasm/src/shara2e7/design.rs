@@ -3,7 +3,7 @@
 use super::map_shara2e7_err;
 use maktab_protocol::web::studio::{
     clipped, DesignKind, DesignShape, DesignView, DesignsView, StudioEdit, MAX_STUDIO_CHOICES,
-    MAX_STUDIO_ITEMS, MAX_STUDIO_NAME_BYTES, MAX_STUDIO_PX,
+    MAX_STUDIO_ITEMS, MAX_STUDIO_NAME_BYTES, MAX_STUDIO_PX, MAX_STUDIO_TEXT_BYTES,
 };
 use maktab_protocol::web::WebErrorCode;
 use shara2e7_core::edit::{DeckSession, DesignEdit, DesignObject, MasterDesign};
@@ -121,17 +121,43 @@ fn designs_of(session: &DeckSession) -> Result<Vec<MasterDesign>, WebErrorCode> 
 pub(super) fn view(session: &DeckSession) -> Result<DesignsView, WebErrorCode> {
     let designs = designs_of(session)?;
     let layouts = layout_names(session, &designs)?;
+    // One answer has room for so much. A deck with more says that it has more.
+    let mut left = MAX_STUDIO_TEXT_BYTES;
+    let mut more = false;
+    let mut fits = |bytes: usize| {
+        let rest = left.checked_sub(bytes);
+        more |= rest.is_none();
+        left = rest.unwrap_or(left);
+        rest.is_some()
+    };
+    let names: Vec<String> = layouts
+        .iter()
+        .take(MAX_STUDIO_ITEMS)
+        .map(|name| short(name))
+        .take_while(|name| fits(name.len() + 4))
+        .collect();
+    let mut shown = Vec::new();
+    for design in designs.iter().take(MAX_STUDIO_ITEMS) {
+        let mut view = design_view(design);
+        if !fits(view.name.len() + 16) {
+            break;
+        }
+        // The list goes on without the objects that have no room, so that the others keep
+        // their numbers.
+        let room = view
+            .shapes
+            .iter()
+            .take_while(|shape| fits(shape.name.len() + 32))
+            .count();
+        view.shapes.truncate(room);
+        shown.push(view);
+    }
+    more |= names.len() < layouts.len() || shown.len() < designs.len();
+    more |= (shown.iter().zip(&designs)).any(|(view, own)| view.shapes.len() < own.objects.len());
     Ok(DesignsView {
-        layouts: layouts
-            .iter()
-            .take(MAX_STUDIO_ITEMS)
-            .map(|name| short(name))
-            .collect(),
-        designs: designs
-            .iter()
-            .take(MAX_STUDIO_ITEMS)
-            .map(design_view)
-            .collect(),
+        layouts: names,
+        designs: shown,
+        more,
         accent: theme_color(session, ACCENT_COLOR),
         size: [
             session.width().round() as u32,
