@@ -12,10 +12,12 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import tomllib
 
 NOSOS = "https://github.com/Hamza-Labs-Core/Nosos"
 CRATES = {"nosos-core", "nosos-render", "nosos-text"}
+FONTS = "nosos-text/fonts"
 MANIFEST = Path(__file__).resolve().parents[2] / "crates/maktab-wasm/Cargo.toml"
 
 
@@ -36,10 +38,33 @@ def pinned(manifest: str) -> str:
     return commits.pop()
 
 
+def is_link(path: Path) -> bool:
+    # Python 3.12 is the first that knows the junctions of Windows.
+    return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+
+
+def check_replaceable(folder: Path) -> None:
+    """Stop unless the folder is absent, has the fonts of an earlier run, or has no files."""
+    if not os.path.lexists(folder):
+        return
+    if is_link(folder) or not folder.is_dir():
+        raise FileExistsError(f"{folder} is not a folder of its own")
+    sparse = folder / ".git/info/sparse-checkout"
+    if sparse.is_file() and FONTS in sparse.read_text(encoding="utf-8"):
+        return
+    # rust-cache deletes the files in target/ before it saves, and keeps the folders.
+    if all(path.is_dir() and not is_link(path) for path in folder.rglob("*")):
+        return
+    raise FileExistsError(f"{folder} has files that are not the fonts of an earlier run")
+
+
 def remove(folder: Path) -> None:
     """Remove a folder with a Git repository. Windows does not delete the files that Git made read-only."""
-    def retry(func, path, _error) -> None:
-        os.chmod(path, stat.S_IWRITE)
+    def retry(func, path, error) -> None:
+        # A link must not pass its new mode on to its target, and only files need one.
+        if func is os.path.islink or os.path.islink(path) or not os.path.isfile(path):
+            raise error[1] if isinstance(error, tuple) else error
+        os.chmod(path, os.stat(path).st_mode | stat.S_IWRITE)
         func(path)
 
     # Python 3.12 has a new name for the handler, and warns about the old one.
@@ -47,21 +72,27 @@ def remove(folder: Path) -> None:
 
 
 def fetch(source: str, commit: str, folder: Path) -> None:
-    def git(*command: str) -> str:
-        return subprocess.run(["git", "-C", folder, *command], check=True, text=True, stdout=subprocess.PIPE).stdout.strip()
+    check_replaceable(folder)
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    # Beside the folder, so the move stays on one disk. A fetch that fails changes nothing.
+    with tempfile.TemporaryDirectory(dir=folder.parent, prefix=".nosos-fonts-") as beside:
+        staged = Path(beside, "fonts")
+        staged.mkdir()
 
-    # The build cache keeps target/, and with it the fonts of an earlier run.
-    if folder.exists():
-        remove(folder)
-    folder.mkdir(parents=True)
-    git("init", "--quiet")
-    git("sparse-checkout", "set", "nosos-text/fonts")
-    # By commit, so a branch or tag that moves changes nothing.
-    git("remote", "add", "origin", source)
-    git("fetch", "--quiet", "--depth=1", "--filter=blob:none", "origin", commit)
-    git("checkout", "--quiet", "--detach", commit)
-    if git("rev-parse", "HEAD") != commit:
-        raise SystemExit(f"{folder} is not at {commit}")
+        def git(*command: str) -> str:
+            return subprocess.run(["git", "-C", staged, *command], check=True, text=True, stdout=subprocess.PIPE).stdout.strip()
+
+        git("init", "--quiet")
+        git("sparse-checkout", "set", FONTS)
+        # By commit, so a branch or tag that moves changes nothing.
+        git("remote", "add", "origin", source)
+        git("fetch", "--quiet", "--depth=1", "--filter=blob:none", "origin", commit)
+        git("checkout", "--quiet", "--detach", commit)
+        if git("rev-parse", "HEAD") != commit:
+            raise SystemExit(f"{folder} is not at {commit}")
+        if folder.exists():
+            remove(folder)
+        os.replace(staged, folder)
     print(f"Fonts of Nosos at {commit}")
 
 
