@@ -1281,6 +1281,12 @@ impl Pair {
         assert_eq!(inked(&self.mine.session), inked(&self.theirs.session));
     }
 
+    /// My phone sends what it did, and the other one takes it. I hear nothing.
+    fn tell(&mut self) {
+        self.mine.send(&mut self.relay);
+        self.theirs.take(&self.relay);
+    }
+
     fn assert_warned(self, bytes: &[u8]) {
         let [mine, theirs] = self.hosts;
         assert_warned(mine, self.mine, bytes);
@@ -1568,4 +1574,149 @@ fn slides_in_the_middle_and_their_texts_are_changed_by_turns() {
         &odp,
         &["On the copy", "On the next one", "After the deleted one"],
     );
+}
+
+/// What was typed on a copy is taken back by somebody who has not heard that the slide it was
+/// copied from is another one now. The copy then has the text of that slide, on a phone that
+/// heard every change by itself as on one that opens the document after them.
+#[test]
+fn a_text_on_a_copy_that_is_taken_back_leaves_the_text_of_the_slide() {
+    let odp = deck(&Host::new(true));
+    let mut pair = Pair::new(&odp);
+    let (block, text) = text_on(&pair.mine.session, 1);
+    type_at(&pair.theirs.session, block, "Theirs");
+    let mine = &pair.mine.session;
+    change(mine, StudioCommand::DuplicateSlide { slide: 1 });
+    let copy = numbers(mine, &text)[1];
+    type_at(mine, copy, "Mine");
+    pair.tell();
+    assert_eq!(numbers(&pair.theirs.session, "Theirs"), [block]);
+    assert_eq!(numbers(&pair.theirs.session, "Mine"), [copy]);
+
+    undo(&pair.mine.session, 1);
+    pair.tell();
+    assert_eq!(numbers(&pair.theirs.session, "Theirs"), [block, copy]);
+    assert!(numbers(&pair.theirs.session, &text).is_empty());
+    pair.share();
+    assert_eq!(numbers(&pair.mine.session, "Theirs"), [block, copy]);
+    pair.assert_kept(&odp, &[]);
+}
+
+/// Both type the same words, one of them after a slide change that the other one has not heard
+/// of. That hides nothing, until one of them goes on typing.
+#[test]
+fn a_conflict_that_comes_with_a_later_change_is_told() {
+    let odp = deck(&Host::new(true));
+    let mut pair = Pair::new(&odp);
+    let (block, text) = text_on(&pair.mine.session, 2);
+    type_at(&pair.theirs.session, block, "Same");
+    let mine = &pair.mine.session;
+    change(mine, StudioCommand::MoveSlide { from: 1, to: 3 });
+    let at = numbers(mine, &text)[0];
+    type_at(mine, at, "Same");
+    pair.tell();
+    assert_eq!(numbers(&pair.theirs.session, "Same"), [at]);
+    assert!(!pair.theirs.session.info().partial);
+    pair.theirs.session.export_document().unwrap();
+
+    type_at(&pair.mine.session, at, "Mine");
+    pair.tell();
+    assert!(pair.theirs.session.info().partial);
+    pair.share();
+    pair.assert_warned(&odp);
+}
+
+/// The same, but whoever goes on typing has the words of both on the screen.
+#[test]
+fn a_change_of_words_that_both_typed_is_no_conflict() {
+    let odp = deck(&Host::new(true));
+    let mut pair = Pair::new(&odp);
+    let (block, text) = text_on(&pair.mine.session, 2);
+    type_at(&pair.theirs.session, block, "Same");
+    let mine = &pair.mine.session;
+    change(mine, StudioCommand::MoveSlide { from: 1, to: 3 });
+    let at = numbers(mine, &text)[0];
+    type_at(mine, at, "Same");
+    pair.share();
+    type_at(&pair.theirs.session, at, "Later");
+    pair.share();
+    assert_eq!(numbers(&pair.mine.session, "Later"), [at]);
+    undo(&pair.theirs.session, 1);
+    pair.share();
+    assert_eq!(numbers(&pair.mine.session, "Same"), [at]);
+    redo(&pair.theirs.session, 1);
+    pair.share();
+    pair.assert_kept(&odp, &["Later"]);
+}
+
+/// A slide and its copy are typed in, and the text that both had before was changed too. In
+/// which order that is heard makes no difference.
+#[test]
+fn a_copy_is_kept_when_the_slide_it_was_copied_from_is_typed_in_again() {
+    let odp = deck(&Host::new(true));
+    let mut pair = Pair::new(&odp);
+    let (block, text) = text_on(&pair.mine.session, 1);
+    type_at(&pair.theirs.session, block, "Theirs");
+    let copy = StudioCommand::DuplicateSlide { slide: 1 };
+    change(&pair.mine.session, copy);
+    pair.tell();
+    type_at(&pair.theirs.session, block, "Theirs again");
+    let copy = numbers(&pair.mine.session, &text)[1];
+    type_at(&pair.mine.session, copy, "Mine");
+    pair.tell();
+    assert!(!pair.theirs.session.info().partial);
+    pair.share();
+    pair.assert_kept(&odp, &["Theirs again", "Mine"]);
+}
+
+/// A text that has no slide any more is told. When its writer takes it back, nothing is missing.
+#[test]
+fn a_warning_ends_when_the_late_text_is_taken_back() {
+    let odp = deck(&Host::new(true));
+    let mut pair = Pair::new(&odp);
+    let (_, text) = text_on(&pair.mine.session, 1);
+    change(
+        &pair.mine.session,
+        StudioCommand::DuplicateSlide { slide: 1 },
+    );
+    pair.share();
+    let copy = numbers(&pair.theirs.session, &text)[1];
+    type_at(&pair.theirs.session, copy, "Theirs");
+    pair.theirs.send(&mut pair.relay);
+    undo(&pair.mine.session, 1);
+    pair.mine.take(&pair.relay);
+    assert!(pair.mine.session.info().partial);
+
+    undo(&pair.theirs.session, 1);
+    pair.theirs.send(&mut pair.relay);
+    pair.mine.take(&pair.relay);
+    assert!(!pair.mine.session.info().partial);
+    pair.share();
+    pair.assert_kept(&odp, &[]);
+}
+
+/// Cells are filled by somebody who has not heard of a number in one of them. What was filled in
+/// is what they saw, on every phone.
+#[test]
+fn cells_are_filled_with_what_was_there_when_they_were_filled() {
+    let host = Host::new(true);
+    let sheet = host.sample(EngineKind::Jadawel, true);
+    settled(&sheet);
+    let book = host.staged(&sheet.export_document().unwrap().id);
+    let mut pair = Pair::new(&book);
+    put_text(&pair.mine.session, cell(ROW, 1), "2");
+    pair.share();
+    put_text(&pair.theirs.session, cell(ROW, 2), "7");
+    let fill = StudioCommand::FillCells {
+        area: area(ROW, 1, ROW + 2, 2),
+        way: FillWay::Down,
+    };
+    change(&pair.mine.session, fill);
+    pair.share();
+    for session in [&pair.mine.session, &pair.theirs.session] {
+        assert_eq!(typed(session, ROW + 2, 1), "2");
+        assert_eq!(typed(session, ROW, 2), "7");
+        assert_eq!(typed(session, ROW + 2, 2), "");
+    }
+    pair.assert_kept(&book, &[]);
 }
