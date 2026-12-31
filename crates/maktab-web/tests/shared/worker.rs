@@ -111,6 +111,10 @@ pub(crate) struct Rig {
     pub(crate) stalled_weights: bool,
     /// The worker gets the bold font with a fault in it, and does not take it.
     pub(crate) refuse_weights: bool,
+    /// What the side panel was told.
+    pub(crate) studio: Vec<HostAction>,
+    /// Files with all letters of a mail merge.
+    pub(crate) letters: Vec<Vec<u8>>,
 }
 
 impl Rig {
@@ -165,6 +169,8 @@ impl Rig {
             weights: None,
             stalled_weights: false,
             refuse_weights: false,
+            studio: Vec::new(),
+            letters: Vec::new(),
         }
     }
 
@@ -301,6 +307,17 @@ impl Rig {
                 HostAction::SceneSlideDetailFailed { slide, code } => {
                     self.slide_failed.push((slide, code));
                 }
+                HostAction::StudioLetters { len } => match payload.take() {
+                    Some(Payload::Bytes(bytes)) => {
+                        assert_eq!(bytes.len(), len as usize);
+                        self.letters.push(bytes);
+                    }
+                    other => panic!("letters without bytes: {other:?}"),
+                },
+                HostAction::Studio { .. }
+                | HostAction::StudioFailed { .. }
+                | HostAction::StudioRefused(_)
+                | HostAction::StudioUnchanged => self.studio.push(action),
                 HostAction::EditUnchanged { .. }
                 | HostAction::PdfDocument(_)
                 | HostAction::PdfInspectFailed(_)

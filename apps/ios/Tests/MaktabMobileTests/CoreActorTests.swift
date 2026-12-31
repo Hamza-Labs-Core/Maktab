@@ -141,6 +141,74 @@ final class CoreActorTests: CoreTestCase {
         } catch MobileError.Unsupported {}
     }
 
+    func testTheLookOfAParagraphIsChangedAndTakenBack() async throws {
+        let document = try await core.open(.sample(engine: .nosos, arabic: true))
+        XCTAssertTrue(document.info.studio)
+        let id = document.id
+        let before = try await core.look(id, block: 2, start: 0, end: 0)
+        XCTAssertTrue(before.rtl)
+        XCTAssertFalse(before.bold)
+        _ = try await core.change(id, .styleText(block: 2, startUtf16: 0, endUtf16: 0, style: .bold, on: true))
+        let receipt = try await core.change(id, .alignText(block: 2, align: .center))
+        XCTAssertTrue(receipt.changed && receipt.history.canUndo)
+        let after = try await core.look(id, block: 2, start: 0, end: 0)
+        XCTAssertTrue(after.bold)
+        XCTAssertEqual(after.align, .center)
+        _ = try await core.undoEdit(id)
+        _ = try await core.undoEdit(id)
+        let undone = try await core.look(id, block: 2, start: 0, end: 0)
+        XCTAssertEqual(undone, before)
+        _ = try await core.redoEdit(id)
+        _ = try await core.redoEdit(id)
+        let history = try await core.history(id)
+        XCTAssertFalse(history.canRedo)
+        let redone = try await core.look(id, block: 2, start: 0, end: 0)
+        XCTAssertEqual(redone, after)
+    }
+
+    func testSlidesCellsAndLayersAreChanged() async throws {
+        let slides = try await core.open(.sample(engine: .shara2e7, arabic: true))
+        _ = try await core.change(slides.id, .duplicateSlide(slide: 0))
+        let copied = try await core.info(slides.id)
+        XCTAssertEqual(copied.surfaces.count, slides.info.surfaces.count + 1)
+        let objects = try await core.objects(slides.id, slide: 0)
+        XCTAssertFalse(objects.isEmpty)
+
+        let sheet = try await core.open(.sample(engine: .jadawel, arabic: true)).id
+        for (row, text) in [(UInt32(200), "2"), (201, "4")] {
+            let block = try await core.block(sheet, .cell(sheet: 0, row: row, col: 1))
+            _ = try await core.edit(sheet, block, TextChange(startUtf16: 0, endUtf16: 0, text: text), ime: false)
+        }
+        let area = CellArea(sheet: 0, firstRow: 200, firstCol: 1, lastRow: 203, lastCol: 1)
+        _ = try await core.change(sheet, .fillCells(area: area, way: .seriesDown(seeds: 2)))
+        let last = try await core.block(sheet, .cell(sheet: 0, row: 203, col: 1))
+        XCTAssertEqual(last.text, "8")
+
+        let diagram = try await core.open(.sample(engine: .rosoom, arabic: true)).id
+        let before = try await core.layers(diagram, page: 0)
+        _ = try await core.change(diagram, .addLayer(page: 0, name: "مراجعة"))
+        let layers = try await core.layers(diagram, page: 0)
+        XCTAssertEqual(layers.count, before.count + 1)
+        XCTAssertEqual(layers.last?.name, "مراجعة")
+    }
+
+    func testADocumentTakesOnlyItsOwnChanges() async throws {
+        let agreement = try await core.open(.sample(engine: .wathaeq, arabic: true))
+        XCTAssertFalse(agreement.info.studio)
+        do {
+            _ = try await core.change(agreement.id, .clearForm)
+            XCTFail("a file without a form was cleared")
+        } catch let error as MobileError {
+            XCTAssertEqual(error, .Unsupported)
+            // The words are about the change, and not about a damaged file.
+            for language in Language.allCases {
+                let words = Words(language)
+                XCTAssertEqual(words.refusal(error), words(.changeRefused))
+                XCTAssertNotEqual(words.refusal(error), words(FailureCode(error)))
+            }
+        }
+    }
+
     func testCaretsStandOnlyBetweenLetters() {
         // A letter with its mark, an emoji of two halves and a Latin letter.
         let text = "بَ😀A"

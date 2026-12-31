@@ -1,0 +1,862 @@
+//! Changes that are more than typing, on each of the five engines: done, taken back, done
+//! again, saved into the file and still there after the app was ended.
+
+mod support;
+
+use maktab_mobile::ink::{InkFitter, InkSample, InkStroke};
+use maktab_mobile::session::{EditRequest, StudioReceipt};
+use maktab_mobile::studio::{
+    ArrangeWay, CellArea, FieldIssue, FieldType, FillWay, FormFieldInfo, FormInfo, LayerInfo,
+    SlideObject, TextAlign, TextList, TextLook, TextStyle,
+};
+use maktab_mobile::text_window::EditTarget;
+use maktab_mobile::{
+    DocumentSource, EngineKind, MobileError, MobileRuntime, MobileSession, StudioCommand,
+};
+use std::sync::Arc;
+use support::{config, draw, settled, Host};
+
+/// Do one change on the document as it is now.
+fn change(session: &MobileSession, command: StudioCommand) -> StudioReceipt {
+    let revision = session.info().revision;
+    let receipt = session.apply_studio(command, revision).unwrap();
+    assert!(receipt.changed);
+    assert_eq!(receipt.revision, revision + 1);
+    assert_eq!(receipt.revision, session.info().revision);
+    assert!(receipt.history.can_undo && !receipt.history.can_redo);
+    receipt
+}
+
+fn refused(session: &MobileSession, command: StudioCommand) -> MobileError {
+    let revision = session.info().revision;
+    let error = session.apply_studio(command, revision).unwrap_err();
+    assert_eq!(session.info().revision, revision);
+    error
+}
+
+/// Take `count` changes back.
+fn undo(session: &MobileSession, count: usize) {
+    for _ in 0..count {
+        assert!(session.undo_edit().unwrap().changed);
+    }
+}
+
+fn redo(session: &MobileSession, count: usize) {
+    for _ in 0..count {
+        assert!(session.redo_edit().unwrap().changed);
+    }
+}
+
+/// The document as it is saved, opened as a file of its own.
+fn saved(host: &Host, session: &MobileSession) -> Arc<MobileSession> {
+    let copy = session.export_document().unwrap();
+    let opened = host.open_staged(&copy.id).unwrap();
+    settled(&opened);
+    opened
+}
+
+fn put_text(session: &MobileSession, target: EditTarget, text: &str) {
+    let block = session.edit_block(target).unwrap();
+    let edit = EditRequest {
+        target,
+        base_revision: session.info().revision,
+        start_utf16: 0,
+        end_utf16: block.text.encode_utf16().count() as u32,
+        text: text.into(),
+        ime: true,
+    };
+    session.apply_edit(edit).unwrap();
+}
+
+/// The number of the paragraph with these words in it.
+fn paragraph(session: &MobileSession, words: &str) -> u32 {
+    let blocks = session.edit_blocks(0, 200).unwrap();
+    let block = blocks.iter().find(|block| block.text.contains(words));
+    match block.expect("the paragraph").target {
+        EditTarget::Paragraph { block } => block,
+        EditTarget::Cell { .. } => panic!("not a paragraph"),
+    }
+}
+
+fn look(session: &MobileSession, words: &str) -> TextLook {
+    let block = paragraph(session, words);
+    session.text_look(block, 0, 0).unwrap()
+}
+
+const BODY: &str = "Weekend classes";
+const HEADING: &str = "Booking highlights";
+const ITEM: &str = "The new Saturday session";
+const QUOTE: &str = "Keep two looms";
+
+#[test]
+fn the_look_of_a_letter_is_changed_taken_back_and_saved() {
+    let host = Host::new(true);
+    let session = host.sample(EngineKind::Nosos, false);
+    assert!(settled(&session).studio);
+    let words = [BODY, HEADING, ITEM, QUOTE];
+    let looks = |session: &MobileSession| words.map(|words| look(session, words));
+    let before = looks(&session);
+    assert!(!before[0].bold && before[0].heading == 0);
+    assert_eq!(before[1].heading, 2);
+
+    let [body, heading, item, quote] = words.map(|words| paragraph(&session, words));
+    let mut count = 0;
+    for style in [
+        TextStyle::Bold,
+        TextStyle::Italic,
+        TextStyle::Underline,
+        TextStyle::Strikethrough,
+    ] {
+        change(
+            &session,
+            StudioCommand::StyleText {
+                block: body,
+                start_utf16: 0,
+                end_utf16: 0,
+                style,
+                on: true,
+            },
+        );
+        count += 1;
+    }
+    for command in [
+        StudioCommand::AlignText {
+            block: body,
+            align: TextAlign::Center,
+        },
+        StudioCommand::SetHeading {
+            block: heading,
+            level: 0,
+        },
+        StudioCommand::ListText {
+            block: item,
+            list: TextList::Numbered,
+        },
+        StudioCommand::DirectText {
+            block: quote,
+            rtl: true,
+        },
+    ] {
+        change(&session, command);
+        count += 1;
+    }
+    let after = looks(&session);
+    let [body_look, heading_look, item_look, quote_look] = after;
+    assert!(body_look.bold && body_look.italic);
+    assert!(body_look.underline && body_look.strikethrough);
+    assert_eq!(body_look.align, TextAlign::Center);
+    assert_eq!(heading_look.heading, 0);
+    assert_eq!(item_look.list, TextList::Numbered);
+    assert!(quote_look.rtl);
+
+    undo(&session, count);
+    assert_eq!(looks(&session), before);
+    assert!(!session.edit_history().unwrap().can_undo);
+    assert_eq!(session.undo_edit().unwrap_err(), MobileError::Stale);
+    redo(&session, count);
+    assert_eq!(looks(&session), after);
+    assert_eq!(session.redo_edit().unwrap_err(), MobileError::Stale);
+
+    assert_eq!(looks(&saved(&host, &session)), after);
+}
+
+#[test]
+fn a_part_of_a_paragraph_has_a_look_of_its_own() {
+    let host = Host::new(true);
+    let session = host.sample(EngineKind::Nosos, true);
+    settled(&session);
+    let target = EditTarget::Paragraph { block: 2 };
+    put_text(&session, target, "سلام 😀 للجميع");
+    let style = |start_utf16, end_utf16| StudioCommand::StyleText {
+        block: 2,
+        start_utf16,
+        end_utf16,
+        style: TextStyle::Bold,
+        on: true,
+    };
+    // Between the two halves of the face.
+    assert_eq!(refused(&session, style(0, 6)), MobileError::Unsupported);
+    assert_eq!(refused(&session, style(4, 1)), MobileError::Unsupported);
+    change(&session, style(0, 4));
+    let bold = |start, end| session.text_look(2, start, end).unwrap().bold;
+    assert!(bold(0, 4) && !bold(8, 14) && !bold(0, 0));
+    assert!(session.text_look(2, 0, 0).unwrap().rtl);
+    // The same again changes nothing, and is no step of undo.
+    let same = session
+        .apply_studio(style(0, 4), session.info().revision)
+        .unwrap();
+    assert!(!same.changed);
+    undo(&session, 1);
+    assert!(!bold(0, 4));
+    // The typed text is one step too.
+    undo(&session, 1);
+    assert!(!session.edit_block(target).unwrap().text.contains("سلام 😀"));
+    redo(&session, 2);
+    assert!(bold(0, 4));
+    assert_eq!(session.edit_block(target).unwrap().text, "سلام 😀 للجميع");
+}
+
+const ROW: u32 = 200;
+
+fn cell(row: u32, col: u32) -> EditTarget {
+    EditTarget::Cell { sheet: 0, row, col }
+}
+
+fn area(first_row: u32, first_col: u32, last_row: u32, last_col: u32) -> CellArea {
+    CellArea {
+        sheet: 0,
+        first_row,
+        first_col,
+        last_row,
+        last_col,
+    }
+}
+
+fn typed(session: &MobileSession, row: u32, col: u32) -> String {
+    session.edit_block(cell(row, col)).unwrap().text
+}
+
+/// What a row of the sheet comes to.
+fn values(host: &Host, session: &MobileSession, row: u32) -> Vec<String> {
+    let table = session.export_as("csv".into()).unwrap();
+    let table = String::from_utf8(host.staged(&table.id)).unwrap();
+    let line = table.lines().nth(row as usize).unwrap_or_default();
+    line.split(',').map(str::to_owned).collect()
+}
+
+#[test]
+fn cells_are_filled_with_series_and_with_formulas_that_move_along() {
+    let host = Host::new(true);
+    let session = host.sample(EngineKind::Jadawel, true);
+    assert!(settled(&session).studio);
+    put_text(&session, cell(ROW, 1), "2");
+    put_text(&session, cell(ROW + 1, 1), "4");
+    put_text(&session, cell(ROW, 2), "=B201*10");
+
+    let fill = |area, way| StudioCommand::FillCells { area, way };
+    change(
+        &session,
+        fill(area(ROW, 1, ROW + 3, 1), FillWay::SeriesDown { seeds: 2 }),
+    );
+    assert_eq!(typed(&session, ROW + 2, 1), "6");
+    assert_eq!(typed(&session, ROW + 3, 1), "8");
+    change(&session, fill(area(ROW, 2, ROW + 3, 2), FillWay::Down));
+    assert_eq!(typed(&session, ROW + 3, 2), "=B204*10");
+    assert_eq!(values(&host, &session, ROW + 3)[1..3], ["8", "80"]);
+    change(&session, fill(area(ROW + 1, 2, ROW + 1, 3), FillWay::Right));
+    assert_eq!(typed(&session, ROW + 1, 3), "=C202*10");
+    assert_eq!(values(&host, &session, ROW + 1)[1..4], ["4", "40", "400"]);
+
+    // A formula that was filled in follows what is typed later.
+    put_text(&session, cell(ROW + 1, 1), "5");
+    assert_eq!(values(&host, &session, ROW + 1)[1..4], ["5", "50", "500"]);
+    undo(&session, 1);
+    assert_eq!(values(&host, &session, ROW + 1)[1..4], ["4", "40", "400"]);
+    undo(&session, 3);
+    assert_eq!(typed(&session, ROW + 2, 1), "");
+    assert_eq!(typed(&session, ROW + 3, 2), "");
+    redo(&session, 3);
+    assert_eq!(typed(&session, ROW + 1, 3), "=C202*10");
+
+    let copy = saved(&host, &session);
+    assert_eq!(typed(&copy, ROW + 3, 1), "8");
+    assert_eq!(typed(&copy, ROW + 3, 2), "=B204*10");
+
+    // The same after the app was ended, where the formulas are read from the journal.
+    session.close();
+    drop(session);
+    let host = host.restart();
+    let session = host.sample(EngineKind::Jadawel, true);
+    assert!(!settled(&session).partial);
+    assert_eq!(typed(&session, ROW + 3, 1), "8");
+    assert_eq!(values(&host, &session, ROW + 1)[1..4], ["4", "40", "400"]);
+}
+
+#[test]
+fn areas_that_cannot_be_filled_are_refused() {
+    let host = Host::new(true);
+    let session = host.sample(EngineKind::Jadawel, false);
+    settled(&session);
+    let fill = |area, way| StudioCommand::FillCells { area, way };
+    for (command, error) in [
+        (
+            fill(area(5, 1, 5, 1), FillWay::Down),
+            MobileError::Unsupported,
+        ),
+        (
+            fill(area(5, 1, 4, 1), FillWay::Down),
+            MobileError::Unsupported,
+        ),
+        (
+            fill(area(5, 1, 7, 1), FillWay::SeriesDown { seeds: 3 }),
+            MobileError::Unsupported,
+        ),
+        (
+            fill(area(5, 1, 7, 1), FillWay::SeriesDown { seeds: 0 }),
+            MobileError::Unsupported,
+        ),
+        (
+            fill(area(0, 0, 60_000, 0), FillWay::Down),
+            MobileError::BudgetExceeded,
+        ),
+        (
+            fill(area(1_048_570, 0, 1_048_580, 0), FillWay::Down),
+            MobileError::Unsupported,
+        ),
+        (
+            fill(
+                CellArea {
+                    sheet: 9,
+                    ..area(1, 1, 2, 1)
+                },
+                FillWay::Down,
+            ),
+            MobileError::Stale,
+        ),
+        (StudioCommand::ClearForm, MobileError::Unsupported),
+    ] {
+        assert_eq!(refused(&session, command), error);
+    }
+    assert!(!session.edit_history().unwrap().can_undo);
+}
+
+/// The slide numbers that are written on the slides, in the order of the slides.
+fn slide_marks(session: &MobileSession) -> Vec<String> {
+    (0..session.info().surfaces.len() as u32)
+        .map(|slide| {
+            let objects = session.slide_objects(slide).unwrap();
+            let mark = objects.iter().find(|object| object.text.contains(" / 06"));
+            mark.map_or_else(String::new, |mark| mark.text[..2].to_owned())
+        })
+        .collect()
+}
+
+/// The first bar of the chart on this slide. A box with text is as high as its text.
+fn bar(session: &MobileSession, slide: u32) -> SlideObject {
+    let objects = session.slide_objects(slide).unwrap();
+    let bar = objects.iter().find(|o| o.text.is_empty() && o.width > 50.0);
+    bar.expect("a bar").clone()
+}
+
+fn close_to(object: &SlideObject, place: [f32; 4]) -> bool {
+    let is = [object.x, object.y, object.width, object.height];
+    is.iter().zip(place).all(|(a, b)| (a - b).abs() < 1.0)
+}
+
+#[test]
+fn slides_are_moved_copied_and_deleted_and_objects_are_placed() {
+    let host = Host::new(true);
+    let session = host.sample(EngineKind::Shara2e7, false);
+    assert!(settled(&session).studio);
+    let order = ["01", "02", "03", "04", "05", "06"];
+    assert_eq!(slide_marks(&session), order);
+
+    change(&session, StudioCommand::MoveSlide { from: 0, to: 2 });
+    assert_eq!(slide_marks(&session), ["02", "03", "01", "04", "05", "06"]);
+    change(&session, StudioCommand::DuplicateSlide { slide: 2 });
+    let copied = ["02", "03", "01", "01", "04", "05", "06"];
+    assert_eq!(slide_marks(&session), copied);
+    change(&session, StudioCommand::DeleteSlide { slide: 0 });
+    assert_eq!(slide_marks(&session), ["03", "01", "01", "04", "05", "06"]);
+
+    let before = bar(&session, 1);
+    let place = [
+        before.x + 12.0,
+        before.y + 8.0,
+        before.width * 1.25,
+        before.height * 1.5,
+    ];
+    let [x, y, width, height] = place;
+    change(
+        &session,
+        StudioCommand::PlaceObject {
+            slide: 1,
+            object: before.object,
+            x,
+            y,
+            width,
+            height,
+        },
+    );
+    assert!(close_to(&bar(&session, 1), place));
+    // The copy of the slide is a slide of its own.
+    let old = [before.x, before.y, before.width, before.height];
+    assert!(close_to(&bar(&session, 2), old));
+
+    let copy = saved(&host, &session);
+    assert_eq!(copy.info().file_extension, "pptx");
+    assert_eq!(slide_marks(&copy), slide_marks(&session));
+    assert!(close_to(&bar(&copy, 1), place));
+
+    undo(&session, 2);
+    assert_eq!(slide_marks(&session), copied);
+    undo(&session, 2);
+    assert_eq!(slide_marks(&session), order);
+    assert!(close_to(&bar(&session, 0), old));
+    redo(&session, 4);
+    assert!(close_to(&bar(&session, 1), place));
+
+    session.close();
+    drop(session);
+    let host = host.restart();
+    let session = host.sample(EngineKind::Shara2e7, false);
+    assert!(!settled(&session).partial);
+    assert_eq!(slide_marks(&session), ["03", "01", "01", "04", "05", "06"]);
+    assert!(close_to(&bar(&session, 1), place));
+}
+
+fn stroke() -> InkStroke {
+    let fitter = InkFitter::new(0.25, 2.0, 0x7c3aed).unwrap();
+    let samples = (0..=20u16)
+        .map(|step| InkSample {
+            x: 60.0 + f32::from(step) * 9.0,
+            y: 80.0 + f32::from(step % 5) * 4.0,
+            pressure: 0.5,
+            tilt: 0.2,
+            timestamp_ms: u64::from(step) * 4,
+        })
+        .collect();
+    fitter.append(samples).unwrap();
+    fitter.finish().unwrap()
+}
+
+#[test]
+fn a_pen_stroke_stays_on_its_slide() {
+    let host = Host::new(true);
+    let session = host.sample(EngineKind::Shara2e7, true);
+    settled(&session);
+    let id = "6f1c0f5e-9f0e-4b53-8f0a-333333333333";
+    session.commit_ink_stroke(1, id.into(), stroke()).unwrap();
+    let on = |session: &MobileSession| -> Vec<usize> {
+        (0..session.info().surfaces.len() as u32)
+            .map(|slide| session.ink_strokes(slide).unwrap().len())
+            .collect()
+    };
+    assert_eq!(on(&session), [0, 1, 0, 0, 0, 0]);
+    change(&session, StudioCommand::MoveSlide { from: 1, to: 4 });
+    assert_eq!(on(&session), [0, 0, 0, 0, 1, 0]);
+    change(&session, StudioCommand::DeleteSlide { slide: 0 });
+    assert_eq!(on(&session), [0, 0, 0, 1, 0]);
+    change(&session, StudioCommand::DeleteSlide { slide: 3 });
+    assert_eq!(on(&session), [0, 0, 0, 0]);
+    undo(&session, 1);
+    assert_eq!(on(&session), [0, 0, 0, 1, 0]);
+    undo(&session, 2);
+    assert_eq!(on(&session), [0, 1, 0, 0, 0, 0]);
+    redo(&session, 1);
+    session.close();
+    drop(session);
+    let host = host.restart();
+    let session = host.sample(EngineKind::Shara2e7, true);
+    settled(&session);
+    assert_eq!(on(&session), [0, 0, 0, 0, 1, 0]);
+}
+
+fn layer(name: &str, hidden: bool, locked: bool) -> LayerInfo {
+    LayerInfo {
+        name: name.into(),
+        hidden,
+        locked,
+        items: 0,
+    }
+}
+
+/// The layers of the first page without their counts.
+fn layers(session: &MobileSession) -> Vec<LayerInfo> {
+    let layers = session.layers(0).unwrap().into_iter();
+    layers
+        .map(|layer| LayerInfo { items: 0, ..layer })
+        .collect()
+}
+
+fn change_layer(layer: u32, name: &str, hidden: bool, locked: bool) -> StudioCommand {
+    StudioCommand::ChangeLayer {
+        page: 0,
+        layer,
+        name: name.into(),
+        hidden,
+        locked,
+    }
+}
+
+#[test]
+fn layers_of_a_diagram_are_added_hidden_and_locked_and_shapes_are_arranged() {
+    let host = Host::new(true);
+    let session = host.sample(EngineKind::Rosoom, false);
+    assert!(settled(&session).studio);
+    let (stages, lines) = ("Contract stages", "Flow connectors");
+    let first = [layer(stages, false, false), layer(lines, false, false)];
+    assert_eq!(layers(&session), first);
+    assert!(session.layers(0).unwrap()[0].items >= 9);
+    let picture = |generation| draw(&session, 0, 500, (0, 0, 420, 300), generation).rgba;
+    let shown = picture(1);
+
+    let add = |name: &str| StudioCommand::AddLayer {
+        page: 0,
+        name: name.into(),
+    };
+    assert_eq!(refused(&session, add("  ")), MobileError::Unsupported);
+    change(&session, add("مراجعة"));
+    change(&session, change_layer(0, stages, true, false));
+    assert!(picture(2) != shown);
+    change(&session, change_layer(1, lines, false, true));
+    let after = [
+        layer(stages, true, false),
+        layer(lines, false, true),
+        layer("مراجعة", false, false),
+    ];
+    assert_eq!(layers(&session), after);
+    assert_eq!(
+        refused(&session, change_layer(7, "x", false, false)),
+        MobileError::Stale
+    );
+    let copy = saved(&host, &session);
+    assert_eq!(copy.info().file_extension, "drawio");
+    assert_eq!(layers(&copy), after);
+
+    undo(&session, 2);
+    assert!(picture(3) == shown, "a hidden layer moves nothing else");
+    change(
+        &session,
+        StudioCommand::ArrangeShapes {
+            page: 0,
+            way: ArrangeWay::RightToLeft,
+        },
+    );
+    assert_eq!(session.redo_edit().unwrap_err(), MobileError::Stale);
+    let arranged = settled(&session).surfaces;
+    session.close();
+    drop(session);
+    let host = host.restart();
+    let session = host.sample(EngineKind::Rosoom, false);
+    assert_eq!(settled(&session).surfaces, arranged);
+    assert_eq!(layers(&session).len(), 3);
+}
+
+/// Two shapes with a line between them, on two layers.
+const DIAGRAM: &str = r##"<mxfile><diagram name="Orders"><mxGraphModel pageWidth="850" pageHeight="600"><root>
+<mxCell id="0"/><mxCell id="1" parent="0" value="Base"/><mxCell id="2" parent="0" value="Review"/>
+<mxCell id="a" parent="1" vertex="1" value="Order" style="rounded=0;fillColor=#FFFFFF;strokeColor=#0D7377;">
+<mxGeometry x="60" y="60" width="140" height="60" as="geometry"/></mxCell>
+<mxCell id="b" parent="2" vertex="1" value="Invoice" style="rounded=0;fillColor=#FFFFFF;strokeColor=#0D7377;">
+<mxGeometry x="340" y="60" width="140" height="60" as="geometry"/></mxCell>
+<mxCell id="c" parent="1" edge="1" source="a" target="b" style="strokeColor=#0D7377;">
+<mxGeometry relative="1" as="geometry"/></mxCell>
+</root></mxGraphModel></diagram></mxfile>"##;
+
+#[test]
+fn a_visio_file_is_opened_changed_and_saved_again() {
+    let host = Host::new(true);
+    let diagram = host.open_staged(&host.stage(DIAGRAM.as_bytes())).unwrap();
+    let file = diagram.export_as("vsdx".into()).unwrap();
+    assert!(host.staged(&file.id).starts_with(b"PK"));
+    let visio = host.open_staged(&file.id).unwrap();
+    let info = settled(&visio);
+    assert_eq!(info.engine, EngineKind::Rosoom);
+    assert_eq!(info.file_extension, "vsdx");
+    assert!(info.studio && !info.partial);
+    assert!(draw(&visio, 0, 500, (0, 0, 300, 150), 1).ink() > 100);
+    let names = |session: &MobileSession| -> Vec<String> {
+        layers(session).into_iter().map(|l| l.name).collect()
+    };
+    assert!(names(&visio).contains(&"Review".to_owned()));
+    change(
+        &visio,
+        StudioCommand::AddLayer {
+            page: 0,
+            name: "Archive".into(),
+        },
+    );
+    let expected = names(&visio);
+    let again = saved(&host, &visio);
+    assert_eq!(again.info().file_extension, "vsdx");
+    for name in expected {
+        assert!(names(&again).contains(&name), "{name}");
+    }
+}
+
+/// One page with a field of every kind that a form asks with.
+fn form() -> Vec<u8> {
+    let widget = |rest: &str| format!("<< /Type /Annot /Subtype /Widget {rest} >>");
+    let content = "BT /Helv 14 Tf 20 750 Td (Request) Tj ET";
+    let refs = "[6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R]";
+    let objects = [
+        format!(
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields {refs} \
+             /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>"
+        ),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots {refs} \
+             /Resources << /Font << /Helv 5 0 R >> >> /Contents 4 0 R >>"
+        ),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        widget("/FT /Tx /T (name) /TU (Full name) /Ff 2 /Rect [20 700 220 720]"),
+        widget(
+            "/FT /Btn /T (agree) /Rect [20 640 34 654] /AS /Off \
+             /AP << /N << /Ja 5 0 R /Off 5 0 R >> >>",
+        ),
+        widget(
+            "/FT /Ch /Ff 131072 /T (city) /V (dxb) /Rect [20 610 220 630] \
+             /Opt [[(dxb) (Dubai)] [(cai) (Cairo)]]",
+        ),
+        widget(
+            "/FT /Ch /Ff 2097152 /T (days) /Rect [20 540 120 600] \
+             /Opt [(Sunday) (Monday) (Tuesday)]",
+        ),
+        widget("/FT /Tx /Ff 1 /T (locked) /V (fixed) /Rect [240 700 380 720]"),
+        widget("/FT /Tx /MaxLen 3 /T (code) /Rect [240 670 380 690]"),
+    ];
+    let mut file = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+    for (at, object) in objects.iter().enumerate() {
+        table += &format!("{:010} 00000 n \n", file.len());
+        file.extend(format!("{} 0 obj\n{object}\nendobj\n", at + 1).bytes());
+    }
+    let start = file.len();
+    let size = objects.len() + 1;
+    let end = format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n");
+    file.extend(table.bytes().chain(end.bytes()));
+    file
+}
+
+fn field(form: &FormInfo, label: &str) -> (u32, FormFieldInfo) {
+    let at = form.fields.iter().position(|field| field.label == label);
+    let at = at.expect("the field");
+    (at as u32, form.fields[at].clone())
+}
+
+fn answer(session: &MobileSession, label: &str, text: &str) -> StudioCommand {
+    StudioCommand::FillText {
+        field: field(&session.form_fields().unwrap(), label).0,
+        text: text.into(),
+    }
+}
+
+#[test]
+fn a_form_is_filled_in_taken_back_and_saved() {
+    let host = Host::new(true);
+    let original = form();
+    let session = host.open_staged(&host.stage(&original)).unwrap();
+    let info = settled(&session);
+    // The words of a page are not typed over, but its form is filled in.
+    assert!(info.studio && !info.editable);
+    let empty = session.form_fields().unwrap();
+    assert_eq!(
+        (empty.fields.len(), empty.missing, empty.more),
+        (6, 1, false)
+    );
+    let (_, name) = field(&empty, "Full name");
+    assert_eq!((name.kind, name.page), (FieldType::Text, Some(0)));
+    assert!(name.required && name.free_text && !name.read_only);
+    let (agree, tick) = field(&empty, "agree");
+    assert_eq!(
+        (tick.kind, tick.marked, tick.buttons),
+        (FieldType::CheckBox, None, 1)
+    );
+    let (_, city) = field(&empty, "city");
+    assert_eq!((city.kind, city.text.as_str()), (FieldType::Combo, "Dubai"));
+    assert_eq!(city.options, ["Dubai", "Cairo"]);
+    let (days, list) = field(&empty, "days");
+    assert!(list.kind == FieldType::ItemList && list.multiple);
+
+    let before = draw(&session, 0, 1_000, (0, 0, 400, 200), 1);
+    change(&session, answer(&session, "Full name", "Sara Ahmed"));
+    settled(&session);
+    let after = draw(&session, 0, 1_000, (0, 0, 400, 200), 2);
+    assert!(before.rgba != after.rgba, "the answer is on the page");
+    change(&session, answer(&session, "city", "Cairo"));
+    change(
+        &session,
+        StudioCommand::MarkBox {
+            field: agree,
+            button: Some(0),
+        },
+    );
+    change(
+        &session,
+        StudioCommand::ChooseItems {
+            field: days,
+            items: vec![0, 2],
+        },
+    );
+    let filled = session.form_fields().unwrap();
+    assert_eq!(filled.missing, 0);
+    assert_eq!(field(&filled, "Full name").1.text, "Sara Ahmed");
+    assert_eq!(field(&filled, "city").1.text, "Cairo");
+    assert_eq!(field(&filled, "agree").1.marked, Some(0));
+    assert_eq!(field(&filled, "days").1.items, [0, 2]);
+
+    // Everything that was in the file is still at its beginning, signatures too.
+    let copy = session.export_document().unwrap();
+    assert!(host.staged(&copy.id).starts_with(&original));
+    assert_eq!(saved(&host, &session).form_fields().unwrap(), filled);
+
+    undo(&session, 4);
+    assert_eq!(session.form_fields().unwrap(), empty);
+    redo(&session, 4);
+    assert_eq!(session.form_fields().unwrap(), filled);
+    change(&session, StudioCommand::ClearForm);
+    assert_eq!(session.form_fields().unwrap().missing, 1);
+    undo(&session, 1);
+
+    session.close();
+    drop(session);
+    let host = host.restart();
+    let session = host.open_staged(&host.stage(&original)).unwrap();
+    assert!(!settled(&session).partial);
+    assert_eq!(session.form_fields().unwrap(), filled);
+}
+
+#[test]
+fn a_field_says_why_it_does_not_take_a_text() {
+    let host = Host::new(true);
+    let session = host.open_staged(&host.stage(&form())).unwrap();
+    settled(&session);
+    let form = session.form_fields().unwrap();
+    let issue = |label: &str, text: &str| {
+        let at = field(&form, label).0;
+        session.check_field(at, text.into()).unwrap()
+    };
+    assert_eq!(issue("Full name", "Sara"), None);
+    assert_eq!(issue("Full name", "سارة"), Some(FieldIssue::Letter));
+    assert_eq!(issue("code", "1234"), Some(FieldIssue::TooLong));
+    assert_eq!(issue("locked", "other"), Some(FieldIssue::ReadOnly));
+    for (label, text) in [("Full name", "سارة"), ("code", "1234"), ("locked", "other")] {
+        refused(&session, answer(&session, label, text));
+    }
+    let (days, _) = field(&form, "days");
+    let (name, _) = field(&form, "Full name");
+    for command in [
+        StudioCommand::ChooseItems {
+            field: days,
+            items: vec![7],
+        },
+        StudioCommand::MarkBox {
+            field: name,
+            button: Some(0),
+        },
+    ] {
+        assert_eq!(refused(&session, command), MobileError::Unsupported);
+    }
+    let gone = StudioCommand::FillText {
+        field: 99,
+        text: "x".into(),
+    };
+    assert_eq!(refused(&session, gone), MobileError::Stale);
+    assert_eq!(session.form_fields().unwrap(), form);
+}
+
+#[test]
+fn documents_without_such_changes_say_so() {
+    let host = Host::new(true);
+    // The sample agreement has no form.
+    let agreement = host.sample(EngineKind::Wathaeq, true);
+    assert!(!settled(&agreement).studio);
+    assert_eq!(
+        refused(&agreement, StudioCommand::ClearForm),
+        MobileError::Unsupported
+    );
+    let source = DocumentSource::Typed {
+        id: host.stage(b"plain words\n"),
+        extension: "txt".into(),
+    };
+    let note = host.runtime.open_document(source, None).unwrap();
+    assert!(!settled(&note).studio);
+    let slanted = StudioCommand::StyleText {
+        block: 0,
+        start_utf16: 0,
+        end_utf16: 0,
+        style: TextStyle::Italic,
+        on: true,
+    };
+    assert_eq!(refused(&note, slanted.clone()), MobileError::Unsupported);
+
+    let letter = host.sample(EngineKind::Nosos, false);
+    settled(&letter);
+    assert_eq!(letter.layers(0).unwrap_err(), MobileError::Unsupported);
+    assert_eq!(
+        letter.slide_objects(0).unwrap_err(),
+        MobileError::Unsupported
+    );
+    assert_eq!(letter.form_fields().unwrap_err(), MobileError::Unsupported);
+    change(&letter, slanted.clone());
+    // Made on a document that has changed since.
+    assert_eq!(
+        letter.apply_studio(slanted, 0).unwrap_err(),
+        MobileError::Stale
+    );
+}
+
+#[test]
+fn a_change_that_cannot_be_kept_is_not_made() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut config = config(folder.path(), true);
+    config.device_key = None;
+    let runtime = MobileRuntime::new(config).unwrap();
+    let source = DocumentSource::Sample {
+        engine: EngineKind::Nosos,
+        arabic: false,
+    };
+    let session = runtime.open_document(source, None).unwrap();
+    assert!(!settled(&session).studio);
+    let block = paragraph(&session, BODY);
+    let before = session.text_look(block, 0, 0).unwrap();
+    let center = StudioCommand::AlignText {
+        block,
+        align: TextAlign::Center,
+    };
+    assert_eq!(refused(&session, center), MobileError::KeyLocked);
+    assert_eq!(session.text_look(block, 0, 0).unwrap(), before);
+}
+
+/// The names of commands are in the diagnostics, and nothing that was put into them.
+#[test]
+fn diagnostics_tell_what_was_done_and_never_with_what() {
+    let host = Host::new(true);
+    let diagram = host.sample(EngineKind::Rosoom, true);
+    settled(&diagram);
+    change(
+        &diagram,
+        StudioCommand::AddLayer {
+            page: 0,
+            name: "CANARY طبقة".into(),
+        },
+    );
+    undo(&diagram, 1);
+    redo(&diagram, 1);
+    let pdf = host.open_staged(&host.stage(&form())).unwrap();
+    settled(&pdf);
+    change(&pdf, answer(&pdf, "Full name", "CANARY Sara"));
+    refused(&pdf, answer(&pdf, "Full name", "CANARY سارة"));
+    let sheet = host.sample(EngineKind::Jadawel, true);
+    settled(&sheet);
+    put_text(&sheet, cell(ROW, 1), "CANARY");
+    change(
+        &sheet,
+        StudioCommand::FillCells {
+            area: area(ROW, 1, ROW + 2, 1),
+            way: FillWay::Down,
+        },
+    );
+    let records = host.runtime.diagnostics();
+    let text = records.join("\n");
+    assert!(text.contains("\"n\":\"studio.edit\""), "{text}");
+    for kind in ["add_layer", "undo", "redo", "fill_text", "fill_cells"] {
+        assert!(text.contains(&format!("\"{kind}\"")), "{kind}: {text}");
+    }
+    assert!(text.contains("\"outcome\":\"saved\""));
+    for mark in ["CANARY", "طبقة", "Sara", "سارة", "Full name", ".pdf"] {
+        assert!(!text.contains(mark), "{mark}");
+    }
+    // Neither is any of it readable in the journals.
+    let folder = host.folder.path().join("state").join("journals");
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let raw = std::fs::read(entry.unwrap().path()).unwrap();
+        assert!(!raw.windows(6).any(|window| window == b"CANARY"));
+    }
+}
