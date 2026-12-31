@@ -8,6 +8,7 @@
 //! exports supported changes via `write_pptx_bytes` while preserving original bytes on
 //! no-op exports.
 
+mod design;
 mod look;
 mod name;
 
@@ -28,6 +29,7 @@ use maktab_protocol::web::scene::{
     MAX_LOSSES_BYTES, MAX_SCENE_NAME_BYTES, MAX_SLIDE_LONG_EDGE, MAX_SLIDE_NOTES_BYTES,
     MAX_SLIDE_TEXT_BYTES, MAX_SUMMARY_SHAPES,
 };
+use maktab_protocol::web::studio::{StudioAsk, StudioView};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use name::name_of;
 use shara2e7_core::edit::{
@@ -1008,6 +1010,7 @@ impl Shara2e7Session {
                 };
                 (name, focus)
             }
+            Command::Studio(edit) => (edit.scene_action(), design::apply(session, edit)?),
             _ => return Err(WebErrorCode::Unsupported),
         };
 
@@ -1021,7 +1024,7 @@ impl Shara2e7Session {
                     ..
                 } | SceneOp::Undo
                     | SceneOp::Redo
-            )
+            ) | Command::Studio(_)
         ) {
             self.fills = Mutex::default();
         }
@@ -1658,6 +1661,17 @@ impl EngineSession for Shara2e7Session {
         self.typing = None;
         self.text_open = None;
         self.smaller = None;
+    }
+
+    fn studio_ask(&mut self, ask: &StudioAsk, _bytes: &[u8]) -> Result<StudioView, WebErrorCode> {
+        if *ask != StudioAsk::Designs {
+            return Err(WebErrorCode::Unsupported);
+        }
+        match self.doc.as_ref().ok_or(WebErrorCode::Conflict)? {
+            Shara2e7Doc::Editing { session, .. } => design::view(session).map(StudioView::Designs),
+            // Masters are changed in the editor, which a reader starts first.
+            Shara2e7Doc::Viewing { .. } => Err(WebErrorCode::Permission),
+        }
     }
 
     fn scene_inspect(&self) -> Result<SceneReply, WebErrorCode> {

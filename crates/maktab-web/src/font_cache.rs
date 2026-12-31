@@ -7,6 +7,7 @@
 //! character, range or document font name reaches the cache or the asset host.
 
 use crate::files::sha256_bytes;
+use crate::small::SmallMap;
 use maktab_protocol::web::frame::{PROTOCOL_VERSION, WEB_RELEASE};
 use maktab_protocol::web::pack::{
     hex, is_allowlisted_pack_path, parse_sha256, PackId, PackRef, MAX_PACK_COMPRESSED_BYTES,
@@ -32,7 +33,7 @@ pub struct PackAsset {
 pub struct ReleaseManifest {
     /// Public SHA-256 of the manifest, as pinned by the HTML. Safe to log.
     pub sha256: String,
-    workers: BTreeMap<&'static str, String>,
+    workers: Vec<(WebEngine, String)>,
     packs: Vec<PackAsset>,
 }
 
@@ -89,7 +90,7 @@ impl ReleaseManifest {
         if parse_sha256(sha256).is_none() {
             return Err(WebErrorCode::BadFrame);
         }
-        let mut workers = BTreeMap::new();
+        let mut workers = Vec::new();
         for engine in WebEngine::ALL {
             let Some(path) = raw.workers.get(engine.as_str()) else {
                 continue;
@@ -98,7 +99,7 @@ impl ReleaseManifest {
             if !is_hashed_asset(path, &stem, "js") || !raw.assets.contains_key(path) {
                 return Err(WebErrorCode::BadFrame);
             }
-            workers.insert(engine.as_str(), path.clone());
+            workers.push((engine, path.clone()));
         }
         if workers.len() != raw.workers.len() {
             return Err(WebErrorCode::BadFrame);
@@ -135,7 +136,9 @@ impl ReleaseManifest {
 
     /// Pinned entry module of one engine worker. Never derived from input.
     pub fn worker(&self, engine: WebEngine) -> Option<&str> {
-        self.workers.get(engine.as_str()).map(String::as_str)
+        let mut workers = self.workers.iter();
+        let found = workers.find(|(known, _)| *known == engine);
+        found.map(|(_, path)| path.as_str())
     }
 
     pub fn pack(&self, id: PackId) -> Option<&PackAsset> {
@@ -222,8 +225,8 @@ struct Flight {
 pub struct PackLoader {
     manifest_sha256: String,
     assets: Vec<PackAsset>,
-    memory: BTreeMap<PackId, Rc<[u8]>>,
-    flights: BTreeMap<PackId, Flight>,
+    memory: SmallMap<PackId, Rc<[u8]>>,
+    flights: SmallMap<PackId, Flight>,
     persistent: bool,
     pruned: bool,
 }
@@ -233,8 +236,8 @@ impl PackLoader {
         Self {
             manifest_sha256: manifest.sha256.clone(),
             assets: manifest.packs().to_vec(),
-            memory: BTreeMap::new(),
-            flights: BTreeMap::new(),
+            memory: SmallMap::default(),
+            flights: SmallMap::default(),
             persistent: true,
             pruned: false,
         }
@@ -285,7 +288,7 @@ impl PackLoader {
     }
 
     fn fail(&mut self, id: PackId, code: WebErrorCode) -> Vec<LoadAction> {
-        let waiters = self.flights.remove(&id).map_or(1, |flight| flight.waiters);
+        let waiters = self.flights.remove(id).map_or(1, |flight| flight.waiters);
         vec![LoadAction::Fail { id, code, waiters }]
     }
 
@@ -299,7 +302,7 @@ impl PackLoader {
                 waiters: 1,
             }];
         };
-        if let Some(bytes) = self.memory.get(&id).cloned() {
+        if let Some(bytes) = self.memory.get(id).cloned() {
             if verify_pack(&asset.key, &bytes).is_ok() {
                 self.report(&asset.key, PackSource::Memory, "ok", None);
                 return vec![LoadAction::Deliver {
@@ -309,9 +312,9 @@ impl PackLoader {
                     waiters: 1,
                 }];
             }
-            self.memory.remove(&id);
+            self.memory.remove(id);
         }
-        if let Some(flight) = self.flights.get_mut(&id) {
+        if let Some(flight) = self.flights.get_mut(id) {
             flight.waiters += 1;
             return Vec::new();
         }
@@ -339,7 +342,7 @@ impl PackLoader {
     fn deliver(&mut self, asset: &PackAsset, bytes: Rc<[u8]>, source: PackSource) -> LoadAction {
         let id = asset.key.id;
         self.memory.insert(id, bytes.clone());
-        let waiters = self.flights.remove(&id).map_or(1, |flight| flight.waiters);
+        let waiters = self.flights.remove(id).map_or(1, |flight| flight.waiters);
         self.report(&asset.key, source, "ok", None);
         LoadAction::Deliver {
             id,
@@ -358,7 +361,7 @@ impl PackLoader {
         let Some(asset) = self.asset(id).cloned() else {
             return Vec::new();
         };
-        if !self.flights.contains_key(&id) {
+        if !self.flights.contains_key(id) {
             return Vec::new();
         }
         let fetch = |bypass_cache| LoadAction::Fetch {
@@ -379,7 +382,7 @@ impl PackLoader {
                     // Evict the corrupt entry and retry the pinned asset once, past
                     // the HTTP cache.
                     self.report(&asset.key, PackSource::Cache, "evicted", Some(code));
-                    if let Some(flight) = self.flights.get_mut(&id) {
+                    if let Some(flight) = self.flights.get_mut(id) {
                         flight.refetched = true;
                     }
                     vec![
@@ -402,7 +405,7 @@ impl PackLoader {
         let Some(asset) = self.asset(id).cloned() else {
             return Vec::new();
         };
-        let Some(refetched) = self.flights.get(&id).map(|flight| flight.refetched) else {
+        let Some(refetched) = self.flights.get(id).map(|flight| flight.refetched) else {
             return Vec::new();
         };
         let bytes = match result {
@@ -433,7 +436,7 @@ impl PackLoader {
             }
             Err(code) if !refetched => {
                 self.report(&asset.key, PackSource::Network, "failed", Some(code));
-                if let Some(flight) = self.flights.get_mut(&id) {
+                if let Some(flight) = self.flights.get_mut(id) {
                     flight.refetched = true;
                 }
                 vec![LoadAction::Fetch {
@@ -459,7 +462,7 @@ impl PackLoader {
         let retry = self
             .asset(id)
             .map(|asset| asset.key.cache_key())
-            .zip(self.memory.get(&id).cloned());
+            .zip(self.memory.get(id).cloned());
         match retry {
             Some((key, bytes)) if !self.pruned => {
                 self.pruned = true;
@@ -479,7 +482,7 @@ impl PackLoader {
 
     /// Digest of the compressed bytes held in memory, for diagnostics in tests.
     pub fn held(&self, id: PackId) -> Option<String> {
-        self.memory.get(&id).map(|bytes| hex(&sha256_bytes(bytes)))
+        self.memory.get(id).map(|bytes| hex(&sha256_bytes(bytes)))
     }
 }
 

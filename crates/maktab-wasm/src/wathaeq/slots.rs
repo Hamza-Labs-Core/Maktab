@@ -53,6 +53,30 @@ impl SlotTable {
         }
     }
 
+    /// The pages of a file that was written anew. They keep their identities, and what was
+    /// done to them is part of the file now.
+    pub fn of_pages(ids: Vec<PageSlotId>) -> Self {
+        let slots: Vec<Slot> = ids
+            .into_iter()
+            .zip(0u32..)
+            .map(|(id, source_page)| Slot {
+                id,
+                source_page,
+                rotation: 0,
+            })
+            .collect();
+        Self {
+            initial: slots.clone(),
+            live: slots,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+        }
+    }
+
+    pub fn forget_redo(&mut self) {
+        self.redo_stack.clear();
+    }
+
     pub fn live(&self) -> &[Slot] {
         &self.live
     }

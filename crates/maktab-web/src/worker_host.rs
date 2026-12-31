@@ -16,7 +16,7 @@ use crate::nosos::fit::{most_scale, Fit};
 use crate::recovery::DocSource;
 use crate::supervisor::{
     apply_text_ops, replay_text, split_text_edit, Arrived, EngineStatus, Fault, HostAction, Stage,
-    WorkerSupervisor,
+    StudioTopic, WorkerSupervisor,
 };
 use crate::wathaeq::{TileCache, TileCacheKey};
 use js_sys::{Array, ArrayBuffer, Object, Reflect, Uint8Array};
@@ -40,6 +40,7 @@ use maktab_protocol::web::sheet::{
     CellDetail, CellRef, GridEdge, GridEdit, GridHit, GridPatch, GridViewport, SheetId,
     WorkbookSummary,
 };
+use maktab_protocol::web::studio::{StudioAsk, StudioEdit, StudioView};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -211,6 +212,24 @@ pub enum SceneHostEvent {
     },
 }
 
+/// Events delivered from the engine host to the side panel.
+#[derive(Clone, Debug)]
+pub enum StudioHostEvent {
+    View {
+        topic: StudioTopic,
+        rev: u32,
+        view: Box<StudioView>,
+    },
+    Failed {
+        topic: StudioTopic,
+        code: WebErrorCode,
+    },
+    /// A Word document with all letters.
+    Letters(Vec<u8>),
+    Refused(WebErrorCode),
+    Unchanged,
+}
+
 /// What the shell renders about the engine surface. It holds no document content.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EngineView {
@@ -356,6 +375,7 @@ struct Inner {
     on_pdf: Option<Rc<dyn Fn(PdfHostEvent)>>,
     on_sheet: Option<Rc<dyn Fn(SheetHostEvent)>>,
     on_scene: Option<Rc<dyn Fn(SceneHostEvent)>>,
+    on_studio: Option<Rc<dyn Fn(StudioHostEvent)>>,
     /// The page has the engine's Latin and Arabic fonts.
     /// Fonts the page was given: Latin, Arabic, and bold Latin.
     faces: [bool; 3],
@@ -705,6 +725,7 @@ impl EngineHost {
             on_pdf: None,
             on_sheet: None,
             on_scene: None,
+            on_studio: None,
             faces: [false; 3],
             active_slide: None,
             presenter_current_slide: None,
@@ -1054,6 +1075,43 @@ impl EngineHost {
         if let Some(cb) = cb {
             cb(event);
         }
+    }
+
+    pub fn set_studio_listener(&self, listener: impl Fn(StudioHostEvent) + 'static) {
+        self.0.borrow_mut().on_studio = Some(Rc::new(listener));
+    }
+
+    fn emit_studio(&self, event: StudioHostEvent) {
+        let cb = self.0.borrow().on_studio.clone();
+        if let Some(cb) = cb {
+            cb(event);
+        }
+    }
+
+    /// Make these changes of the side panel, all or none.
+    pub fn studio_edit(&self, edits: Vec<StudioEdit>) -> Result<(), WebErrorCode> {
+        let actions = {
+            let mut inner = self.0.borrow_mut();
+            let supervisor = inner.supervisor.as_mut().ok_or(WebErrorCode::Conflict)?;
+            supervisor.edit_all(edits.into_iter().map(Command::Studio).collect())?
+        };
+        let rejected = actions.iter().find_map(|action| match action {
+            HostAction::EditRejected(code) => Some(*code),
+            _ => None,
+        });
+        self.run(actions, None);
+        rejected.map_or(Ok(()), Err)
+    }
+
+    /// Ask something for the side panel. A recipient list comes with its bytes.
+    pub fn studio_ask(&self, ask: StudioAsk, list: Option<Rc<[u8]>>) -> Result<(), WebErrorCode> {
+        let actions = {
+            let mut inner = self.0.borrow_mut();
+            let supervisor = inner.supervisor.as_mut().ok_or(WebErrorCode::Conflict)?;
+            supervisor.studio_ask(ask, list)?
+        };
+        self.run(actions, None);
+        Ok(())
     }
 
     /// Submit one journaled Jadawel grid edit (carrying a validated CivilDate when applicable).
@@ -2273,6 +2331,10 @@ impl EngineHost {
                     | HostAction::SceneLine { .. }
                     // The answer to it is a save.
                     | HostAction::SceneLosses { .. }
+                    | HostAction::Studio { .. }
+                    | HostAction::StudioFailed { .. }
+                    | HostAction::StudioRefused(_)
+                    | HostAction::StudioUnchanged
             );
             if is_news
                 && queue
@@ -2804,6 +2866,30 @@ impl EngineHost {
                         jump,
                         nav_epoch,
                         nav_seq,
+                    });
+                }
+                HostAction::Studio { topic, rev, view } => {
+                    self.emit_studio(StudioHostEvent::View { topic, rev, view });
+                }
+                HostAction::StudioFailed { topic, code } => {
+                    self.emit_studio(StudioHostEvent::Failed { topic, code });
+                }
+                HostAction::StudioRefused(code) => {
+                    self.emit_studio(StudioHostEvent::Refused(code));
+                }
+                HostAction::StudioUnchanged => self.emit_studio(StudioHostEvent::Unchanged),
+                HostAction::StudioLetters { .. } => {
+                    let bytes = payload
+                        .filter(|_| !consumed)
+                        .and_then(|payload| payload.dyn_ref::<ArrayBuffer>())
+                        .map(|buffer| Uint8Array::new(buffer).to_vec());
+                    consumed = true;
+                    self.emit_studio(match bytes {
+                        Some(bytes) => StudioHostEvent::Letters(bytes),
+                        None => StudioHostEvent::Failed {
+                            topic: StudioTopic::Letters,
+                            code: WebErrorCode::BadFrame,
+                        },
                     });
                 }
                 HostAction::SheetConflict => {

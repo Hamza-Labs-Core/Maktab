@@ -189,6 +189,7 @@ pub(crate) fn identify(bytes: &[u8], hint: &str) -> Option<(EngineKind, LocalFor
         EngineKind::Jadawel if head.contains(&b'\t') => LocalFormat::Tsv,
         EngineKind::Jadawel => LocalFormat::Csv,
         EngineKind::Shara2e7 => LocalFormat::Pptx,
+        EngineKind::Rosoom if bytes.starts_with(b"PK") => LocalFormat::Vsdx,
         EngineKind::Rosoom => LocalFormat::Drawio,
     });
     Some((kind, format))
@@ -212,6 +213,8 @@ fn sniff_package(bytes: &[u8]) -> Option<EngineKind> {
         Some(EngineKind::Jadawel)
     } else if holds(b"ppt/presentation.xml") {
         Some(EngineKind::Shara2e7)
+    } else if holds(b"visio/document.xml") {
+        Some(EngineKind::Rosoom)
     } else {
         None
     }

@@ -832,15 +832,23 @@ fn worker_sources_respect_the_platform_guardrails() {
     );
     let wathaeq_dir = root.join("src").join("wathaeq");
     let jadawel_dir = root.join("src").join("jadawel");
-    // The Nosos worker's sources: the session, and the places of its caret.
-    let nosos_files = [
-        root.join("src").join("nosos.rs"),
-        root.join("src").join("nosos").join("caret.rs"),
-    ];
+    // The Nosos worker's sources: the session, and everything in `src/nosos/`.
+    let nosos_dir = root.join("src").join("nosos");
+    let nosos_file = root.join("src").join("nosos.rs");
+    let is_nosos_file =
+        |path: &std::path::Path| *path == nosos_file || path.starts_with(&nosos_dir);
     // The Rosoom worker's sources: `src/rosoom.rs` and every `src/rosoom_*.rs`. They build
     // only with the rosoom feature.
     let modules = std::fs::read_to_string(root.join("src").join("lib.rs")).unwrap();
     let modules = modules.replace('\r', "");
+    for engine in ["nosos", "wathaeq", "jadawel", "shara2e7"] {
+        assert!(
+            modules.contains(&format!(
+                "#[cfg(feature = \"{engine}\")]\npub mod {engine};\n"
+            )),
+            "{engine} builds without its feature"
+        );
+    }
     let is_rosoom_file = |path: &std::path::Path| {
         let name = path.file_stem().and_then(|name| name.to_str());
         let Some(name) = name.filter(|name| *name == "rosoom" || name.starts_with("rosoom_"))
@@ -896,7 +904,7 @@ fn worker_sources_respect_the_platform_guardrails() {
                 );
             }
         }
-        if !nosos_files.contains(path) {
+        if !is_nosos_file(path) {
             for shared in ["maktab-kit", "maktab_kit"] {
                 assert!(
                     !text.contains(shared),
@@ -905,7 +913,7 @@ fn worker_sources_respect_the_platform_guardrails() {
                 );
             }
         }
-        if !nosos_files.contains(path) && !path.starts_with(&jadawel_dir) {
+        if !is_nosos_file(path) && !path.starts_with(&jadawel_dir) {
             for engine_crate in [
                 "nosos-core",
                 "nosos_core",

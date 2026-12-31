@@ -17,6 +17,7 @@ use crate::compositor::{
     plan_grid, plan_tiles, FrameLedger, FRAME_CREDITS, MAX_FRAME_CACHE_BYTES, MAX_SURFACE_PX,
 };
 use crate::recovery::{recovery_for_worker, DocSource, Entry, Journal};
+use crate::small::SmallMap;
 use maktab_protocol::web::frame::{
     check_attachment, release_tag, Attachment, Caps, CaretAsk, CaretRequest, CaretView, Command,
     CommandFamily, DocEdit, Envelope, FrameMeta, Meta, Op, Reply, Request, SpanChange, TextEdit,
@@ -37,10 +38,11 @@ use maktab_protocol::web::sheet::{
     CellDetail, CellRef, ColId, GridEdge, GridHit, GridNavDirection, GridPatch, GridViewport,
     RowId, SheetId, SheetReply, SheetRequest, WorkbookSummary,
 };
+use maktab_protocol::web::studio::{StudioAsk, StudioView, MAX_RECIPIENT_BYTES};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_protocol::{OperationId, RequestId};
 use maktab_telemetry::LocalWebContext;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::rc::Rc;
 use uuid::Uuid;
 
@@ -154,6 +156,37 @@ pub enum Arrived {
     Bitmap,
     /// Anything else, including an oversized buffer.
     Other,
+}
+
+/// What a side panel asked for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StudioTopic {
+    Merge,
+    Recipients,
+    Recipient(u32),
+    Letters,
+    Pivot,
+    Designs,
+    Layers(u32),
+    Form,
+    /// The text of a field, and which of the texts typed there it is.
+    Check(u16, u32),
+}
+
+impl StudioTopic {
+    pub const fn of(ask: &StudioAsk) -> Self {
+        match ask {
+            StudioAsk::Merge => Self::Merge,
+            StudioAsk::Recipients { .. } => Self::Recipients,
+            StudioAsk::Recipient { index, .. } => Self::Recipient(*index),
+            StudioAsk::Letters { .. } => Self::Letters,
+            StudioAsk::Pivot(_) => Self::Pivot,
+            StudioAsk::Designs => Self::Designs,
+            StudioAsk::Layers { page } => Self::Layers(*page),
+            StudioAsk::Form => Self::Form,
+            StudioAsk::Check { field, draft, .. } => Self::Check(*field, *draft),
+        }
+    }
 }
 
 /// One step for the host to perform.
@@ -337,6 +370,24 @@ pub enum HostAction {
     Sharpen {
         ms: u32,
     },
+    /// The answer for a side panel, at this revision.
+    Studio {
+        topic: StudioTopic,
+        rev: u32,
+        view: Box<StudioView>,
+    },
+    StudioFailed {
+        topic: StudioTopic,
+        code: WebErrorCode,
+    },
+    /// The payload of the message being handled is the file with all letters.
+    StudioLetters {
+        len: u32,
+    },
+    /// The worker refused a change of a side panel, and left the document as it was.
+    StudioRefused(WebErrorCode),
+    /// A change of a side panel was already there.
+    StudioUnchanged,
 }
 
 /// The worker tries a slide in its full size again once nobody changed it for 5 seconds. Its
@@ -405,6 +456,7 @@ enum Pending {
         format: LocalFormat,
         rtl: bool,
     },
+    Studio(StudioTopic),
 }
 
 /// A picture of a slide the worker is asked for.
@@ -537,7 +589,7 @@ pub struct WorkerSupervisor {
     /// Diagram page the worker has open. A fresh worker starts on the first one.
     worker_page: u32,
     font_epoch: u32,
-    pending: BTreeMap<u32, Pending>,
+    pending: SmallMap<u32, Pending>,
     sorter: VecDeque<u64>,
     /// Pictures of slides that did not come, to be asked for once the worker has room.
     late: VecDeque<SlideRender>,
@@ -562,6 +614,12 @@ pub struct WorkerSupervisor {
     /// The shell was told what a file in this format would lose, and has not said yet
     /// whether to write it. Later saves come after it.
     asking: Option<LocalFormat>,
+    /// The recipient list the worker has taken, and whether tabs part its columns. A fresh
+    /// worker is given it again. It is never journaled or stored.
+    recipients: Option<(bool, Rc<[u8]>)>,
+    /// Lists on their way to the worker, which answers them in this order. Until it takes
+    /// one, it goes on with the list it has.
+    offered: VecDeque<(bool, Rc<[u8]>)>,
     /// Formats of the saves that ended in [`HostAction::ExportFailed`].
     failed_saves: Vec<LocalFormat>,
     drafts: Vec<Op>,
@@ -660,7 +718,7 @@ impl WorkerSupervisor {
             has_faces: false,
             worker_page: 0,
             font_epoch: 0,
-            pending: BTreeMap::new(),
+            pending: SmallMap::default(),
             sorter: VecDeque::new(),
             late: VecDeque::new(),
             shown_slide: None,
@@ -672,6 +730,8 @@ impl WorkerSupervisor {
             redescribe: false,
             export_waiting: VecDeque::new(),
             asking: None,
+            recipients: None,
+            offered: VecDeque::new(),
             failed_saves: Vec::new(),
             drafts: Vec::new(),
             tiles: VecDeque::new(),
@@ -857,6 +917,7 @@ impl WorkerSupervisor {
         self.worker_page = 0;
         self.stage = Stage::Booting;
         self.pending.clear();
+        self.offered.clear();
         self.sorter.clear();
         self.late.clear();
         self.is_soft = false;
@@ -906,6 +967,7 @@ impl WorkerSupervisor {
         self.lose_sent_saves(&mut out, false);
         self.drop_waiting_export(&mut out, WebErrorCode::Cancelled);
         self.asking = None;
+        self.recipients = None;
         self.source = Some(source);
         self.journal.clear();
         self.ledger.abandon();
@@ -1079,7 +1141,7 @@ impl WorkerSupervisor {
         };
         self.stage = Stage::Replaying;
         self.weigh(&op);
-        let timeout = if matches!(op.command, Command::Grid(_)) {
+        let timeout = if matches!(op.command, Command::Grid(_) | Command::Studio(_)) {
             CALC_WATCHDOG_MS
         } else {
             EDIT_WATCHDOG_MS
@@ -1157,6 +1219,9 @@ impl WorkerSupervisor {
         if self.scene_text.is_some() {
             self.ask_text_style(out);
         }
+        if let Some(list) = self.recipients.clone() {
+            self.send_recipients(out, list);
+        }
         self.ask_line(out);
         self.schedule_paint(out);
         self.pump_edits(out);
@@ -1187,13 +1252,27 @@ impl WorkerSupervisor {
     /// `resend` that is so for all of them.
     fn invalidate(&mut self, out: &mut Vec<HostAction>, resend: bool) {
         self.lose_sent_saves(out, resend);
+        // A panel does not wait for answers that cannot come.
+        out.extend(self.pending.values().filter_map(|pending| match pending {
+            Pending::Studio(topic) => Some(HostAction::StudioFailed {
+                topic: *topic,
+                code: WebErrorCode::Trap,
+            }),
+            _ => None,
+        }));
         self.pending.clear();
+        self.offered.clear();
         if let Some(edit) = self.in_flight.take() {
             self.journal.release(edit.reserved);
             self.queued.push_front(edit.op);
         }
         let typed = |op: &Op| matches!(op.command, Command::SceneOp(SceneOp::Type(_)));
         if !resend && !self.queued.iter().all(typed) {
+            // What a panel changed is offered again as a draft, like any other edit.
+            let studio = |op: &Op| matches!(op.command, Command::Studio(_));
+            if self.queued.iter().any(studio) {
+                out.push(HostAction::StudioUnchanged);
+            }
             self.drafts.extend(self.queued.drain(..));
         }
         self.ledger.abandon();
@@ -1288,7 +1367,7 @@ impl WorkerSupervisor {
         let waiting = if request == BOOT_REQUEST {
             matches!(self.stage, Stage::Booting | Stage::Handshaking)
         } else {
-            self.pending.contains_key(&request)
+            self.pending.contains_key(request)
         };
         if !waiting {
             return out;
@@ -1339,6 +1418,7 @@ impl WorkerSupervisor {
         self.drop_waiting_export(&mut out, WebErrorCode::Cancelled);
         self.stage = Stage::Idle;
         self.source = None;
+        self.recipients = None;
         self.journal.clear();
         self.drafts.clear();
         self.meta = None;
@@ -1401,7 +1481,11 @@ impl WorkerSupervisor {
     /// the worker would refuse never leaves the shell.
     pub fn edit_all(&mut self, commands: Vec<Command>) -> Result<Vec<HostAction>, WebErrorCode> {
         let family = CommandFamily::of_engine(self.engine);
-        if commands.iter().any(|command| command.family() != family) {
+        let fits = |command: &Command| match command {
+            Command::Studio(edit) => edit.engine() == self.engine,
+            _ => command.family() == family,
+        };
+        if !commands.iter().all(fits) {
             return Err(WebErrorCode::Unsupported);
         }
         if !matches!(self.stage, Stage::Ready | Stage::Replaying | Stage::Opening)
@@ -1424,6 +1508,7 @@ impl WorkerSupervisor {
                 Command::Sheet(edit) => edit.input.len() > MAX_COMMAND_TEXT_BYTES,
                 Command::Pdf(edit) => !edit.is_within_limits(),
                 Command::Grid(edit) => !edit.is_within_limits(),
+                Command::Studio(edit) => !edit.is_within_limits(),
                 Command::SceneOp(op) => !op.is_within_limits(),
                 Command::Scene(_) | Command::Doc(_) => false,
                 Command::Span(edit) => {
@@ -1483,7 +1568,7 @@ impl WorkerSupervisor {
             }
         };
         self.weigh(&op);
-        let timeout = if matches!(op.command, Command::Grid(_)) {
+        let timeout = if matches!(op.command, Command::Grid(_) | Command::Studio(_)) {
             CALC_WATCHDOG_MS
         } else {
             EDIT_WATCHDOG_MS
@@ -2137,6 +2222,50 @@ impl WorkerSupervisor {
         }
     }
 
+    /// Ask something for a side panel. A recipient list comes with its bytes.
+    pub fn studio_ask(
+        &mut self,
+        ask: StudioAsk,
+        list: Option<Rc<[u8]>>,
+    ) -> Result<Vec<HostAction>, WebErrorCode> {
+        if self.stage != Stage::Ready || ask.engine() != self.engine {
+            return Err(WebErrorCode::Conflict);
+        }
+        let mut out = Vec::new();
+        if let StudioAsk::Recipients { tabs, .. } = ask {
+            let list = list.ok_or(WebErrorCode::BadFrame)?;
+            if list.is_empty() || list.len() > MAX_RECIPIENT_BYTES as usize {
+                return Err(WebErrorCode::Limit);
+            }
+            self.send_recipients(&mut out, (tabs, list));
+            return Ok(out);
+        }
+        let topic = StudioTopic::of(&ask);
+        self.send(
+            &mut out,
+            Request::Studio(ask),
+            None,
+            Some((Pending::Studio(topic), OPEN_WATCHDOG_MS)),
+        )?;
+        Ok(out)
+    }
+
+    fn send_recipients(&mut self, out: &mut Vec<HostAction>, (tabs, list): (bool, Rc<[u8]>)) {
+        let ask = StudioAsk::Recipients {
+            tabs,
+            len: u32::try_from(list.len()).unwrap_or(u32::MAX),
+        };
+        let sent = self.send(
+            out,
+            Request::Studio(ask),
+            Some(Rc::clone(&list)),
+            Some((Pending::Studio(StudioTopic::Recipients), OPEN_WATCHDOG_MS)),
+        );
+        if sent.is_ok() {
+            self.offered.push_back((tabs, list));
+        }
+    }
+
     /// Request a fresh Wathaeq PDF document summary and security report.
     pub fn pdf_inspect(&mut self) -> Vec<HostAction> {
         let mut out = Vec::new();
@@ -2201,7 +2330,7 @@ impl WorkerSupervisor {
             let old_searches: Vec<u32> = self
                 .pending
                 .iter()
-                .filter_map(|(&req_id, p)| matches!(p, Pending::PdfSearch).then_some(req_id))
+                .filter_map(|(req_id, p)| matches!(p, Pending::PdfSearch).then_some(*req_id))
                 .collect();
             for req_id in old_searches {
                 let _ = self.send(&mut out, Request::Cancel(req_id), None, None);
@@ -2226,7 +2355,7 @@ impl WorkerSupervisor {
         let stale_tiles: Vec<u32> = self
             .pending
             .iter()
-            .filter_map(|(&req_id, p)| matches!(p, Pending::PdfTile { .. }).then_some(req_id))
+            .filter_map(|(req_id, p)| matches!(p, Pending::PdfTile { .. }).then_some(*req_id))
             .collect();
         for req_id in stale_tiles {
             let _ = self.send(&mut out, Request::Cancel(req_id), None, None);
@@ -2776,7 +2905,7 @@ impl WorkerSupervisor {
             self.fail(&mut out, Fault::Transfer);
             return out;
         }
-        let Some(pending) = self.pending.remove(&envelope.request) else {
+        let Some(pending) = self.pending.remove(envelope.request) else {
             discard(&mut out);
             return out;
         };
@@ -2933,6 +3062,9 @@ impl WorkerSupervisor {
             ) => {
                 if let Some(edit) = self.in_flight.take() {
                     self.journal.release(edit.reserved);
+                    if matches!(edit.op.command, Command::Studio(_)) {
+                        out.push(HostAction::StudioUnchanged);
+                    }
                 }
                 out.push(HostAction::EditUnchanged {
                     rev: self.rev.saturating_add(1),
@@ -2954,14 +3086,26 @@ impl WorkerSupervisor {
                 }
             }
             (Pending::Edit, Reply::Failed { code, .. }) => {
+                let mut refused = Vec::new();
                 if let Some(edit) = self.in_flight.take() {
                     self.journal.release(edit.reserved);
-                    self.refused.push(edit.op);
+                    refused.push(edit.op);
                 }
                 // Later edits were typed on top of the refused one. They are not sent, but
                 // kept for the shell to offer again.
-                self.refused.extend(self.queued.drain(..));
-                out.push(HostAction::EditRejected(code));
+                refused.extend(self.queued.drain(..));
+                // A panel says itself that its change was not made. Other edits behind it are
+                // offered again as usual.
+                let studio = |op: &Op| matches!(op.command, Command::Studio(_));
+                let of_panel = refused.first().is_some_and(studio);
+                if of_panel {
+                    out.push(HostAction::StudioRefused(code));
+                    refused.retain(|op| !studio(op));
+                }
+                if !of_panel || !refused.is_empty() {
+                    out.push(HostAction::EditRejected(code));
+                }
+                self.refused.append(&mut refused);
                 self.drop_waiting_export(&mut out, code);
                 self.request_scene_inspect(&mut out);
                 self.line_after_edit(&mut out);
@@ -3285,6 +3429,30 @@ impl WorkerSupervisor {
             (Pending::SceneLosses { format, .. }, Reply::Failed { code, .. }) => {
                 self.save_failed(&mut out, format, code);
                 self.send_waiting_export(&mut out);
+            }
+            (Pending::Studio(StudioTopic::Letters), Reply::Bytes { len }) => {
+                out.push(HostAction::StudioLetters { len });
+            }
+            (Pending::Studio(topic), Reply::Studio(view)) if topic != StudioTopic::Letters => {
+                if topic == StudioTopic::Recipients {
+                    self.recipients = self.offered.pop_front();
+                }
+                out.push(HostAction::Studio {
+                    topic,
+                    rev: envelope.rev,
+                    view: Box::new(view),
+                });
+            }
+            (Pending::Studio(topic), Reply::Failed { code, .. }) => {
+                if topic == StudioTopic::Recipients {
+                    // The worker goes on with the list it had, unless it was given that very
+                    // one again and has none now.
+                    let lost = self.offered.pop_front().zip(self.recipients.as_ref());
+                    if lost.is_some_and(|((_, lost), (_, had))| Rc::ptr_eq(&lost, had)) {
+                        self.recipients = None;
+                    }
+                }
+                out.push(HostAction::StudioFailed { topic, code });
             }
             // A reply of the wrong kind for its request is a protocol violation.
             (pending, _) => {

@@ -33,6 +33,10 @@ public final class ViewerModel: Identifiable {
     public private(set) var save: SaveReport?
     public private(set) var signatures: SignatureSummary?
     public private(set) var strokes: [PlacedStroke] = []
+    /// What can be taken back, and done again.
+    public private(set) var history = EditHistory(canUndo: false, canRedo: false)
+    /// Goes up with every change that was made here, so a sheet reads the document again.
+    public private(set) var changes = 0
 
     /// Called when there is something new to draw.
     @ObservationIgnored public var onFrame: () -> Void = {}
@@ -56,6 +60,8 @@ public final class ViewerModel: Identifiable {
     @ObservationIgnored private var resting: Task<Void, Never>?
     /// The last stroke that is being written down.
     @ObservationIgnored private var keeping: Task<Void, Never>?
+    /// Strokes that the core does not know yet.
+    @ObservationIgnored private var unsaved = Set<String>()
 
     public init(core: CoreActor, document: OpenDocument, title: String, staged: String?, shared: SharedDocument? = nil, account: SignIn? = nil) {
         self.shared = shared
@@ -195,8 +201,72 @@ public final class ViewerModel: Identifiable {
     public func edit(_ block: EditBlock, _ pending: TextInput.Pending) async throws -> EditBlock {
         let receipt = try await core.edit(document, block, pending.change, ime: pending.ime)
         save = receipt.save
+        if let now = try? await core.history(document) { history = now }
+        changes += 1
         wake()
         return receipt.block
+    }
+
+    /// A paragraph or a cell as it is now.
+    public func block(_ target: EditTarget) async throws -> EditBlock { try await core.block(document, target) }
+
+    // MARK: Everything else that can be changed
+
+    /// Do `command` on the document as it is now. False when it changes nothing.
+    @discardableResult
+    public func change(_ command: StudioCommand) async throws -> Bool {
+        try await receive { [core, document] in try await core.change(document, command) }
+    }
+
+    /// The same for a sheet that is closing and cannot wait.
+    public func changeLater(_ command: StudioCommand, refused: @escaping @MainActor (any Error) -> Void) {
+        Task {
+            do { try await change(command) } catch { refused(error) }
+        }
+    }
+
+    public func undoEdit() async throws {
+        try await receive { [core, document] in try await core.undoEdit(document) }
+    }
+
+    public func redoEdit() async throws {
+        try await receive { [core, document] in try await core.redoEdit(document) }
+    }
+
+    @discardableResult
+    private func receive(_ work: @Sendable () async throws -> StudioReceipt) async throws -> Bool {
+        let receipt: StudioReceipt
+        do {
+            receipt = try await work()
+        } catch {
+            // It may have forgotten what can be taken back.
+            if let now = try? await core.history(document) { history = now }
+            throw error
+        }
+        save = receipt.save
+        history = receipt.history
+        guard receipt.changed else { return false }
+        // Strokes go with their slides.
+        if info.engine == .shara2e7, let kept = try? await core.strokes(document) {
+            strokes = kept + strokes.filter { stroke in unsaved.contains(stroke.id) && !kept.contains { $0.id == stroke.id } }
+        }
+        changes += 1
+        wake()
+        onFrame()
+        return true
+    }
+
+    public func look(block: UInt32, start: UInt32, end: UInt32) async throws -> TextLook {
+        try await core.look(document, block: block, start: start, end: end)
+    }
+
+    public func objects(slide: Int) async throws -> [SlideObject] { try await core.objects(document, slide: UInt32(slide)) }
+    public func layers(page: Int) async throws -> [LayerInfo] { try await core.layers(document, page: UInt32(page)) }
+    public func form() async throws -> FormInfo { try await core.form(document) }
+
+    /// What keeps a field from taking `text`, if anything does.
+    public func check(field: UInt32, text: String) async throws -> FieldIssue? {
+        try await core.check(document, field: field, text: text)
     }
 
     // MARK: Pen
@@ -205,10 +275,12 @@ public final class ViewerModel: Identifiable {
     public func keep(_ stroke: InkStroke, page: Int, refused: @escaping @MainActor (any Error) -> Void) {
         let placed = PlacedStroke(id: UUID().uuidString.lowercased(), surface: UInt32(page), stroke: stroke)
         strokes.append(placed)
+        unsaved.insert(placed.id)
         onFrame()
         let before = keeping
         keeping = Task {
             await before?.value
+            defer { unsaved.remove(placed.id) }
             do {
                 save = try await core.keep(document, stroke: placed)
             } catch {

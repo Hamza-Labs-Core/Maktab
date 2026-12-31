@@ -3301,3 +3301,198 @@ li:hover > .item-menu:not([open]), li:focus-within > .item-menu:not([open]) { op
 #pdfOrganizerList .item-menu[open] { z-index: 2; padding: 4px; box-shadow: 0 3px 12px #0003; }
 #pdfOrganizerList .pdf-org-actions { flex-direction: column; align-items: stretch; }
 .app-card .app-badge svg { width: 44px; height: 44px; }
+
+/* The panel beside the open document: letters, pivot, designs, layers and forms.
+   A quiet card without colour, so the document stays the loudest thing on the screen. */
+.studio {
+  --s-surface: #151515;
+  --s-field: #202020;
+  --s-subtle: #1c1c1c;
+  --s-on: #333333;
+  --s-main: #ffffff;
+  --s-on-main: #111111;
+  --s-ink: #ffffff;
+  --s-muted: #a3a3a3;
+  --s-line: #333333;
+  --s-strong: #7e7e7e;
+  --s-rule: #252525;
+  --s-bad: #ff9a9a;
+  position: absolute;
+  z-index: 4;
+  inset-block: 8px;
+  inset-inline-end: 8px;
+  width: 320px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--s-surface);
+  color: var(--s-ink);
+  border: 1px solid var(--s-rule);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  font-size: 13px;
+  line-height: 18px;
+}
+html[data-theme="light"] .studio {
+  --s-surface: #ffffff;
+  --s-field: #fafafa;
+  --s-subtle: #f4f4f4;
+  --s-on: #e8e8e8;
+  --s-main: #111111;
+  --s-on-main: #ffffff;
+  --s-ink: #050505;
+  --s-muted: #5f5f5f;
+  --s-line: #dddddd;
+  --s-strong: #757575;
+  --s-rule: #e2e2e2;
+  --s-bad: #a61b1b;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.06);
+}
+.active.editor-view:has(> .studio) { position: relative; padding-inline-end: 336px; }
+.editor-view:has(> .studio) #sheetTabs { inset-inline-end: 336px; }
+.studio-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 16px;
+  border-block-end: 1px solid var(--s-rule);
+}
+.studio-head h2 { margin: 0; font-size: 14px; font-weight: 700; letter-spacing: -0.02em; }
+html[dir="rtl"] .studio-head h2 { letter-spacing: 0; }
+.studio-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  padding: 14px 16px 16px;
+}
+.studio-body[aria-busy="true"] { cursor: progress; }
+.studio-row { flex: none; min-width: 0; margin: 0; padding: 0; }
+.studio :is(button, input, select, textarea) { font: inherit; }
+.studio :is(button, input, select, textarea):focus-visible { outline: 2px solid var(--s-ink); outline-offset: 2px; }
+.studio .icon-btn {
+  width: 28px;
+  height: 28px;
+  border-color: transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--s-ink);
+}
+.studio .icon-btn:hover:not(:disabled) { background: var(--s-on); }
+.studio .icon-btn[aria-pressed="true"] { background: var(--s-on); border-color: var(--s-strong); }
+.studio .icon-btn svg { width: 15px; height: 15px; }
+.studio-tabs { display: flex; gap: 4px; padding: 3px; border-radius: 30px; background: var(--s-subtle); }
+.studio-tabs .studio-btn { flex: 1; min-width: 0; border-color: transparent; background: transparent; padding-inline: 6px; }
+.studio-tabs .studio-btn[aria-pressed="true"] { background: var(--s-main); color: var(--s-on-main); }
+.studio-role { font-size: 12px; font-weight: 400; color: var(--s-muted); }
+.studio-note { font-size: 12px; color: var(--s-muted); overflow-wrap: anywhere; }
+.studio-note.bad, .studio-problem { color: var(--s-bad); }
+.studio-items {
+  list-style: none;
+  max-height: 232px;
+  overflow: auto;
+  border: 1px solid var(--s-rule);
+  border-radius: 3px;
+}
+.studio-item { display: flex; align-items: center; gap: 4px; padding: 3px 5px; min-height: 34px; border-inline-start: 3px solid transparent; }
+.studio-item + .studio-item { border-block-start: 1px solid var(--s-rule); }
+.studio-item:has(> .studio-pick[aria-pressed="true"]) { background: var(--s-on); border-inline-start-color: var(--s-main); }
+.studio-pick {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 4px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+button.studio-pick { cursor: pointer; }
+.studio-item:has(> button.studio-pick):hover { background: var(--s-subtle); }
+.studio-item:has(> button.studio-pick[aria-pressed="true"]):hover { background: var(--s-on); }
+.studio-meta { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--s-muted); }
+.studio-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(64px, 1fr)); gap: 10px; }
+.studio-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.studio-label { font-size: 12px; color: var(--s-muted); }
+.studio-label.must::after { content: ' *'; color: var(--s-bad); }
+.studio-input {
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 4px 8px;
+  color: var(--s-ink);
+  background: var(--s-field);
+  border: 1px solid var(--s-strong);
+  border-radius: 3px;
+}
+textarea.studio-input { height: 68px; resize: vertical; }
+.studio-input[aria-invalid="true"] { border-color: var(--s-bad); }
+.studio-input:disabled { opacity: 0.6; }
+.studio-problem { font-size: 12px; }
+.studio-problem:empty { display: none; }
+.studio-check { display: flex; align-items: center; gap: 8px; min-height: 24px; cursor: pointer; }
+.studio-check input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--s-main); }
+.studio-color { width: 44px; height: 30px; padding: 2px; background: var(--s-field); border: 1px solid var(--s-strong); border-radius: 3px; cursor: pointer; }
+.studio-swatches { display: flex; flex-wrap: wrap; gap: 10px; padding: 4px; }
+.studio-swatch { width: 24px; height: 24px; padding: 0; border: 1px solid var(--s-strong); border-radius: 50%; cursor: pointer; }
+.studio-swatch[aria-pressed="true"] { outline: 2px solid var(--s-ink); outline-offset: 2px; }
+.studio-preview {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 6px 10px;
+  max-height: 200px;
+  overflow: auto;
+  padding: 10px;
+  border-radius: 5px;
+  background: var(--s-subtle);
+  font-size: 12px;
+}
+.studio-preview dt { color: var(--s-muted); overflow-wrap: anywhere; }
+.studio-preview dd { margin: 0; overflow-wrap: anywhere; }
+.studio-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.studio-btn {
+  min-height: 30px;
+  padding: 5px 14px;
+  color: var(--s-ink);
+  background: var(--s-subtle);
+  border: 1px solid var(--s-line);
+  border-radius: 30px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.studio-btn:hover:not(:disabled) { border-color: var(--s-strong); }
+.studio-btn.main { color: var(--s-on-main); background: var(--s-main); border-color: var(--s-main); }
+.studio-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* Areas of a PDF page that are marked to be taken out. */
+.studio-marks { position: absolute; inset: 0; overflow: clip; pointer-events: none; }
+.studio-marks.drawing { pointer-events: auto; cursor: crosshair; touch-action: none; }
+.studio-mark { position: absolute; background: rgba(0, 0, 0, 0.55); border: 2px solid #c81e1e; }
+.studio-mark.chosen { outline: 3px solid #ffffff; box-shadow: 0 0 0 5px #111111; }
+
+@media (max-width: 850px) {
+  .active.editor-view:has(> .studio) { padding-inline-end: 0; }
+  .editor-view:has(> .studio) #sheetTabs { inset-inline-end: 0; }
+  .studio { inset-block-start: auto; inset-inline: 8px; width: auto; height: min(58%, 460px); }
+}
+@media (pointer: coarse) {
+  .studio .icon-btn { width: 38px; height: 38px; }
+  .studio :is(.studio-btn, .studio-input:not(textarea), .studio-color) { min-height: 40px; }
+  .studio-check { min-height: 40px; }
+  .studio-swatch { width: 34px; height: 34px; }
+}
+@media (forced-colors: active) {
+  .studio, .studio-items, .studio-input, .studio-btn { border-color: CanvasText; }
+  .studio-btn[aria-pressed="true"], .studio-item:has(> .studio-pick[aria-pressed="true"]) { outline: 2px solid Highlight; outline-offset: -2px; }
+  .studio-swatch, .studio-mark { forced-color-adjust: none; }
+}
+@media print {
+  .studio, .studio-marks { display: none; }
+}

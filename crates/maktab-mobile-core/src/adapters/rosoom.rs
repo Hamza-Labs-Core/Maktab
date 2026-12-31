@@ -6,9 +6,11 @@ use super::BlockEdit;
 use super::{from_message, DocumentEngine, Raster};
 use crate::error::MobileError;
 use crate::pixels::{premultiply_channel, BYTES_PER_PIXEL};
+use crate::studio::{ArrangeWay, LayerInfo, StudioCommand};
 use crate::text_window::{EditBlock, EditTarget};
 use crate::tiles::{scale_of, PixelRect, Rounding, Surface};
-use rosoom_core::edit::DiagramSession;
+use rosoom_core::edit::{DiagramSession, Layer};
+use rosoom_core::layout::Layout;
 use rosoom_core::write::write_drawio;
 use rosoom_core::{Page, Transform};
 use rosoom_render::{drawio_bounds, render_tile, LocalText};
@@ -26,11 +28,63 @@ struct Sheet {
     paper: [u8; 4],
 }
 
+/// Most layers of one page.
+const MAX_LAYERS: usize = 256;
+
 pub(super) struct RosoomEngine {
     session: Option<DiagramSession>,
     format: maktab_protocol::web::LocalFormat,
     partial: bool,
     sheets: Vec<Sheet>,
+    /// The Visio file that was opened. A copy keeps what only Visio knows about it.
+    package: Vec<u8>,
+}
+
+/// Put a page on its paper. With the sheet it had before, it stays where it was as long as the
+/// drawing has room there: a hidden layer must not move everything else.
+fn sheet_of(mut page: Page, before: Option<&Sheet>) -> Sheet {
+    // Painted under every tile here, also outside the page.
+    let paper = page.background.take().unwrap_or(WHITE);
+    let ink = drawio_bounds(&page, &LocalText);
+    let (origin, size) = match ink {
+        Some(ink) => (
+            // Whole units keep the lines of a drawing on the pixels they were on.
+            ((ink.left() - MARGIN).floor(), (ink.top() - MARGIN).floor()),
+            (
+                (ink.width() + 2.0 * MARGIN).ceil() + 1.0,
+                (ink.height() + 2.0 * MARGIN).ceil() + 1.0,
+            ),
+        ),
+        None => ((0.0, 0.0), (page.width.max(1.0), page.height.max(1.0))),
+    };
+    let fits = before.filter(|old| {
+        ink.is_none()
+            || (old.origin.0 <= origin.0
+                && old.origin.1 <= origin.1
+                && old.origin.0 + old.size.0 >= origin.0 + size.0
+                && old.origin.1 + old.size.1 >= origin.1 + size.1)
+    });
+    let (origin, size) = fits.map_or((origin, size), |old| (old.origin, old.size));
+    Sheet {
+        page,
+        origin,
+        size,
+        paper,
+    }
+}
+
+const fn layout_of(way: ArrangeWay) -> Layout {
+    match way {
+        ArrangeWay::TopDown => Layout::TopDown,
+        ArrangeWay::LeftToRight => Layout::LeftToRight,
+        ArrangeWay::RightToLeft => Layout::RightToLeft,
+        ArrangeWay::Tree => Layout::Tree,
+        ArrangeWay::Organization => Layout::Organization,
+        ArrangeWay::Circle => Layout::Circle,
+        ArrangeWay::Organic => Layout::Organic,
+        ArrangeWay::MindMap => Layout::MindMap,
+        ArrangeWay::Compact => Layout::Compact,
+    }
 }
 
 impl RosoomEngine {
@@ -40,7 +94,19 @@ impl RosoomEngine {
     ) -> Result<Self, MobileError> {
         use maktab_protocol::web::LocalFormat;
         let mut partial = false;
+        let mut package = Vec::new();
         let session = match format {
+            LocalFormat::Vsdx => {
+                let parsed = rosoom_core::parse(bytes).map_err(|e| from_message(&e.to_string()))?;
+                partial = !parsed.unshown.is_empty() || !parsed.external.is_empty();
+                package = bytes.to_vec();
+                // The converter asks for a picture only for a shape it cannot take over. Such
+                // a file is shown as it is, and not changed.
+                DiagramSession::convert_visio(parsed.pages.iter(), true, |_, _| {
+                    Err(std::io::Error::other("unsupported").into())
+                })
+                .ok()
+            }
             LocalFormat::Odg | LocalFormat::Fodg => {
                 let (session, omitted) =
                     DiagramSession::from_odg(bytes).map_err(|e| from_message(&e.to_string()))?;
@@ -65,29 +131,7 @@ impl RosoomEngine {
                 .map_err(|e| from_message(&e.to_string()))?
                 .pages
         };
-        let mut sheets = Vec::with_capacity(pages.len());
-        for mut page in pages {
-            // Painted under every tile here, also outside the page.
-            let paper = page.background.take().unwrap_or(WHITE);
-            let ink = drawio_bounds(&page, &LocalText);
-            let (origin, size) = match ink {
-                Some(ink) => (
-                    // Whole units keep the lines of a drawing on the pixels they were on.
-                    ((ink.left() - MARGIN).floor(), (ink.top() - MARGIN).floor()),
-                    (
-                        (ink.width() + 2.0 * MARGIN).ceil() + 1.0,
-                        (ink.height() + 2.0 * MARGIN).ceil() + 1.0,
-                    ),
-                ),
-                None => ((0.0, 0.0), (page.width.max(1.0), page.height.max(1.0))),
-            };
-            sheets.push(Sheet {
-                page,
-                origin,
-                size,
-                paper,
-            });
-        }
+        let sheets: Vec<_> = pages.into_iter().map(|page| sheet_of(page, None)).collect();
         if sheets.is_empty() {
             return Err(MobileError::Unsupported);
         }
@@ -96,7 +140,38 @@ impl RosoomEngine {
             format,
             partial,
             sheets,
+            package,
         })
+    }
+
+    /// Show the pages as they are in the session.
+    fn redraw(&mut self) -> Result<(), MobileError> {
+        let session = self.session.as_ref().ok_or(MobileError::Internal)?;
+        let pages = (0..session.pages().len())
+            .map(|index| session.shown_page(index).lower())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| from_message(&e.to_string()))?;
+        let old = &self.sheets;
+        let sheets: Vec<_> = pages
+            .into_iter()
+            .enumerate()
+            .map(|(at, page)| sheet_of(page, old.get(at)))
+            .collect();
+        self.sheets = sheets;
+        Ok(())
+    }
+
+    fn step(&mut self, again: bool) -> Result<(), MobileError> {
+        let session = self.session.as_mut().ok_or(MobileError::Internal)?;
+        let done = if again {
+            session.redo()
+        } else {
+            session.undo()
+        };
+        if !done {
+            return Err(MobileError::Internal);
+        }
+        self.redraw()
     }
 }
 
@@ -172,19 +247,97 @@ impl DocumentEngine for RosoomEngine {
         Ok(())
     }
 
-    fn revert(&mut self) -> Result<(), MobileError> {
-        let session = self.session.as_mut().ok_or(MobileError::Internal)?;
-        if !session.undo() {
-            return Err(MobileError::Internal);
+    fn has_studio(&self) -> bool {
+        self.editable()
+    }
+
+    fn run(&mut self, command: &StudioCommand) -> Result<bool, MobileError> {
+        if !self.editable() {
+            return Err(MobileError::Unsupported);
         }
-        for (index, sheet) in self.sheets.iter_mut().enumerate() {
-            sheet.page = session
-                .shown_page(index)
-                .lower()
-                .map_err(|_| MobileError::Internal)?;
-            sheet.page.background = None;
+        let session = self.session.as_mut().ok_or(MobileError::Unsupported)?;
+        let before = session.revision();
+        let done = match command {
+            StudioCommand::AddLayer { page, name } => {
+                let at = *page as usize;
+                let shown = session.pages().get(at).ok_or(MobileError::Stale)?;
+                let count = shown.layers.len();
+                if count >= MAX_LAYERS {
+                    return Err(MobileError::BudgetExceeded);
+                }
+                let layer = Layer {
+                    name: name.trim().to_owned(),
+                    hidden: false,
+                    locked: false,
+                };
+                session.change_layer(at, count, layer)
+            }
+            StudioCommand::ChangeLayer {
+                page,
+                layer,
+                name,
+                hidden,
+                locked,
+            } => {
+                let (at, index) = (*page as usize, *layer as usize);
+                let shown = session.pages().get(at).ok_or(MobileError::Stale)?;
+                let next = Layer {
+                    name: name.clone(),
+                    hidden: *hidden,
+                    locked: *locked,
+                };
+                if *shown.layers.get(index).ok_or(MobileError::Stale)? == next {
+                    return Ok(false);
+                }
+                session.change_layer(at, index, next)
+            }
+            StudioCommand::ArrangeShapes { page, way } => {
+                let at = *page as usize;
+                if at >= session.pages().len() {
+                    return Err(MobileError::Stale);
+                }
+                session.arrange_nodes(at, layout_of(*way), &[]).map(|_| ())
+            }
+            _ => return Err(MobileError::Unsupported),
+        };
+        done.map_err(|e| from_message(&e.to_string()))?;
+        if session.revision() == before {
+            return Ok(false);
         }
-        Ok(())
+        if let Err(error) = self.redraw() {
+            if let Some(session) = &mut self.session {
+                session.undo();
+            }
+            return Err(error);
+        }
+        Ok(true)
+    }
+
+    fn undo(&mut self) -> Result<(), MobileError> {
+        self.step(false)
+    }
+
+    fn redo(&mut self) -> Result<(), MobileError> {
+        self.step(true)
+    }
+
+    fn layers(&self, page: u32) -> Result<Vec<LayerInfo>, MobileError> {
+        let session = self.session.as_ref().ok_or(MobileError::Unsupported)?;
+        let pages = session.pages();
+        let page = pages.get(page as usize).ok_or(MobileError::Stale)?;
+        let layers = page.layers.iter().enumerate().take(MAX_LAYERS);
+        Ok(layers
+            .map(|(at, layer)| {
+                let nodes = page.nodes.iter().filter(|node| node.layer == at).count();
+                let edges = page.edges.iter().filter(|edge| edge.layer == at).count();
+                LayerInfo {
+                    name: layer.name.clone(),
+                    hidden: layer.hidden,
+                    locked: layer.locked,
+                    items: (nodes + edges) as u32,
+                }
+            })
+            .collect())
     }
 
     fn surfaces(&self) -> Vec<Surface> {
@@ -261,6 +414,10 @@ impl DocumentEngine for RosoomEngine {
             }
             LocalFormat::Svg => drawing::svg(session),
             LocalFormat::Drawio => write_drawio(session).ok().map(String::into_bytes),
+            LocalFormat::Vsdx if !self.partial && !session.import_simplified() => {
+                let original = (self.format == format).then_some(self.package.as_slice());
+                session.write_vsdx(original).ok()
+            }
             _ => None,
         }
         .ok_or(MobileError::Unsupported)

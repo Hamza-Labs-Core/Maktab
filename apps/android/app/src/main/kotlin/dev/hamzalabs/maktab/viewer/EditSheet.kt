@@ -133,6 +133,18 @@ private fun Editor(block: EditBlock, model: ViewerModel, onError: (MobileExcepti
             scope.launch { if (save(input::pending)) onChange(block.copy(text = input.saved), true) }
         }
     }
+    val paragraph = (block.target as? EditTarget.Paragraph)?.block
+    if (paragraph != null && model.info.studio) {
+        LookBar(
+            model,
+            paragraph,
+            value.selection,
+            ready = { save(input::pending) },
+            // Another direction of the paragraph is another one of the text field.
+            onChanged = { onChange(model.withSession { it.editBlock(block.target) }, false) },
+            onError = onError,
+        )
+    }
     OutlinedTextField(
         value,
         { next ->

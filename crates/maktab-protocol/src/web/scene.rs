@@ -2426,6 +2426,13 @@ pub fn is_valid_scene_action(s: &str) -> bool {
             | "present_blank"
             | "present_end"
             | "present_recover"
+            | "apply_layout"
+            | "master"
+            | "theme"
+            | "layer"
+            | "pool"
+            | "lane"
+            | "arrange"
     )
 }
 

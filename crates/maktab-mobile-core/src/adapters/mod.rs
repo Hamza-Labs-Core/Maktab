@@ -15,8 +15,10 @@ pub(crate) use wathaeq::mobile_limits as pdf_limits;
 use crate::demo::EngineKind;
 use crate::error::MobileError;
 use crate::pixels::BYTES_PER_PIXEL;
+use crate::studio::{FieldIssue, FormInfo, LayerInfo, SlideObject, StudioCommand, TextLook};
 use crate::text_window::{EditBlock, EditTarget};
 use crate::tiles::{PixelRect, Surface};
+use std::ops::Range;
 use std::sync::atomic::AtomicBool;
 
 /// Premultiplied RGBA8 rows of one tile, without padding.
@@ -99,9 +101,50 @@ pub(crate) trait DocumentEngine {
         Err(MobileError::Unsupported)
     }
 
-    /// Take the last [`Self::apply`] back, after it could not be saved.
-    fn revert(&mut self) -> Result<(), MobileError> {
+    /// Whether there are [`StudioCommand`]s for this document.
+    fn has_studio(&self) -> bool {
+        false
+    }
+
+    /// Do `command` as one step of undo. `false` when it changes nothing.
+    fn run(&mut self, _command: &StudioCommand) -> Result<bool, MobileError> {
+        Err(MobileError::Unsupported)
+    }
+
+    /// Take the last [`Self::apply`] or [`Self::run`] back.
+    fn undo(&mut self) -> Result<(), MobileError> {
         Err(MobileError::Internal)
+    }
+
+    /// Do again what [`Self::undo`] took back last.
+    fn redo(&mut self) -> Result<(), MobileError> {
+        Err(MobileError::Internal)
+    }
+
+    fn text_look(&self, _block: u32, _start: u32, _end: u32) -> Result<TextLook, MobileError> {
+        Err(MobileError::Unsupported)
+    }
+
+    fn slide_objects(&self, _slide: u32) -> Result<Vec<SlideObject>, MobileError> {
+        Err(MobileError::Unsupported)
+    }
+
+    /// The numbers of the paragraphs on a slide, among those of the whole document.
+    fn slide_blocks(&self, _slide: u32) -> Option<Range<u32>> {
+        None
+    }
+
+    fn layers(&self, _page: u32) -> Result<Vec<LayerInfo>, MobileError> {
+        Err(MobileError::Unsupported)
+    }
+
+    fn form(&self) -> Result<FormInfo, MobileError> {
+        Err(MobileError::Unsupported)
+    }
+
+    /// What keeps a field from taking `text`, if anything does.
+    fn check_field(&self, _field: u32, _text: &str) -> Result<Option<FieldIssue>, MobileError> {
+        Err(MobileError::Unsupported)
     }
 
     /// The document with its edits, in its own format.

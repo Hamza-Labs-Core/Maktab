@@ -256,7 +256,12 @@ impl PdfRig {
                     | HostAction::Sharpen { .. }
                     | HostAction::DrawSharp { .. }
                     | HostAction::PatchSharp { .. }
-                    | HostAction::DrawSlideFrame { .. } => {}
+                    | HostAction::DrawSlideFrame { .. }
+                    | HostAction::Studio { .. }
+                    | HostAction::StudioFailed { .. }
+                    | HostAction::StudioLetters { .. }
+                    | HostAction::StudioRefused(_)
+                    | HostAction::StudioUnchanged => {}
                 }
             }
             assert!(
@@ -1044,6 +1049,56 @@ fn page_jump_past_the_summary_survives_a_worker_restart_and_a_shorter_document()
     assert_eq!(viewer.on_summary(short), SummaryFollowup::None);
     assert_eq!(viewer.pending_page_index, None);
     assert_eq!(viewer.active_page_index(), Some(99));
+}
+
+/// What a search has found stands where it was on the page. On a page that is cropped in
+/// another way that is another place.
+#[test]
+fn places_on_a_page_are_old_once_it_is_cropped_and_once_that_is_undone() {
+    let specs: Vec<PageSpec<'static>> = (0..3)
+        .map(|page| PageSpec {
+            extra_dict: "",
+            extra_resources: "",
+            content: ascii_text_ops(50.0, 700.0, 14.0, &format!("Page {page}")),
+            inherit_media_box: true,
+        })
+        .collect();
+    let mut rig = PdfRig::new();
+    rig.open_pdf(&build_flate_pdf(
+        &specs,
+        "/MediaBox [0 0 612 792]",
+        &[],
+        "",
+        "",
+    ));
+    let before = rig.summaries.last().unwrap().clone();
+    let mut viewer = WathaeqViewerState::default();
+    assert!(!viewer.is_recropped(&before), "nothing was shown yet");
+    viewer.on_summary(before.clone());
+    assert!(!viewer.is_recropped(&before));
+
+    // Pages that only changed their order, or went away, are what they were.
+    let mut moved = before.clone();
+    moved.pages.reverse();
+    assert!(!viewer.is_recropped(&moved));
+    moved.pages.pop();
+    moved.page_count -= 1;
+    assert!(!viewer.is_recropped(&moved));
+
+    let mut cropped = before.clone();
+    cropped.rev += 1;
+    cropped.pages[2].crop.x0_q += 100;
+    assert!(viewer.is_recropped(&cropped));
+    viewer.on_summary(cropped);
+    assert!(viewer.is_recropped(&before));
+
+    // Of a very long document not every page is listed, so any change may be one.
+    let mut long = before.clone();
+    long.page_count = 900;
+    viewer.on_summary(long.clone());
+    assert!(!viewer.is_recropped(&long));
+    long.rev += 1;
+    assert!(viewer.is_recropped(&long));
 }
 
 #[test]

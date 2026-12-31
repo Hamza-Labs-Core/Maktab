@@ -128,4 +128,32 @@ final class ViewTests: XCTestCase {
         }
         XCTAssertTrue(pieces.allSatisfy { $0.width > 0 })
     }
+
+    func testNamesOfCellsAreReadWithTheDigitsOfBothKeyboards() {
+        XCTAssertEqual(CellPlace(" b12 "), CellPlace(row: 11, col: 1))
+        XCTAssertEqual(CellPlace("AB١٢"), CellPlace(row: 11, col: 27))
+        XCTAssertEqual(CellPlace("XFD1048576"), CellPlace(row: 1_048_575, col: 16_383))
+        for name in ["", "B", "12", "B0", "B-1", "XFE1", "A1048577", "ABCD1", "É1", "ب1", "A1 B2"] {
+            XCTAssertNil(CellPlace(name), name)
+        }
+        XCTAssertEqual(CellRange("B1:A3"), CellRange("A1:B3"))
+        XCTAssertEqual(CellRange("C5")?.from, CellRange("C5")?.to)
+        for name in ["", ":", "A1:", "A1:B2:C3"] { XCTAssertNil(CellRange(name), name) }
+    }
+
+    func testCellsAreFilledTowardsTheLastOne() throws {
+        let cells = try XCTUnwrap(CellRange("A1:B2"))
+        func fill(_ last: String, _ series: Bool) throws -> StudioCommand? {
+            cells.fill(sheet: 3, to: try XCTUnwrap(CellPlace(last)), series: series)
+        }
+        func area(_ row: UInt32, _ col: UInt32, _ lastRow: UInt32, _ lastCol: UInt32) -> CellArea {
+            CellArea(sheet: 3, firstRow: row, firstCol: col, lastRow: lastRow, lastCol: lastCol)
+        }
+        XCTAssertEqual(try fill("B10", false), .fillCells(area: area(1, 0, 9, 1), way: .down))
+        XCTAssertEqual(try fill("A10", true), .fillCells(area: area(0, 0, 9, 1), way: .seriesDown(seeds: 2)))
+        XCTAssertEqual(try fill("F2", false), .fillCells(area: area(0, 1, 1, 5), way: .right))
+        XCTAssertEqual(try fill("F1", true), .fillCells(area: area(0, 0, 1, 5), way: .seriesRight(seeds: 2)))
+        // Neither below nor beside, and nothing to fill.
+        for last in ["F10", "A1", "B2"] { XCTAssertNil(try fill(last, true), last) }
+    }
 }

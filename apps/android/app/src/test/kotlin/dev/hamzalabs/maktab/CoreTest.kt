@@ -4,9 +4,12 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import dev.hamzalabs.maktab.auth.checkedHttpStatus
 import dev.hamzalabs.maktab.core.generated.BoundaryCheck
+import dev.hamzalabs.maktab.core.generated.CellArea
 import dev.hamzalabs.maktab.core.generated.DocumentSource
 import dev.hamzalabs.maktab.core.generated.EditRequest
+import dev.hamzalabs.maktab.core.generated.EditTarget
 import dev.hamzalabs.maktab.core.generated.EngineKind
+import dev.hamzalabs.maktab.core.generated.FillWay
 import dev.hamzalabs.maktab.core.generated.InkFitter
 import dev.hamzalabs.maktab.core.generated.InkSample
 import dev.hamzalabs.maktab.core.generated.MobileEvent
@@ -16,6 +19,10 @@ import dev.hamzalabs.maktab.core.generated.MobileSession
 import dev.hamzalabs.maktab.core.generated.RuntimeConfig
 import dev.hamzalabs.maktab.core.generated.SignInAttempt
 import dev.hamzalabs.maktab.core.generated.SignatureState
+import dev.hamzalabs.maktab.core.generated.StudioCommand
+import dev.hamzalabs.maktab.core.generated.StudioReceipt
+import dev.hamzalabs.maktab.core.generated.TextAlign
+import dev.hamzalabs.maktab.core.generated.TextStyle
 import dev.hamzalabs.maktab.core.generated.Viewport
 import dev.hamzalabs.maktab.core.generated.checkTextBoundary
 import dev.hamzalabs.maktab.core.generated.outstandingLeases
@@ -218,5 +225,78 @@ class CoreTest {
         assertEquals("https://me.maktab.hamzalabs.dev/app/auth/callback", attempt.redirectUri())
         assertNotNull(attempt.startRequest().body)
         assertThrows(MobileException::class.java) { attempt.acceptCallback("maktab://auth/callback?code=1", 1u) }
+    }
+
+    /** Do [command] on the document as it is now. */
+    private fun MobileSession.change(command: StudioCommand): StudioReceipt {
+        val receipt = applyStudio(command, info().revision)
+        assertTrue(receipt.changed && receipt.history.canUndo)
+        return receipt
+    }
+
+    @Test
+    fun theLookOfAParagraphIsChangedAndTakenBack() {
+        val session = sample(EngineKind.NOSOS, true)
+        assertTrue(session.info().studio)
+        val before = session.textLook(2u, 0u, 0u)
+        assertTrue(before.rtl && !before.bold)
+        session.change(StudioCommand.StyleText(2u, 0u, 0u, TextStyle.BOLD, true))
+        session.change(StudioCommand.AlignText(2u, TextAlign.CENTER))
+        val after = session.textLook(2u, 0u, 0u)
+        assertTrue(after.bold)
+        assertEquals(TextAlign.CENTER, after.align)
+        session.undoEdit()
+        assertTrue(!session.undoEdit().history.canUndo)
+        assertEquals(before, session.textLook(2u, 0u, 0u))
+        session.redoEdit()
+        assertTrue(!session.redoEdit().history.canRedo)
+        assertEquals(after, session.textLook(2u, 0u, 0u))
+        assertThrows(MobileException.Stale::class.java) { session.redoEdit() }
+    }
+
+    @Test
+    fun aSeriesGoesOnInTheCellsBelow() {
+        val session = sample(EngineKind.JADAWEL, true)
+        for ((row, text) in listOf(200u to "2", 201u to "4")) {
+            val cell = EditTarget.Cell(0u, row, 1u)
+            session.applyEdit(EditRequest(cell, session.info().revision, 0u, 0u, text, false))
+        }
+        session.change(StudioCommand.FillCells(CellArea(0u, 200u, 1u, 203u, 1u), FillWay.SeriesDown(2u)))
+        assertEquals("8", session.editBlock(EditTarget.Cell(0u, 203u, 1u)).text)
+        session.undoEdit()
+        assertEquals("", session.editBlock(EditTarget.Cell(0u, 203u, 1u)).text)
+    }
+
+    @Test
+    fun slidesAndLayersAreChanged() {
+        val slides = sample(EngineKind.SHARA2E7, true)
+        val count = slides.info().surfaces.size
+        slides.change(StudioCommand.DuplicateSlide(0u))
+        assertEquals(count + 1, slides.info().surfaces.size)
+        val first = slides.slideObjects(0u).first { it.text.isEmpty() && it.width > 50f }
+        val place = StudioCommand.PlaceObject(0u, first.`object`, first.x + 10f, first.y, first.width, first.height)
+        slides.change(place)
+        assertEquals(first.x + 10f, slides.slideObjects(0u).first { it.`object` == first.`object` }.x, 1f)
+
+        val diagram = sample(EngineKind.ROSOOM, true)
+        val layers = diagram.layers(0u)
+        diagram.change(StudioCommand.AddLayer(0u, "مراجعة"))
+        diagram.change(StudioCommand.ChangeLayer(0u, 0u, layers.first().name, true, false))
+        assertEquals("مراجعة", diagram.layers(0u).last().name)
+        assertTrue(diagram.layers(0u).first().hidden)
+        diagram.undoEdit()
+        diagram.undoEdit()
+        assertEquals(layers, diagram.layers(0u))
+    }
+
+    @Test
+    fun aDocumentTakesOnlyItsOwnChanges() {
+        val agreement = sample(EngineKind.WATHAEQ, true)
+        assertTrue(!agreement.info().studio)
+        assertThrows(MobileException.Unsupported::class.java) { agreement.applyStudio(StudioCommand.ClearForm, 0u) }
+        val letter = sample(EngineKind.NOSOS, true)
+        assertThrows(MobileException.Unsupported::class.java) { letter.layers(0u) }
+        val old = StudioCommand.DeleteSlide(0u)
+        assertThrows(MobileException.Stale::class.java) { letter.applyStudio(old, 9u) }
     }
 }

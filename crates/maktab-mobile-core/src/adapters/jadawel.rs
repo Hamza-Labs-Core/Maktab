@@ -6,12 +6,14 @@
 
 use super::{extent_for, trim_bleed, BlockEdit, DocumentEngine, Raster};
 use crate::error::MobileError;
+use crate::studio::{FillWay, StudioCommand};
 use crate::text_window::{EditBlock, EditTarget};
 use crate::tiles::{scale_of, PixelRect, Rounding, Surface};
-use jadawel_core::edit::EditSession;
+use jadawel_core::edit::series::{Mode, Series};
+use jadawel_core::edit::{EditSession, FillDirection};
 use jadawel_core::error::JadawelError;
 use jadawel_core::layout::{GridLayout, Viewport};
-use jadawel_core::model::{CellValue, MAX_EXCEL_COLS, MAX_EXCEL_ROWS};
+use jadawel_core::model::{CellValue, MergedRange, MAX_EXCEL_COLS, MAX_EXCEL_ROWS};
 use jadawel_core::parser::parse_bytes;
 use jadawel_core::security::SecurityLimits;
 use jadawel_core::text::is_rtl_text;
@@ -295,8 +297,74 @@ impl DocumentEngine for JadawelEngine {
         self.measure()
     }
 
-    fn revert(&mut self) -> Result<(), MobileError> {
+    fn has_studio(&self) -> bool {
+        self.editable()
+    }
+
+    fn run(&mut self, command: &StudioCommand) -> Result<bool, MobileError> {
+        let StudioCommand::FillCells { area, way } = command else {
+            return Err(MobileError::Unsupported);
+        };
+        let sheet = *self
+            .sheets
+            .get(area.sheet as usize)
+            .ok_or(MobileError::Stale)?;
+        if self.session.workbook().sheets[sheet].protected
+            || area.last_row >= MAX_EXCEL_ROWS
+            || area.last_col >= MAX_EXCEL_COLS
+        {
+            return Err(MobileError::Unsupported);
+        }
+        let before = self.session.revision();
+        let (row, col, last_row, last_col) =
+            (area.first_row, area.first_col, area.last_row, area.last_col);
+        let series = |rows: bool, seeds: u32| Series {
+            rows,
+            mode: Mode::Auto,
+            step: 1.0,
+            stop: None,
+            friday_weekend: false,
+            lists: "",
+            seeds: Some(seeds as usize),
+        };
+        let range = MergedRange {
+            start_row: row,
+            start_col: col,
+            end_row: last_row,
+            end_col: last_col,
+        };
+        let session = &mut self.session;
+        match *way {
+            FillWay::Down => {
+                session.fill_range(sheet, row, col, last_row, last_col, FillDirection::Down)
+            }
+            FillWay::Right => {
+                session.fill_range(sheet, row, col, last_row, last_col, FillDirection::Right)
+            }
+            FillWay::SeriesDown { seeds } => {
+                session.fill_series(sheet, range, &series(false, seeds))
+            }
+            FillWay::SeriesRight { seeds } => {
+                session.fill_series(sheet, range, &series(true, seeds))
+            }
+        }
+        .map_err(|e| fault(&e))?;
+        if self.session.revision() == before {
+            return Ok(false);
+        }
+        self.measure()?;
+        Ok(true)
+    }
+
+    fn undo(&mut self) -> Result<(), MobileError> {
         if !self.session.undo() {
+            return Err(MobileError::Internal);
+        }
+        self.measure()
+    }
+
+    fn redo(&mut self) -> Result<(), MobileError> {
+        if !self.session.redo() {
             return Err(MobileError::Internal);
         }
         self.measure()

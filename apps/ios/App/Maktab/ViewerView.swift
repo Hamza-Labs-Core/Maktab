@@ -4,7 +4,7 @@ import SwiftUI
 
 struct ViewerView: View {
     private enum Panel: Identifiable {
-        case edit, signatures
+        case edit, studio, signatures
         var id: Self { self }
     }
 
@@ -43,7 +43,7 @@ struct ViewerView: View {
                     model: model,
                     info: model.info,
                     dark: darkPages,
-                    pen: pen,
+                    pen: pen && !model.info.partial,
                     only: sheets ? page : nil,
                     onPage: { if !sheets { page = $0 } },
                     onRefused: tell
@@ -59,6 +59,9 @@ struct ViewerView: View {
             Group {
                 switch panel {
                 case .edit: EditView(model: model)
+                case .studio:
+                    // The paper stays in view above it.
+                    StudioView(model: model, page: page, refused: tell).presentationDetents([.medium, .large])
                 case .signatures: SignView(model: model, region: app.settings.region)
                 }
             }
@@ -80,6 +83,12 @@ struct ViewerView: View {
             ToolButton(icon: "chevron.backward", name: .back) { app.goHome() }
             Text(model.title).font(.headline).lineLimit(1).truncationMode(.middle).accessibilityAddTraits(.isHeader)
         } trailing: {
+            if model.history.canUndo || model.history.canRedo {
+                ToolButton(icon: "arrow.uturn.backward", name: .undoEdit) { step(model.undoEdit) }
+                    .disabled(!model.history.canUndo)
+                ToolButton(icon: "arrow.uturn.forward", name: .redoEdit) { step(model.redoEdit) }
+                    .disabled(!model.history.canRedo)
+            }
             ToolButton(icon: "circle.lefthalf.filled", name: .pageColour, on: darkPages) { turned.toggle() }
             if model.info.exports.count == 1 {
                 ToolButton(icon: "square.and.arrow.down", name: .export) { export() }.disabled(exporting)
@@ -101,12 +110,19 @@ struct ViewerView: View {
         VStack(spacing: 0) {
             if sheets, surfaces.count > 1 { tabs }
             HStack(spacing: 4) {
-                ToolButton(icon: "pencil.tip", name: .pen, on: pen) { pen.toggle() }
-                if !model.strokes.isEmpty {
-                    ToolButton(icon: "arrow.uturn.backward", name: .undo) { Task { await model.undoStroke() } }
+                // A document that is not whole is only shown.
+                if !model.info.partial {
+                    ToolButton(icon: "pencil.tip", name: .pen, on: pen) { pen.toggle() }
+                    if !model.strokes.isEmpty {
+                        ToolButton(icon: "arrow.uturn.backward", name: .undo) { Task { await model.undoStroke() } }
+                    }
                 }
                 if model.info.editable {
                     ToolButton(icon: "character.cursor.ibeam", name: .edit) { panel = .edit }
+                }
+                // The look of a paragraph is changed where its text is.
+                if model.info.studio, let tool = model.info.engine.studio {
+                    ToolButton(icon: tool.icon, name: tool.name) { panel = .studio }
                 }
                 if let summary = model.signatures {
                     SignatureBadge(summary: summary) { panel = .signatures }
@@ -172,7 +188,13 @@ struct ViewerView: View {
         }
     }
 
-    private func tell(_ error: any Error) { note = words(FailureCode(error)) }
+    private func step(_ work: @escaping @MainActor () async throws -> Void) {
+        Task {
+            do { try await work() } catch { tell(error) }
+        }
+    }
+
+    private func tell(_ error: any Error) { note = words.refusal(error) }
 }
 
 /// Whether changes are only on this device, and how many wait to be sent.

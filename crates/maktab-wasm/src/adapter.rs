@@ -401,7 +401,7 @@ impl EngineSession for TestAdapter {
                     text: String::new(),
                 }
             }
-            Command::SceneOp(_) => {
+            Command::SceneOp(_) | Command::Studio(_) => {
                 return Err(WebErrorCode::Unsupported);
             }
         };

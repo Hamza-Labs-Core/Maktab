@@ -681,6 +681,10 @@ pub enum PdfOpKind {
     SaveIdentical,
     SaveIncremental,
     SaveRefused,
+    Fill,
+    Crop,
+    Merge,
+    Redact,
 }
 
 impl PdfOpKind {
@@ -700,6 +704,10 @@ impl PdfOpKind {
             Self::SaveIdentical => "save_identical",
             Self::SaveIncremental => "save_incremental",
             Self::SaveRefused => "save_refused",
+            Self::Fill => "fill",
+            Self::Crop => "crop",
+            Self::Merge => "merge",
+            Self::Redact => "redact",
         }
     }
 
@@ -719,6 +727,10 @@ impl PdfOpKind {
             "save_identical" => Some(Self::SaveIdentical),
             "save_incremental" => Some(Self::SaveIncremental),
             "save_refused" => Some(Self::SaveRefused),
+            "fill" => Some(Self::Fill),
+            "crop" => Some(Self::Crop),
+            "merge" => Some(Self::Merge),
+            "redact" => Some(Self::Redact),
             _ => None,
         }
     }

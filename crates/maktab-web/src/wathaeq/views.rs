@@ -1025,15 +1025,14 @@ pub fn WathaeqViewerView(
                 let (can_org, active_slot, pages, total) = organizer_state.get();
                 let start = pdf_viewer.with_untracked(|v| v.thumbnail_start);
                 attr(&org_list, "data-window", &start.to_string());
-                let mut previews: std::collections::BTreeMap<_, _> = pages
+                let mut previews: Vec<_> = pages
                     .iter()
                     .skip(start)
                     .take(9)
                     .map(|p| {
-                        let key = p.slot.to_hex();
-                        let id = format!("pdf-thumb-{key}");
+                        let id = format!("pdf-thumb-{}", p.slot.to_hex());
                         let preview = d.get_element_by_id(&id);
-                        (key, (id, preview))
+                        (p.slot, id, preview)
                     })
                     .collect();
                 org_listeners.update_value(Listeners::clear);
@@ -1109,7 +1108,8 @@ pub fn WathaeqViewerView(
                     };
                     set_text(&bdi, &label);
                     attr(&sel_btn, "aria-pressed", &is_active.to_string());
-                    if let Some((id, preview)) = previews.remove(&slot.to_hex()) {
+                    let shown = previews.iter().position(|(known, ..)| *known == slot);
+                    if let Some((_, id, preview)) = shown.map(|at| previews.swap_remove(at)) {
                         let thumb =
                             preview.unwrap_or_else(|| mk(&d, "canvas", "pdf-thumbnail", &id));
                         attr(&thumb, "aria-hidden", "true");

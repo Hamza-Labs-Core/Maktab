@@ -16,7 +16,7 @@ struct EditView: View {
     var body: some View {
         Group {
             if let chosen, let block = blocks?[chosen] {
-                EditorView(model: model, block: block) { note = words(FailureCode($0)) } done: { block in
+                EditorView(model: model, block: block) { note = words.refusal($0) } done: { block in
                     blocks?[chosen] = block
                     self.chosen = nil
                 }
@@ -31,7 +31,7 @@ struct EditView: View {
                 blocks = try await model.blocks()
             } catch {
                 blocks = []
-                note = words(FailureCode(error))
+                note = words.refusal(error)
             }
         }
     }
@@ -80,12 +80,14 @@ final class Editor {
     /// Another number means that the text view must take `text`.
     private(set) var version = 0
     var text: String { input.text }
+    /// The letters that are chosen now.
+    private(set) var chosen = NSRange(location: 0, length: 0)
 
     @ObservationIgnored private var input: TextInput
     @ObservationIgnored private var composing = false
     @ObservationIgnored private var last: Task<Bool, Never>?
-    @ObservationIgnored private let model: ViewerModel
-    @ObservationIgnored private let refused: (any Error) -> Void
+    @ObservationIgnored let model: ViewerModel
+    @ObservationIgnored let refused: (any Error) -> Void
 
     init(model: ViewerModel, block: EditBlock, refused: @escaping (any Error) -> Void) {
         self.model = model
@@ -97,6 +99,26 @@ final class Editor {
     func typed(_ text: String, composing: Bool) {
         self.composing = composing
         if input.typed(text, composing: composing) != nil { save() }
+    }
+
+    func chose(_ range: NSRange) {
+        if range != chosen { chosen = range }
+    }
+
+    /// Change the look. What is typed goes first, so both sides count the same letters.
+    func change(_ command: StudioCommand) {
+        Task {
+            guard await save(all: true).value else { return }
+            do {
+                guard try await model.change(command) else { return }
+                let now = try await model.block(block.target)
+                // Another direction of the paragraph is another one of the text view.
+                if now.rtl != block.rtl { version += 1 }
+                block = now
+            } catch {
+                refused(error)
+            }
+        }
     }
 
     /// True when the document has the text. `all` also saves a word that is not finished.
@@ -142,6 +164,9 @@ private struct EditorView: View {
                 ToolButton(icon: "checkmark", name: .close) {
                     Task { if await editor.save(all: true).value { done(editor.block) } }
                 }
+            }
+            if case let .paragraph(paragraph) = editor.block.target, editor.model.info.studio {
+                LookBar(editor: editor, paragraph: paragraph)
             }
             TextArea(editor: editor, rtl: editor.block.rtl, version: editor.version)
                 .background(palette.card, in: .rect(cornerRadius: 12))
@@ -205,6 +230,7 @@ private struct TextArea: UIViewRepresentable {
 
         private func report(_ view: UITextView) {
             editor.typed(view.text, composing: view.markedTextRange != nil)
+            editor.chose(view.selectedRange)
         }
     }
 }

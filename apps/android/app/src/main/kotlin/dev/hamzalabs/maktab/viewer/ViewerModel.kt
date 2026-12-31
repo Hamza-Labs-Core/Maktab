@@ -11,6 +11,7 @@ import dev.hamzalabs.maktab.core.MaktabCore
 import dev.hamzalabs.maktab.core.NativePixelBridge
 import dev.hamzalabs.maktab.core.generated.DocumentInfo
 import dev.hamzalabs.maktab.core.generated.EditBlock
+import dev.hamzalabs.maktab.core.generated.EditHistory
 import dev.hamzalabs.maktab.core.generated.EditRequest
 import dev.hamzalabs.maktab.core.generated.EngineKind
 import dev.hamzalabs.maktab.core.generated.FailureCode
@@ -22,6 +23,8 @@ import dev.hamzalabs.maktab.core.generated.PlacedStroke
 import dev.hamzalabs.maktab.core.generated.PlannedTile
 import dev.hamzalabs.maktab.core.generated.SaveReport
 import dev.hamzalabs.maktab.core.generated.SignatureSummary
+import dev.hamzalabs.maktab.core.generated.StudioCommand
+import dev.hamzalabs.maktab.core.generated.StudioReceipt
 import dev.hamzalabs.maktab.core.generated.TextChange
 import dev.hamzalabs.maktab.core.generated.TileKey
 import dev.hamzalabs.maktab.core.generated.Viewport
@@ -34,7 +37,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -72,6 +77,12 @@ class ViewerModel(
     /** Strokes reach the core one after the other. It must know one before it can take it back. */
     private val inking = Mutex()
 
+    /** Strokes that the core does not know yet. */
+    private val unsaved = mutableSetOf<String>()
+
+    /** Goes up with every change, so the tiles of it are not waited for. */
+    private val stirred = MutableStateFlow(0)
+
     val tiles = TileStore<Bitmap>(SURFACE_BYTES) { it.recycle() }
     var info: DocumentInfo by mutableStateOf(session.info())
         private set
@@ -85,6 +96,12 @@ class ViewerModel(
     var signatures: SignatureSummary? by mutableStateOf(null)
         private set
     var strokes: List<PlacedStroke> by mutableStateOf(emptyList())
+        private set
+    /** What can be taken back, and done again. */
+    var history: EditHistory by mutableStateOf(EditHistory(canUndo = false, canRedo = false))
+        private set
+    /** Goes up with every change that was made here, so a sheet reads the document again. */
+    var changes by mutableIntStateOf(0)
         private set
 
     init {
@@ -111,6 +128,7 @@ class ViewerModel(
         val failed = mutableSetOf<TileKey>()
         while (scope.isActive) {
             val wish = wishes.value
+            val seen = stirred.value
             if (wish != current) {
                 current = wish
                 generation++
@@ -122,7 +140,9 @@ class ViewerModel(
                 for (event in events) take(event, plan.orEmpty(), wish, failed)
                 if (plan == null && events.isEmpty()) {
                     val rest = if (info.complete) 1_000L else 120L
-                    withTimeoutOrNull(rest) { wishes.first { it != current } }
+                    withTimeoutOrNull(rest) {
+                        combine(wishes, stirred) { next, stir -> next != current || stir != seen }.first { it }
+                    }
                 }
             } catch (_: MobileException.Stale) {
                 // The page is gone, or the view is of the time before an edit.
@@ -232,9 +252,57 @@ class ViewerModel(
             text = change.text,
             ime = ime,
         )
-        val receipt = io { session.applyEdit(request) }
+        val (receipt, after) = io { session.applyEdit(request) to session.editHistory() }
         save = receipt.save
+        history = after
+        changed()
         return receipt.block
+    }
+
+    // ---- Everything else that can be changed ----
+
+    /** Do [command] on the document as it is now. False when it changes nothing. */
+    suspend fun change(command: StudioCommand): Boolean =
+        receive { session.applyStudio(command, session.info().revision) }
+
+    /** The same for a sheet that is closing and cannot wait. */
+    fun changeLater(command: StudioCommand, refused: (MobileException) -> Unit) {
+        scope.launch {
+            try {
+                change(command)
+            } catch (error: MobileException) {
+                refused(error)
+            }
+        }
+    }
+
+    suspend fun undoEdit(): Boolean = receive { session.undoEdit() }
+
+    suspend fun redoEdit(): Boolean = receive { session.redoEdit() }
+
+    private suspend fun receive(work: () -> StudioReceipt): Boolean = inking.withLock {
+        val receipt = try {
+            io(work)
+        } catch (error: MobileException) {
+            // It may have forgotten what can be taken back.
+            runCatching { io { session.editHistory() } }.onSuccess { history = it }
+            throw error
+        }
+        save = receipt.save
+        history = receipt.history
+        // Strokes go with their slides.
+        if (receipt.changed && info.engine == EngineKind.SHARA2E7) {
+            runCatching { io { knownStrokes() } }.onSuccess { kept ->
+                strokes = kept + strokes.filter { it.id in unsaved }
+            }
+        }
+        if (receipt.changed) changed()
+        receipt.changed
+    }
+
+    private fun changed() {
+        changes++
+        stirred.update { it + 1 }
     }
 
     // ---- Pen ----
@@ -243,12 +311,15 @@ class ViewerModel(
         val id = UUID.randomUUID().toString()
         // It stays on the screen while it is written down.
         strokes = strokes + PlacedStroke(id, page.toUInt(), stroke)
+        unsaved += id
         scope.launch {
             try {
                 inking.withLock { save = io { session.commitInkStroke(page.toUInt(), id, stroke) } }
             } catch (error: MobileException) {
                 strokes = strokes.filter { it.id != id }
                 refused(error)
+            } finally {
+                unsaved -= id
             }
         }
     }
@@ -264,12 +335,15 @@ class ViewerModel(
     }
 
     private suspend fun loadStrokes() {
-        runCatching { io { info.surfaces.indices.flatMap { session.inkStrokes(it.toUInt()) } } }
+        runCatching { io { knownStrokes() } }
             .onSuccess { kept ->
                 // Somebody may already have written meanwhile.
                 strokes = kept + strokes.filter { new -> kept.none { it.id == new.id } }
             }
     }
+
+    private fun knownStrokes(): List<PlacedStroke> =
+        session.info().surfaces.indices.flatMap { session.inkStrokes(it.toUInt()) }
 
     // ---- Files and approvals ----
 
