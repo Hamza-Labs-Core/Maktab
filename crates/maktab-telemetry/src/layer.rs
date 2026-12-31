@@ -763,8 +763,16 @@ impl Visit for LiveOutcome {
 
 fn live_fields(event: &Event<'_>) -> Option<Map<String, Value>> {
     let http = match event.metadata().name() {
-        "live.room.create" | "live.policy.invite" | "live.policy.link" | "live.policy.revoke"
-        | "live.policy.stop" | "live.oidc.login" | "live.oidc.callback" | "live.oidc.logout"
+        "live.room.create"
+        | "live.policy.invite"
+        | "live.policy.link"
+        | "live.policy.revoke"
+        | "live.policy.stop"
+        | "live.comment"
+        | "live.mention.queued"
+        | "live.oidc.login"
+        | "live.oidc.callback"
+        | "live.oidc.logout"
         | "live.ws.upgrade" => true,
         "live.ws.close" | "live.ws.protocol_error" => false,
         _ => return None,

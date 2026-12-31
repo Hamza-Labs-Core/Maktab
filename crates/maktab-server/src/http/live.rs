@@ -17,6 +17,8 @@ pub enum Endpoint {
     Projection,
     Room,
     Comments,
+    /// The comments that name this account.
+    Mentions,
     Manage,
     Changes,
 }
@@ -34,6 +36,7 @@ impl Access {
             Endpoint::Projection | Endpoint::Share => true,
             Endpoint::Room | Endpoint::Changes => matches!(self, Self::Account(Owner | Editor)),
             Endpoint::Comments => matches!(self, Self::Account(Owner | Editor | Commenter)),
+            Endpoint::Mentions => matches!(self, Self::Account(_)),
             Endpoint::Manage => matches!(self, Self::Account(Owner)),
         }
     }
@@ -58,7 +61,9 @@ pub fn route(method: Method, path: &str) -> Option<Endpoint> {
         return None;
     }
     match (method, leaf) {
-        (Method::Get, "room") => Some(Endpoint::Room),
+        // Values that are no longer in the document are a part of its history.
+        (Method::Get, "room" | "conflicts") => Some(Endpoint::Room),
+        (Method::Get | Method::Post, "mentions") => Some(Endpoint::Mentions),
         (Method::Get, "projection" | "comments") => Some(Endpoint::Projection),
         (Method::Post, "comments") => Some(Endpoint::Comments),
         (Method::Post, "changes") => Some(Endpoint::Changes),

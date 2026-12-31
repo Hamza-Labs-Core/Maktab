@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { Inbound, Outbound, decodeFrame, encodeFrame, entityId, opId, sha256 } from "../../../crates/maktab-web/js/live-wire.mjs";
+import { Inbound, Outbound, decodeFrame, encodeFrame, entityId, handles, opId, sha256 } from "../../../crates/maktab-web/js/live-wire.mjs";
 
 const uuid=(n:number)=>n.toString(16).padStart(32,"0").replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/,"$1-$2-$3-$4-$5");
 const fill=(n:number)=>new Uint8Array(32).fill(n);
@@ -104,4 +104,9 @@ test("an offer and its update stay together and in order",async()=>{
   await refused(offer,offer);
   const other=encodeFrame(doc,2,2,"update",new Uint8Array([10,20,30,41]));
   await refused(offer,other);       // not the announced bytes
+});
+
+test("who a comment names is read the same way here and in Rust",()=>{
+  const cases=JSON.parse(readFileSync(new URL("../../../tests/fixtures/collab/mentions.json",import.meta.url),"utf8"));
+  for(const {text,handles:expected} of cases) assert.deepEqual(handles(text),expected,text);
 });

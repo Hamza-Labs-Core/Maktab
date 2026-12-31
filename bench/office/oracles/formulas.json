@@ -1,0 +1,32 @@
+{
+ "tolerance": 1e-9,
+ "cells": {
+  "A1": 10, "A2": 20, "A3": -5.5, "A4": 0,
+  "B1": "ألف", "B2": "maktab", "B3": "12",
+  "C1": true, "C2": 45292
+ },
+ "formulas": [
+  {"cell": "E1", "formula": "SUM(A1:A4)", "value": 24.5},
+  {"cell": "E2", "formula": "A1+A2*2^2", "value": 90},
+  {"cell": "E3", "formula": "-2^2", "value": 4},
+  {"cell": "E4", "formula": "2^3^2", "value": 64},
+  {"cell": "E5", "formula": "AVERAGE(A1:A4)", "value": 6.125},
+  {"cell": "E6", "formula": "ROUND(A3,0)", "value": -6},
+  {"cell": "E7", "formula": "MOD(-7,3)", "value": 2},
+  {"cell": "E8", "formula": "INT(A3)", "value": -6},
+  {"cell": "E9", "formula": "IF(A1<A2,\"yes\",\"no\")", "value": "yes"},
+  {"cell": "E10", "formula": "A1/A4", "value": {"error": "#DIV/0!"}},
+  {"cell": "E11", "formula": "IFERROR(A1/A4,-1)", "value": -1},
+  {"cell": "E12", "formula": "LEN(B1)", "value": 3},
+  {"cell": "E13", "formula": "B1&\" \"&B2", "value": "ألف maktab"},
+  {"cell": "E14", "formula": "COUNT(A1:C3)", "value": 4},
+  {"cell": "E15", "formula": "VLOOKUP(20,A1:B4,2,FALSE)", "value": "maktab"},
+  {"cell": "E16", "formula": "NPV(0.1,100,200)", "value": 256.198347107438},
+  {"cell": "E17", "formula": "PMT(0.05,10,1000)", "value": -129.504574965457},
+  {"cell": "E18", "formula": "YEAR(C2)", "value": 2024},
+  {"cell": "E19", "formula": "DATE(2024,2,29)-C2", "value": 59},
+  {"cell": "E20", "formula": "STDEV(A1:A3)", "value": 12.848475914805356},
+  {"cell": "E21", "formula": "AND(C1,A1>5)", "value": true},
+  {"cell": "E22", "formula": "MID(B2,2,3)", "value": "akt"}
+ ]
+}

@@ -202,3 +202,28 @@ DOCX paragraphs, 1000 slides and 100000 spreadsheet rows. These files are
 excluded from the matched timings. Do not substitute boundary files into published trials.
 Run test_timing.py in the locked environment for the thumbnail strips,
 scattered colors, missing text, truncation and failed process regressions.
+
+## Round trips and references
+
+The PR job also runs the tests of two checks for a file that a program
+saved. Neither starts a program, and neither needs a package.
+
+* `python3 roundtrip.py before.pptx after.pptx --touched ppt/slides/slide1.xml`
+  compares two OOXML, VSDX or OpenDocument packages. A part that the edit
+  did not touch must be the same as XML or byte for byte. A touched part must
+  keep its slide timing, the masters and connection points of its shapes, its
+  connectors, its pivot caches, the fields, source and place of a PivotTable,
+  and the links from a sheet to one. Links, content types and the package rules
+  are checked as well. Repeat `--warned KIND` for each loss that the program
+  told the person about. The check fails on a loss without a warning and on a
+  warning without a loss. It prints kinds and the part names that every
+  such file has, never content. Any other name, such as that of a picture, is
+  printed as its number among the sorted names of the package.
+* `python3 calc.py write out/` writes a workbook and a presentation. Open
+  them, let the program calculate, save, and run `calc.py formulas` or
+  `calc.py layout` on the result. The references in `oracles/` are worked out
+  again from the definitions in test_calc.py. The output names a cell or a
+  reference shape and what kind of difference there is, without the values,
+  formulas or positions in the file.
+
+No measurement of a released program with these checks is published yet.

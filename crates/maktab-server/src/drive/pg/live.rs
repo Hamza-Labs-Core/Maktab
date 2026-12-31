@@ -139,6 +139,31 @@ impl PgDriveTx<'_> {
         })
     }
 
+    /// Whether somebody may read a live document now. `None` if it is another kind of item.
+    pub fn live_reader(&mut self, doc: Uuid, actor: ActorId) -> Result<Option<bool>, DriveError> {
+        let live = self
+            .tx
+            .query_opt("SELECT 1 FROM live_documents WHERE doc_id=$1", &[&doc])
+            .map_err(map_pg_err)?;
+        if live.is_none() {
+            return Ok(None);
+        }
+        match self.live_access(doc, actor, false) {
+            Ok(access) => Ok(Some(access.role.is_some())),
+            // Stopped, in Trash, or sharing is switched off.
+            Err(e) if e.code == DriveErrorCode::Forbidden => Ok(Some(false)),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The owner and everybody with a grant, also one that ran out. Not a check of access.
+    pub fn live_people(&mut self, doc: Uuid) -> Result<Vec<Uuid>, DriveError> {
+        const PEOPLE: &str = "SELECT owner_id FROM drive_items WHERE item_id=$1
+            UNION SELECT subject_id FROM acl_entries WHERE item_id=$1 AND subject_kind='user'";
+        let rows = self.tx.query(PEOPLE, &[&doc]).map_err(map_pg_err)?;
+        Ok(rows.iter().map(|row| row.get(0)).collect())
+    }
+
     pub fn live_grant(
         &mut self,
         authority: &AclAuthority,

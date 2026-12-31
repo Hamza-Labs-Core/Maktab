@@ -1,0 +1,318 @@
+// What a room does for people around the document: it tells whom a comment names, it ends what
+// somebody may no longer do, and it keeps the formula that lost when two were written at once.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { Net } from "./harness.ts";
+
+const nosos=[{ref:"p0",kind:"paragraph",text:"First paragraph"}];
+const jadawel=[{ref:"s1",kind:"sheet",attrs:{name:"Sales","c:0:0":"10","c:1:0":"20"}}];
+async function room(t:any,app:string,nodes:any[],people:Record<string,string>={}) {
+  const net=await Net.create(app,nodes);
+  t.after(()=>net.close());
+  for(const [who,role] of Object.entries(people)) net.grant(who,role);
+  const path=(leaf:string)=>"/v1/live/"+net.id+"/"+leaf;
+  const target=()=>net.sessions[0].view.list()[0].id;
+  const say=(who:string,text:string,more:any={})=>net.http(who,path("comments"),{id:crypto.randomUUID(),kind:"comment",text,
+    anchor:{target:target(),start:0,end:5,rev:net.store.row.rev},...more});
+  return {net,path,target,say};
+}
+const mentions=async(net:Net,who:string)=>(await (await net.http(who,"/v1/live/"+net.id+"/mentions")).json()).mentions;
+const told=(s:any)=>s.events.filter((e:any)=>e.kind==="mention").map(({thread,comment}:any)=>({thread,comment}));
+/** The log is not a place for names, comments, formulas or documents. */
+function quiet(t:any,...secrets:string[]) {
+  const lines:string[]=[];
+  for(const level of ["debug","info","warn","error","log"]) t.mock.method(console,level,(...args:any[])=>lines.push(JSON.stringify(args)));
+  return ()=>{ for(const s of secrets) assert.ok(!lines.join("\n").includes(s),s); return lines.join("\n"); };
+}
+
+// ---- Mentions ----
+test("a comment tells everybody it names who may read, once, and nobody else",async t=>{
+  const {net,say}=await room(t,"nosos",nosos,{vera:"viewer",carl:"commenter",bob:"editor",erin:"viewer"});
+  net.store.row.policy.grants.erin.expires=Date.now()-1;
+  const log=quiet(t,"vera","carl","please look");
+  const [a,v,b]=["alice","vera","bob"].map(who=>net.join(who));
+  await net.settle();
+  const id=crypto.randomUUID();
+  const hash=createHash("sha256").update(net.id+"bob").digest("hex").slice(0,12);
+  const text=`@vera @vera please look, @${hash} @erin @mallory @carl @alice`;
+  assert.equal((await say("carl",text,{id})).status,200);
+  await net.settle();
+  const entry={thread:id,comment:id};
+  for(const who of ["vera","bob","alice"]) assert.deepEqual(await mentions(net,who),[entry],who);
+  // Not to the one who wrote it, to nobody without access, and nobody learns who has none.
+  assert.deepEqual(await mentions(net,"carl"),[]);
+  assert.deepEqual(net.store.mentions.map(m=>m.subject).sort(),["alice","bob","vera"]);
+  for(const who of ["erin","mallory"]) assert.equal((await net.http(who,"/v1/live/"+net.id+"/mentions")).status,403);
+  for(const s of [a,v,b]) assert.deepEqual(told(s),[entry],s.who);
+  // The answer got lost: the same comment once more names nobody again.
+  assert.equal((await say("carl",text,{id})).status,200);
+  assert.equal(net.store.mentions.length,3);
+  assert.match(log(),/live\.mention\.recorded/);
+});
+
+test("a reply names people as well, and what was seen is not told again",async t=>{
+  const {net,say}=await room(t,"nosos",nosos,{vera:"viewer",carl:"commenter"});
+  net.join("alice");
+  const v=net.join("vera");
+  await net.settle();
+  const thread=crypto.randomUUID(), reply=crypto.randomUUID();
+  await say("carl","nobody here",{id:thread});
+  assert.deepEqual(net.store.mentions,[]);
+  assert.equal((await net.http("carl","/v1/live/"+net.id+"/comments",{id:reply,kind:"reply",thread,text:"for @vera"})).status,200);
+  await net.settle();
+  assert.deepEqual(await v.mentions(),[{thread,comment:reply}]);
+  // Somebody else cannot answer for her.
+  assert.equal((await net.http("carl","/v1/live/"+net.id+"/mentions",{comment:reply})).status,200);
+  assert.deepEqual(await v.mentions(),[{thread,comment:reply}]);
+  await v.seen(reply);
+  assert.deepEqual(await v.mentions(),[]);
+  assert.equal((await net.http("vera","/v1/live/"+net.id+"/mentions",{comment:"x"})).status,400);
+});
+
+test("who lost access reads no mention, and one that waits is there after a restart",async t=>{
+  const {net,say}=await room(t,"nosos",nosos,{vera:"viewer",carl:"commenter"});
+  net.join("alice");
+  await net.settle();
+  await say("carl","@vera");
+  net.wake();
+  assert.equal((await mentions(net,"vera")).length,1);
+  net.grant("vera",null);
+  net.wake();
+  assert.equal((await net.http("vera","/v1/live/"+net.id+"/mentions")).status,403);
+});
+
+test("a cursor on the page is no reason to forget how to mark a mention as seen",async t=>{
+  const {net,target,say}=await room(t,"nosos",nosos,{vera:"viewer",carl:"commenter"});
+  const a=net.join("alice"), v=net.join("vera");
+  await net.settle();
+  const id=crypto.randomUUID();
+  await say("carl","@vera @alice",{id});
+  for(const s of [a,v]) s.look({target:target(),start:0,end:3});
+  await net.settle(()=>["alice","vera"].every(who=>net.sockets.some(s=>s.client.who===who && s.attachment.at)));
+  for(const s of [a,v]) {
+    await s.seen(id);
+    assert.deepEqual(await s.mentions(),[],s.who);
+  }
+});
+
+test("an editor who could not ask for the mentions once is told when it works again",async t=>{
+  const {net,say}=await room(t,"nosos",nosos,{bob:"editor",carl:"commenter"});
+  net.join("alice");
+  const b=net.join("bob");
+  await net.settle();
+  const request=b.request;
+  let failed=0;
+  b.request=async(path:string,body:any)=>path.includes("mentions") && !failed++?new Response("{}",{status:503}):request(path,body);
+  const id=crypto.randomUUID();
+  await say("carl","@bob",{id});
+  await net.settle(()=>told(b).length);
+  assert.ok(failed>1);
+  assert.deepEqual(told(b),[{thread:id,comment:id}]);
+});
+
+test("a new mention comes first, however many were never seen, and all of them can be paged through",async t=>{
+  const {net,say}=await room(t,"nosos",nosos,{bob:"editor",carl:"commenter"});
+  const old=Array.from({length:230},()=>crypto.randomUUID());
+  for(const comment of old) net.store.mentions.push({subject:"bob",thread:comment,comment,seen:false});
+  net.join("alice");
+  const b=net.join("bob");
+  await net.settle();
+  const id=crypto.randomUUID();
+  await say("carl","@bob",{id});
+  await net.settle(()=>told(b).some(m=>m.comment===id));
+  assert.equal((await b.mentions())[0].comment,id);
+  const all:string[]=[];
+  let cursor:any;
+  do {
+    const page=await b.mentionPage(cursor);
+    assert.ok(page.mentions.length && page.mentions.length<=100);
+    all.push(...page.mentions.map((m:any)=>m.comment));
+    cursor=page.nextCursor;
+  } while(cursor);
+  assert.deepEqual(all,[...old,id].reverse());
+  for(const bad of ["x","1_","1_"+"-".repeat(36),"-1_"+id,"1_"+id+"x"]) assert.equal((await net.http("bob","/v1/live/"+net.id+"/mentions?cursor="+bad)).status,400,bad);
+});
+
+test("a link is no account when the policy of the server is asked",async t=>{
+  const {net,path}=await room(t,"nosos",nosos);
+  const {url}=await (await net.http("alice",path("link"),{expires:Date.now()+60000})).json();
+  const opened=await net.http("",new URL(url).pathname,{});
+  const cookie=opened.headers.get("set-cookie")!.split(";")[0];
+  const get=(leaf:string)=>net.room.fetch(new Request("https://example.test"+path(leaf),{headers:{cookie}}));
+  net.asked=[];
+  assert.equal((await get("projection")).status,200);
+  assert.equal((await get("mentions")).status,403);
+  assert.deepEqual(net.asked.map(([role])=>role),["link","link"]);
+});
+
+// ---- Access ----
+test("who is revoked while somebody else writes gets neither the change nor a mention",async t=>{
+  const {net,target,say}=await room(t,"nosos",nosos,{vera:"viewer",vic:"viewer",bob:"editor",carol:"editor"});
+  const [a,v,w,b,c]=["alice","vera","vic","bob","carol"].map(who=>net.join(who));
+  await net.settle();
+  const sent=()=>["vera","bob"].map(who=>net.sent(who).length);
+  const before=sent();
+  net.store.race=()=>{ net.grant("vera",null); net.grant("bob",null); };
+  a.edit((m:any)=>m.edit(target(),"TOP SECRET"));
+  await net.settle(()=>v.status==="revoked" && b.status==="revoked" && [a,w,c].every(s=>s.rev===1 && s.status==="saved"));
+  assert.deepEqual(sent(),before);
+  assert.ok(net.sent("vic").join().includes("TOP SECRET"));
+  // The same for whom a comment names: only those who may read when it is written.
+  net.store.race=()=>net.grant("vic",null);
+  assert.equal((await say("alice","@vic @carol")).status,200);
+  await net.settle(()=>w.status==="revoked" && told(c).length===1);
+  assert.deepEqual(net.store.mentions.map(m=>m.subject),["carol"]);
+  assert.deepEqual(told(w),[]);
+  net.grant("vic","viewer");
+  assert.deepEqual(await mentions(net,"vic"),[]);
+});
+
+test("an editor who becomes a commenter meanwhile cannot settle what somebody else began",async t=>{
+  const {net,path,say}=await room(t,"nosos",nosos,{bob:"editor"});
+  net.join("alice");
+  await net.settle();
+  const [theirs,own]=[crypto.randomUUID(),crypto.randomUUID()];
+  await say("alice","a question",{id:theirs});
+  await say("bob","change this",{id:own,suggestion:"Second"});
+  const settle=(thread:string,more={})=>net.http("bob",path("comments"),{id:crypto.randomUUID(),kind:"resolve",thread,resolved:true,...more});
+  const open=()=>net.sessions[0].threads.filter((x:any)=>!x.resolved).length;
+  for(const [thread,more] of [[theirs,{}],[own,{accepted:true}]] as any) {
+    net.grant("bob","editor");
+    net.wake();
+    net.store.race=()=>net.grant("bob","commenter");
+    assert.equal((await settle(thread,more)).status,403);
+    assert.equal(net.store.row.rev,2);
+    assert.equal(open(),2);
+  }
+  // Their own thread is still theirs to close.
+  net.grant("bob","editor");
+  net.wake();
+  net.store.race=()=>net.grant("bob","commenter");
+  assert.equal((await settle(own)).status,200);
+  await net.settle(()=>open()===1);
+});
+
+test("an edit that meets a downgrade at the database is not written, and only its writer starts over",async t=>{
+  const {net,target}=await room(t,"nosos",nosos,{bob:"editor",carol:"editor"});
+  const [a,b,c]=["alice","bob","carol"].map(who=>net.join(who));
+  await net.settle();
+  net.store.race=()=>net.grant("bob","viewer");
+  b.edit((m:any)=>m.edit(target(),"TOO LATE"));
+  await net.settle(()=>b.role==="viewer" && b.status==="saved");
+  assert.equal(net.store.row.rev,0);
+  assert.equal(b.model,null);
+  assert.ok(b.events.some((e:any)=>e.kind==="unsent"));
+  // The others were never disconnected, and never got it.
+  assert.ok(net.sockets.filter(s=>["alice","carol"].includes(s.client.who)).every(s=>s.open));
+  a.edit((m:any)=>m.edit(target(),"First paragraph, still"));
+  await net.settle(()=>[a,b,c].every(s=>s.rev===1 && s.status==="saved"));
+  assert.ok(!["alice","carol","bob"].some(who=>net.sent(who).join().includes("TOO LATE")));
+});
+
+test("an edit or a comment that meets a revocation at the database ends the connection",async t=>{
+  const {net,say}=await room(t,"nosos",nosos,{bob:"editor",carl:"commenter"});
+  const [a,b,c]=["alice","bob","carl"].map(who=>net.join(who));
+  await net.settle();
+  net.store.race=()=>net.grant("bob",null);
+  b.edit((m:any)=>m.edit(b.view.list()[0].id,"TOO LATE"));
+  await net.settle(()=>b.status==="revoked");
+  net.store.race=()=>net.grant("carl",null);
+  assert.equal((await say("carl","TOO LATE")).status,403);
+  await net.settle(()=>c.status==="revoked");
+  assert.equal(net.store.row.rev,0);
+  a.edit((m:any)=>m.edit(a.view.list()[0].id,"fine"));
+  await net.settle(()=>a.status==="saved" && net.store.row.rev===1);
+});
+
+test("a commenter whose grant became a viewer's starts over at the next sign of life",async t=>{
+  const {net}=await room(t,"nosos",nosos,{carl:"commenter"});
+  net.join("alice");
+  const c=net.join("carl");
+  await net.settle();
+  net.grant("carl","viewer");
+  net.wake();
+  c.socketEnd.send(new TextEncoder().encode('{"kind":"ping"}'));
+  await net.settle(()=>c.role==="viewer" && c.status==="saved");
+  assert.equal(net.sockets.filter(s=>s.client.who==="carl").flatMap(s=>s.seen).filter(v=>typeof v==="number").join(),"4001");
+});
+
+test("a grant that ran out gets no cursor either",async t=>{
+  const {net,target}=await room(t,"nosos",nosos,{vera:"viewer"});
+  const a=net.join("alice"), v=net.join("vera");
+  await net.settle();
+  // Half a minute can pass until her browser says something.
+  net.store.row.policy.grants.vera.expires=Date.now()-1;
+  net.wake();
+  const before=net.sent("vera").length;
+  a.look({target:target(),start:0,end:3});
+  await net.settle(()=>v.status==="revoked");
+  assert.equal(net.sent("vera").length,before);
+});
+
+// ---- Cells ----
+async function clash(t:any) {
+  const {net,path,target}=await room(t,"jadawel",jadawel,{bob:"editor",vera:"viewer",carl:"commenter"});
+  const log=quiet(t,"LOSER","WINNER","SUM");
+  const [a,b,v]=["alice","bob","vera"].map(who=>net.join(who));
+  await net.settle();
+  net.offline(b);
+  await net.settle(()=>b.status==="offline");
+  a.edit((m:any)=>m.set(target(),{"c:1:0":"=SUM(A1)+1"}));
+  b.edit((m:any)=>m.set(target(),{"c:1:0":"=SUM(A1)+2"}));
+  await net.settle(()=>a.status==="saved" && net.store.row.rev===1);
+  net.online(b);
+  await net.settle(()=>[a,b,v].every(s=>s.status==="saved" && s.rev===2));
+  return {net,path,target,log,a,b,v};
+}
+test("two formulas for one cell at the same time: one shows, the other can be put back",async t=>{
+  const {net,target,log,a,b,v}=await clash(t);
+  const kept=a.view.get(target()).attrs["c:1:0"], lost=kept.endsWith("1")?"=SUM(A1)+2":"=SUM(A1)+1";
+  net.wake();
+  const [entry,...more]=await a.cellConflicts();
+  assert.equal(more.length,0);
+  assert.deepEqual({...entry,actor:undefined},{rev:2,actor:undefined,target:target(),cell:"c:1:0",lost,kept});
+  assert.equal(entry.actor,b.actor);
+  a.restore(entry);
+  await net.settle(()=>[a,b,v].every(s=>s.status==="saved" && s.rev===3));
+  assert.equal(v.view.get(target()).attrs["c:1:0"],lost);
+  // It is what stands there now, so nothing is lost any more.
+  assert.deepEqual(await b.cellConflicts(),[]);
+  assert.match(log(),/live\.cell\.conflict/);
+});
+
+test("a formula that was put back stays settled when the cell changes again",async t=>{
+  const {net,target,a,b,v}=await clash(t);
+  const [entry]=await a.cellConflicts();
+  const write=async(value:string)=>{
+    const rev=net.store.row.rev+1;
+    a.edit((m:any)=>m.set(target(),{"c:1:0":value}));
+    await net.settle(()=>[a,b,v].every(s=>s.status==="saved" && s.rev===rev));
+  };
+  // Another formula on top of the one that won does not settle it.
+  await write("=A1");
+  assert.equal((await a.cellConflicts()).length,1);
+  // A new object knows of it as well.
+  net.wake();
+  a.restore(entry);
+  await net.settle(()=>[a,b,v].every(s=>s.status==="saved" && s.rev===4));
+  assert.deepEqual(await a.cellConflicts(),[]);
+  await write("=A1+5");
+  assert.deepEqual(await a.cellConflicts(),[]);
+  net.wake();
+  assert.deepEqual(await a.cellConflicts(),[]);
+});
+
+test("a formula that lost is only for those who may edit",async t=>{
+  const {net,path,target,a}=await clash(t);
+  const lost=(await a.cellConflicts())[0].lost;
+  for(const who of ["vera","carl","mallory"]) assert.equal((await net.http(who,path("conflicts"))).status,403,who);
+  // Nothing that Vera gets has it. She may have seen Alice's, while it stood there alone.
+  if(lost.endsWith("2")) assert.ok(!net.sent("vera").join().includes(lost));
+  const projection=await (await net.http("vera",path("projection"))).text();
+  assert.ok(!projection.includes(lost));
+  assert.ok(!projection.includes("conflict"));
+  a.edit((m:any)=>m.remove(target()));
+  await net.settle(()=>a.status==="saved");
+  assert.deepEqual(await a.cellConflicts(),[]);
+});

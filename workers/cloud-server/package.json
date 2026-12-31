@@ -14,6 +14,8 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "check-schema": "node ../../scripts/db/migrate-neon.mjs --check",
+    "deploy": "npm run check-schema && wrangler deploy --config wrangler.cloud.toml",
     "dry-run": "wrangler deploy --dry-run --config wrangler.cloud.toml --outdir ../../target/cloud-dry"
   }
 }

@@ -26,3 +26,25 @@ fn share_tokens_are_view_only_and_never_enter_the_history_protocol() {
     assert_eq!(route(Method::Post, "/s/a/b"), None);
     assert_eq!(route(Method::Get, "/v1/live/../../room"), None);
 }
+
+#[test]
+fn lost_formulas_are_for_editors_and_mentions_for_accounts() {
+    let doc = "/v1/live/af81117a-bc7c-411e-b777-12f9af801171";
+    let at = |method, leaf: &str| route(method, &format!("{doc}/{leaf}"));
+    let conflicts = at(Method::Get, "conflicts").unwrap();
+    assert_eq!(at(Method::Post, "conflicts"), None);
+    for (role, allowed) in [
+        (DocumentRole::Owner, true),
+        (DocumentRole::Editor, true),
+        (DocumentRole::Commenter, false),
+        (DocumentRole::Viewer, false),
+    ] {
+        assert_eq!(Access::Account(role).permits(conflicts), allowed);
+        for method in [Method::Get, Method::Post] {
+            assert!(Access::Account(role).permits(at(method, "mentions").unwrap()));
+        }
+    }
+    // A link names no account that could be told anything.
+    assert!(!Access::Link.permits(conflicts));
+    assert!(!Access::Link.permits(at(Method::Get, "mentions").unwrap()));
+}

@@ -50,6 +50,7 @@ async function fixture({reject="" }={}) {
     if(text.startsWith("SELECT digest")) return JSON.parse(args[0]).map((digest:string)=>({digest}));
     if(text.startsWith("SELECT rev,id,encode")) return changes.filter(c=>c.rev>args[1]).slice(0,args[2]);
     if(text.startsWith("SELECT rev,subject") || text.startsWith("SELECT subject")) return [];
+    if(text.startsWith("SELECT thread,comment") || text.startsWith("SELECT DISTINCT x")) return [];
     if(text.startsWith("INSERT INTO maktab_live.uploads") || text.startsWith("DELETE FROM maktab_live")) return [];
     if(text.startsWith("INSERT INTO maktab_live.rooms")) {
       if(reject) throw Object.assign(Error("SECRET sql text"),{code:reject});
@@ -57,10 +58,11 @@ async function fixture({reject="" }={}) {
       return [{id:args.at(-1)}];
     }
     if(text.startsWith("WITH written")) {
-      const [,,,,change,subject,,,,offer,data]=args;
+      const [,,,,,change,subject,,,,offer,data]=args;
       row.rev=String(Number(row.rev)+1);
       changes.push({rev:Number(row.rev),id:change,subject,offer,data});
-      return [{rev:row.rev}];
+      // Whatever the room asked for, the database has the last word on who may be told.
+      return [{policy:structuredClone(row.policy),...text.includes("maktab_live.mentions") && {mentions:JSON.parse(args[13])}}];
     }
     throw Error("unexpected SQL "+text);
   };
@@ -252,4 +254,52 @@ test("recovery keys require an enabled host, origin and signed-in writer and sta
   assert.deepEqual(await (await post("alice")).json(),key);
   assert.notEqual((await (await post("editor")).json()).material,key.material);
   assert.ok(!(await (await host.fetch(request("/v1/live/"+id+"/projection"),f.env)).text()).includes(key.material));
+});
+
+test("a comment and whom it names go to the database in one statement, and reading them back is bounded",async()=>{
+  const f=await fixture(), id=await f.open(), expires=Date.now()+60000;
+  Object.assign(f.row.policy.grants,{vera:{role:"viewer",expires},carl:{role:"commenter",expires}});
+  const [node]=(await (await host.fetch(request("/v1/live/"+id+"/projection"),f.env)).json()).nodes;
+  const comment=crypto.randomUUID();
+  const res=await host.fetch(request("/v1/live/"+id+"/comments",{id:comment,kind:"comment",text:"@vera @stranger",
+    anchor:{target:node.id,start:0,end:1,rev:0}},"carl"),f.env);
+  assert.equal(res.status,200);
+  const writes=f.calls.filter(([text])=>text.startsWith("WITH written"));
+  assert.equal(writes.length,1);
+  assert.match(writes[0][0],/INSERT INTO maktab_live\.changes.*INSERT INTO maktab_live\.mentions/);
+  // The policy under the lock decides, not the one that the room had read.
+  assert.match(writes[0][0],/RETURNING rev,policy.*m\.subject=written\.policy->>'owner'.*written\.policy->'grants'->m\.subject->>'expires'/);
+  assert.equal(writes[0][0].split("?").length,writes[0][1].length+1);
+  assert.ok(writes[0][1].includes('["vera"]'));
+  assert.ok(!JSON.stringify(writes[0][1]).includes("stranger"));
+  await host.fetch(request("/v1/live/"+id+"/mentions",undefined,"vera"),f.env);
+  const read=f.calls.find(([text])=>text.startsWith("SELECT thread,comment"))!;
+  assert.match(read[0],/ORDER BY created_at DESC,comment DESC LIMIT \?$/);
+  assert.deepEqual(read[1].slice(0,2),[id,"vera"]);
+});
+
+test("what names nobody is written without the table of mentions",async()=>{
+  const f=await fixture(), id=await f.open(), path="/v1/live/"+id+"/";
+  const [node]=(await (await host.fetch(request(path+"projection"),f.env)).json()).nodes;
+  for(const text of ["no name","@stranger"]) assert.equal((await host.fetch(request(path+"comments",{id:crypto.randomUUID(),kind:"comment",text,
+    anchor:{target:node.id,start:0,end:1,rev:Number(f.row.rev)}}),f.env)).status,200);
+  const writes=f.calls.filter(([text])=>text.startsWith("WITH written"));
+  assert.equal(writes.length,2);
+  for(const [text,args] of writes) {
+    assert.doesNotMatch(text,/mentions/);
+    assert.equal(text.split("?").length,args.length+1);
+  }
+  assert.equal(f.row.rev,"2");
+});
+
+test("a decision that only an editor may make says so in its event",async()=>{
+  const f=await fixture(), id=await f.open(), path="/v1/live/"+id+"/", expires=Date.now()+60000;
+  f.row.policy.grants.carl={role:"commenter",expires};
+  const [node]=(await (await host.fetch(request(path+"projection"),f.env)).json()).nodes;
+  const thread=crypto.randomUUID();
+  const post=(who:string,body:any)=>host.fetch(request(path+"comments",{id:crypto.randomUUID(),...body},who),f.env);
+  assert.equal((await post("carl",{id:thread,kind:"comment",text:"x",anchor:{target:node.id,start:0,end:1,rev:0}})).status,200);
+  for(const who of ["carl","alice"]) assert.equal((await post(who,{kind:"resolve",thread,resolved:who==="carl"})).status,200);
+  const events=f.calls.filter(([text])=>text.startsWith("WITH written")).map(([,args])=>JSON.parse(args[7]));
+  assert.deepEqual(events,[{kind:"comment"},{kind:"resolve"},{kind:"resolve",editor_only:true}]);
 });

@@ -1,7 +1,7 @@
 // One person in a shared document: the connection, the copy on this device, and the edits that
 // the room has not confirmed yet. It touches no page. The network, the journal and the clock
 // are handed in, so the tests run it as it is against the real room.
-import { CODEC, GENESIS_PEER, Inbound, Outbound, PROTOCOL as COLLAB, SCHEMA_VERSION, opId, same, sha256 } from "./live-wire.mjs";
+import { CODEC, GENESIS_PEER, Inbound, Outbound, PROTOCOL as COLLAB, SCHEMA_VERSION, handles, opId, same, sha256 } from "./live-wire.mjs";
 import { Model, Outline } from "./live-document.mjs";
 
 const LIVE="maktab.live.v1";
@@ -20,7 +20,7 @@ export class Session {
     Object.assign(this,{id,journal,refresh,load,request,open,emit,later,path:"/v1/live/"+id+"/",status:"pending",reason:null,
       role:null,waiting:false,app:null,actor:null,rev:-1,head:0,model:null,outline:null,notes:[],outbox:[],unsaved:0,
       others:new Map(),socket:null,synced:false,lost:false,frozen:false,over:false,attempt:0,turn:0,at:null,
-      chain:Promise.resolve(),writing:Promise.resolve(),gate:null,holds:new Set()});
+      chain:Promise.resolve(),writing:Promise.resolve(),gate:null,holds:new Set(),told:new Set(),named:null});
   }
   get view(){ return this.model?.outline??this.outline; }
   get threads(){ return this.model?this.model.threads():this.notes; }
@@ -261,6 +261,7 @@ export class Session {
   arrive() {
     if(this.synced || !this.view || this.rev<this.head) return;
     Object.assign(this,{synced:true,lost:false,attempt:0});
+    if(this.model) this.listen();
     this.flush();
     this.look(this.at,true);
     this.tell();
@@ -307,8 +308,11 @@ export class Session {
     } else if(kind==="offer") {
       if(body.lsn<=this.rev) return;
       if(!this.model || body.lsn!==this.rev+1) throw Error("gap");
-      this.show(this.model.take(frame.update));
+      const patch=this.model.take(frame.update);
+      this.show(patch);
       this.rev=body.lsn;
+      // Not waited for: what arrives next does not depend on it.
+      if(patch.threads && this.synced) this.listen();
       // Our own: it was written, but the answer got lost.
       await this.confirm(body.op_id);
       this.arrive();
@@ -366,7 +370,8 @@ export class Session {
       this.notes=[...this.notes.map(thread=>news.get(thread.id)??thread),...message.threads.filter(({id})=>!this.notes.some(t=>t.id===id))];
       this.rev=rev;
       this.show({...message,threads:news.size>0});
-    } else if(kind==="presence" || kind==="leave") this.meet(message.session,message.anchor);
+    } else if(kind==="mention") this.mention(message);
+    else if(kind==="presence" || kind==="leave") this.meet(message.session,message.anchor);
   }
   show(patch){ this.emit({kind:"patch",...patch}); }
   meet(session,anchor) {
@@ -401,6 +406,41 @@ export class Session {
     if(this.frozen || !this.view || this.role==="viewer") throw Error("denied");
     const place=anchor && (this.model?this.model.pin(anchor):{target:anchor.target,start:anchor.start,end:anchor.end,rev:this.rev});
     return this.keep(async()=>[{note:{id:crypto.randomUUID(),...note,...place && {anchor:place}}}]);
+  }
+  /** What the room keeps beside the document, for this person. */
+  async ask(leaf,body) {
+    const res=await this.request(this.path+leaf,body);
+    if(!res.ok) throw Error(String(res.status));
+    return res.json();
+  }
+  /** The formulas and values that lost to another one written at the same time, newest first. */
+  async cellConflicts(){ return (await this.ask("conflicts")).cellConflicts; }
+  /** Put one of them back. What stands there now is then the older one. */
+  restore({target,cell,lost}){ return this.edit(model=>model.set(target,{[cell]:lost})); }
+  /** The comments that name this person and that they have not seen yet, newest first. `nextCursor`
+      gives the page after this one, and is null on the last. */
+  mentionPage(cursor){ return this.ask("mentions"+(cursor?"?cursor="+encodeURIComponent(cursor):"")); }
+  async mentions(){ return (await this.mentionPage()).mentions; }
+  async seen(comment){ await this.ask("mentions",{comment}); }
+  mention({thread,comment}) {
+    if(this.told.has(comment)) return;
+    this.told.add(comment);
+    this.emit({kind:"mention",thread,comment});
+  }
+  /** Editors get a comment as a change of the document, which says nothing about whom it names.
+      So a name in a new one is a reason to ask. */
+  async listen() {
+    try {
+      const named=this.threads.flatMap(({text,replies})=>[text,...replies.map(reply=>reply.text)]).filter(text=>handles(text).length).length;
+      const news=this.named!==null && named>this.named;
+      if(news) for(const mention of (await this.mentions()).reverse()) if(!this.over) this.mention(mention);
+      // Only now: if the answer never came, the name is still news the next time.
+      this.named=named;
+    } catch {
+      console.debug("live.mention.missed");
+      const {socket}=this;
+      this.later(()=>{ if(this.synced && socket===this.socket) this.listen(); },60000);
+    }
   }
   /** Take what somebody suggested into the text. */
   accept({id,anchor,detached,suggestion}) {
@@ -485,8 +525,8 @@ export class Session {
       this.looking=false;
       if(!this.synced || !this.at) return;
       const now=JSON.stringify(this.at);
-      if(now===this.seen && !again) return;
-      this.seen=now;
+      if(now===this.lastAnchor && !again) return;
+      this.lastAnchor=now;
       const {target,start,end}=this.at;
       if(!this.model) this.socket.send(encoder.encode(JSON.stringify({kind:"presence",anchor:{target,start,end}})));
       else this.frame("presence",{session:this.session,tick:Date.now(),focus:this.app,selection:encoder.encode(JSON.stringify({surface:this.app,target,start,end}))});

@@ -615,6 +615,8 @@ export function mount({loro,wasm,recovery},launch) {
       if(note.text && !fresh.value) fresh.value=note.text;
       say(tr(...status===409?["The text changed meanwhile. Select it again.","تغيّر النص في هذه الأثناء. حدّده من جديد."]:["This comment was not accepted.","لم يُقبل هذا التعليق."]));
     },
+    // Session.mentions() has the list. The panel does not show it yet.
+    mention() {},
     unsent:({count})=>say(tr(count+" changes were not sent: you can no longer edit this document.","لم يُرسل "+count+" من التغييرات: لم يعد بإمكانك تعديل هذا المستند.")),
   };
   async function join(id,info) {

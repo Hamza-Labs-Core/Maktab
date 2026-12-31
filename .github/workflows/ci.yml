@@ -41,6 +41,7 @@ jobs:
           shared-key: format-and-clippy
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: python3 scripts/ci/test_ci.py
+      - run: python3 scripts/ci/test_capabilities.py
       - run: cargo fmt --check
       - run: cargo clippy --workspace --exclude maktab-slint --exclude maktab-desktop-hub --exclude maktab-mobile-core --all-targets -- -D warnings -F unsafe_code
       - run: cargo clippy -p maktab-desktop-hub --all-targets -- -D warnings

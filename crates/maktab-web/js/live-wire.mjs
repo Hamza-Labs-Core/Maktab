@@ -32,6 +32,20 @@ const encoder=new TextEncoder();
 const decoder=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true});
 const need=(ok,code="invalid_frame")=>{ if(!ok) throw Error(code); };
 
+// `handles` of crates/maktab-protocol/src/comments.rs. Both are held to tests/fixtures/collab/mentions.json.
+const HANDLE=/(?<![\p{Alphabetic}\p{N}_.@:-])@([a-zA-Z0-9_][a-zA-Z0-9_.@:-]*)/gu;
+/** Whom a comment names, as it was typed: each once, and at most twenty. An address in the text
+    is no name, and neither is the mark at the end of a sentence. */
+export function handles(text) {
+  const found=new Set();
+  for(const [,name] of text.matchAll(HANDLE)) {
+    const handle=name.replace(/[.:@-]+$/,"");
+    if(handle.length<=200) found.add(handle);
+    if(found.size===20) break;
+  }
+  return [...found];
+}
+
 const uuidPattern=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const isUuid=value=>typeof value==="string" && uuidPattern.test(value);
 function uuidBytes(value) {

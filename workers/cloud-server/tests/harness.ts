@@ -11,6 +11,9 @@ export const origin="https://example.test";
 /** What a room asks of its database and blob store. */
 export class MemoryStore {
   row:any; entries:any[]=[]; blobs=new Map<number,Uint8Array>(); signedOut=new Set<string>(); fail=""; trash=false;
+  mentions:{subject:string,thread:string,comment:string,seen:boolean}[]=[];
+  /** Runs right before the next commit: what somebody else does to the database meanwhile. */
+  race:(()=>void)|null=null;
   envelopes=new Map<string,{generation:string,material:string,branches:Map<string,Uint8Array>}>();
   async envelope(subject:string,generation:string,material:string){
     if(!this.envelopes.has(subject)) this.envelopes.set(subject,{generation,material,branches:new Map()});
@@ -38,13 +41,30 @@ export class MemoryStore {
   async writer(peer:number){ return this.entries.find(e=>e.peer===peer)?.subject??null; }
   async commit(entry:any){
     this.trip("commit");
-    if(this.trash || entry.rev!==this.row.rev+1) return false;
+    this.race?.(); this.race=null;
+    if(this.trash || entry.rev!==this.row.rev+1) return null;
     if(entry.bytes>25000000 && entry.bytes>this.row.bytes) throw Object.assign(Error("size"),{code:"MK413"});
+    // `guard_change` of schema.sql.
+    const {owner,grants}=this.row.policy, grant=grants[entry.subject];
+    if(entry.subject!==owner && !(grant?.expires>Date.now() && (grant.role==="editor" || grant.role==="commenter" && entry.kind!=="edit" && !entry.editorOnly)))
+      throw Object.assign(Error("permission"),{code:"MK401"});
     this.entries.push(structuredClone(entry));
+    const mentions=(entry.mentions??[]).filter((sub:string)=>sub!==entry.subject && (sub===owner || grants[sub]?.expires>Date.now()));
+    for(const subject of mentions) this.mentions.push({subject,thread:entry.thread,comment:entry.id,seen:false});
     Object.assign(this.row,{rev:entry.rev,bytes:entry.bytes});
     this.trip("answer");
-    return true;
+    return {policy:structuredClone(this.row.policy),mentions};
   }
+  async conflicts(limit:number){
+    const back=(rev:number,c:any)=>this.entries.some(e=>e.rev>rev && e.restored?.some((r:any)=>["target","cell","lost"].every(k=>r[k]===c[k])));
+    return structuredClone(this.entries.map(({rev,subject,conflicts=[]})=>({rev,subject,conflicts:conflicts.filter((c:any)=>!back(rev,c))}))
+      .filter(e=>e.conflicts.length).slice(-limit).reverse());
+  }
+  async contested(){ return this.entries.flatMap(e=>(e.conflicts??[]).map(({target,cell}:any)=>({target,cell}))); }
+  async mentioned(subject:string,limit:number,last?:{at:string,comment:string}){ return this.mentions
+    .map((m,i)=>({...m,at:String(i+1)})).filter(m=>m.subject===subject && !m.seen && (!last || Number(m.at)<Number(last.at))).reverse().slice(0,limit)
+    .map(({thread,comment,at})=>({thread,comment,at})); }
+  async seen(subject:string,comment:string){ for(const m of this.mentions) if(m.subject===subject && m.comment===comment) m.seen=true; }
   async checkpoint(mark:any,bytes:Uint8Array){ this.trip("checkpoint"); this.blobs.set(mark.rev,bytes); this.row.checkpoint=mark; }
   async policy(policy:any,rev:number){
     if(rev!==this.row.rev) return false;
@@ -89,13 +109,16 @@ class ClientEnd {
 // `permits` and `route` of crates/maktab-server/src/http/live.rs. CI builds the real one.
 export const allows=(role:string,method:string,path:string)=>{
   const leaf=path.split("/")[4];
-  if(method==="GET") return leaf==="projection" || leaf==="comments" || leaf==="room" && ["owner","editor"].includes(role);
-  if(leaf==="comments") return role!=="viewer";
+  if(method==="GET") return leaf==="projection" || leaf==="comments" || leaf==="mentions" && role!=="link" || ["room","conflicts"].includes(leaf) && ["owner","editor"].includes(role);
+  if(leaf==="comments") return role!=="viewer" && role!=="link";
+  if(leaf==="mentions") return role!=="link";
   return ["invite","link","stop","revoke"].includes(leaf) && role==="owner";
 };
 
 export class Net {
   id=crypto.randomUUID(); store=new MemoryStore(); storage=new Map<string,any>();
+  /** What the room asked the policy of the server, as role, method and path. */
+  asked:string[][]=[];
   sockets:ServerEnd[]=[]; room!:Room; busy=new Set<Promise<any>>(); down=new Set<string>(); sessions:any[]=[];
   static async create(app:string,nodes:any[],revision?:string) {
     const net=new Net();
@@ -110,7 +133,8 @@ export class Net {
   wake() {
     const storage:any={get:async(k:string)=>this.storage.get(k),put:async(k:string,v:any)=>{this.storage.set(k,v);},
       delete:async(k:string)=>this.storage.delete(k),getAlarm:async()=>1,setAlarm:async()=>{}};
-    this.room=new Room({id:this.id,loro,store:this.store as any,storage,origin,allows,
+    this.room=new Room({id:this.id,loro,store:this.store as any,storage,origin,
+      allows:(...ask)=>{ this.asked.push(ask); return allows(...ask); },
       sockets:()=>this.sockets.filter(s=>s.open) as any,
       account:async req=>{ const sub=req.headers.get("x-who"); return sub?{sub,digest:"d-"+sub,expires:Date.now()+3600000}:null; },
       upgrade:(attachment)=>{

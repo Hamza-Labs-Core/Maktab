@@ -12,7 +12,8 @@ use maktab_collab::{
     open_engine,
 };
 use maktab_crypto::{
-    base64url_encode, KeyPurpose, OsRandom, RegionalKeyring, SecretBytes, SecureRandom,
+    base64url_encode, blob::WorkspaceBlobKeys, KeyPurpose, OsRandom, RegionalKeyring, SecretBytes,
+    SecureRandom,
 };
 use maktab_protocol::{
     auth::{AuthEnvironment, ClientId},
@@ -200,6 +201,156 @@ fn ready(reader: &mut BufReader<TcpStream>, rev: u64) {
     assert_response(&bytes, expected);
 }
 
+/// Nothing in these deliveries needs the place of a comment.
+struct NoAnchors;
+impl maktab_server::drive::comments::AnchorAdapter for NoAnchors {
+    fn resolve(
+        &self,
+        _: DriveScope,
+        _: &maktab_server::drive::DriveItemRow,
+        _: &maktab_protocol::comments::Binding,
+    ) -> Result<maktab_protocol::comments::AnchorState, maktab_server::drive::DriveError> {
+        Err(maktab_protocol::drive::DriveErrorCode::Unavailable.into())
+    }
+}
+
+/// Everybody whom the notification worker would write to now.
+fn deliver(config: &live::Config, db: &live::Connections) -> Vec<ActorId> {
+    use maktab_server::drive::{
+        acl::{AclAuthority, ShareOrgPolicy},
+        comments::Discussions,
+        pg::{verify_runtime_login_role, PgDriveTx},
+        DriveDbRole,
+    };
+    let acl = AclAuthority::new(
+        Arc::new(maktab_server::clock::SystemClock),
+        ShareOrgPolicy::default(),
+    );
+    let service = Discussions {
+        acl: &acl,
+        keys: &config.outbox,
+        rng: &OsRandom,
+        adapter: &NoAnchors,
+    };
+    let mut client = db(DRIVE_APP_SERVICE_ROLE).unwrap();
+    let login = verify_runtime_login_role(&mut client, DriveDbRole::App).unwrap();
+    let mut out = Vec::new();
+    loop {
+        let system = ActorId(Uuid::nil());
+        let tx = PgDriveTx::begin_as(&mut client, &login, config.scope, system).unwrap();
+        let Some(claim) = service.claim(tx).unwrap() else {
+            out.sort();
+            return out;
+        };
+        let tx = PgDriveTx::begin_as(&mut client, &login, config.scope, system).unwrap();
+        if let Some(delivery) = service.flush(tx, claim).unwrap() {
+            assert!(!delivery.digest);
+            out.push(delivery.recipient);
+        }
+    }
+}
+
+/// A second document: a mention reaches those who may read it, when it is written and again
+/// when it is delivered, and a changed grant ends a connection that is open.
+fn mentions_and_downgrades(
+    addr: SocketAddr,
+    owner: &mut Client,
+    config: &live::Config,
+    db: &live::Connections,
+) {
+    let create = json!({"app":"nosos","nodes":[{"ref":"p","kind":"paragraph","text":"canary"}]});
+    let created = http(addr, OWNER, "/v1/live", Some(create), 201);
+    let id = response_uuid(&created, r#""id":""#);
+    let doc = DocumentId(id);
+    let path = |leaf: &str| format!("/v1/live/{id}/{leaf}");
+    let invite = |actor: u8, role: &str| {
+        http(
+            addr,
+            OWNER,
+            &path("invite"),
+            Some(json!({"subject":format!("user{actor}"),"role":role,"expires":4102444800000_i64})),
+            200,
+        );
+    };
+    for (actor, role) in [
+        (EDITOR, "editor"),
+        (VIEWER, "viewer"),
+        (COMMENTER, "commenter"),
+    ] {
+        invite(actor, role);
+    }
+
+    // The editor is in the room with the whole history when the grant becomes a viewer's.
+    let (status, mut stream) = request(addr, EDITOR, &path("room"), None, "maktab.collab.v1");
+    assert_eq!(status, 101);
+    send(&mut stream, doc, 1, hello());
+    for _ in 0..2 {
+        decode_frame(&read(&mut stream), Some(doc)).unwrap();
+    }
+    invite(EDITOR, "viewer");
+    let mut closed = [0; 4];
+    stream.read_exact(&mut closed).unwrap();
+    assert_eq!(closed, [0x88, 2, 15, 161], "a role change starts over");
+    http(addr, EDITOR, &path("checkpoint"), None, 403);
+    assert_eq!(
+        request(addr, EDITOR, &path("room"), None, "maktab.collab.v1").0,
+        403
+    );
+    http(
+        addr,
+        OWNER,
+        &path("revoke"),
+        Some(json!({"subject":format!("user{EDITOR}")})),
+        200,
+    );
+
+    let projection = http(addr, COMMENTER, &path("projection"), None, 200);
+    let target = response_uuid(&projection, r#""id":""#);
+    let mut hash = String::new();
+    for byte in &maktab_crypto::sha256(format!("{id}user{OWNER}").as_bytes())[..6] {
+        use std::fmt::Write as _;
+        write!(&mut hash, "{byte:02x}").unwrap();
+    }
+    let comment = json!({
+        "id":Uuid::from_u128(2000), "kind":"comment",
+        "text":format!("@user{VIEWER} @user{VIEWER}, @{hash} @user{EDITOR} @user{COMMENTER} @user99"),
+        "anchor":{"target":target,"start":0,"end":0}
+    });
+    let mut queued = || -> i64 {
+        owner
+            .query_one(
+                "SELECT count(*) FROM outbox WHERE topic='mention.created'",
+                &[],
+            )
+            .unwrap()
+            .get(0)
+    };
+    assert_eq!(queued(), 0);
+    let receipt = http(
+        addr,
+        COMMENTER,
+        &path("comments"),
+        Some(comment.clone()),
+        200,
+    );
+    // The viewer and the owner. Not the writer, not the revoked editor, and no word of a stranger.
+    assert_eq!(queued(), 2);
+    assert!(!String::from_utf8(receipt).unwrap().contains("user"));
+    http(addr, COMMENTER, &path("comments"), Some(comment), 200);
+    assert_eq!(queued(), 2);
+    http(
+        addr,
+        OWNER,
+        &path("revoke"),
+        Some(json!({"subject":format!("user{VIEWER}")})),
+        200,
+    );
+    assert_eq!(
+        deliver(config, db),
+        [ActorId(Uuid::from_u128(u128::from(OWNER)))]
+    );
+}
+
 fn fixture() -> Value {
     serde_json::from_str(include_str!("live_parity.json")).unwrap()
 }
@@ -367,6 +518,15 @@ fn share_edit_restart_replay_export_and_stop() {
         client: ClientId::configured("live-qa").unwrap(),
         secret: maktab_crypto::SecretString::new("test"),
         keys,
+        outbox: Arc::new(
+            WorkspaceBlobKeys::derive_from_regional_root(
+                HomeRegion::Eu,
+                TenantId(tenant),
+                WorkspaceId(workspace),
+                &SecretBytes::from_slice(&[7; 32]),
+            )
+            .unwrap(),
+        ),
     };
     let (addr, server) = start(config.clone(), db.clone());
     let create = json!({"app":"nosos","nodes":[{"ref":"p","kind":"paragraph","text":"canary"}]});
@@ -517,6 +677,7 @@ fn share_edit_restart_replay_export_and_stop() {
     assert!(viewer == expected, "viewer fixture mismatch");
     assert_response(&projection, viewer);
     drop(reader);
+    mentions_and_downgrades(addr, &mut owner, &config, &db);
 
     let mut actor = String::new();
     for byte in &maktab_crypto::sha256(format!("{id}user{COMMENTER}").as_bytes())[..6] {
