@@ -29,6 +29,7 @@ use maktab_server::{
     collab::RoomCipherKey,
     db::{
         APP_SERVICE_ROLE, AUDIT_SIGNER_SERVICE_ROLE, COLLAB_SERVICE_ROLE, DRIVE_APP_SERVICE_ROLE,
+        IDENTITY_RESTORE_SERVICE_ROLE,
     },
     http::origin::RegionalSite,
 };
@@ -1029,14 +1030,15 @@ fn restores_whole_or_not_at_all(addr: &Server, owner: &mut Client) {
     assert_eq!(text(VIEWER), (4, json!("canary")));
     let versions = || ask(addr, OWNER, &path("versions"), None, 200)["versions"].take();
 
-    // The second of its changes cannot be written. Then the first one never was.
+    // The second of its changes cannot be written. Then the first one never was. Nobody writes
+    // to another document in the meantime.
     owner
-        .batch_execute(&format!(
+        .batch_execute(
             "CREATE FUNCTION parity_stop() RETURNS trigger LANGUAGE plpgsql AS $$
              BEGIN RAISE EXCEPTION 'stopped'; END $$;
              CREATE TRIGGER parity_stop BEFORE INSERT ON collab_changes FOR EACH ROW
-             WHEN (NEW.doc_id='{id}' AND NEW.lsn=6) EXECUTE FUNCTION parity_stop()"
-        ))
+             WHEN (NEW.lsn=6) EXECUTE FUNCTION parity_stop()",
+        )
         .unwrap();
     let kept = versions();
     http(addr, EDITOR, &restore, back(31, 3, 4), 503);
@@ -1083,7 +1085,7 @@ fn restores_whole_or_not_at_all(addr: &Server, owner: &mut Client) {
                  RETURN NEW;
              END $$;
              CREATE TRIGGER parity_forget BEFORE UPDATE OF history ON live_documents FOR EACH ROW
-             WHEN (NEW.doc_id='{id}') EXECUTE FUNCTION parity_forget()"
+             EXECUTE FUNCTION parity_forget()"
         ))
         .unwrap();
     let done = ask(addr, EDITOR, &restore, back(32, 4, rev), 200);
@@ -1281,7 +1283,7 @@ fn organization_and_audit(addr: &Server, owner: &mut Client, entries: &Path) {
     );
 
     // Switched off, all sessions of before end. Not without an entry of it outside the
-    // database, and no record says that it was done before it is.
+    // database, nor without a record of it in the log, and neither says so of what failed.
     let state = |owner: &mut Client| -> (bool, i64, i64) {
         let row = owner
             .query_one(
@@ -1302,24 +1304,45 @@ fn organization_and_audit(addr: &Server, owner: &mut Client, entries: &Path) {
     http(addr, COMMENTER, SETTINGS, off(), 503);
     std::fs::rename(&away, entries).unwrap();
     assert_eq!((state(owner), kept()), (before, 0));
-    owner
-        .batch_execute(
-            "CREATE FUNCTION parity_stop() RETURNS trigger LANGUAGE plpgsql AS $$
-             BEGIN RAISE EXCEPTION 'stopped'; END $$;
-             CREATE TRIGGER parity_stop BEFORE UPDATE ON organization_logins FOR EACH ROW
-             EXECUTE FUNCTION parity_stop()",
-        )
-        .unwrap();
-    http(addr, COMMENTER, SETTINGS, off(), 503);
-    owner
-        .batch_execute(
-            "DROP TRIGGER parity_stop ON organization_logins; DROP FUNCTION parity_stop()",
-        )
-        .unwrap();
-    assert_eq!((state(owner), kept()), (before, 0));
+    for (written, table) in [
+        ("UPDATE", "organization_logins"),
+        ("INSERT", "audit_entries"),
+    ] {
+        owner
+            .batch_execute(&format!(
+                "CREATE FUNCTION parity_stop() RETURNS trigger LANGUAGE plpgsql AS $$
+                 BEGIN RAISE EXCEPTION 'stopped'; END $$;
+                 CREATE TRIGGER parity_stop BEFORE {written} ON {table} FOR EACH ROW
+                 EXECUTE FUNCTION parity_stop()"
+            ))
+            .unwrap();
+        http(addr, COMMENTER, SETTINGS, off(), 503);
+        owner
+            .batch_execute(&format!(
+                "DROP TRIGGER parity_stop ON {table}; DROP FUNCTION parity_stop()"
+            ))
+            .unwrap();
+        assert_eq!((state(owner), kept()), (before, 0), "{table}");
+    }
     let saved = ask(addr, COMMENTER, SETTINGS, off(), 200);
     assert_eq!(saved["enabled"], false);
     assert_eq!((state(owner), kept()), ((false, 2, before.2 + 1), 1));
+    // The record names who did it, and the entry it goes with.
+    let entry = std::fs::read_dir(entries).unwrap().next().unwrap();
+    let entry = entry.unwrap().file_name().into_string().unwrap();
+    let recorded: i64 = owner
+        .query_one(
+            "SELECT count(*) FROM audit_entries WHERE event_code='binding' AND region='eu'
+             AND actor_id=$1 AND target_id=$2 AND op_id=$3",
+            &[
+                &Uuid::from_u128(u128::from(COMMENTER)),
+                &Uuid::nil(),
+                &Uuid::parse_str(&entry).unwrap(),
+            ],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(recorded, 1);
     http(addr, COMMENTER, SETTINGS, None, 401);
 
     // A restore brings back the binding and a provider that signs people in, and nobody has
@@ -1347,6 +1370,74 @@ fn organization_and_audit(addr: &Server, owner: &mut Client, entries: &Path) {
     assert_eq!((state(owner), kept()), ((false, 2, before.2 + 2), 1));
     assert_eq!(enter(NOBODY), (200, true));
     http(addr, EMPLOYEE, &room, None, 403);
+}
+
+/// A database that comes back from a backup is brought up to the ledger as the server starts,
+/// and until then nobody gets in.
+fn restores_are_reconciled_at_startup(
+    config: &live::Config,
+    db: &live::Connections,
+    owner: &mut Client,
+    entries: &Path,
+) {
+    // Whether it is fenced, the version of the binding, and the sessions that are left.
+    let state = |owner: &mut Client| -> (bool, i64, i64) {
+        let row = owner
+            .query_one(
+                "SELECT reconcile_pending,(SELECT binding_ver FROM org_identity_bindings),
+                    (SELECT count(*) FROM web_sessions WHERE revoked_at IS NULL)
+                 FROM auth_restore_state",
+                &[],
+            )
+            .unwrap();
+        (row.get(0), row.get(1), row.get(2))
+    };
+    let (_, version, sessions) = state(owner);
+    assert!(version > 1 && sessions > 0);
+
+    // Nobody noticed the restore. What the database lacks is made again before anybody asks.
+    owner
+        .batch_execute(
+            "UPDATE org_identity_bindings SET binding_ver=1;
+             UPDATE web_sessions SET binding_ver=1;
+             DELETE FROM auth_ledger_applied",
+        )
+        .unwrap();
+    let server = start(config.clone(), db.clone());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while state(owner) != (false, version, sessions) {
+        assert!(Instant::now() < deadline, "not reconciled at startup");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    http(&server, OWNER, "/v1/live", None, 401);
+    server.stop();
+
+    // The restore was noticed, and the database is fenced. Neither a server without the login
+    // for it nor one without the ledger can say what it lacks, so both stay closed.
+    owner
+        .batch_execute(&format!(
+            "UPDATE auth_restore_state SET reconcile_pending=true;
+             UPDATE web_sessions SET binding_ver={version}"
+        ))
+        .unwrap();
+    let all = db.clone();
+    let less: live::Connections = Arc::new(move |role| {
+        let known = role != IDENTITY_RESTORE_SERVICE_ROLE;
+        known.then(|| all(role)).flatten()
+    });
+    let server = start(config.clone(), less);
+    http(&server, OWNER, "/v1/live", None, 503);
+    server.stop();
+    let away = entries.with_file_name("away");
+    std::fs::rename(entries, &away).unwrap();
+    let server = start(config.clone(), db.clone());
+    http(&server, OWNER, "/v1/live", None, 503);
+    assert_eq!(state(owner), (true, version, sessions));
+    // With the ledger the same server goes on. Everybody signs in again.
+    std::fs::rename(&away, entries).unwrap();
+    http(&server, OWNER, "/v1/live", None, 401);
+    assert_eq!(state(owner), (false, version, 0));
+    server.stop();
 }
 
 fn fixture() -> Value {
@@ -1471,6 +1562,7 @@ fn share_edit_restart_replay_export_and_stop() {
         DRIVE_APP_SERVICE_ROLE,
         COLLAB_SERVICE_ROLE,
         AUDIT_SIGNER_SERVICE_ROLE,
+        IDENTITY_RESTORE_SERVICE_ROLE,
     ] {
         let login = format!("parity_{role}");
         owner.batch_execute(&format!("DO $$ BEGIN IF NOT EXISTS(SELECT FROM pg_roles WHERE rolname='{login}') THEN CREATE ROLE {login} LOGIN NOINHERIT; END IF; END $$;
@@ -1754,13 +1846,14 @@ fn share_edit_restart_replay_export_and_stop() {
         UPDATE drive_items SET trashed_at=NULL,purge_after=NULL WHERE trashed_at IS NOT NULL",
         )
         .unwrap();
-    let server = start(config, db);
+    let server = start(config.clone(), db.clone());
     http(&server, OWNER, &path("room"), None, 503);
     assert!(owner
         .query_one("SELECT reconcile_pending FROM workspaces", &[])
         .unwrap()
         .get::<_, bool>(0));
     server.stop();
+    restores_are_reconciled_at_startup(&config, &db, &mut owner, &entries);
     drop(owner);
     drop_database(&mut admin);
 }

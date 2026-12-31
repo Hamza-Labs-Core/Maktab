@@ -1085,6 +1085,10 @@ mod tests {
                 close_code=4003_u64, "canary");
             tracing::info!(name:"live.mention.queued", accepted=true, recipient="canary",
                 comment="canary", "canary");
+            tracing::warn!(name:"live.organization.reapplied", accepted=true, issuer="canary",
+                entry="canary", "canary");
+            tracing::warn!(name:"live.organization.reconciled", accepted=false, path="canary",
+                reason="canary", "canary");
             tracing::info!(name:"live.other", accepted=true, status=200_u64, close_code=1000_u64);
         });
         let mut output = String::new();
@@ -1096,7 +1100,7 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(logs.len(), cases.len() + 5);
+        assert_eq!(logs.len(), cases.len() + 7);
         for (_, _, name, status) in cases {
             assert!(
                 logs.iter().any(|v| v["event"] == name
@@ -1117,9 +1121,18 @@ mod tests {
         assert!(logs
             .iter()
             .all(|v| v["event"] != "live.policy.link" || v.get("close_code").is_none()));
-        assert!(logs.iter().any(|v| v["event"] == "live.mention.queued"
-            && v["accepted"] == true
-            && v.as_object().unwrap().len() == 4));
+        for (event, accepted) in [
+            ("live.mention.queued", true),
+            ("live.organization.reapplied", true),
+            ("live.organization.reconciled", false),
+        ] {
+            assert!(
+                logs.iter().any(|v| v["event"] == event
+                    && v["accepted"] == accepted
+                    && v.as_object().unwrap().len() == 4),
+                "{event}"
+            );
+        }
         assert!(logs
             .iter()
             .any(|v| v["event"] == "live.other" && v.as_object().unwrap().len() == 3));

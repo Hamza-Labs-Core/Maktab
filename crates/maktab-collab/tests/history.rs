@@ -5,6 +5,7 @@ use maktab_collab::engine::{CollabEngine, EngineCapabilities, EngineConfig};
 use maktab_collab::history::{self, Logged};
 use maktab_collab::open_engine;
 use maktab_collab::semantic::SemanticDoc;
+use maktab_collab::verify::{verify_intent_and_apply, VerifyRejection};
 use maktab_protocol::collab::{
     ActionSource, Batch, Codec, Cut, Digest, EntityId, Intent, LocalOrigin, PeerId,
     COLLAB_SCHEMA_VERSION,
@@ -237,10 +238,48 @@ fn a_large_difference_is_sent_in_pieces_that_fit_an_offer() {
         .expect("restore")
         .expect("changes");
     assert!(batches.len() > 5, "{}", batches.len());
+    let mut moved = 0;
     for batch in &batches {
         assert!(serde_json::to_vec(&batch.intent).unwrap().len() < 64 * 1024);
+        // The room makes the same change in an engine that knows only the document, and takes
+        // it if nothing else came out. The one here has written all the changes before it.
+        let head = engine.checkpoint(Cut::Full).unwrap();
+        let admit = |intent: &Intent| {
+            verify_intent_and_apply(
+                DOC,
+                Codec::LoroV1,
+                COLLAB_SCHEMA_VERSION,
+                1,
+                CAPS,
+                &head,
+                &head,
+                PeerId(901),
+                ActorId(Uuid::from_u128(0xA9)),
+                DocumentRole::Editor,
+                &batch.base,
+                intent,
+                &batch.raw,
+            )
+            .map(|_| ())
+        };
+        assert_eq!(admit(&batch.intent), Ok(()));
+        // The same text put together in another order is still another change.
+        let mut other = batch.intent.clone();
+        let Intent::Compound(steps) = &mut other else {
+            panic!("one change of several steps");
+        };
+        let mut places = steps.iter_mut().filter_map(|step| match step {
+            Intent::TextInsert { pos, .. } => Some(pos),
+            _ => None,
+        });
+        if let (Some(first), Some(second)) = (places.next(), places.next()) {
+            *second = *first;
+            moved += 1;
+            assert_eq!(admit(&other), Err(VerifyRejection::IntentMismatch));
+        }
         engine.import(&batch.raw).expect("import");
     }
+    assert!(moved > 1, "the text takes several changes");
     assert!(history::same(&engine.project().unwrap(), &then));
 }
 

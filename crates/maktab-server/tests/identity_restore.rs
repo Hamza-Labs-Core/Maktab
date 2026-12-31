@@ -689,11 +689,13 @@ fn set_provider(
     enabled: bool,
     entry: Uuid,
 ) -> IdentityRevocation {
+    // The record of it in the audit log is of this region.
+    tx.batch_execute("SET LOCAL maktab.region = 'eu'").unwrap();
     let version: Option<i64> = tx
         .query_one(
             "SELECT organization_login_set($1, 'app', '[]', $2, \
-                 '[\"https://old.example\", \"app\", [], true]', $3)",
-            &[&issuer, &enabled, &entry],
+                 '[\"https://old.example\", \"app\", [], true]', $3, $4)",
+            &[&issuer, &enabled, &entry, &A],
         )
         .unwrap()
         .get(0);
@@ -1108,8 +1110,9 @@ fn a_revocation_without_its_ledger_entry_is_refused() {
         refused(
             &mut app,
             &format!(
-                "SELECT organization_login_set('{issuer}', 'app', '[]', {enabled}, \
-                     '[\"https://old.example\", \"app\", [], true]', NULL)"
+                "SET LOCAL maktab.region = 'eu'; \
+                 SELECT organization_login_set('{issuer}', 'app', '[]', {enabled}, \
+                     '[\"https://old.example\", \"app\", [], true]', NULL, '{A}')"
             ),
         );
     }

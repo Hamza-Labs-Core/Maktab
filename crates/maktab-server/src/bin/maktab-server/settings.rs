@@ -419,19 +419,25 @@ mod tests {
         }
     }
 
-    /// Without it everything else works, so it is not missing. With it its login is checked
-    /// like the others.
+    /// Without them everything else works, so they are not missing. With one its login is
+    /// checked like the others, and `migrate` makes it.
     #[test]
-    fn the_login_of_the_audit_log_is_optional() {
-        let mut all = good();
-        let login = AUDIT_LOGIN;
-        all.insert(login.setting, url(login.name, "db-pooler.example", ""));
-        let settings = serve(&|name| all.get(name).cloned()).ok().unwrap();
-        assert_eq!(settings.logins.len(), LOGINS.len() + 1);
-        all.insert(login.setting, url("canary", "db-pooler.example", ""));
-        let found = problems(&all);
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].starts_with(login.setting), "{found:?}");
+    fn the_logins_of_the_audit_log_and_the_restore_are_optional() {
+        for login in [AUDIT_LOGIN, RESTORE_LOGIN] {
+            let mut all = good();
+            all.insert(login.setting, url(login.name, "db-pooler.example", ""));
+            let settings = serve(&|name| all.get(name).cloned()).ok().unwrap();
+            assert_eq!(settings.logins.len(), LOGINS.len() + 1);
+            assert_eq!(settings.logins[LOGINS.len()].0, login);
+            all.insert(OWNER_URL, url("owner", "db.example", ""));
+            let settings = migrate(&|name| all.get(name).cloned()).ok().unwrap();
+            assert_eq!(settings.logins.len(), LOGINS.len() + 1);
+            all.remove(OWNER_URL);
+            all.insert(login.setting, url("canary", "db-pooler.example", ""));
+            let found = problems(&all);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0].starts_with(login.setting), "{found:?}");
+        }
     }
 
     #[test]
@@ -440,9 +446,16 @@ mod tests {
         let mut all = good();
         all.insert(SHARING, "on".into());
         let missing = problems(&all);
-        assert_eq!(missing.len(), 9);
+        assert_eq!(missing.len(), 10);
+        // Whoever shares has to be able to put the sign-in right after a restore.
+        let restore = format!("{} is missing", RESTORE_LOGIN.setting);
+        assert!(missing.contains(&restore), "{missing:?}");
         let dir = tempfile::tempdir().unwrap();
         all.extend([
+            (
+                RESTORE_LOGIN.setting,
+                url(RESTORE_LOGIN.name, "db-pooler.example", ""),
+            ),
             (
                 "MAKTAB_LIVE_ORIGIN",
                 "https://eu.maktab.qa.hamzalabs.dev".into(),
