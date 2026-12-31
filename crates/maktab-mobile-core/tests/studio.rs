@@ -13,6 +13,8 @@ use maktab_mobile::text_window::EditTarget;
 use maktab_mobile::{
     DocumentSource, EngineKind, MobileError, MobileRuntime, MobileSession, StudioCommand,
 };
+use maktab_protocol::collab::{decode_frame, encode_frame, FrameBody, OfferMetadata};
+use maktab_protocol::{ActorId, DocumentId};
 use std::sync::Arc;
 use support::{config, draw, settled, Host};
 
@@ -850,6 +852,10 @@ fn assert_incomplete(host: &Host, session: &MobileSession, format: &str, command
     assert!(info.partial, "the reader is told");
     assert!(!info.studio && !info.editable);
     assert_eq!(refused(session, command), MobileError::Partial);
+    assert_eq!(session.undo_edit().unwrap_err(), MobileError::Partial);
+    assert_eq!(session.redo_edit().unwrap_err(), MobileError::Partial);
+    let history = session.edit_history().unwrap();
+    assert!(!history.can_undo && !history.can_redo);
     // Nothing is drawn on it either, and no stroke is taken away.
     let ink = session.ink_strokes(0).unwrap();
     let new = "2f0d3a86-5b1c-4c7e-a9d4-444444444444";
@@ -1074,4 +1080,189 @@ fn a_typed_text_follows_its_slide_through_undo() {
     let session = open(&host);
     assert_eq!(last_slide(&session), slide + 1);
     assert_eq!(session.edit_block(copy).unwrap().text, "On the copy");
+}
+
+/// The document that the frames of `mobile.txt` are for.
+const SHARED: &str = "03112334-0000-4000-8000-d28d968f8044";
+
+/// The server: the changes of all phones in the order in which they came.
+#[derive(Default)]
+struct Relay(Vec<(OfferMetadata, Vec<u8>)>);
+
+/// A phone with the shared document, on a line to the relay.
+struct Phone {
+    session: Arc<MobileSession>,
+    document: DocumentId,
+    /// Number of the last frame that was sent to it.
+    frames: u32,
+    /// Changes of the relay that it has.
+    heard: usize,
+}
+
+fn shared(host: &Host, bytes: &[u8]) -> Arc<MobileSession> {
+    let source = DocumentSource::Staged {
+        id: host.stage(bytes),
+    };
+    host.runtime
+        .open_document(source, Some(SHARED.into()))
+        .unwrap()
+}
+
+impl Phone {
+    fn new(host: &Host, bytes: &[u8]) -> Self {
+        let session = shared(host, bytes);
+        settled(&session);
+        session
+            .sync_connect(host.runtime.document_host(), 1)
+            .unwrap();
+        let frames = include_str!("../../../tests/fixtures/collab/mobile.txt");
+        let welcome = frames
+            .lines()
+            .find_map(|line| line.strip_prefix("welcome1 "));
+        let welcome = maktab_crypto::base64url_decode(welcome.unwrap()).unwrap();
+        let mut welcome = decode_frame(&welcome, None).unwrap();
+        let FrameBody::Welcome(hello) = &mut welcome.body else {
+            panic!("not a welcome");
+        };
+        // Nobody has changed anything yet.
+        (hello.head_lsn, hello.floor_lsn) = (0, 0);
+        let mut phone = Self {
+            session,
+            document: welcome.header.doc_id,
+            frames: 0,
+            heard: 0,
+        };
+        phone.hear(&welcome.body);
+        phone
+    }
+
+    fn hear(&mut self, body: &FrameBody) {
+        self.frames += 1;
+        let frame = encode_frame(self.document, 1, self.frames, body).unwrap();
+        self.session.sync_receive(frame, 2).unwrap();
+    }
+
+    /// Send what waits on this phone.
+    fn send(&self, relay: &mut Relay) {
+        let sent = self.session.sync_tick(2).unwrap().send;
+        let (pairs, rest) = sent.as_chunks::<2>();
+        assert!(rest.is_empty());
+        for [offer, update] in pairs {
+            let body = |frame: &[u8]| decode_frame(frame, Some(self.document)).unwrap().body;
+            let (FrameBody::Offer(mut offer), FrameBody::Update(update)) =
+                (body(offer), body(update))
+            else {
+                panic!("not a change");
+            };
+            // A phone offers a change until it comes back.
+            if relay.0.iter().all(|(known, _)| known.op_id != offer.op_id) {
+                offer.lsn = Some(relay.0.len() as u64 + 1);
+                offer.actor = Some(ActorId(uuid::Uuid::from_u128(21)));
+                relay.0.push((offer, update));
+            }
+        }
+    }
+
+    /// Take what the relay has for this phone.
+    fn take(&mut self, relay: &Relay) {
+        for (offer, update) in &relay.0[self.heard..] {
+            self.hear(&FrameBody::Offer(offer.clone()));
+            self.hear(&FrameBody::Update(update.clone()));
+        }
+        self.heard = relay.0.len();
+    }
+}
+
+/// The reader is told that a text is lost, now and after the app was ended. No copy is made.
+fn assert_warned(host: Host, phone: Phone, bytes: &[u8]) {
+    let again = StudioCommand::DuplicateSlide { slide: 0 };
+    assert_incomplete(&host, &phone.session, "pptx", again.clone());
+    phone.session.close();
+    drop(phone);
+    let host = host.restart();
+    assert_incomplete(&host, &shared(&host, bytes), "pptx", again);
+}
+
+/// Somebody types on a copied slide and has not heard yet that the copy was taken back.
+#[test]
+fn a_late_text_on_a_copy_that_was_taken_back_is_never_hidden() {
+    let hosts = [Host::new(true), Host::new(true)];
+    let odp = deck(&hosts[0]);
+    let mut mine = Phone::new(&hosts[0], &odp);
+    let mut theirs = Phone::new(&hosts[1], &odp);
+    let mut relay = Relay::default();
+    let slide = last_slide(&mine.session);
+    let first = last_text(&mine.session);
+    put_text(&mine.session, first, "Mine");
+    change(&mine.session, StudioCommand::DuplicateSlide { slide });
+    let copy = last_text(&mine.session);
+    assert!(copy != first);
+    mine.send(&mut relay);
+    mine.take(&relay);
+    // Its own changes coming back are no reason to forget how to undo them.
+    assert!(mine.session.edit_history().unwrap().can_undo);
+    theirs.take(&relay);
+    assert_eq!(last_slide(&theirs.session), slide + 1);
+
+    put_text(&theirs.session, copy, "Theirs");
+    theirs.send(&mut relay);
+    undo(&mine.session, 1);
+    assert!(!mine.session.info().partial);
+    mine.send(&mut relay);
+    mine.take(&relay);
+    theirs.take(&relay);
+    // The text before the copy could still be taken back, and that must not hide the other one.
+    let [mine_host, their_host] = hosts;
+    assert_warned(mine_host, mine, &odp);
+    assert_warned(their_host, theirs, &odp);
+}
+
+/// The same with a text that both of them typed in.
+#[test]
+fn a_change_of_a_text_that_waits_for_its_copy_is_never_hidden() {
+    let hosts = [Host::new(true), Host::new(true)];
+    let odp = deck(&hosts[0]);
+    let mut mine = Phone::new(&hosts[0], &odp);
+    let mut theirs = Phone::new(&hosts[1], &odp);
+    let mut relay = Relay::default();
+    let slide = last_slide(&mine.session);
+    change(&mine.session, StudioCommand::DuplicateSlide { slide });
+    let copy = last_text(&mine.session);
+    put_text(&mine.session, copy, "Mine");
+    mine.send(&mut relay);
+    mine.take(&relay);
+    theirs.take(&relay);
+    assert_eq!(theirs.session.edit_block(copy).unwrap().text, "Mine");
+
+    put_text(&theirs.session, copy, "Mine and theirs");
+    theirs.send(&mut relay);
+    undo(&mine.session, 2);
+    assert!(!mine.session.info().partial);
+    mine.take(&relay);
+    let [mine_host, _] = hosts;
+    assert_warned(mine_host, mine, &odp);
+}
+
+/// When nobody else typed there, taking the copy back is no loss for anybody.
+#[test]
+fn a_copy_that_was_taken_back_is_gone_on_the_other_phone_too() {
+    let hosts = [Host::new(true), Host::new(true)];
+    let odp = deck(&hosts[0]);
+    let mut mine = Phone::new(&hosts[0], &odp);
+    let mut theirs = Phone::new(&hosts[1], &odp);
+    let mut relay = Relay::default();
+    let slide = last_slide(&mine.session);
+    change(&mine.session, StudioCommand::DuplicateSlide { slide });
+    put_text(&mine.session, last_text(&mine.session), "Mine");
+    mine.send(&mut relay);
+    theirs.take(&relay);
+    assert_eq!(last_slide(&theirs.session), slide + 1);
+    undo(&mine.session, 2);
+    mine.send(&mut relay);
+    mine.take(&relay);
+    theirs.take(&relay);
+    for phone in [&mine, &theirs] {
+        assert_eq!(last_slide(&phone.session), slide);
+        phone.session.export_document().unwrap();
+    }
 }
