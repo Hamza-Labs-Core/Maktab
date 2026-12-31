@@ -542,14 +542,24 @@ impl Writer {
         }
     }
 
-    /// Take in the next change that somebody else wrote.
-    fn follow(&mut self) {
-        loop {
-            if let Some(FrameBody::Update(raw)) = self.listen() {
-                self.engine.import(&raw).unwrap();
-                return;
+    /// Take in every change up to this revision. The room sends one's own back as well, after
+    /// the answer to them, and the offer before a change tells which one it is.
+    fn follow(&mut self, rev: u64) {
+        let mut lsn = None;
+        // Far more than there are words and changes, so that a broken room ends the test.
+        for _ in 0..1000 {
+            match self.listen() {
+                Some(FrameBody::Offer(offer)) => lsn = offer.lsn,
+                Some(FrameBody::Update(raw)) => {
+                    self.engine.import(&raw).unwrap();
+                    if lsn.take() == Some(rev) {
+                        return;
+                    }
+                }
+                _ => {}
             }
         }
+        panic!("revision {rev} did not come");
     }
 
     fn write(&mut self, intent: Intent) -> Batch {
@@ -1021,7 +1031,7 @@ fn restores_whole_or_not_at_all(addr: &Server, owner: &mut Client) {
     let restore = path("restore");
     let done = ask(addr, EDITOR, &restore, back(30, 0, 3), 200);
     assert_eq!(done, json!({"rev":4}));
-    one.follow();
+    one.follow(4);
     let text = |actor: u8| {
         let mut page = ask(addr, actor, &path("projection"), None, 200);
         let text = page["nodes"][0]["text"].take();
@@ -1060,9 +1070,7 @@ fn restores_whole_or_not_at_all(addr: &Server, owner: &mut Client) {
     let done = ask(addr, EDITOR, &restore, back(31, 3, 4), 200);
     let rev = done["rev"].as_u64().unwrap();
     assert!(rev > 5, "it takes more than one change");
-    for _ in 4..rev {
-        one.follow();
-    }
+    one.follow(rev);
     let whole = "x".repeat(3 * PART) + "canary";
     let read = |one: &Writer| one.engine.project().unwrap().plain_text(target);
     assert!(read(&one).is_some_and(|text| text == whole));
