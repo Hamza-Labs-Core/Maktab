@@ -126,7 +126,7 @@ impl Reader<'_> {
     }
     fn live(&mut self, site: RegionalSite) -> Option<crate::live::Config> {
         use base64::{engine::general_purpose::STANDARD, Engine as _};
-        use maktab_crypto::{RegionalKeyring, SecretBytes, SecretString};
+        use maktab_crypto::{blob::WorkspaceBlobKeys, RegionalKeyring, SecretBytes, SecretString};
         use maktab_protocol::{auth::ClientId, drive::DriveScope, KeyId, TenantId, WorkspaceId};
         use std::{path::PathBuf, sync::Arc};
         let id = |s: String| uuid::Uuid::parse_str(&s).ok().filter(|id| !id.is_nil());
@@ -149,21 +149,33 @@ impl Reader<'_> {
             if Some(root) == dek {
                 return None;
             }
-            RegionalKeyring::from_root(site.region(), &SecretBytes::from_slice(&root)).ok()
+            let root = SecretBytes::from_slice(&root);
+            let keys = RegionalKeyring::from_root(site.region(), &root).ok()?;
+            Some((keys, root))
         });
         origin?;
+        let (keys, session_root) = keys?;
+        let (tenant_id, workspace_id) = (TenantId(tenant?), WorkspaceId(workspace?));
+        let outbox = WorkspaceBlobKeys::derive_from_regional_root(
+            site.region(),
+            tenant_id,
+            workspace_id,
+            &session_root,
+        )
+        .ok()?;
         Some(crate::live::Config {
             site,
             scope: DriveScope {
-                tenant_id: TenantId(tenant?),
-                workspace_id: WorkspaceId(workspace?),
+                tenant_id,
+                workspace_id,
                 region: site.region(),
             },
             key: maktab_server::collab::RoomCipherKey::new(site.region(), KeyId(key_id?), dek?),
             root: root?,
             client: client?,
             secret: secret?,
-            keys: Arc::new(keys?),
+            keys: Arc::new(keys),
+            outbox: Arc::new(outbox),
         })
     }
 

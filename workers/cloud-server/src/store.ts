@@ -82,16 +82,39 @@ export function database(sql:Sql,blobs:Blobs,room:string):Store {
       return row?.subject??null;
     },
     /** One statement: the row of the change and the new number of the room, or neither. */
-    async commit({rev,id,subject,digest,kind,peer,counter,offer,update,bytes}) {
+    async commit({rev,id,subject,digest,kind,peer,counter,offer,update,bytes,conflicts=[],thread=id,mentions=[]}) {
+      // The database takes no zero character in JSON.
+      const clean=(value:string|null)=>value && value.replaceAll("\0","\ufffd");
+      const event={kind,...conflicts.length && {conflicts:conflicts.map(c=>({...c,lost:clean(c.lost),kept:clean(c.kept)}))}};
       const rows=await sql`WITH written AS (
           UPDATE maktab_live.rooms SET rev=rev+1,bytes=${bytes}
           WHERE id=${room} AND rev=${rev-1} AND purge_after IS NULL
           AND EXISTS(SELECT 1 FROM maktab_live.sessions WHERE digest=${digest??""} AND expires>now())
-          RETURNING rev)
-        INSERT INTO maktab_live.changes(room,rev,id,subject,event,peer,counter,offer,data)
-          SELECT ${room}::uuid,rev,${id}::uuid,${subject}::text,${JSON.stringify({kind})}::jsonb,${peer}::bigint,${counter}::bigint,
-            decode(${hex(offer)},'hex'),decode(${hex(update)},'hex') FROM written RETURNING rev`;
+          RETURNING rev),
+        change AS (
+          INSERT INTO maktab_live.changes(room,rev,id,subject,event,peer,counter,offer,data)
+          SELECT ${room}::uuid,rev,${id}::uuid,${subject}::text,${JSON.stringify(event)}::jsonb,${peer}::bigint,${counter}::bigint,
+            decode(${hex(offer)},'hex'),decode(${hex(update)},'hex') FROM written RETURNING room,id,rev),
+        named AS (
+          INSERT INTO maktab_live.mentions(room,comment,thread,subject)
+          SELECT room,id,${thread}::uuid,jsonb_array_elements_text(${JSON.stringify(mentions)}::jsonb) FROM change
+          ON CONFLICT DO NOTHING)
+        SELECT rev FROM change`;
       return rows.length===1;
+    },
+    async conflicts(limit) {
+      const rows=await sql`SELECT rev,subject,event->'conflicts' AS conflicts FROM maktab_live.changes
+        WHERE room=${room} AND event->'conflicts' IS NOT NULL ORDER BY rev DESC LIMIT ${limit}`;
+      return rows.map(row=>({rev:Number(row.rev),subject:row.subject,conflicts:row.conflicts}));
+    },
+    async mentioned(subject,limit) {
+      const rows=await sql`SELECT thread,comment FROM maktab_live.mentions
+        WHERE room=${room} AND subject=${subject} AND seen_at IS NULL ORDER BY created_at,comment LIMIT ${limit}`;
+      return rows.map(({thread,comment})=>({thread,comment}));
+    },
+    async seen(subject,comment) {
+      await sql`UPDATE maktab_live.mentions SET seen_at=now()
+        WHERE room=${room} AND subject=${subject} AND comment=${comment} AND seen_at IS NULL`;
     },
     async checkpoint(mark:Mark,bytes,previous) {
       await blobs.put(blob(room,mark.rev),bytes);

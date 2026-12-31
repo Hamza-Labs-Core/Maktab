@@ -543,6 +543,60 @@ impl Discussions<'_> {
         Ok(bytes)
     }
 
+    /// Notify people who are named in a comment of a live document, in the transaction that
+    /// writes the comment. Who may not read the document now, or muted it, is left out, and one
+    /// comment notifies a person once. [`Self::flush`] asks for access again.
+    pub fn live_mentions(
+        tx: &mut PgDriveTx<'_>,
+        keys: &WorkspaceBlobKeys,
+        rng: &dyn SecureRandom,
+        r: Reference,
+        people: &[ActorId],
+    ) -> Result<usize> {
+        const TOPIC: &str = "mention.created";
+        let s = tx.scoped().scope();
+        let comment = r.comment.ok_or(Code::InvalidInput)?;
+        let mut queued = 0;
+        for person in people {
+            if tx.live_reader(r.item.0, *person)? != Some(true)
+                || Self::muted(tx, s, r.item, *person)?
+            {
+                continue;
+            }
+            let id = Uuid::from_bytes(maktab_crypto::random_array(rng).map_err(unavailable)?);
+            let payload = serde_json::to_vec(&Reference {
+                recipient: Some(*person),
+                ..r
+            })
+            .map_err(unavailable)?;
+            let cipher = keys
+                .seal_outbox_payload(rng, TOPIC, EventId(id), &payload)
+                .map_err(unavailable)?;
+            let mac = keys.compute_request_mac(
+                TOPIC,
+                &[r.item.0.as_bytes(), comment.as_bytes(), person.0.as_bytes()],
+            );
+            let dedupe = &mac.as_bytes()[..];
+            let now: Option<i64> = None;
+            queued += tx
+                .raw()
+                .execute(
+                    INSERT_EVENT,
+                    &[
+                        &s.tenant_id.0,
+                        &s.workspace_id.0,
+                        &id,
+                        &TOPIC,
+                        &dedupe,
+                        &cipher,
+                        &now,
+                    ],
+                )
+                .map_err(map_pg_err)? as usize;
+        }
+        Ok(queued)
+    }
+
     /// Claim in a short transaction. The caller uses event_id as the provider idempotency key.
     pub fn claim(&self, mut tx: PgDriveTx<'_>) -> Result<Option<Claim>> {
         let s = self.scope(&mut tx)?;
@@ -598,6 +652,13 @@ impl Discussions<'_> {
         tx.lock_items_sorted(s, &items)?;
         let mut members = vec![];
         for r in refs {
+            // A live document has its own grants, which end at a time, and no rows for comments.
+            if let Some(reads) = tx.live_reader(r.item.0, recipient)? {
+                if reads && !Self::muted(&mut tx, s, r.item, recipient)? {
+                    members.push(r);
+                }
+                continue;
+            }
             let role = match self.acl.resolve_in(&mut tx, s, recipient, r.item, false) {
                 Ok(g) => g.role,
                 Err(Denied::Unavailable) => return Err(Code::Unavailable.into()),

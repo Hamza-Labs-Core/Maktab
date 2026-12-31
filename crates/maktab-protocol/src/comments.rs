@@ -112,6 +112,42 @@ pub struct Binding {
     pub frontier: Vec<u8>,
     pub anchor: Anchor,
 }
+/// Most people that one comment can name.
+pub const MAX_MENTIONS: usize = 20;
+
+/// Whom a comment names, as it was typed: each once, and at most [`MAX_MENTIONS`]. An address
+/// in the text is no name, and neither is the mark at the end of a sentence. `handles` of
+/// `live-wire.mjs` does the same, and both are held to `tests/fixtures/collab/mentions.json`.
+pub fn handles(text: &str) -> Vec<&str> {
+    let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '@' | ':' | '-');
+    let mut found = Vec::new();
+    let mut before = ' ';
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let after = &rest[c.len_utf8()..];
+        let starts = c == '@'
+            && !before.is_alphanumeric()
+            && !part(before)
+            && after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+        if !starts {
+            before = c;
+            rest = after;
+            continue;
+        }
+        let end = after.find(|c: char| !part(c)).unwrap_or(after.len());
+        let handle = after[..end].trim_end_matches(['.', ':', '@', '-']);
+        if handle.len() <= 200 && !found.contains(&handle) {
+            found.push(handle);
+            if found.len() == MAX_MENTIONS {
+                break;
+            }
+        }
+        before = after[..end].chars().next_back().unwrap_or(' ');
+        rest = &after[end..];
+    }
+    found
+}
+
 /// Half-open UTF-8 byte offsets, ordered by start in each comment.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -144,7 +180,7 @@ impl CommentBody {
             }
             end = m.end;
             ids.insert(m.recipient_id);
-            if ids.len() > 20 {
+            if ids.len() > MAX_MENTIONS {
                 return Err(InvalidComment);
             }
         }

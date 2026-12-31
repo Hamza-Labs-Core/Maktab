@@ -391,8 +391,11 @@ export class Model {
     return this.accept(this.changes());
   }
   /** An update of a person, before anybody else gets it. After a refusal this model is spoiled:
-      Loro cannot take an import back, so the room reads the document again. */
+      Loro cannot take an import back, so the room reads the document again. `conflicts` tells
+      which cells somebody else wrote at the same time, with the value that is not there now. It
+      is not in the patch, because readers get that. */
   admit(update,peer,counter) {
+    const before=this.doc.frontiers();
     const {success,pending}=this.doc.import(update);
     need(!pending,"need_base");
     need(success.size>0,"duplicate_conflict");
@@ -402,9 +405,37 @@ export class Model {
     for(const cid of this.doc.getChangedContainersIn({peer:String(peer),counter:start},end-start)) need(WRITABLE.test(cid),"protected");
     const changes=this.changes();
     this.check(changes);
+    this.conflicts=this.overwritten(before,String(peer),start,end-start);
     const out=this.accept(changes);
     need(!this.full,"budget_exceeded");
     return out;
+  }
+  /** A cell has one writer at a time: Loro keeps the value with the later time, and the other one
+      leaves no trace on any screen. Asked between an import and `accept`, while the outline still
+      has the values from before. */
+  overwritten(before,peer,start,length) {
+    if(!Object.values(KINDS[this.app]).some(rule=>rule.cells)) return [];
+    // What the writer had seen: their own last operation, or what their change was built on.
+    const change=this.doc.getChangeAt({peer,counter:start});
+    const seen=change.counter<start?[{peer,counter:start-1}]:change.deps;
+    const name=frontiers=>frontiers.map(({peer,counter})=>counter+"@"+peer).sort().join();
+    if(name(seen)===name(before)) return [];
+    const mine=new Map();
+    for(const {ops} of this.doc.exportJsonInIdSpan({peer,counter:start,length})) for(const {container,content:{type,key,value}} of ops) {
+      if(typeof key!=="string" || !key.startsWith("attr:") || !CELL.test(key.slice(5))) continue;
+      if(!mine.has(container)) mine.set(container,new Map());
+      mine.get(container).set(key,type==="insert"?value:undefined);
+    }
+    if(!mine.size) return [];
+    const conflicts=[];
+    for(const [cid,{updated={}}] of this.doc.diff(seen,before,true)) for(const [key,value] of mine.get(cid)??[]) {
+      const tid=cid.slice(4,-4), target=this.names.get(tid), cell=key.slice(5);
+      if(!target || !Object.hasOwn(updated,key) || this.tree.isNodeDeleted(tid)) continue;
+      const was=this.get(target).attrs[cell], now=this.tree.getNodeByID(tid).data.get(key);
+      const lost=now===value?was:value;
+      if(typeof lost==="string" && lost!==now) conflicts.push({target,cell,lost,kept:now??null});
+    }
+    return conflicts;
   }
   get full(){ return this.places.size>LIMITS.nodes || this.cells>LIMITS.cells || this.bytes>LIMITS.bytes; }
 

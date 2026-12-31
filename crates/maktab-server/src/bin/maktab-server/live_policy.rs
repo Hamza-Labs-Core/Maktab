@@ -5,8 +5,15 @@ use maktab_crypto::{
     share::{hash_passcode, verify_passcode, PasscodeProfile},
     KeyPurpose, SealedBox,
 };
-use maktab_protocol::sharing::ShareRole;
-use maktab_server::http::origin::read_cookie;
+use maktab_protocol::{
+    comments::handles,
+    drive::{ItemId, Revision},
+    sharing::ShareRole,
+};
+use maktab_server::{
+    drive::comments::{Discussions, Reference},
+    http::origin::read_cookie,
+};
 
 pub(super) fn outcome_for(path: &str) -> fn(u16) {
     match path.rsplit('/').next() {
@@ -14,6 +21,7 @@ pub(super) fn outcome_for(path: &str) -> fn(u16) {
         Some("link") => outcome!("live.policy.link"),
         Some("revoke") => outcome!("live.policy.revoke"),
         Some("stop") => outcome!("live.policy.stop"),
+        Some("comments") => outcome!("live.comment"),
         _ => |_| {},
     }
 }
@@ -260,6 +268,38 @@ impl Store {
         serde_json::from_slice(raw.expose()).map_err(|_| BUSY)
     }
 
+    /// Whom a comment names, of the people of this document and nobody else: a directory that
+    /// answers to any name could be searched through comments.
+    fn named(&self, id: Uuid, author: ActorId, body: &Value) -> Result<Vec<ActorId>> {
+        let names = match body["kind"].as_str() {
+            Some("comment" | "reply") => handles(body["text"].as_str().unwrap_or_default()),
+            _ => Vec::new(),
+        };
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let people = self.drive(author, |tx| Ok(tx.live_people(id)?))?;
+        let rows = self.app(|tx| {
+            Ok(tx.query(
+                "SELECT id,sub FROM identities WHERE iss=$1 AND id=ANY($2)",
+                &[&self.cfg.site.environment().issuer_url(), &people],
+            )?)
+        })?;
+        let mut found: Vec<ActorId> = rows
+            .iter()
+            .filter(|row| {
+                // By the account id, or by the name that the panel shows for somebody.
+                let subject: &str = row.get(1);
+                names.contains(&subject)
+                    || names.contains(&&digest(&format!("{id}{subject}"))[..12])
+            })
+            .map(|row| ActorId(row.get(0)))
+            .filter(|person| *person != author)
+            .collect();
+        found.sort_unstable();
+        Ok(found)
+    }
+
     pub(super) fn remark(
         &self,
         id: Uuid,
@@ -278,7 +318,9 @@ impl Store {
                 .filter(|s| !s.trim().is_empty() && s.chars().count() <= 4000)
                 .ok_or(INVALID)
         };
-        self.drive(user, |tx| {
+        let named = self.named(id, user, body)?;
+        let mut queued = 0;
+        let response = self.drive(user, |tx| {
             let row = tx.live_access(id, user, true)?;
             if row.role != Some(who.role) {
                 return Err(DENIED);
@@ -371,8 +413,26 @@ impl Store {
                 .seal(&OsRandom, &[b"comments", id.as_bytes()], data.as_bytes())
                 .map_err(|_| BUSY)?;
             tx.live_save(id, &meta.to_string(), Some(sealed.as_bytes()))?;
+            let thread = match body["kind"].as_str() {
+                Some("reply") => {
+                    serde_json::from_value(body["thread"].clone()).map_err(|_| INVALID)?
+                }
+                _ => op,
+            };
+            let place = Reference {
+                item: ItemId(id),
+                thread,
+                revision: Revision(i64::try_from(next).map_err(|_| LIMIT)?),
+                comment: Some(op),
+                recipient: None,
+            };
+            queued = Discussions::live_mentions(tx, &self.cfg.outbox, &OsRandom, place, &named)?;
             Ok(json_reply(200, json!({"rev":revision(next)})))
-        })
+        })?;
+        if queued > 0 {
+            tracing::info!(name:"live.mention.queued", accepted = true);
+        }
+        Ok(response)
     }
 }
 

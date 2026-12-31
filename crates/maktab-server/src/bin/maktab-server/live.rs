@@ -3,7 +3,9 @@
 use crate::ws::{self, Frame};
 use axum::{body::Body, extract::Request, response::Response};
 use maktab_collab::{adapters::live::Surface, engine::EngineCapabilities, semantic::SemanticDoc};
-use maktab_crypto::{sha256, OsRandom, RegionalKeyring, SecretString, SecureRandom};
+use maktab_crypto::{
+    blob::WorkspaceBlobKeys, sha256, OsRandom, RegionalKeyring, SecretString, SecureRandom,
+};
 use maktab_protocol::{
     auth::ClientId,
     collab::{decode_frame, encode_frame, EffectSet, EntityId, FrameBody, PeerId, WireErrorCode},
@@ -67,6 +69,8 @@ pub struct Config {
     pub client: ClientId,
     pub secret: SecretString,
     pub keys: Arc<RegionalKeyring>,
+    /// Seals what goes into the outbox of the workspace.
+    pub outbox: Arc<WorkspaceBlobKeys>,
 }
 pub type Connections = Arc<dyn Fn(&str) -> Option<Client> + Send + Sync>;
 

@@ -92,6 +92,34 @@ BEGIN
 END $$;
 CREATE OR REPLACE TRIGGER live_limit BEFORE INSERT OR UPDATE ON maktab_live.rooms
     FOR EACH ROW EXECUTE FUNCTION maktab_live.limit_room();
+-- The right to write, asked once more at the moment of writing: the room read the policy before
+-- that, and a grant may have changed or run out since. The regional service has live_edit_guard.
+CREATE OR REPLACE FUNCTION maktab_live.guard_change() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,maktab_live AS $$
+DECLARE meta jsonb; given jsonb;
+BEGIN
+    SELECT policy INTO STRICT meta FROM maktab_live.rooms WHERE id=NEW.room;
+    given := meta->'grants'->NEW.subject;
+    IF NOT COALESCE(NEW.subject=meta->>'owner'
+        OR ((given->>'expires')::bigint > extract(epoch FROM clock_timestamp())*1000
+            AND (given->>'role'='editor'
+                OR (given->>'role'='commenter' AND NEW.event->>'kind' IN ('comment','reply','resolve')))),false) THEN
+        RAISE EXCEPTION 'live permission changed' USING ERRCODE='MK401';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER change_guard BEFORE INSERT ON maktab_live.changes
+    FOR EACH ROW EXECUTE FUNCTION maktab_live.guard_change();
+-- `conflicts` of an event: values of cells that lost to another one written at the same time.
+CREATE INDEX IF NOT EXISTS live_conflicts ON maktab_live.changes(room,rev) WHERE event->'conflicts' IS NOT NULL;
+-- Whom a comment names, written together with it. Only people who could read the document then.
+CREATE TABLE IF NOT EXISTS maktab_live.mentions (
+    room uuid NOT NULL REFERENCES maktab_live.rooms(id) ON DELETE CASCADE,
+    comment uuid NOT NULL, thread uuid NOT NULL, subject text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(), seen_at timestamptz,
+    PRIMARY KEY(room,comment,subject)
+);
+CREATE INDEX IF NOT EXISTS live_mentioned ON maktab_live.mentions(room,subject,created_at) WHERE seen_at IS NULL;
 -- Recovery is private to the current grant. Only one input to the device's KDF
 -- is held here. Neither the device key nor the document key reaches the service.
 CREATE TABLE IF NOT EXISTS maktab_live.recovery_envelopes (

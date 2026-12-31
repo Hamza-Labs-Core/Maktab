@@ -1,0 +1,49 @@
+{
+ "apps": {
+  "Nosos": {
+   "platforms": ["web", "mobile", "desktop"],
+   "crates": ["nosos-core", "nosos-render", "nosos-text"],
+   "native": "docx",
+   "formats": ["docx", "odt", "txt", "md"],
+   "mobile_exports": ["odt", "md", "txt"],
+   "live_exports": ["odt", "md", "txt"],
+   "shared_original": "docx"
+  },
+  "Jadawel": {
+   "platforms": ["web", "mobile", "desktop"],
+   "crates": ["jadawel-core", "jadawel-render"],
+   "native": "xlsx",
+   "formats": ["xlsx", "ods", "csv", "tsv"],
+   "mobile_exports": ["ods", "csv", "tsv"],
+   "live_exports": ["ods", "csv", "tsv"],
+   "shared_original": "xlsx"
+  },
+  "Shara2e7": {
+   "platforms": ["web", "mobile", "desktop"],
+   "crates": ["shara2e7-core", "shara2e7-render"],
+   "native": "pptx",
+   "formats": ["pptx", "odp"],
+   "mobile_exports": ["odp"],
+   "live_exports": ["odp"],
+   "shared_original": "pptx"
+  },
+  "Wathaeq": {
+   "platforms": ["web", "mobile", "desktop"],
+   "crates": ["wathaeq-core", "wathaeq-render"],
+   "native": "pdf",
+   "formats": ["pdf", "xfdf"],
+   "mobile_exports": [],
+   "live_exports": ["xfdf", "md"],
+   "shared_original": "pdf"
+  },
+  "Rosoom": {
+   "platforms": ["web", "mobile", "desktop"],
+   "crates": ["rosoom-core", "rosoom-render"],
+   "native": "mktb",
+   "formats": ["mktb", "drawio", "vsdx", "svg", "odg", "fodg"],
+   "mobile_exports": ["odg", "drawio", "svg"],
+   "live_exports": ["drawio", "svg"],
+   "shared_original": "vsdx"
+  }
+ }
+}

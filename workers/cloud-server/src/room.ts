@@ -1,6 +1,6 @@
 // One shared document: its live copy, the people in it, and the order of everything. It asks
 // a store for what has to last. The Durable Object gives it Neon and R2, the tests give it memory.
-import { CODEC, EPOCH, GENESIS_PEER, Inbound, LIMITS, Outbound, PROTOCOL as COLLAB, SCHEMA_VERSION, decodeFrame, isUuid, opId, same, sha256 }
+import { CODEC, EPOCH, GENESIS_PEER, Inbound, LIMITS, Outbound, PROTOCOL as COLLAB, SCHEMA_VERSION, decodeFrame, handles, isUuid, opId, same, sha256 }
   from "../../../crates/maktab-web/js/live-wire.mjs";
 import { Model } from "../../../crates/maktab-web/js/live-document.mjs";
 import { PROTOCOL as LIVE, authorize, edits, identify, seat, validateUpgrade } from "./live.ts";
@@ -11,7 +11,11 @@ export type Mark = {rev:number,id:string,size:number,digest:string,vector:string
 export type Source = {format:string,sha256:string,manifest:string};
 export type Row = {rev:number,policy:Meta,checkpoint:Mark,source?:Source};
 export type Entry = {rev:number,id:string,offer:Uint8Array,update:Uint8Array};
-export type Commit = Entry & {subject:string,digest?:string,kind:string,peer:number,counter:number,bytes:number};
+/** A value that a cell does not have, because another one was written at the same time. */
+export type Conflict = {target:string,cell:string,lost:string,kept:string|null};
+export type Mention = {thread:string,comment:string};
+export type Commit = Entry & {subject:string,digest?:string,kind:string,peer:number,counter:number,bytes:number,
+  conflicts?:Conflict[],thread?:string,mentions?:string[]};
 export interface Store {
   read():Promise<Row|null>;
   envelope(subject:string,generation:string,material:string):Promise<{generation:string,material:string}>;
@@ -25,7 +29,13 @@ export interface Store {
   since(rev:number,limit:number):Promise<Entry[]>;
   find(id:string):Promise<{rev:number,subject:string,update:Uint8Array}|null>;
   writer(peer:number):Promise<string|null>;
+  /** Refuses with MK401 when this person may no longer write this. */
   commit(entry:Commit):Promise<boolean>;
+  /** Newest first, one for each change that had any. */
+  conflicts(limit:number):Promise<{rev:number,subject:string,conflicts:Conflict[]}[]>;
+  /** What names this person and was not seen yet, oldest first. */
+  mentioned(subject:string,limit:number):Promise<Mention[]>;
+  seen(subject:string,comment:string):Promise<void>;
   checkpoint(mark:Mark,bytes:Uint8Array,previous:number):Promise<void>;
   policy(policy:Meta,rev:number):Promise<boolean>;
 }
@@ -50,6 +60,8 @@ type Options = {id:string,loro:any,store:Store,storage:Storage,origin:string,soc
   allows:(role:string,method:string,path:string)=>boolean,account:(req:Request)=>Promise<Identity|null>,
   upgrade:(peer:unknown,protocol:string)=>Response};
 
+// What one change may leave behind of what it replaced. The history of the document has the rest.
+const CONFLICTS=1000, CONFLICT_BYTES=1000000, SHOWN=100;
 const TAIL=500, CHECKPOINT=200, REMEMBERED=1000, LIGHT=5000;
 const ROLE=4001, REFUSED=4002, REVOKED=4003;
 const encoder=new TextEncoder(), strict=new TextDecoder("utf-8",{fatal:true,ignoreBOM:false});
@@ -95,7 +107,7 @@ async function passcode(value:string,salt:string) {
 const decodeOffer=(bytes:Uint8Array)=>decodeFrame(bytes).body;
 const only=(value:object,...keys:string[])=>Object.keys(value).every(key=>keys.includes(key));
 const uuid=(s:string)=>[s.slice(0,8),s.slice(8,12),s.slice(12,16),s.slice(16,20),s.slice(20)].join("-");
-const ROUTE=/^\/v1\/live\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(room|checkpoint|source|projection|comments|invite|link|stop|revoke|recovery(?:\/(key|[0-9a-f-]{36}))?)$/;
+const ROUTE=/^\/v1\/live\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(room|checkpoint|source|projection|comments|mentions|conflicts|invite|link|stop|revoke|recovery(?:\/(key|[0-9a-f-]{36}))?)$/;
 export const TOKEN=/^\/s\/([0-9a-f]{32})([0-9a-f]{64})$/;
 /** The room that a path is about. */
 export const roomOf=(path:string)=>{ const token=TOKEN.exec(path); return token?uuid(token[1]):ROUTE.exec(path)?.[1]; };
@@ -205,8 +217,11 @@ export class Room {
   }
   /** One thing for everybody else: a frame for those who edit, JSON for those who read. */
   private everyone(source:Socket|undefined,frame:[string,any,Uint8Array?]|null,value:unknown) {
+    const policy=this.row?.value.policy, now=Date.now();
     for(const {socket,peer} of this.peers()) {
       if(peer.session===source?.deserializeAttachment().session) continue;
+      // Whose time ran out may not have said anything since.
+      if(policy && !authorize(policy,peer,now)){ this.drop(socket,REVOKED,"revoked"); continue; }
       if(peer.mode==="live") this.tell(socket,value);
       else if(frame && peer.heard>0) this.say(socket,...frame);
     }
@@ -237,7 +252,12 @@ export class Room {
     const entry:Commit={...change,rev,subject:person.sub!,digest:person.digest,bytes:this.model.bytes,
       offer:new Outbound(this.o.id).frame("offer",body)};
     this.unsure=true;
-    if(!await this.o.store.commit(entry)) throw Error("lost");
+    try { if(!await this.o.store.commit(entry)) throw Error("lost"); }
+    catch(error:any) {
+      // A limit or a right that is gone is a definite answer: nothing was written.
+      if(error?.code==="MK413" || error?.code==="MK401") this.unsure=false;
+      throw error;
+    }
     this.unsure=false;
     row.rev=this.rev=rev;
     this.versions.set(rev,this.model.doc.frontiers());
@@ -251,8 +271,37 @@ export class Room {
       return news;
     });
     this.everyone(source,["offer",body,change.update],{kind:"patch",rev,upserts:patch.upserts,removed:patch.removed,threads});
+    const {thread,mentions=[],conflicts=[]}=change;
+    if(conflicts.length) console.info("live.cell.conflict",{count:conflicts.length});
+    if(mentions.length) {
+      console.info("live.mention.recorded",{count:mentions.length});
+      // Editors speak frames, which have no room for this. They ask when a comment has a name in it.
+      for(const {socket,peer} of this.peers()) if(peer.mode==="live" && peer.sub && mentions.includes(peer.sub))
+        this.tell(socket,{kind:"mention",thread,comment:change.id});
+    }
     if(rev-row.checkpoint.rev>=CHECKPOINT) await this.save(row);
     return rev;
+  }
+  /** The database saw a grant that is no longer there. Everybody gets what they may have now. */
+  private async withdrawn() {
+    this.model=null; this.row=null;
+    console.info("live.access.withdrawn");
+    const row=await this.read();
+    if(row) await this.review(row);
+    else for(const {socket} of this.peers()) this.drop(socket,REVOKED,"revoked");
+  }
+  /** Whom a comment names, of those who may read this document now. Nobody learns that somebody
+      else was named in vain: whoever wrote it could find out who has an account. */
+  private async named(text:unknown,author:string,policy:Meta) {
+    const names=typeof text==="string"?handles(text):[];
+    if(!names.length) return [];
+    const now=Date.now(), found:string[]=[];
+    for(const sub of [policy.owner,...Object.keys(policy.grants)]) {
+      if(sub===author || found.includes(sub) || !authorize(policy,{sub},now)) continue;
+      // By the account id, or by the name that the panel shows for somebody.
+      if(names.includes(sub) || names.includes((await identify(this.o.id+sub)).slice(0,12))) found.push(sub);
+    }
+    return found;
   }
   private async save(row:Row) {
     try {
@@ -301,13 +350,25 @@ export class Room {
     }
     this.writers.set(writer,peer.sub!);
     const {bytes,sha256}=body;
+    const conflicts:Conflict[]=[];
+    let kept=0;
+    for(const clash of model.conflicts) {
+      kept+=clash.lost.length+(clash.kept?.length??0);
+      if(conflicts.length===CONFLICTS || kept>CONFLICT_BYTES){ console.warn("live.cell.conflict.limit"); break; }
+      conflicts.push(clash);
+    }
     try {
-      await this.commit(row,peer,{id:op_id,kind:"edit",peer:writer,counter,update},
+      await this.commit(row,peer,{id:op_id,kind:"edit",peer:writer,counter,update,conflicts},
         {op_id,peer:writer,counter,base,intent,bytes,sha256},patch,socket);
     } catch(error:any) {
+      if(error?.code==="MK401") {
+        await this.withdrawn();
+        // The clocks disagree by a moment. To connect again asks anew.
+        if(socket.deserializeAttachment().open) this.drop(socket,ROLE,"role");
+        return;
+      }
       // The database may allow less than the model does. To send it again would not help.
       if(error?.code!=="MK413") throw error;
-      this.unsure=false;
       this.model=null;
       refuse("budget_exceeded");
     }
@@ -344,7 +405,7 @@ export class Room {
   async ready(socket:Socket) {
     return this.ordered(async()=>{
       const peer:Peer=socket.deserializeAttachment(), row=await this.read(LIGHT);
-      if(peer.mode!=="live" || !row) return;
+      if(!peer.open || peer.mode!=="live" || !row) return;
       this.tell(socket,{kind:"ready",rev:row.rev,session:peer.session,waiting:peer.waiting});
       this.greet(socket,peer);
     }).catch(()=>this.drop(socket,1011,"unavailable"));
@@ -377,7 +438,8 @@ export class Room {
       const signed=light || peer.digest===undefined || (await this.o.store.signedIn([peer.digest])).has(peer.digest);
       const role=row && signed && authorize(row.policy,peer,Date.now());
       if(!row || !role) return this.drop(socket,REVOKED,"revoked");
-      if(peer.mode==="collab" && !edits(role)) return this.drop(socket,ROLE,"role");
+      // Who waits for a seat is shown as a viewer, and is an editor.
+      if(peer.mode==="collab"?!edits(role):role!==(peer.waiting?"editor":peer.role)) return this.drop(socket,ROLE,"role");
       if(frame.kind==="ping") peer.mode==="live"?this.tell(socket,{kind:"pong"}):this.say(socket,"pong",frame.body);
       else if(frame.kind==="presence") await this.look(socket,peer,row,frame.anchor);
       else if(frame.kind==="hello") await this.hello(socket,peer,row,frame.body);
@@ -432,9 +494,33 @@ export class Room {
     let update:Uint8Array;
     try { update=model.review({id,kind,anchor:place,thread,accepted,resolved,text,suggestion},person.actor); }
     catch { this.model=null; return respond({error:"invalid"},400); }
-    const rev=await this.commit(row,person,{id,kind,peer:GENESIS_PEER,counter,update},{op_id:id,peer:GENESIS_PEER,counter,
+    const mentions=await this.named(text,person.sub!,row.policy);
+    const rev=await this.commit(row,person,{id,kind,peer:GENESIS_PEER,counter,update,thread:thread??id,mentions},{op_id:id,peer:GENESIS_PEER,counter,
       base:{...base,vector},intent:json({kind:"review",id}),bytes:update.length,sha256:await sha256(update)},{upserts:[],removed:[]});
     return respond({rev});
+  }
+  /** The formulas that lost to another one, without those that stand there again. */
+  private async lost(row:Row) {
+    const model=await this.load(row), {store,id}=this.o, seen=new Set<string>(), cellConflicts=[];
+    for(const {rev,subject,conflicts} of await store.conflicts(SHOWN)) {
+      const actor=(await identify(id+subject)).slice(0,12);
+      for(const {target,cell,lost,kept} of conflicts) {
+        const now=model.get(target)?.attrs, key=JSON.stringify([target,cell,lost]);
+        if(!now || now[cell]===lost || seen.has(key)) continue;
+        seen.add(key);
+        cellConflicts.push({rev,actor,target,cell,lost,kept});
+      }
+    }
+    return respond({cellConflicts});
+  }
+  private async noticed(req:Request,sub:string|undefined) {
+    const {store}=this.o;
+    if(!sub) return denied();
+    if(req.method==="GET") return respond({mentions:await store.mentioned(sub,SHOWN)});
+    const {comment,...rest}=await payload(req,1024);
+    if(!isUuid(comment) || Object.keys(rest).length) return respond({error:"invalid"},400);
+    await store.seen(sub,comment);
+    return respond({ok:true});
   }
   private async manage(action:string,row:Row,body:any) {
     const policy=structuredClone(row.policy), {expires}=body;
@@ -571,13 +657,19 @@ export class Room {
       }
       if(action==="checkpoint") return new Response(await store.base(row.checkpoint.rev) as BodyInit,{headers:{"content-type":"application/octet-stream",
         "cache-control":"no-store","x-content-type-options":"nosniff"}});
+      if(action==="conflicts") return this.lost(row);
+      if(action==="mentions") return this.noticed(req,identity.sub);
       if(req.method==="GET") {
         const model=await this.load(row);
         return respond({rev:row.rev,role,app:model.app,revision:model.revision,nodes:model.outline.whole().upserts,threads:model.threads()});
       }
       const body=await payload(req);
-      if(action==="comments") return this.remark({...identity,actor},role,row,body);
+      if(action==="comments") return this.remark({...identity,actor},role,row,body).catch(async error=>{
+        if(error?.code!=="MK401") throw error;
+        await this.withdrawn();
+        return denied();
+      });
       return role==="owner"?this.manage(action!,row,body):denied();
-    }).catch(error=>{ if(error?.code==="MK413") this.unsure=false; this.broken(); return fault(error); });
+    }).catch(error=>{ this.broken(); return fault(error); });
   }
 }
