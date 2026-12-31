@@ -117,8 +117,11 @@ These are lost:
 - **A slide number, date or link whose text you replace together with the words around it.** It becomes ordinary text. A slide number or date also does when you change only its own text. In the speaker notes, a link also does when you type other words over all of its text. Size, font and color can change without that.
 - **Comments, and some links, of slides you paste into another presentation.** Slides pasted together keep their links to each other. A link to a slide that was not pasted is taken away. A slide you cut and paste in the same presentation keeps everything, unless you paste it with the design of another slide. A slide you copy and paste with the design of another slide comes without its comments.
 - **The colors of some tables you paste from another presentation.** A table brings its style along. PowerPoint does not always write its own ready-made styles into the file, though, and such a table gets the colors of the presentation you paste it into. Colors you gave to single cells stay. A picture that belongs to the style and fills the space behind the table does not come along, and Shara2e7 tells you before it saves.
+- **A SmartArt diagram, 3D model, embedded file or chart that you delete.** The editor cannot make it again, so Shara2e7 names it before it saves. The others stay as they were.
 - **Some "show slides 3 to 9" settings.** The show goes on to have the same slides when you add, delete or move slides. This is lost only when one range can no longer say which slides those are.
 - **Slides that opened as pictures.** If a save would replace the original slide with a picture, choose **Save a copy** or **Cancel**. See [Slides that open as pictures](02-open-a-presentation.md#slides-that-open-as-pictures).
+
+An OpenDocument file also keeps the objects you did not edit, in their place between the others. An embedded spreadsheet, a 3D scene or a drawing shown only as a picture becomes a picture when you change it, and Shara2e7 says so first. A flat OpenDocument file (`.fodp`) has no place for sound and video clips. Only their pictures stay, and Shara2e7 says that first too.
 
 A PowerPoint file that is built in an unusual way, such as one saved as "Strict Open XML Presentation", or an OpenDocument file converted to PowerPoint, loses more: its design and animations, for example.
 

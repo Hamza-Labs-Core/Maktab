@@ -346,7 +346,7 @@ Good to know:
 Jadawel never shows a number that it is not sure of. The cell says so instead:
 
 - `#UNKNOWN!`: Jadawel cannot say for sure what Excel would show, for example because a text can be a date in one country and not in another.
-- `#LIMIT!`: The formula is too large, for example because it reads more than 200,000 filled cells.
+- `#LIMIT!`: The formula is too large, for example because it reads more than 200,000 filled cells. `SUM`, `COUNT`, `COUNTA`, `AVERAGE`, `MIN` and `MAX` may read all cells of a sheet.
 - `#NAME?`: Jadawel does not know a function or a name in the formula. Check the spelling.
 
 Select the cell to read why at the bottom of the grid. The formula stays in the file you save, and Excel works it out when you open the file there. If Excel opens the file in Protected View, the cell shows `#VALUE!` until you click **Enable Editing**. In Jadawel the cell shows the same error again when you reopen the file.

@@ -339,7 +339,7 @@ Type an answer and choose **Reply**. Choose **Edit**, change the text and choose
 
 ## Review tracked changes
 
-Press <kbd>Ctrl+Shift+E</kbd> to start or stop recording changes. Turning recording off leaves earlier changes for review. Save in the original format to keep the review history. In the review list, select a change and choose **Accept** or **Reject**. **Accept all** and **Reject all** apply to the document in one undo step. Use the original editor if a selection crosses unsupported objects, fields or table cells. Keep the original file when exchanging formatting revisions with other editors.
+Press <kbd>Ctrl+Shift+E</kbd> to start or stop recording changes. Turning recording off leaves earlier changes for review. A save as Word or OpenDocument keeps the review history, the comments with their replies, and the footnotes and endnotes. In the review list, select a change and choose **Accept** or **Reject**. **Accept all** and **Reject all** apply to the document in one undo step. Use the original editor if a selection crosses unsupported objects, fields or table cells. Keep the original file when exchanging formatting revisions with other editors.
 
 Press <kbd>Alt+Q</kbd>, search for **Review tracked changes…** and press <kbd>Enter</kbd>. Use the arrow keys to choose a view.
 

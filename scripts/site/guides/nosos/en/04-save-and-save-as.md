@@ -6,7 +6,7 @@ Press <kbd>Ctrl+S</kbd>, click **Save** in the title bar, or click **File** and 
 
 - The new file is written in full beside the old one and checked, then it takes the place of the old one. If saving fails, the old file stays as it was.
 - If another program changes the file at the very moment of the save, its version is kept beside the file. A notice gives its name.
-- For Word files, only changed paragraphs are rewritten. For OpenDocument, Nosos keeps other package files and updates the original XML for compatible text edits. Changing structure or formatting may rebuild the content and lose unsupported fields or objects.
+- For Word files, only changed paragraphs are rewritten. For OpenDocument, Nosos keeps other package files and updates the original XML for compatible text edits. Changing structure or formatting may rebuild the content and lose unsupported fields. An object that Nosos does not draw is kept, or the save is refused.
 - Nothing is written when there is nothing to save.
 
 This works for Word (`.docx` and `.docm`), OpenDocument Text (`.odt` and `.fodt`), Markdown (`.md`), plain text (`.txt`) and Rich Text Format (`.rtf`). A file is saved in its own format: Nosos never turns an `.odt` or an `.md` file into a Word file on its own.
@@ -30,7 +30,7 @@ In a Markdown file, the parts you did not change are written back exactly as the
 2. Your system's own window opens and suggests a name. For a new document it is `Untitled` in your Documents folder, in the [format you chose for new documents](08-settings-and-themes.md#format-of-new-documents). For an open file it is the same name with `-edited` added, beside the file. For a temporary copy, such as a mail attachment, it is in your Documents folder.
 3. Choose the format in the file type list, or end the name with it, such as `.odt` or `.md`. The format of the open document comes first. Press <kbd>Enter</kbd> to save.
 
-When converting from Word, keep the original if you need macros, floating drawings, custom numbering, or different page layouts and headers across sections. Nosos writes a single page layout and puts pictures in line with the text. Save a copy and check it in LibreOffice before replacing an important document. A conversion that would lose tracked changes is refused.
+When converting from Word, keep the original if you need macros, floating drawings, custom numbering, or different page layouts and headers across sections. Nosos writes a single page layout and puts pictures in line with the text. Save a copy and check it in LibreOffice before replacing an important document. Tracked changes to text and paragraphs, comments with their replies, footnotes and endnotes go with it, in both directions. A conversion that would lose a tracked change, such as an added table row, or an object that Nosos does not draw, such as some charts, is refused.
 
 If there is already a file with that name, the system asks before it is replaced. **Cancel** changes nothing.
 
@@ -106,7 +106,7 @@ The copy that Nosos keeps for a crash is made in the same way. If you restore on
 
 Press <kbd>Ctrl+Shift+S</kbd> or <kbd>F12</kbd>. Press <kbd>Tab</kbd> to reach the file type list, use the arrow keys to choose **Rich Text Format**, **Word template** or **Word macro-enabled template**, then enter a name and press <kbd>Enter</kbd>. You can also type the extension in the file name field.
 
-- Use .rtf for formatted paragraphs, numbered and bulleted lists, simple tables and PNG or JPEG pictures. Nosos writes Arabic as Unicode. Keep a Word copy for macros, headers, fields and complex layouts. Saving as RTF rewrites the body and can discard unsupported content.
+- Use `.rtf` for formatted paragraphs, numbered and bulleted lists, simple tables and PNG or JPEG pictures. Nosos writes Arabic as Unicode. Saving as RTF in Nosos leaves out headers, fields, notes, comments, tracked changes, drawings, equations and some other things. If your document has any of them, or if they are in the `.rtf` file you opened, a box names them before anything is written. **Cancel** leaves every file as it was, and **Save anyway** writes the file without them. Keep a `.docx` copy of such a document, or a `.docm` copy if it has macros. If you opened an `.rtf` file that has such things, keep that file too: Nosos does not read them from it. For an open `.rtf` file, Nosos asks again only when there is something else to lose.
 - Use .dotx for a template without macros or .dotm to keep a VBA project. To update a template, open it, edit the new document and use Save As to select the original template and confirm replacement. Choose a different name to keep both.
 
 ## Save an OpenDocument file as Word

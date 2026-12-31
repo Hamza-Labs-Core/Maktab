@@ -57,4 +57,4 @@ Use the controls beside zoom in the status bar. These view changes leave the fil
 2. Switch pages and edit layers. Backgrounds appear on locked layers. Unlock a layer before editing its shapes.
 3. Press <kbd>Ctrl+M</kbd> to edit data and links. The first field uses `visioLabel1` for its name and `visioValue1` for its value. Press <kbd>F8</kbd> for comments.
 4. Press <kbd>Ctrl+S</kbd> on a `.vsdx` file to save in place. On a `.vsd` drawing or a `.vstx` or `.vstm` template, pressing <kbd>Ctrl+S</kbd> opens **Save as** to write a new `.drawio` file without modifying the original Visio file. To export a new `.vsdx`, choose **Save as** or **Export a copy** and enter a fresh path ending in `.vsdx`.
-5. Check the counts in any warning before you save. Formulas can become fixed values and labels can lose formatting. Use <kbd>Tab</kbd> to move between choices or <kbd>Esc</kbd> to cancel without writing. Keep the original if you need the formulas.
+5. Visio saves keep masters and untouched formulas, even for shapes shown as pictures. Editing a cell can replace its formula. Check any warning. Use <kbd>Tab</kbd> to move between choices or <kbd>Esc</kbd> to cancel.
