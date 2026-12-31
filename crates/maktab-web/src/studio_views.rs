@@ -32,8 +32,8 @@ const fn drawing_of(icon: Icon) -> &'static str {
         Icon::Hidden => icons::EYE_OFF,
         Icon::Locked => icons::LOCKED,
         Icon::Unlocked => icons::UNLOCKED,
-        Icon::Previous => icons::PREVIOUS,
-        Icon::Next => icons::FOLLOWING,
+        // The one before is the same arrow, turned around by its class.
+        Icon::Previous | Icon::Next => icons::NEXT,
         Icon::Rows => icons::ROWS,
         Icon::Columns => icons::COLUMNS,
         Icon::Filter => icons::FILTER,
@@ -75,6 +75,7 @@ impl Maker<'_> {
 
     fn button(&mut self, parent: &Element, button: &Button) {
         let class = match (button.icon, button.main) {
+            (Some(Icon::Previous), _) => "icon-btn studio-tool icon-flip",
             (Some(_), _) => "icon-btn studio-tool",
             (None, true) => "studio-btn main",
             (None, false) => "studio-btn",

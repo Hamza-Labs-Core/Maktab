@@ -341,12 +341,6 @@ pub const LOCKED: &str = icon!(
     r#"<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>"#
 );
 
-/// The one before (directional).
-pub const PREVIOUS: &str = icon!(dir r#"<polyline points="15 5 8 12 15 19"/>"#);
-
-/// The one after (directional).
-pub const FOLLOWING: &str = icon!(dir r#"<polyline points="9 5 16 12 9 19"/>"#);
-
 /// Rows: a table with one row filled.
 pub const ROWS: &str = icon!(
     r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9.5h18v5H3z" fill="currentColor"/>"#
