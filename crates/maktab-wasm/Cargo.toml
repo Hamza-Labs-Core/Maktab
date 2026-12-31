@@ -47,7 +47,7 @@ uuid.workspace = true
 wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "9277e9ae53af832c6119af8c14a071845a6a56a7", default-features = false, optional = true }
 wathaeq-render = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "9277e9ae53af832c6119af8c14a071845a6a56a7", default-features = false, optional = true }
 # A line stays between the engines, so that two of them can move at the same time.
-rosoom-core = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "d5d24f32371eab3c08069c100fc904ccf3aed018", default-features = false, optional = true }
+rosoom-core = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "71ee7d0fa36a2607f872b4547103a712dab5be30", default-features = false, optional = true }
 # Splitting a diagram too large to open whole into its pages: the crates the Rosoom
 # engine already reads diagrams with.
 roxmltree = { version = "0.21", optional = true }
@@ -55,7 +55,7 @@ flate2 = { version = "1", optional = true }
 base64 = { version = "0.22", optional = true }
 percent-encoding = { version = "2", optional = true }
 anyhow = { version = "1", optional = true }
-rosoom-render = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "d5d24f32371eab3c08069c100fc904ccf3aed018", default-features = false, optional = true }
+rosoom-render = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "71ee7d0fa36a2607f872b4547103a712dab5be30", default-features = false, optional = true }
 # The slides engine.
 shara2e7-core = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "e98403a63b2c67e60bdc32f1003936e95fb17c70", default-features = false, optional = true }
 shara2e7-render = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "e98403a63b2c67e60bdc32f1003936e95fb17c70", default-features = false, optional = true }

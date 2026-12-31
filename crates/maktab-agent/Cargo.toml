@@ -24,7 +24,7 @@ jadawel-core = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "969d
 # Word documents.
 nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "0b97419cdbcf8df41076ca3da7eafad0b376e058", default-features = false }
 # Diagrams.
-rosoom-core = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "d5d24f32371eab3c08069c100fc904ccf3aed018", default-features = false }
+rosoom-core = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "71ee7d0fa36a2607f872b4547103a712dab5be30", default-features = false }
 # Presentations.
 shara2e7-core = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "e98403a63b2c67e60bdc32f1003936e95fb17c70", default-features = false }
 # PDF files.
