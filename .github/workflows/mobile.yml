@@ -40,6 +40,10 @@ jobs:
         with:
           toolchain: ${{ env.STABLE_RUST }}
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: mobile-core-linux
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --check
       - run: cargo clippy -p maktab-mobile-core -p maktab-protocol --all-targets --keep-going -- -D warnings
       # A lint does not hide what the tests say.
@@ -70,6 +74,10 @@ jobs:
         with:
           toolchain: ${{ env.STABLE_RUST }}
           targets: ${{ matrix.target != 'host' && matrix.target || '' }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: android-core-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: bash scripts/mobile/build-android.sh core ${{ matrix.target }}
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
@@ -205,6 +213,10 @@ jobs:
         with:
           toolchain: ${{ env.STABLE_RUST }}
           targets: ${{ matrix.target != 'host' && matrix.target || '' }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ios-core-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: bash scripts/mobile/build-ios.sh core ${{ matrix.target }}
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
