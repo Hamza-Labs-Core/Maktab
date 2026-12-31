@@ -38,9 +38,18 @@ def pinned(manifest: str) -> str:
     return commits.pop()
 
 
+def has_reparse_point(path: Path) -> bool:
+    """Whether Windows leads the path somewhere else, as a junction does. Other systems have no such paths."""
+    try:
+        attributes = getattr(os.lstat(path), "st_file_attributes", 0)
+    except OSError:
+        return False
+    return bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
 def is_link(path: Path) -> bool:
-    # Python 3.12 is the first that knows the junctions of Windows.
-    return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+    # Path.is_junction came with Python 3.12.
+    return path.is_symlink() or getattr(path, "is_junction", lambda: False)() or has_reparse_point(path)
 
 
 def check_replaceable(folder: Path) -> None:
