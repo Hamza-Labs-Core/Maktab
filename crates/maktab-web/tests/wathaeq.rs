@@ -256,7 +256,12 @@ impl PdfRig {
                     | HostAction::Sharpen { .. }
                     | HostAction::DrawSharp { .. }
                     | HostAction::PatchSharp { .. }
-                    | HostAction::DrawSlideFrame { .. } => {}
+                    | HostAction::DrawSlideFrame { .. }
+                    | HostAction::Studio { .. }
+                    | HostAction::StudioFailed { .. }
+                    | HostAction::StudioLetters { .. }
+                    | HostAction::StudioRefused(_)
+                    | HostAction::StudioUnchanged => {}
                 }
             }
             assert!(
