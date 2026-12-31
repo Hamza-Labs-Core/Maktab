@@ -978,6 +978,19 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await history.getByRole("button",{name:/^Second draft/}).click();
     await history.locator(".code-added").getByText("The second draft",{exact:true}).waitFor();
     assert.equal(await history.locator(".code-added").count(),1);
+    // The number of a changed line is small print on the colour that marks it.
+    for(const theme of ["dark","light"]) {
+      const seen=await history.locator(".code-added .code-ln").evaluate((number,theme)=>{
+        const root=document.documentElement, was=root.dataset.theme;
+        root.dataset.theme=theme;
+        const light=(css:string)=>{ const c=document.createElement("canvas").getContext("2d",{willReadFrequently:true})!; c.fillStyle=css; c.fillRect(0,0,1,1);
+          return [...c.getImageData(0,0,1,1).data].slice(0,3).map(v=>{ v/=255; return v<=.03928?v/12.92:((v+.055)/1.055)**2.4; }).reduce((n,v,i)=>n+v*[.2126,.7152,.0722][i]!,0); };
+        const [a,b]=[getComputedStyle(number).color,getComputedStyle(number.closest(".code-added")!).backgroundColor].map(light).sort((x,y)=>y-x) as [number,number];
+        if(was===undefined) delete root.dataset.theme; else root.dataset.theme=was;
+        return (a+.05)/(b+.05);
+      },theme);
+      assert.ok(seen>=5,theme+" "+seen);
+    }
     await history.getByRole("button",{name:"Side by side",exact:true}).click();
     await history.getByRole("group",{name:"Now",exact:true}).getByText("The third draft",{exact:true}).waitFor();
     // Only to look changed nothing.

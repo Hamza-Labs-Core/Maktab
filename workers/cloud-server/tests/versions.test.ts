@@ -215,17 +215,17 @@ test("whoever keeps the current formula settles the conflict for everybody",asyn
   await net.settle(()=>a.status==="saved");
   net.online(b);
   await net.settle(()=>[a,b].every(s=>s.status==="saved" && s.rev===2));
-  const [{cell,lost,kept}]=await a.cellConflicts();
+  const [entry]=await a.cellConflicts(), {cell,lost,kept,written}=entry;
   assert.deepEqual([lost,kept].sort(),["=1+1","=2+2"]);
   const heard=b.events.length;
-  await a.settle({target,cell,lost});
+  await a.settle(entry);
   await net.settle(()=>[a,b].every(s=>s.rev===3));
   // The cell is as it was, nobody is asked again, and the other editor hears of it.
   for(const s of [a,b]) { assert.equal(s.view.get(target).attrs[cell],kept); assert.deepEqual(await s.cellConflicts(),[]); }
   assert.ok(b.events.slice(heard).some((e:any)=>e.kind==="patch" && e.settled));
-  assert.equal((await ask(net,"bob","settle",{id:crypto.randomUUID(),target,cell,lost})).status,409);
-  assert.equal((await ask(net,"carol","settle",{id:crypto.randomUUID(),target,cell,lost})).status,403);
-  assert.equal((await ask(net,"bob","settle",{target,cell,lost})).status,400);
+  assert.equal((await ask(net,"bob","settle",{id:crypto.randomUUID(),target,cell,lost,written})).status,409);
+  assert.equal((await ask(net,"carol","settle",{id:crypto.randomUUID(),target,cell,lost,written})).status,403);
+  assert.equal((await ask(net,"bob","settle",{target,cell,lost,written})).status,400);
   net.wake();
   assert.deepEqual(await b.cellConflicts(),[]);
 });

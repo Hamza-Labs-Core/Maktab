@@ -62,7 +62,9 @@ export class MemoryStore {
     return structuredClone(this.entries.map(({rev,subject,conflicts=[]})=>({rev,subject,conflicts:conflicts.filter((c:any)=>!back(rev,c))}))
       .filter(e=>e.conflicts.length).slice(-limit).reverse());
   }
-  async contested(){ return this.entries.flatMap(e=>(e.conflicts??[]).map(({target,cell}:any)=>({target,cell}))); }
+  async contested(){ return this.entries.flatMap(e=>(e.conflicts??[]).map(({target,cell}:any)=>({target,cell,rev:e.rev}))); }
+  async revisions(ops:{peer:number,counter:number}[]){ return ops.map(op=>this.entries
+    .filter(e=>e.peer===op.peer && e.counter<=op.counter).reduce((rev,e)=>Math.max(rev,e.rev),0)); }
   async mentioned(subject:string,limit:number,last?:{at:string,comment:string}){ return this.mentions
     .map((m,i)=>({...m,at:String(i+1)})).filter(m=>m.subject===subject && !m.seen && (!last || Number(m.at)<Number(last.at))).reverse().slice(0,limit)
     .map(({thread,comment,at})=>({thread,comment,at})); }

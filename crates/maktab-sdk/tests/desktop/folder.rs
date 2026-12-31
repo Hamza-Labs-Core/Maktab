@@ -656,21 +656,70 @@ fn a_pass_that_is_stopped_or_offline_goes_on_from_there() {
     );
 }
 
+/// The version of the file, and how many of the two tables of a folder it has.
+fn schema(path: &Path) -> (i64, i64) {
+    let sql = rusqlite::Connection::open(path).unwrap();
+    let read = |query: &str| sql.query_row(query, [], |r| r.get(0)).unwrap();
+    (
+        read("PRAGMA user_version"),
+        read(
+            "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('folder','entry')",
+        ),
+    )
+}
+
+#[test]
+fn only_a_folder_that_is_followed_makes_its_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mirror");
+    let folder = Folder::new(dir.path().join("files"), "copy");
+    let mut db = super::open(&path);
+    db.commit(&super::edit(1), 0).unwrap();
+    // Asking about a folder does not begin to follow one, and neither does opening again.
+    assert_eq!(folder.status(&db, 1).unwrap().phase, Phase::Pending);
+    drop(db);
+    let mut db = super::open(&path);
+    assert_eq!(schema(&path), (1, 0));
+    // The lease was lost: nothing is noted, so nothing is made either.
+    let old = db.acquire(1).unwrap();
+    db.release(old, 2).unwrap();
+    assert_eq!(folder.pause(&mut db, old, "", 3), Err(Error::Stale));
+    assert_eq!(schema(&path), (1, 0));
+    let fence = db.acquire(4).unwrap();
+    folder.pause(&mut db, fence, "", 5).unwrap();
+    assert_eq!(schema(&path), (2, 2));
+    assert_eq!(folder.status(&db, 6).unwrap().phase, Phase::Paused);
+    // It is made once, and the documents beside it are untouched.
+    folder.resume(&mut db, fence, "", 7).unwrap();
+    drop(db);
+    let db = super::open(&path);
+    assert_eq!(schema(&path), (2, 2));
+    assert!(db.load(super::edit(1).doc, 1, 8).unwrap() == super::edit(1));
+}
+
 #[test]
 fn a_mirror_of_the_first_version_keeps_its_edits() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mirror");
     let mut db = super::open(&path);
     db.commit(&super::edit(1), 0).unwrap();
+    let folder = Folder::new(dir.path(), "copy");
+    let fence = db.acquire(0).unwrap();
+    folder.pause(&mut db, fence, "", 0).unwrap();
+    db.release(fence, 0).unwrap();
     drop(db);
     let sql = rusqlite::Connection::open(&path).unwrap();
     sql.execute_batch("DROP TABLE folder; DROP TABLE entry; PRAGMA user_version=1")
         .unwrap();
     drop(sql);
-    let db = super::open(&path);
+    let mut db = super::open(&path);
     assert!(db.load(super::edit(1).doc, 1, 1).unwrap() == super::edit(1));
-    let status = Folder::new(dir.path(), "copy").status(&db, 1).unwrap();
+    let status = folder.status(&db, 1).unwrap();
     assert_eq!((status.phase, status.last), (Phase::Pending, None));
+    let fence = db.acquire(2).unwrap();
+    folder.pause(&mut db, fence, "", 3).unwrap();
+    assert_eq!(schema(&path), (2, 2));
+    assert_eq!(folder.status(&db, 4).unwrap().phase, Phase::Paused);
 }
 
 /// What `neither_the_log_nor_the_database_has_a_name_or_contents` looks at. It runs in a

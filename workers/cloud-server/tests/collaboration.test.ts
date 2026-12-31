@@ -250,6 +250,57 @@ test("a grant that ran out gets no cursor either",async t=>{
   assert.equal(net.sent("vera").length,before);
 });
 
+// ---- A regional server, which keeps comments beside the document ----
+test("an editor hears of comments and mentions that are kept beside the document",async t=>{
+  const {net,path,target}=await room(t,"nosos",nosos,{});
+  quiet(t);
+  const say=(id:string,text:string,replies:any[]=[])=>({id,actor:"b",text,resolved:false,anchor:{target:target(),start:0,end:3},detached:false,replies});
+  let threads:any[]=[], named:any[]=[], status=200, asked=0;
+  const answer=(body:any,code=200)=>new Response(JSON.stringify(body),{status:code});
+  const a:any=net.join("alice",{request:async(leaf:string,body?:any)=>{
+    if(leaf===path("comments") && !body){ asked++; return answer({threads},status); }
+    if(leaf===path("mentions") && !body) return answer({mentions:named,nextCursor:null});
+    return net.http("alice",leaf,body);
+  }});
+  const hear=(message:any)=>a.socketEnd.onmessage({data:JSON.stringify(message)});
+  const seen=()=>a.threads.map((thread:any)=>[thread.id,thread.replies.length]), mentions=()=>a.events.filter((e:any)=>e.kind==="mention").map((e:any)=>e.comment);
+  await net.settle();
+  assert.deepEqual(seen(),[]);
+  const before=a.events.length;
+  threads=[say("one","Is this right?")];
+  hear({kind:"comments",rev:1});
+  await net.settle(()=>seen().length===1);
+  assert.ok(a.events.slice(before).some((e:any)=>e.kind==="patch" && e.threads));
+  // A mention comes by itself, and is told once.
+  threads=[say("one","Is this right?",[{id:"two",actor:"b",text:"@alice please look"}])];
+  named=[{thread:"one",comment:"two"}];
+  hear({kind:"mention",thread:"one",comment:"two"});
+  hear({kind:"comments",rev:2});
+  await net.settle(()=>seen()[0][1]===1);
+  assert.deepEqual([mentions(),a.status,a.rev],[["two"],"saved",0]);
+  // The answer was lost: it is asked for again, and nothing else stops meanwhile.
+  threads=[...threads,say("three","And this?")];
+  status=503;
+  const tried=asked;
+  hear({kind:"comments",rev:3});
+  await net.settle(()=>asked>tried+1);
+  a.edit((m:any)=>m.edit(target(),"Still writing"));
+  await net.settle(()=>a.status==="saved" && a.rev===1);
+  status=200;
+  await net.settle(()=>seen().length===2);
+  // Such a place does not move with the words, so what somebody suggests is not put there unseen.
+  assert.throws(()=>a.accept({...a.threads[0],suggestion:"No"}),/stale/);
+  hear({kind:"conflicts"});
+  hear({kind:"something new"});
+  await net.settle(()=>a.events.some((e:any)=>e.kind==="conflicts"));
+  assert.equal(a.status,"saved");
+  // Whoever may no longer read it has nothing of it left.
+  status=403;
+  hear({kind:"comments",rev:4});
+  await net.settle(()=>a.status==="revoked");
+  assert.deepEqual(a.threads,[]);
+});
+
 // ---- Cells ----
 async function clash(t:any) {
   const {net,path,target}=await room(t,"jadawel",jadawel,{bob:"editor",vera:"viewer",carl:"commenter"});
@@ -271,7 +322,7 @@ test("two formulas for one cell at the same time: one shows, the other can be pu
   net.wake();
   const [entry,...more]=await a.cellConflicts();
   assert.equal(more.length,0);
-  assert.deepEqual({...entry,actor:undefined},{rev:2,actor:undefined,target:target(),cell:"c:1:0",lost,kept});
+  assert.deepEqual({...entry,actor:undefined},{rev:2,actor:undefined,target:target(),cell:"c:1:0",lost,kept,written:2,replaced:false});
   assert.equal(entry.actor,b.actor);
   await a.settle(entry,true);
   await net.settle(()=>[a,b,v].every(s=>s.status==="saved" && s.rev===3));
@@ -320,18 +371,84 @@ test("a conflict that is open gives its formula back only to the cell that it wa
   // Not even for somebody who has seen the new one: it is no longer the pair of the conflict.
   await assert.rejects(a.settle({...entry,kept:"=4"},true),(e:any)=>e.reason==="changed");
   assert.deepEqual([net.store.row.rev,at()],[3,"=4"]);
-  // To keep what is there needs that they saw it.
-  await a.settle({...entry,kept:"=4"},false);
+  // To keep what is there needs that they saw it, and not only that they guess what it says.
+  await assert.rejects(a.settle({...entry,kept:"=4"},false),(e:any)=>e.reason==="changed");
+  const [now]=await a.cellConflicts();
+  assert.deepEqual([now.kept,now.written,now.replaced],[entry.kept,3,true]);
+  await a.settle({...now,kept:"=4"},false);
   await all(4);
   assert.deepEqual([at(),(await a.cellConflicts()).length],["=4",0]);
 });
+test("a cell that was changed and changed back since is not decided by an old card",async t=>{
+  const {net,target,a,b,v}=await clash(t);
+  const all=(rev:number)=>net.settle(()=>[a,b,v].every(s=>s.status==="saved" && s.rev===rev)), at=()=>v.view.get(target()).attrs["c:1:0"];
+  const [entry]=await a.cellConflicts();
+  b.edit((m:any)=>m.set(target(),{"c:1:0":"=4"}));
+  await all(3);
+  b.edit((m:any)=>m.set(target(),{"c:1:0":entry.kept}));
+  await all(4);
+  // Alice still has the card from before. The cell reads as it did, but not for the same reason.
+  for(const restore of [true,false]) await assert.rejects(a.settle(entry,restore),(e:any)=>e.reason==="changed",String(restore));
+  assert.deepEqual([net.store.row.rev,at()],[4,entry.kept]);
+  // A room that has to read everything again knows it as well.
+  net.wake();
+  await assert.rejects(a.settle(entry,true),(e:any)=>e.reason==="changed");
+  const [now]=await a.cellConflicts();
+  assert.deepEqual([now.rev,now.written,now.replaced],[2,4,true]);
+  // What stands there now has nothing to do with the other one: it can only be kept.
+  await assert.rejects(a.settle(now,true),(e:any)=>e.reason==="changed");
+  await a.settle(now,false);
+  await all(5);
+  assert.deepEqual([at(),await b.cellConflicts()],[entry.kept,[]]);
+});
+test("emptying a cell and filling it again counts as a write",async t=>{
+  const {net,target,a,b,v}=await clash(t);
+  const all=(rev:number)=>net.settle(()=>[a,b,v].every(s=>s.status==="saved" && s.rev===rev));
+  const [entry]=await a.cellConflicts();
+  b.edit((m:any)=>m.set(target(),{"c:1:0":null}));
+  await all(3);
+  const [empty]=await a.cellConflicts();
+  assert.deepEqual([empty.written,empty.replaced],[3,true]);
+  b.edit((m:any)=>m.set(target(),{"c:1:0":entry.kept}));
+  await all(4);
+  await assert.rejects(a.settle(entry,true),(e:any)=>e.reason==="changed");
+  // Another cell is not this cell.
+  const [now]=await a.cellConflicts();
+  b.edit((m:any)=>m.set(target(),{"c:2:0":"7"}));
+  await all(5);
+  await a.settle(now,false);
+});
+test("a third formula at the same time makes the first card old, and can still be decided",async t=>{
+  const {net,target}=await room(t,"jadawel",jadawel,{bob:"editor",carl:"editor"});
+  quiet(t);
+  const [a,b,c]=["alice","bob","carl"].map(who=>net.join(who)), at=()=>a.view.get(target()).attrs["c:1:0"];
+  await net.settle();
+  for(const s of [b,c]) net.offline(s);
+  await net.settle(()=>[b,c].every(s=>s.status==="offline"));
+  [a,b,c].forEach((s,i)=>s.edit((m:any)=>m.set(target(),{"c:1:0":"="+(i+1)})));
+  await net.settle(()=>a.status==="saved" && net.store.row.rev===1);
+  net.online(b);
+  await net.settle(()=>[a,b].every(s=>s.status==="saved" && s.rev===2));
+  const [first]=await a.cellConflicts();
+  net.online(c);
+  await net.settle(()=>[a,b,c].every(s=>s.status==="saved" && s.rev===3));
+  await assert.rejects(a.settle(first,false),(e:any)=>e.reason==="changed");
+  const list=await a.cellConflicts();
+  assert.deepEqual(list.map((entry:any)=>entry.written),[3,3]);
+  // The newest one is between what stands there and what it won over, or lost to.
+  assert.deepEqual([list[0].kept,list[0].replaced],[at(),false]);
+  await a.settle(list[0],true);
+  await net.settle(()=>[a,b,c].every(s=>s.status==="saved" && s.rev===4));
+  assert.equal(at(),list[0].lost);
+});
 test("to settle a conflict says all that it is about, and one answer counts once",async t=>{
   const {net,path,a}=await clash(t);
-  const [{target,cell,lost,kept}]=await a.cellConflicts(), id=crypto.randomUUID(), whole={id,target,cell,lost,kept,restore:true};
+  const [{target,cell,lost,kept,written}]=await a.cellConflicts(), id=crypto.randomUUID(), whole={id,target,cell,lost,kept,written,restore:true};
   const post=async(body:any,who="alice")=>{ const res=await net.http(who,path("settle"),body); return [res.status,await res.json() as any]; };
-  for(const bad of [{restore:"yes"},{kept:undefined},{kept:7},{lost:undefined},{target:7},{id:"x"},{rev:2}]) assert.equal((await post({...whole,...bad}))[0],400,JSON.stringify(bad));
+  for(const bad of [{restore:"yes"},{kept:undefined},{kept:7},{lost:undefined},{target:7},{id:"x"},{rev:2},{written:undefined},{written:"2"},{written:2.5}]) assert.equal((await post({...whole,...bad}))[0],400,JSON.stringify(bad));
   for(const who of ["vera","carl","mallory"]) assert.equal((await post(whole,who))[0],403,who);
   assert.deepEqual(await post({...whole,lost:"=never()"}),[409,{error:"settled"}]);
+  for(const other of [written-1,written+1]) assert.deepEqual(await post({...whole,written:other}),[409,{error:"changed"}]);
   assert.deepEqual(await post(whole),[200,{rev:3}]);
   assert.deepEqual(await post(whole),[200,{rev:3}]);
   assert.equal((await post(whole,"bob"))[0],403);

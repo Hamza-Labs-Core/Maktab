@@ -8,7 +8,7 @@ use maktab_collab::open_engine;
 use maktab_collab::semantic::SemanticDoc;
 use maktab_crypto::OsRandom;
 use maktab_protocol::collab::{
-    ActionSource, Batch, Codec, Cut, Digest, EntityId, FrameBody, HelloPayload, Intent,
+    ActionSource, Batch, Codec, Cut, Digest, EffectSet, EntityId, FrameBody, HelloPayload, Intent,
     LocalOrigin, OfferMetadata, PeerId, WireErrorCode, COLLAB_SCHEMA_VERSION,
 };
 use maktab_protocol::{
@@ -17,12 +17,38 @@ use maktab_protocol::{
 use maktab_server::collab::{
     upload_and_verify_checkpoint, AuthSessionRef, AuthenticatedSession, CheckpointCutKind,
     CompactionConfig, InMemoryCheckpointBlobStore, InMemoryRoomWalStore, RoomActor, RoomCipherKey,
-    RoomOutbound, RoomRow, RoomScope, RoomWalStore, TestRoomPolicyGuard,
+    RoomOutbound, RoomPolicyGuard, RoomRow, RoomScope, RoomWalStore, TestRoomPolicyGuard, WalFault,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use uuid::Uuid;
 
-type Actor = RoomActor<InMemoryRoomWalStore, InMemoryCheckpointBlobStore, TestRoomPolicyGuard>;
+type Actor = RoomActor<InMemoryRoomWalStore, InMemoryCheckpointBlobStore, Patience>;
+
+/// Lets this many changes through, and refuses the next ones.
+struct Patience(Arc<AtomicUsize>);
+impl RoomPolicyGuard for Patience {
+    fn policy_rev(&self, scope: RoomScope) -> u64 {
+        TestRoomPolicyGuard::permissive().policy_rev(scope)
+    }
+    fn check_footprint(
+        &self,
+        _: RoomScope,
+        _: ActorId,
+        _: DocumentRole,
+        _: u64,
+        _: &SemanticDoc,
+        _: &SemanticDoc,
+        _: &EffectSet,
+        _: &BTreeSet<EntityId>,
+    ) -> Result<(), WireErrorCode> {
+        let left = self.0.load(Ordering::Relaxed);
+        let less = left.checked_sub(1).ok_or(WireErrorCode::Protected)?;
+        self.0.store(less, Ordering::Relaxed);
+        Ok(())
+    }
+}
 
 const CAPS: EngineCapabilities = EngineCapabilities {
     loro_enabled: true,
@@ -54,6 +80,10 @@ fn open(peer: u64) -> Box<dyn CollabEngine> {
 }
 
 fn room() -> Actor {
+    guarded(&Arc::new(AtomicUsize::new(usize::MAX)))
+}
+
+fn guarded(left: &Arc<AtomicUsize>) -> Actor {
     let key = RoomCipherKey::new(SCOPE.region, KeyId(Uuid::from_u128(0xD5)), [0xA5; 32]);
     let blobs = InMemoryCheckpointBlobStore::new();
     let id = Uuid::from_u128(0x8001);
@@ -96,7 +126,7 @@ fn room() -> Actor {
         Uuid::from_u128(0x9101),
         wal,
         blobs,
-        TestRoomPolicyGuard::permissive(),
+        Patience(left.clone()),
         key,
         CAPS,
     )
@@ -293,6 +323,78 @@ fn an_earlier_revision_is_read_and_brought_back_in_the_name_of_who_asked() {
 }
 
 #[test]
+fn a_large_version_comes_back_whole_or_not_at_all() {
+    const PART: usize = 30_000;
+    let left = Arc::new(AtomicUsize::new(usize::MAX));
+    let mut room = guarded(&left);
+    let mut alice = Writer::join(&mut room, 11, 101);
+    alice.put(&mut room, node(TEXT, 0, "paragraph"));
+    for _ in 0..3 {
+        alice.put(&mut room, insert(&"x".repeat(PART)));
+    }
+    let gone = Intent::TextDelete {
+        target: TEXT,
+        pos: 0,
+        len: 3 * PART as u32,
+    };
+    let head = alice.put(&mut room, gone);
+    let then = room.past(head - 1).unwrap();
+    let text = |room: &mut Actor| {
+        let text = room.project().unwrap().plain_text(TEXT);
+        text.unwrap_or_default().len()
+    };
+    let heard = |room: &mut Actor| {
+        let heard = room.drain_subscriber(alice.session.session_id);
+        let pairs = heard.iter();
+        pairs
+            .filter(|word| matches!(word, RoomOutbound::CommittedPair { .. }))
+            .count()
+    };
+    heard(&mut room);
+    let bob = || session(90, 12, 0, DocumentRole::Editor);
+    let op = OperationId(Uuid::from_u128(0x0E01));
+
+    // Refused at the second change, and not written at all. Neither time is the first one
+    // there: not in the document, not in the log, and nobody was told.
+    for refused in [true, false] {
+        let expected = if refused {
+            left.store(1, Ordering::Relaxed);
+            WireErrorCode::Protected
+        } else {
+            room.wal().set_fault(Some(WalFault::FailBeforeCommit));
+            WireErrorCode::Unavailable
+        };
+        let made = room.bring_back(bob(), op, &then, &OsRandom);
+        assert_eq!(made, Err(expected));
+        left.store(usize::MAX, Ordering::Relaxed);
+        assert_eq!(room.room().head_lsn, head);
+        let stored = room.wal().load_room(SCOPE).unwrap().unwrap();
+        assert_eq!(stored.head_lsn, head);
+        assert_eq!(room.receipt(op), Ok(None));
+        assert_eq!((text(&mut room), heard(&mut room)), (0, 0));
+    }
+
+    // Written, and only the answer of the log is lost. Then it is done, and once.
+    let lost = WalFault::FailAfterCommitBeforeAck;
+    room.wal().set_fault(Some(lost));
+    let made = room.bring_back(bob(), op, &then, &OsRandom);
+    let rev = made.unwrap().unwrap();
+    assert!(rev > head + 1, "it takes more than one change");
+    assert_eq!(
+        room.receipt(op),
+        Ok(Some((ActorId(Uuid::from_u128(12)), rev)))
+    );
+    assert_eq!(room.room().head_lsn, rev);
+    let changes = usize::try_from(rev - head).unwrap();
+    assert_eq!((text(&mut room), heard(&mut room)), (3 * PART, changes));
+    // The log and the document agree, so the next change is on top of it.
+    alice.put(&mut room, insert("y"));
+    assert_eq!(text(&mut room), 3 * PART + 1);
+    let again = room.past(rev).unwrap();
+    assert_eq!(again.plain_text(TEXT), then.plain_text(TEXT));
+}
+
+#[test]
 fn a_viewer_brings_nothing_back() {
     let mut room = room();
     let mut alice = Writer::join(&mut room, 11, 101);
@@ -339,6 +441,13 @@ fn only_cells_written_without_knowing_of_each_other_are_reported() {
     assert_eq!(found[0].kept.as_deref(), Some(kept.as_str()));
     assert_ne!(found[0].lost, kept);
     assert!(["=2", "=3"].contains(&found[0].lost.as_str()));
+    assert_eq!(found[0].won, kept == "=3");
+    // Each write to a cell counts, also the one that does not show.
+    let written = BTreeMap::from([((TABLE, "c:0:0".to_owned()), vec![rev - 1, rev])]);
+    assert_eq!(room.cells_written(known, cells), Ok(written));
+    assert_eq!(room.cells_written(rev, cells), Ok(BTreeMap::new()));
+    let widths = room.cells_written(0, |key| key == "width");
+    assert_eq!(widths, Ok(BTreeMap::new()));
     assert_eq!(room.cell_conflicts(rev, cells), Ok(vec![]));
     // Other attributes are nobody's cell.
     assert_eq!(room.cell_conflicts(0, |key| key == "width"), Ok(vec![]));

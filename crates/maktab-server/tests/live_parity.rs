@@ -1,4 +1,5 @@
-//! Real TCP, RFC 6455 and restricted PostgreSQL logins. Only the test connector
+//! HTTP and RFC 6455 as the server speaks them, over streams that stay in this process, and
+//! restricted PostgreSQL logins. Only the test connector
 //! uses NoTls, since CI's disposable postgres service has no certificate.
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -35,9 +36,14 @@ use postgres::{Client, NoTls};
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Read, Write},
-    net::{SocketAddr, TcpStream},
+    path::Path,
     sync::Arc,
     time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt, DuplexStream},
+    sync::mpsc,
+    time::timeout,
 };
 use uuid::Uuid;
 
@@ -52,28 +58,85 @@ const PROVIDER: &str = "https://login.example.org/tenant";
 /// A browser that nobody has signed in with.
 const NOBODY: u8 = 99;
 
+/// The running server. Whoever wants to connect hands it one end of a stream.
+struct Server {
+    runtime: tokio::runtime::Runtime,
+    door: mpsc::UnboundedSender<DuplexStream>,
+}
+impl Server {
+    fn connect(&self) -> Stream {
+        // As much as a socket holds for somebody who does not read.
+        let (io, theirs) = tokio::io::duplex(1 << 20);
+        self.door.send(theirs).unwrap();
+        BufReader::new(Wire {
+            io,
+            runtime: self.runtime.handle().clone(),
+        })
+    }
+    fn stop(self) {
+        self.runtime.shutdown_timeout(Duration::from_secs(10));
+    }
+}
+
+/// Where the server takes its connections from.
+struct Door(mpsc::UnboundedReceiver<DuplexStream>);
+impl axum::serve::Listener for Door {
+    type Io = DuplexStream;
+    type Addr = ();
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        match self.0.recv().await {
+            Some(io) => (io, ()),
+            None => std::future::pending().await,
+        }
+    }
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        Ok(())
+    }
+}
+
+/// The end of a client. It waits like a blocking socket with a time limit.
+struct Wire {
+    io: DuplexStream,
+    runtime: tokio::runtime::Handle,
+}
+type Stream = BufReader<Wire>;
+const PATIENCE: Duration = Duration::from_secs(10);
+impl Read for Wire {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let io = &mut self.io;
+        self.runtime
+            .block_on(async { timeout(PATIENCE, io.read(buf)).await? })
+    }
+}
+impl Write for Wire {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let io = &mut self.io;
+        self.runtime
+            .block_on(async { timeout(PATIENCE, io.write(buf)).await? })
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn request(
-    addr: SocketAddr,
+    addr: &Server,
     actor: u8,
     path: &str,
     body: Option<Value>,
     protocol: &str,
-) -> (u16, BufReader<TcpStream>) {
+) -> (u16, Stream) {
     let (status, _, io) = talk(addr, actor, path, body, protocol);
     (status, io)
 }
 /// As [`request`], with the head of the answer.
 fn talk(
-    addr: SocketAddr,
+    addr: &Server,
     actor: u8,
     path: &str,
     body: Option<Value>,
     protocol: &str,
-) -> (u16, String, BufReader<TcpStream>) {
-    let socket = TcpStream::connect(addr).unwrap();
-    socket
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
+) -> (u16, String, Stream) {
     let method = if body.is_some() { "POST" } else { "GET" };
     let data = body.map(|v| v.to_string()).unwrap_or_default();
     let headers = if protocol.is_empty() {
@@ -82,7 +145,7 @@ fn talk(
         format!("Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: {protocol}")
     };
     let token = base64url_encode(&[actor; 32]);
-    let mut io = BufReader::new(socket);
+    let mut io = addr.connect();
     write!(io.get_mut(),"{method} {path} HTTP/1.1\r\nHost: {HOST}\r\nOrigin: https://{HOST}\r\nCookie: __Host-maktab_session={token}\r\n{headers}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{data}",data.len()).unwrap();
     let mut head = String::new();
     while !head.ends_with("\r\n\r\n") {
@@ -96,7 +159,7 @@ fn talk(
     (status, head, io)
 }
 #[track_caller]
-fn http(addr: SocketAddr, actor: u8, path: &str, body: Option<Value>, status: u16) -> Vec<u8> {
+fn http(addr: &Server, actor: u8, path: &str, body: Option<Value>, status: u16) -> Vec<u8> {
     let (actual, io) = request(addr, actor, path, body, "");
     let mut bytes = Vec::new();
     io.take(1_048_577).read_to_end(&mut bytes).unwrap();
@@ -107,13 +170,23 @@ fn http(addr: SocketAddr, actor: u8, path: &str, body: Option<Value>, status: u1
 }
 /// The whole answer, read as JSON.
 #[track_caller]
-fn ask(addr: SocketAddr, actor: u8, path: &str, body: Option<Value>, status: u16) -> Value {
+fn ask(addr: &Server, actor: u8, path: &str, body: Option<Value>, status: u16) -> Value {
     serde_json::from_slice(&http(addr, actor, path, body, status)).unwrap()
 }
-fn read(io: &mut BufReader<TcpStream>) -> Vec<u8> {
+/// The next binary message. What an editor is told in words comes in between.
+fn read(io: &mut Stream) -> Vec<u8> {
+    loop {
+        if let (false, data) = message(io) {
+            return data;
+        }
+    }
+}
+/// The next message, and whether it is text.
+fn message(io: &mut Stream) -> (bool, Vec<u8>) {
     let mut header = [0; 2];
     io.read_exact(&mut header).unwrap();
-    assert_eq!(header[0], 0x82);
+    assert!(matches!(header[0], 0x81 | 0x82));
+    let text = header[0] == 0x81;
     assert!(header[1] < 128);
     let len = match header[1] {
         126 => {
@@ -130,9 +203,9 @@ fn read(io: &mut BufReader<TcpStream>) -> Vec<u8> {
     assert!(len <= 1_048_576 + 36);
     let mut data = vec![0; len];
     io.read_exact(&mut data).unwrap();
-    data
+    (text, data)
 }
-fn send(io: &mut BufReader<TcpStream>, id: DocumentId, seq: u32, body: FrameBody) {
+fn send(io: &mut Stream, id: DocumentId, seq: u32, body: FrameBody) {
     let epoch = if matches!(body, FrameBody::Hello(_)) {
         0
     } else {
@@ -152,21 +225,19 @@ fn send(io: &mut BufReader<TcpStream>, id: DocumentId, seq: u32, body: FrameBody
     io.get_mut().write_all(&out).unwrap();
 }
 
-fn start(config: live::Config, db: live::Connections) -> (SocketAddr, tokio::runtime::Runtime) {
+fn start(config: live::Config, db: live::Connections) -> Server {
     // A restart must stop upgraded sockets and room workers as well as the listener.
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let addr = runtime.block_on(async {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
+    let (door, connections) = mpsc::unbounded_channel();
+    runtime.block_on(async {
         let rooms = live::RoomRegistry::new(config, db);
         let router = axum::Router::new().fallback(move |req: axum::extract::Request| {
             let rooms = rooms.clone();
             async move { rooms.serve(req).await }
         });
-        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        addr
+        tokio::spawn(async move { axum::serve(Door(connections), router).await.unwrap() });
     });
-    (addr, runtime)
+    Server { runtime, door }
 }
 
 fn drop_database(admin: &mut Client) {
@@ -196,7 +267,7 @@ fn drop_database(admin: &mut Client) {
         .unwrap();
 }
 
-// Responses come from TCP. Only the two generated UUID fields and the
+// Responses come as bytes. Only the two generated UUID fields and the
 // numeric receipt vary. Check the entire envelope against locally encoded JSON.
 fn response_uuid(bytes: &[u8], prefix: &str) -> Uuid {
     std::str::from_utf8(bytes)
@@ -217,7 +288,7 @@ fn assert_response(bytes: &[u8], expected: Value) {
     );
 }
 
-fn ready(reader: &mut BufReader<TcpStream>, rev: u64) {
+fn ready(reader: &mut Stream, rev: u64) {
     let bytes = read(reader);
     let session = response_uuid(&bytes, r#""session":""#);
     let expected = json!({"kind":"ready","session":session,"rev":rev,"waiting":false});
@@ -276,7 +347,7 @@ fn deliver(config: &live::Config, db: &live::Connections) -> Vec<ActorId> {
 /// A second document: a mention reaches those who may read it, when it is written and again
 /// when it is delivered, and a changed grant ends a connection that is open.
 fn mentions_and_downgrades(
-    addr: SocketAddr,
+    addr: &Server,
     owner: &mut Client,
     config: &live::Config,
     db: &live::Connections,
@@ -381,7 +452,7 @@ fn handle(id: Uuid, actor: u8) -> String {
 }
 
 /// The next message of this kind, whatever else comes before it.
-fn notice(reader: &mut BufReader<TcpStream>, kind: &str) -> Value {
+fn notice(reader: &mut Stream, kind: &str) -> Value {
     loop {
         let message: Value = serde_json::from_slice(&read(reader)).unwrap();
         if message["kind"] == kind {
@@ -392,14 +463,16 @@ fn notice(reader: &mut BufReader<TcpStream>, kind: &str) -> Value {
 
 /// Somebody who writes with an engine of their own, as the browser does.
 struct Writer {
-    stream: BufReader<TcpStream>,
+    stream: Stream,
     engine: Box<dyn CollabEngine>,
     origin: LocalOrigin,
     seq: u32,
     sent: u64,
+    /// What was said in words, and not looked at yet.
+    heard: Vec<Value>,
 }
 impl Writer {
-    fn join(addr: SocketAddr, actor: u8, id: Uuid, peer: PeerId) -> Self {
+    fn join(addr: &Server, actor: u8, id: Uuid, peer: PeerId) -> Self {
         let doc = DocumentId(id);
         let room = format!("/v1/live/{id}/room");
         let (status, mut stream) = request(addr, actor, &room, None, "maktab.collab.v1");
@@ -443,6 +516,38 @@ impl Writer {
             origin,
             seq: 1,
             sent: 0,
+            heard: Vec::new(),
+        }
+    }
+
+    /// The next frame of the document, if there is one before the next word.
+    fn listen(&mut self) -> Option<FrameBody> {
+        let (text, data) = message(&mut self.stream);
+        if text {
+            self.heard.push(serde_json::from_slice(&data).unwrap());
+            return None;
+        }
+        let frame = decode_frame(&data, Some(self.origin.doc_id)).unwrap();
+        Some(frame.body)
+    }
+
+    /// The next word of this kind, whatever else comes before it.
+    fn hears(&mut self, kind: &str) -> Value {
+        loop {
+            if let Some(at) = self.heard.iter().position(|word| word["kind"] == kind) {
+                return self.heard.remove(at);
+            }
+            self.listen();
+        }
+    }
+
+    /// Take in the next change that somebody else wrote.
+    fn follow(&mut self) {
+        loop {
+            if let Some(FrameBody::Update(raw)) = self.listen() {
+                self.engine.import(&raw).unwrap();
+                return;
+            }
         }
     }
 
@@ -473,13 +578,10 @@ impl Writer {
             send(&mut self.stream, doc, self.seq, body);
         }
         loop {
-            match decode_frame(&read(&mut self.stream), Some(doc))
-                .unwrap()
-                .body
-            {
-                FrameBody::Ack(ack) if ack.op_id == batch.op_id => return ack.lsn,
-                FrameBody::Error(_) => panic!("change refused"),
-                // What somebody else wrote.
+            match self.listen() {
+                Some(FrameBody::Ack(ack)) if ack.op_id == batch.op_id => return ack.lsn,
+                Some(FrameBody::Error(_)) => panic!("change refused"),
+                // What somebody else wrote, or a word.
                 _ => {}
             }
         }
@@ -492,7 +594,7 @@ fn operation(n: u128) -> Uuid {
 const EXPIRES: i64 = 4_102_444_800_000;
 
 /// A third document: grants by name next to those by link, versions and mentions.
-fn grants_versions_and_mentions(addr: SocketAddr) {
+fn grants_versions_and_mentions(addr: &Server) {
     let create = json!({"app":"nosos","nodes":[{"ref":"p","kind":"paragraph","text":"canary"}]});
     let created = http(addr, OWNER, "/v1/live", Some(create), 201);
     let id = response_uuid(&created, r#""id":""#);
@@ -728,10 +830,46 @@ fn grants_versions_and_mentions(addr: SocketAddr) {
     assert_eq!(seen, json!({"ok":true}));
     assert_eq!(unread(VIEWER, ""), page(&both[..1]));
     http(addr, NOBODY, &path("mentions"), None, 403);
+
+    // Whoever writes hears of comments and mentions too, at once and in words, for the frames
+    // of the document say nothing of them.
+    let mut host = Writer::join(addr, OWNER, id, PeerId(42));
+    let (third, fourth) = (operation(12), operation(13));
+    let comment = json!({"id":third,"kind":"comment",
+        "text":format!("@user{OWNER} @user{EDITOR} here"),
+        "anchor":{"target":target,"start":0,"end":0}});
+    http(addr, COMMENTER, &path("comments"), Some(comment), 200);
+    let reply = json!({"id":fourth,"kind":"reply","thread":third,"text":format!("@user{OWNER}")});
+    let comments = |actor: u8| ask(addr, actor, &path("comments"), None, 200)["threads"].take();
+    for (writer, actor) in [(&mut host, OWNER), (&mut editor, EDITOR)] {
+        while writer.hears("comments")["rev"] != 3 {}
+        let called = json!({"kind":"mention","thread":third,"comment":third});
+        assert_eq!(writer.hears("mention"), called);
+        assert_eq!(comments(actor)[1]["id"], json!(third));
+    }
+    http(addr, COMMENTER, &path("comments"), Some(reply), 200);
+    for (writer, actor) in [(&mut host, OWNER), (&mut editor, EDITOR)] {
+        while writer.hears("comments")["rev"] != 4 {}
+        assert_eq!(comments(actor)[1]["replies"][0]["id"], json!(fourth));
+    }
+    let called = json!({"kind":"mention","thread":third,"comment":fourth});
+    assert_eq!(host.hears("mention"), called);
+    // Everybody hears each of them once. Nothing is left over for the answers after it.
+    for (writer, rev) in [(&mut host, 4), (&mut editor, 5)] {
+        let text = "x".to_owned();
+        let change = writer.write(Intent::TextInsert {
+            target,
+            pos: 0,
+            text,
+        });
+        assert_eq!(writer.send(&change), rev);
+        http(addr, OWNER, &path("room"), None, 200);
+        assert_eq!(writer.heard, [] as [Value; 0]);
+    }
 }
 
 /// A sheet in which two people write the same cells at the same time.
-fn cells_written_at_once(addr: SocketAddr) {
+fn cells_written_at_once(addr: &Server) {
     let create = json!({"app":"jadawel","nodes":[{"ref":"s","kind":"sheet",
         "attrs":{"name":"One","c:0:0":"1","c:1:0":"1"}}]});
     let created = http(addr, OWNER, "/v1/live", Some(create), 201);
@@ -743,6 +881,9 @@ fn cells_written_at_once(addr: SocketAddr) {
     }
     let mut one = Writer::join(addr, OWNER, id, PeerId(51));
     let mut two = Writer::join(addr, EDITOR, id, PeerId(52));
+    let (status, mut reader) = request(addr, VIEWER, &path("room"), None, "maktab.live.v1");
+    assert_eq!(status, 101);
+    ready(&mut reader, 0);
     let target = *one.engine.project().unwrap().nodes.keys().next().unwrap();
     let cell = |key: &str, value: &str| Intent::SetAttr {
         id: target,
@@ -780,7 +921,7 @@ fn cells_written_at_once(addr: SocketAddr) {
     let settle = |op: u128, clash: &Value, kept: &Value, restore: bool| {
         Some(
             json!({"id":operation(op),"target":target,"cell":clash["cell"],
-            "lost":clash["lost"],"kept":kept,"restore":restore}),
+            "lost":clash["lost"],"kept":kept,"written":clash["written"],"restore":restore}),
         )
     };
     let done = ask(
@@ -796,6 +937,11 @@ fn cells_written_at_once(addr: SocketAddr) {
     let late = settle(21, first, &first["kept"], true);
     let refused = ask(addr, OWNER, &path("settle"), late, 409);
     assert_eq!(refused, json!({"error":"settled"}));
+    // Everybody who is here stops asking about it.
+    for writer in [&mut one, &mut two] {
+        writer.hears("conflicts");
+    }
+    notice(&mut reader, "conflicts");
 
     // Somebody wrote a third value since. What was on the screen before decides nothing.
     for batch in &theirs {
@@ -809,15 +955,159 @@ fn cells_written_at_once(addr: SocketAddr) {
     let page = ask(addr, VIEWER, &path("projection"), None, 200);
     assert_eq!(page["nodes"][0]["attrs"]["c:0:0"], first["lost"]);
     assert_eq!(page["nodes"][0]["attrs"]["c:1:0"], "=4");
-    let keep = settle(23, later, &json!("=4"), false);
+    // Then the cell reads again as it did on that screen. It is another change all the same,
+    // and the other value may not go over it, nor the question away unseen.
+    let read = later["kept"].as_str().unwrap();
+    let back = one.write(cell("c:1:0", read));
+    one.send(&back);
+    for (op, restore) in [(24, true), (25, false)] {
+        let stale = settle(op, later, &later["kept"], restore);
+        let refused = ask(addr, EDITOR, &path("settle"), stale, 409);
+        assert_eq!(refused, json!({"error":"changed"}));
+    }
+    let page = ask(addr, VIEWER, &path("projection"), None, 200);
+    assert_eq!(page["nodes"][0]["attrs"]["c:1:0"], read);
+    let found = open(EDITOR);
+    let fresh = &found[0];
+    assert_eq!(
+        (&fresh["lost"], &fresh["replaced"]),
+        (&later["lost"], &json!(true))
+    );
+    assert!(fresh["written"].as_u64() > later["written"].as_u64());
+    let over = settle(26, fresh, &json!(read), true);
+    http(addr, EDITOR, &path("settle"), over, 409);
+    let mut unnamed = settle(27, fresh, &json!(read), false).unwrap();
+    unnamed.as_object_mut().unwrap().remove("written");
+    http(addr, EDITOR, &path("settle"), Some(unnamed), 400);
+
+    // To keep what is there writes nothing, so it has to be said to everybody.
+    let keep = settle(23, fresh, &json!(read), false);
     http(addr, EDITOR, &path("settle"), keep.clone(), 200);
     http(addr, EDITOR, &path("settle"), keep, 409);
+    for writer in [&mut one, &mut two] {
+        writer.hears("conflicts");
+    }
+    notice(&mut reader, "conflicts");
     assert_eq!(open(OWNER), json!([]));
+}
+
+/// A document whose earlier version takes several changes to bring back. All of them are
+/// written or none, and the list of versions has it even if it could not be written with them.
+fn restores_whole_or_not_at_all(addr: &Server, owner: &mut Client) {
+    const PART: usize = 30_000;
+    let create = json!({"app":"nosos","nodes":[{"ref":"p","kind":"paragraph","text":"canary"}]});
+    let created = http(addr, OWNER, "/v1/live", Some(create), 201);
+    let id = response_uuid(&created, r#""id":""#);
+    let path = |leaf: &str| format!("/v1/live/{id}/{leaf}");
+    for (actor, role) in [(EDITOR, "editor"), (VIEWER, "viewer")] {
+        let body = json!({"subject":format!("user{actor}"),"role":role,"expires":EXPIRES});
+        http(addr, OWNER, &path("invite"), Some(body), 200);
+    }
+    let mut one = Writer::join(addr, OWNER, id, PeerId(61));
+    let target = *one.engine.project().unwrap().nodes.keys().next().unwrap();
+    for rev in 1..=3 {
+        let text = "x".repeat(PART);
+        let change = one.write(Intent::TextInsert {
+            target,
+            pos: 0,
+            text,
+        });
+        assert_eq!(one.send(&change), rev);
+    }
+    let back = |op: u128, rev: u64, expected: u64| {
+        Some(json!({"id":operation(op),"rev":rev,"expected":expected}))
+    };
+    let restore = path("restore");
+    let done = ask(addr, EDITOR, &restore, back(30, 0, 3), 200);
+    assert_eq!(done, json!({"rev":4}));
+    one.follow();
+    let text = |actor: u8| {
+        let mut page = ask(addr, actor, &path("projection"), None, 200);
+        let text = page["nodes"][0]["text"].take();
+        (page["rev"].as_u64().unwrap(), text)
+    };
+    assert_eq!(text(VIEWER), (4, json!("canary")));
+    let versions = || ask(addr, OWNER, &path("versions"), None, 200)["versions"].take();
+
+    // The second of its changes cannot be written. Then the first one never was.
+    owner
+        .batch_execute(&format!(
+            "CREATE FUNCTION parity_stop() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'stopped'; END $$;
+             CREATE TRIGGER parity_stop BEFORE INSERT ON collab_changes FOR EACH ROW
+             WHEN (NEW.doc_id='{id}' AND NEW.lsn=6) EXECUTE FUNCTION parity_stop()"
+        ))
+        .unwrap();
+    let kept = versions();
+    http(addr, EDITOR, &restore, back(31, 3, 4), 503);
+    assert_eq!(text(VIEWER), (4, json!("canary")));
+    assert_eq!(versions(), kept);
+    let mut written = |table: &str| -> i64 {
+        let sql = format!("SELECT count(*) FROM {table} WHERE doc_id=$1");
+        owner.query_one(&sql, &[&id]).unwrap().get(0)
+    };
+    assert_eq!(
+        (written("collab_changes"), written("collab_receipts")),
+        (4, 4)
+    );
+    owner
+        .batch_execute("DROP TRIGGER parity_stop ON collab_changes; DROP FUNCTION parity_stop()")
+        .unwrap();
+
+    // The same request again, and now all of it is there. Whoever is here gets it once.
+    let done = ask(addr, EDITOR, &restore, back(31, 3, 4), 200);
+    let rev = done["rev"].as_u64().unwrap();
+    assert!(rev > 5, "it takes more than one change");
+    for _ in 4..rev {
+        one.follow();
+    }
+    let whole = "x".repeat(3 * PART) + "canary";
+    let read = |one: &Writer| one.engine.project().unwrap().plain_text(target);
+    assert!(read(&one).is_some_and(|text| text == whole));
+    assert!(text(VIEWER) == (rev, json!(whole)), "another version");
+    let newest = versions()[0].take();
+    assert_eq!(
+        (&newest["rev"], &newest["kind"], &newest["restoredFrom"]),
+        (&json!(rev), &json!("restore"), &json!(3))
+    );
+
+    // The document is written and the list is not. The next one who can puts it right.
+    owner
+        .batch_execute(&format!(
+            "CREATE FUNCTION parity_forget() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+             SET search_path = pg_catalog, public, pg_temp AS $$
+             BEGIN
+                 IF (SELECT head_lsn FROM collab_rooms WHERE doc_id=NEW.doc_id)>{rev} THEN
+                     RAISE EXCEPTION 'stopped';
+                 END IF;
+                 RETURN NEW;
+             END $$;
+             CREATE TRIGGER parity_forget BEFORE UPDATE OF history ON live_documents FOR EACH ROW
+             WHEN (NEW.doc_id='{id}') EXECUTE FUNCTION parity_forget()"
+        ))
+        .unwrap();
+    let done = ask(addr, EDITOR, &restore, back(32, 4, rev), 200);
+    assert_eq!(done, json!({"rev":rev + 1}));
+    assert_eq!(text(VIEWER), (rev + 1, json!("canary")));
+    assert_eq!(versions()[0]["rev"], json!(rev));
+    http(addr, EDITOR, &restore, back(32, 4, rev), 503);
+    owner
+        .batch_execute(
+            "DROP TRIGGER parity_forget ON live_documents; DROP FUNCTION parity_forget()",
+        )
+        .unwrap();
+    assert_eq!(ask(addr, EDITOR, &restore, back(32, 4, rev), 200), done);
+    assert_eq!(text(VIEWER), (rev + 1, json!("canary")));
+    let newest = versions()[0].take();
+    assert_eq!(
+        (&newest["rev"], &newest["kind"], &newest["restoredFrom"]),
+        (&json!(rev + 1), &json!("restore"), &json!(4))
+    );
 }
 
 /// How the organization signs in, its audit log, and what a link is worth when only its own
 /// accounts may come in. The third document is not needed any more.
-fn organization_and_audit(addr: SocketAddr, owner: &mut Client) {
+fn organization_and_audit(addr: &Server, owner: &mut Client, entries: &Path) {
     const SETTINGS: &str = "/v1/live/organization";
     let assurance = |owner: &mut Client, actor: u8, level: i16| {
         let id = Uuid::from_u128(u128::from(actor));
@@ -989,7 +1279,73 @@ fn organization_and_audit(addr: SocketAddr, owner: &mut Client) {
         (&came["role"], &came["account"]),
         (&json!("viewer"), &json!(true))
     );
+
+    // Switched off, all sessions of before end. Not without an entry of it outside the
+    // database, and no record says that it was done before it is.
+    let state = |owner: &mut Client| -> (bool, i64, i64) {
+        let row = owner
+            .query_one(
+                "SELECT o.enabled,b.binding_ver,(SELECT count(*) FROM audit_entries
+                    WHERE event_code='binding' AND outcome='success')
+                 FROM organization_logins o JOIN org_identity_bindings b USING (tenant_id)",
+                &[],
+            )
+            .unwrap();
+        (row.get(0), row.get(1), row.get(2))
+    };
+    let kept = || std::fs::read_dir(entries).unwrap().count();
+    let off = || Some(json!({"enabled":false}));
+    let before = state(owner);
+    assert_eq!((before.0, before.1, kept()), (true, 1, 0));
+    let away = entries.with_file_name("away");
+    std::fs::rename(entries, &away).unwrap();
+    http(addr, COMMENTER, SETTINGS, off(), 503);
+    std::fs::rename(&away, entries).unwrap();
+    assert_eq!((state(owner), kept()), (before, 0));
+    owner
+        .batch_execute(
+            "CREATE FUNCTION parity_stop() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'stopped'; END $$;
+             CREATE TRIGGER parity_stop BEFORE UPDATE ON organization_logins FOR EACH ROW
+             EXECUTE FUNCTION parity_stop()",
+        )
+        .unwrap();
+    http(addr, COMMENTER, SETTINGS, off(), 503);
+    owner
+        .batch_execute(
+            "DROP TRIGGER parity_stop ON organization_logins; DROP FUNCTION parity_stop()",
+        )
+        .unwrap();
+    assert_eq!((state(owner), kept()), (before, 0));
+    let saved = ask(addr, COMMENTER, SETTINGS, off(), 200);
+    assert_eq!(saved["enabled"], false);
+    assert_eq!((state(owner), kept()), ((false, 2, before.2 + 1), 1));
+    http(addr, COMMENTER, SETTINGS, None, 401);
+
+    // A restore brings back the binding and a provider that signs people in, and nobody has
+    // told the server. The entry ends the sessions of then once more.
+    owner
+        .batch_execute(
+            "UPDATE org_identity_bindings SET binding_ver=1;
+             UPDATE organization_logins SET binding_ver=0,enabled=true;
+             DELETE FROM auth_ledger_applied",
+        )
+        .unwrap();
+    http(addr, EMPLOYEE, &room, None, 403);
+    http(addr, COMMENTER, SETTINGS, None, 401);
+    assert_eq!(state(owner).1, 2);
+    // The settings are from before as well. Until an operator has seen to them the shared
+    // sign-in stays closed too, even if they say that it is open.
+    owner
+        .batch_execute("UPDATE web_sessions SET binding_ver=2")
+        .unwrap();
     enabled(owner, false);
+    assert_eq!(enter(NOBODY), (403, false));
+    let refused = ask(addr, OWNER, SETTINGS, Some(json!({"clientId":"x"})), 403);
+    assert_eq!(refused, json!({"error":"operator","field":"issuer"}));
+    http(addr, COMMENTER, SETTINGS, off(), 200);
+    assert_eq!((state(owner), kept()), ((false, 2, before.2 + 2), 1));
+    assert_eq!(enter(NOBODY), (200, true));
     http(addr, EMPLOYEE, &room, None, 403);
 }
 
@@ -1182,8 +1538,13 @@ fn share_edit_restart_replay_export_and_stop() {
         operators: vec![format!("user{COMMENTER}")],
         organization_secret: None,
     };
-    let (addr, server) = start(config.clone(), db.clone());
+    let server = start(config.clone(), db.clone());
+    let addr = &server;
     let create = json!({"app":"nosos","nodes":[{"ref":"p","kind":"paragraph","text":"canary"}]});
+    // A ledger that is not mounted is not an empty one.
+    http(addr, OWNER, "/v1/live", Some(create.clone()), 503);
+    let entries = dir.path().join("identity-revocations");
+    std::fs::create_dir(&entries).unwrap();
     let created = http(addr, OWNER, "/v1/live", Some(create), 201);
     let id = response_uuid(&created, r#""id":""#);
     assert_response(&created, json!({"id":id}));
@@ -1226,7 +1587,7 @@ fn share_edit_restart_replay_export_and_stop() {
     http(addr, VIEWER, &path("checkpoint"), None, 403);
     let doc = DocumentId(id);
     let peer = PeerId(31);
-    let connect = |addr| {
+    let connect = |addr: &Server| {
         let (status, mut stream) = request(addr, EDITOR, &path("room"), None, "maktab.collab.v1");
         assert_eq!(status, 101);
         send(&mut stream, doc, 1, hello());
@@ -1298,12 +1659,13 @@ fn share_edit_restart_replay_export_and_stop() {
         matches!(decode_frame(&read(&mut stream),Some(doc)).unwrap().body,FrameBody::Ack(a) if a.lsn==1)
     );
     drop(stream);
-    server.shutdown_timeout(Duration::from_secs(10));
+    server.stop();
     // Simulate the previous writer's lease expiring after a crash.
     owner
         .batch_execute("UPDATE collab_rooms SET lease_until=now()-interval '1 second'")
         .unwrap();
-    let (addr, server) = start(config.clone(), db.clone());
+    let server = start(config.clone(), db.clone());
+    let addr = &server;
     let (mut stream, _) = connect(addr);
     assert!(matches!(
         decode_frame(&read(&mut stream), Some(doc)).unwrap().body,
@@ -1334,7 +1696,8 @@ fn share_edit_restart_replay_export_and_stop() {
     mentions_and_downgrades(addr, &mut owner, &config, &db);
     grants_versions_and_mentions(addr);
     cells_written_at_once(addr);
-    organization_and_audit(addr, &mut owner);
+    restores_whole_or_not_at_all(addr, &mut owner);
+    organization_and_audit(addr, &mut owner, &entries);
 
     let mut actor = String::new();
     for byte in &maktab_crypto::sha256(format!("{id}user{COMMENTER}").as_bytes())[..6] {
@@ -1383,7 +1746,7 @@ fn share_edit_restart_replay_export_and_stop() {
     reader.read_exact(&mut closed).unwrap();
     assert_eq!(closed, [0x88, 2, 15, 163]);
     drop((stream, reader));
-    server.shutdown_timeout(Duration::from_secs(10));
+    server.stop();
     // A DB restore can lose the stop and its receipt but not the independent ledger.
     owner
         .batch_execute(
@@ -1391,13 +1754,13 @@ fn share_edit_restart_replay_export_and_stop() {
         UPDATE drive_items SET trashed_at=NULL,purge_after=NULL WHERE trashed_at IS NOT NULL",
         )
         .unwrap();
-    let (addr, server) = start(config, db);
-    http(addr, OWNER, &path("room"), None, 503);
+    let server = start(config, db);
+    http(&server, OWNER, &path("room"), None, 503);
     assert!(owner
         .query_one("SELECT reconcile_pending FROM workspaces", &[])
         .unwrap()
         .get::<_, bool>(0));
-    server.shutdown_timeout(Duration::from_secs(10));
+    server.stop();
     drop(owner);
     drop_database(&mut admin);
 }
