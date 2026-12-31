@@ -18,7 +18,8 @@ use std::sync::Arc;
 
 /// Path prefixes of the routes that exist in the library. One without a slash at its end is a
 /// whole path.
-const CLOSED: [&str; 13] = [
+const CLOSED: [&str; 14] = [
+    "/v1/audit",
     "/v1/live",
     "/v1/live/",
     "/v1/mobile/",

@@ -13,7 +13,11 @@
 //!   renamed into it. A reader sees the old file or the new one.
 //! - An edit wins over a deletion, on either side.
 //! - A folder that is not there, for example on a drive that is not connected, is an
-//!   error. It never counts as everything having been deleted.
+//!   error. It never counts as everything having been deleted. Whose folder it is is
+//!   looked at again after every look at a file, and before anything is noted, deleted or
+//!   sent because of it.
+//! - What was in the place of a download is only deleted when it is known to be safe. If it
+//!   cannot be read it stays, and [`Phase::Attention`] says so until it can.
 //!
 //! Links, empty folders and the lock files of editors are left alone. Diagnostics have
 //! sizes, counts and fixed codes: never a name, a path or contents.
@@ -343,7 +347,10 @@ impl Folder {
                 run.report.stopped = Some(error);
                 Ok(())
             }
-            Err(Halt::Local(error)) => Err(error),
+            Err(Halt::Local(error)) => {
+                run.report.stopped = Some(RemoteError::Failed);
+                Err(error)
+            }
         };
         run.book.running = None;
         run.book.last = Some(run.report);
@@ -443,14 +450,8 @@ impl Folder {
 
     /// Make sure that this is the folder the entries are about.
     fn claim(&self, book: &mut Book, empty: bool) -> Result<()> {
-        let marker = self.root.join(MARKER);
-        if let Some(id) = book.id {
-            let found = fs::read(marker).map_err(|_| Error::Recovery)?;
-            return if found == hex(&id).as_bytes() {
-                Ok(())
-            } else {
-                Err(Error::Recovery)
-            };
+        if book.id.is_some() {
+            return self.is_ours(book);
         }
         if !empty || !self.root.is_dir() {
             return Err(Error::Recovery);
@@ -460,12 +461,22 @@ impl Folder {
             let mut part = part_in(&self.root)?;
             part.write_all(hex(&id).as_bytes())?;
             part.as_file().sync_all()?;
-            part.persist(&marker).map_err(|error| error.error)?;
+            part.persist(self.root.join(MARKER))
+                .map_err(|error| error.error)?;
             Ok(())
         };
         write().map_err(|_| Error::Storage)?;
         book.id = Some(id);
         Ok(())
+    }
+    fn is_ours(&self, book: &Book) -> Result<()> {
+        let id = book.id.ok_or(Error::Recovery)?;
+        let found = fs::read(self.root.join(MARKER)).map_err(|_| Error::Recovery)?;
+        if found == hex(&id).as_bytes() {
+            Ok(())
+        } else {
+            Err(Error::Recovery)
+        }
     }
 
     fn at(&self, path: &str) -> PathBuf {
@@ -627,6 +638,12 @@ impl Run<'_> {
         }
         Ok(self.db.renew(self.f, (self.clock)())?)
     }
+    /// After a look at a file: whether that was still our folder. Another one can have come
+    /// in its place while the pass ran, an empty one for example when a drive went away, and
+    /// what is not in that one was not deleted.
+    fn ours(&self) -> Step<()> {
+        Ok(self.folder.is_ours(&self.book)?)
+    }
 
     /// Note everything Drive reports, with the place in the feed, in one step. After that
     /// nothing is lost if the pass ends early.
@@ -713,6 +730,7 @@ impl Run<'_> {
         Ok(())
     }
     fn bring(&mut self, row: i64) -> Step<Fate> {
+        self.ours()?;
         let entry = self.entries[&row].clone();
         match entry.want.clone() {
             None => Ok(Fate::Done),
@@ -730,6 +748,7 @@ impl Run<'_> {
             Some(_) if !local!(self.folder.parents(&entry.path, false)) => Gone::Before,
             Some(base) => local!(take_away(&self.folder.at(&entry.path), base)),
         };
+        self.ours()?;
         if matches!(gone, Gone::Changed) {
             self.keep(row, Entry::new(entry.path))?;
         } else {
@@ -755,6 +774,7 @@ impl Run<'_> {
             self.keep(row, entry.clone())?;
         }
         let here = local!(contents(&target));
+        self.ours()?;
         if here == Some(file.digest) {
             let seen = local!(Seen::of(&target));
             entry.agree(file.item, file.revision, file.digest, seen);
@@ -874,22 +894,11 @@ impl Run<'_> {
         local!(part.as_file().sync_all());
         let old = local!(swap(part, &target, here));
         if let (Some(old), Some(before)) = (old, here) {
-            // Written to between the check and the rename.
-            let late = contents(&old).ok().flatten().filter(|d| *d != before);
-            let safe = match late {
-                None => true,
-                Some(late) => match self.folder.set_aside(&old, &file.path, late) {
-                    Ok(Some(new)) => {
-                        self.kept(new);
-                        true
-                    }
-                    _ => false,
-                },
-            };
-            if safe {
-                let _ = fs::remove_file(old);
-            }
+            // It can have been written to between the check and the rename. If that cannot
+            // be seen now, `push` finds it again and says so.
+            self.release(&old, &file.path, before);
         }
+        self.ours()?;
         // If it was changed already, the time says to look inside.
         let seen = Seen::of(&target).unwrap_or_default();
         entry.path.clone_from(&file.path);
@@ -899,9 +908,50 @@ impl Run<'_> {
         Ok(Fate::Done)
     }
 
+    /// Delete the second name of a file that was replaced, once its contents are the ones
+    /// `noted` or are kept next to `path`. `false` while neither is sure.
+    fn release(&mut self, old: &Path, path: &str, noted: Digest) -> bool {
+        let safe = match contents(old) {
+            Ok(None) => return true,
+            Ok(Some(found)) if found == noted => true,
+            Ok(Some(_)) if path.is_empty() => false,
+            Ok(Some(late)) => match self.folder.set_aside(old, path, late) {
+                Ok(Some(new)) => {
+                    self.kept(new);
+                    true
+                }
+                _ => false,
+            },
+            Err(_) => false,
+        };
+        safe && fs::remove_file(old).is_ok()
+    }
+    /// What is here, after the second names that an earlier look could not settle.
+    fn look(&mut self) -> Step<Scan> {
+        let scan = self.scan()?;
+        self.ours()?;
+        if scan.old.is_empty() {
+            return Ok(scan);
+        }
+        let mut held = 0;
+        for (old, noted) in &scan.old {
+            // The file it was the second name of.
+            let of = self.entries.values().find(|entry| {
+                hidden(&self.folder.at(&entry.path), noted).is_ok_and(|name| name == *old)
+            });
+            let path = of.map(|entry| entry.path.clone()).unwrap_or_default();
+            held += u64::from(!self.release(old, &path, *noted));
+        }
+        // With the copies that were made now.
+        let mut scan = self.scan()?;
+        self.ours()?;
+        scan.odd += held;
+        Ok(scan)
+    }
+
     /// Send what changed here. Whether Drive refused something because it has news.
     fn push(&mut self) -> Step<bool> {
-        let scan = self.scan()?;
+        let scan = self.look()?;
         self.report.blocked += scan.odd;
         self.report.waiting += scan.late;
         let wanted: HashSet<String> = self
@@ -979,6 +1029,7 @@ impl Run<'_> {
         let Some((body, seen)) = local!(load(&self.folder.at(&entry.path))) else {
             return Ok(Fate::Blocked);
         };
+        self.ours()?;
         let digest: Digest = Sha256::digest(&body).into();
         if entry.base == Some(digest) {
             (entry.size, entry.modified) = (seen.size, seen.settled());
@@ -1028,6 +1079,7 @@ impl Run<'_> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             _ => return Ok(Fate::Waiting),
         }
+        self.ours()?;
         if let Some(item) = entry.item {
             let result = self.remote.remove(operation()?, item, entry.revision);
             let (outcome, code) = result.map_or_else(coded, |()| ("ok", "none"));
@@ -1068,7 +1120,12 @@ impl Run<'_> {
                     continue;
                 };
                 if name.starts_with(HIDDEN) {
-                    self.folder.tidy(&found.path(), name);
+                    if name.ends_with(PART) {
+                        // Half a download of a pass that was cut short.
+                        let _ = fs::remove_file(found.path());
+                    } else if let Some(noted) = noted(name) {
+                        scan.old.push((found.path(), noted));
+                    }
                     continue;
                 }
                 let path = if within.is_empty() {
@@ -1109,27 +1166,13 @@ impl Entry {
         }
     }
 }
-impl Folder {
-    /// What a pass that was cut short left: half a download, or a second name for a file
-    /// that was being replaced. The second is only deleted when its contents are as noted.
-    fn tidy(&self, path: &Path, name: &str) {
-        let half = name.ends_with(PART);
-        let old = || {
-            let noted = name.strip_prefix(HIDDEN)?.get(..64)?;
-            let found = contents(path).ok()??;
-            (hex(&found) == noted).then_some(())
-        };
-        if half || old().is_some() {
-            let _ = fs::remove_file(path);
-        }
-    }
-}
-
 #[derive(Default)]
 struct Scan {
     files: BTreeMap<String, Seen>,
     /// Places that could not be looked at. Nothing in them counts as deleted.
     unread: Vec<String>,
+    /// Second names of files that were being replaced, with the contents noted in them.
+    old: Vec<(PathBuf, Digest)>,
     odd: u64,
     late: u64,
 }
@@ -1343,6 +1386,18 @@ fn hidden(path: &Path, noted: &Digest) -> io::Result<PathBuf> {
     let mark = &hex(&Sha256::digest(name.as_encoded_bytes()))[..16];
     Ok(path.with_file_name(format!("{HIDDEN}{}-{mark}", hex(noted))))
 }
+/// The contents noted in a name made by [`hidden`].
+fn noted(name: &str) -> Option<Digest> {
+    let (noted, mark) = name.strip_prefix(HIDDEN)?.split_once('-')?;
+    if noted.len() != 64 || mark.len() != 16 {
+        return None;
+    }
+    let mut digest = Digest::default();
+    for (at, byte) in digest.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(noted.get(2 * at..2 * at + 2)?, 16).ok()?;
+    }
+    Some(digest)
+}
 enum Gone {
     Before,
     Now,
@@ -1356,8 +1411,22 @@ fn take_away(path: &Path, expected: Digest) -> io::Result<Gone> {
         Some(_) => {}
     }
     let aside = hidden(path, &expected)?;
+    if contents(&aside)?.is_some_and(|kept| kept != expected) {
+        // What an earlier pass could not settle is not overwritten.
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
     fs::rename(path, &aside)?;
-    if contents(&aside)? == Some(expected) {
+    let found = match contents(&aside) {
+        Ok(found) => found,
+        Err(error) => {
+            // Back to its place, if nothing else is there now.
+            if fs::hard_link(&aside, path).is_ok() {
+                let _ = fs::remove_file(&aside);
+            }
+            return Err(error);
+        }
+    };
+    if found == Some(expected) {
         fs::remove_file(aside)?;
         return Ok(Gone::Now);
     }

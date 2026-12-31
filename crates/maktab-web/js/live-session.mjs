@@ -81,7 +81,8 @@ export class Session {
     const collab=edits(info.role), waiting=info.role==="viewer" && info.waiting===true;
     const wasWaiting=this.waiting;
     let unsent=0;
-    Object.assign(this,{role:info.role,waiting,app:info.app,actor:info.actor,policy:info.policy_rev,history:info.history});
+    Object.assign(this,{role:info.role,waiting,app:info.app,actor:info.actor,policy:info.policy_rev,history:info.history,
+      account:info.account??info.role!=="viewer"});
     if(!waiting && info.role!=="viewer" && this.journal.listBranches) {
       // Recheck rights before exposing a local copy. A projection must never open a writer's history.
       let branches;
@@ -371,6 +372,11 @@ export class Session {
       this.rev=rev;
       this.show({...message,threads:news.size>0});
     } else if(kind==="mention") this.mention(message);
+    else if(kind==="policy") {
+      // What the owner changed for this person, whose role is the same.
+      Object.assign(this,{policy:message.policy_rev,history:message.history});
+      this.emit({kind:"policy"});
+    }
     else if(kind==="presence" || kind==="leave") this.meet(message.session,message.anchor);
   }
   show(patch){ this.emit({kind:"patch",...patch}); }
@@ -407,33 +413,35 @@ export class Session {
     const place=anchor && (this.model?this.model.pin(anchor):{target:anchor.target,start:anchor.start,end:anchor.end,rev:this.rev});
     return this.keep(async()=>[{note:{id:crypto.randomUUID(),...note,...place && {anchor:place}}}]);
   }
-  /** What the room keeps beside the document, for this person. */
+  /** What the room keeps beside the document, for this person. A refusal has its number, and in
+      `reason` the word that the room gives for it. */
   async ask(leaf,body) {
     const res=await this.request(this.path+leaf,body);
-    if(!res.ok) throw Error(String(res.status));
+    if(!res.ok) throw Object.assign(Error(String(res.status)),{reason:(await res.json().catch(()=>null))?.error});
     return res.json();
   }
   /** The formulas and values that lost to another one written at the same time, newest first. */
   async cellConflicts(){ return (await this.ask("conflicts")).cellConflicts; }
-  /** Put one of them back. What stands there now is then the older one. */
-  restore({target,cell,lost}){ return this.edit(model=>model.set(target,{[cell]:lost})); }
-  /** Keep what stands there now. Nobody is asked about this one again. */
-  settle({target,cell,lost}){ return this.ask("settle",{id:crypto.randomUUID(),target,cell,lost}); }
+  /** Keep what stands there now, which is `kept`, or put the other one back. Nobody is asked about
+      this one again. The room does it, and refuses when somebody was faster or wrote there since. */
+  settle({target,cell,lost,kept},restore=false){ return this.ask("settle",{id:crypto.randomUUID(),target,cell,lost,kept,restore}); }
 
   // ---- Earlier versions ----
   versions(before){ return this.ask("versions"+(before==null?"":"?before="+before)); }
-  /** What was on the page then, to read. */
+  /** What was on the page then, to read. `head` is where the document was at that moment: only on
+      top of that can what is looked at be brought back. */
   async version(rev) {
     const then=await this.ask("versions?rev="+rev), outline=new Outline(then.app,then.revision);
     outline.apply({upserts:then.nodes,removed:[]});
-    return outline;
+    return {outline,head:then.head};
   }
   nameVersion(label){ return this.ask("versions",{label,...this.rev>0 && {rev:this.rev}}); }
-  /** Bring a version back, as a new change on top of what this person sees now. */
-  restoreVersion(rev) {
+  /** Bring a version back, as a new change on top of the document that it was compared with. What
+      others wrote since then has not been seen, wherever this session is by now. */
+  async restoreVersion(rev,head) {
     // What only this device has would come after it, and look as if it had not been put away.
     if(this.frozen || !this.synced || this.unsaved || this.outbox.length) throw Error("409");
-    return this.ask("restore",{id:crypto.randomUUID(),rev,expected:this.rev});
+    return this.ask("restore",{id:crypto.randomUUID(),rev,expected:head});
   }
 
   /** The comments that name this person and that they have not seen yet, newest first. `nextCursor`

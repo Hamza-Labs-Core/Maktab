@@ -45,6 +45,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+mod history;
+pub use history::CellConflict;
+
 /// Default maximum durable outbound events queued per subscriber before disconnecting the
 /// lagging consumer with a resumable cursor.
 pub const DEFAULT_SUBSCRIBER_QUEUE_CAP: usize = 256;

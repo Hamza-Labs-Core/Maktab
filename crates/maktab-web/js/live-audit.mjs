@@ -40,13 +40,15 @@ export async function verify({region,tenant,head:end,records}) {
     if(record.seq!==seq || record.prev!==prev || await recordHash({region,tenant},record).catch(()=>null)!==record.hash) return {ok:false,seq};
     prev=record.hash;
   }
+  // Without a last record there is no log, so there must be nothing in it either.
+  if(!end) return {ok:!seq,seq};
   // Records can also be cut off at the end: then the head names one that is not there.
   if(end.seq!==seq) return {ok:false,seq:Math.min(end.seq,seq)+1};
   return seq && end.hash!==prev?{ok:false,seq}:{ok:true,seq};
 }
 const COLUMNS=["seq","time","event","outcome","actor","target","policy","op","prev","hash"];
 const plain=record=>({...record,time:new Date(record.time_ms).toISOString()});
-/** A cell that begins like a formula would run in a spreadsheet. */
-const cell=value=>{ const words=String(value), safe=/^[=+\-@\t\r]/.test(words)?"'"+words:words; return /[",\r\n]/.test(safe)?'"'+safe.replaceAll('"','""')+'"':safe; };
+/** A cell that begins like a formula would run in a spreadsheet, also after a space or a new line. */
+const cell=value=>{ const words=String(value), safe=/^[\t\r\n ]*[=+\-@]|^[\t\r\n]/.test(words)?"'"+words:words; return /[",\r\n]/.test(safe)?'"'+safe.replaceAll('"','""')+'"':safe; };
 export const csv=records=>[COLUMNS.join(","),...records.map(record=>{ const row=plain(record); return COLUMNS.map(key=>cell(row[key])).join(","); })].join("\r\n")+"\r\n";
 export const jsonExport=({region,tenant,head,records})=>JSON.stringify({format:DOMAIN,region,tenant,head,records},null,1);

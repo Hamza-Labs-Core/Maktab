@@ -50,6 +50,13 @@ pub const LOGINS: [Login; 4] = [
     },
 ];
 
+/// Reads the audit log for the administrators. Without it there is none to read.
+pub const AUDIT_LOGIN: Login = Login {
+    setting: "MAKTAB_AUDIT_SIGNER_DATABASE_URL",
+    name: "maktab_login_audit_signer",
+    role: db::AUDIT_SIGNER_SERVICE_ROLE,
+};
+
 #[derive(Debug, Eq, PartialEq)]
 pub struct Problem {
     setting: &'static str,
@@ -136,6 +143,21 @@ impl Reader<'_> {
         let secret = self.parsed("MAKTAB_OIDC_CLIENT_SECRET", |s| {
             (!s.trim().is_empty()).then(|| SecretString::new(s))
         });
+        // Whoever runs the service, and the secret of an organization's own provider. Most
+        // deployments have neither.
+        let operators = match self.optional("MAKTAB_LIVE_OPERATORS") {
+            None => Vec::new(),
+            Some(list) => serde_json::from_str::<Vec<String>>(&list).unwrap_or_else(|_| {
+                self.problem(
+                    "MAKTAB_LIVE_OPERATORS",
+                    "must be a JSON list of account IDs",
+                );
+                Vec::new()
+            }),
+        };
+        let organization_secret = self
+            .optional("MAKTAB_ORGANIZATION_SECRET")
+            .map(SecretString::new);
         let root = self.parsed("MAKTAB_CHECKPOINT_DIR", |s| {
             let dir = PathBuf::from(s);
             (dir.is_absolute() && dir.is_dir()).then_some(dir)
@@ -176,12 +198,16 @@ impl Reader<'_> {
             secret: secret?,
             keys: Arc::new(keys),
             outbox: Arc::new(outbox),
+            operators,
+            organization_secret,
         })
     }
 
     fn logins(&mut self) -> Vec<(Login, Config)> {
+        let audit = self.optional(AUDIT_LOGIN.setting).map(|_| AUDIT_LOGIN);
         LOGINS
             .into_iter()
+            .chain(audit)
             .filter_map(|login| Some((login, self.address(login.setting, Some(login.name))?)))
             .collect()
     }

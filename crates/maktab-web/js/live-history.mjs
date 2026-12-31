@@ -31,7 +31,7 @@ export function openHistory({panel,ctx,run,edits}) {
   const note=el("p",null,"drawer-sub"), older=press("btn-outline",tr("Older versions","إصدارات أقدم"),run(()=>load(next)));
   note.setAttribute("role","status");
   name.maxLength=120;
-  let next=null, chosen=null, turn=0;
+  let next=null, turn=0;
   preview.hidden=older.hidden=true;
   const save=run(async()=>{
     if(!name.value.trim()) return name.focus();
@@ -62,11 +62,10 @@ export function openHistory({panel,ctx,run,edits}) {
     note.hidden=!note.textContent;
   }
   async function show(version,row) {
-    const mine=++turn, then=await session.version(version.rev);
+    const mine=++turn, {outline,head}=await session.version(version.rev);
     if(mine!==turn || !view.open) return;
-    chosen=version;
     for(const other of list.children) { const on=other===row; other.classList.toggle("active",on); other.setAttribute("aria-pressed",String(on)); }
-    const past=lines(then), marked=compare(past,lines(ctx.view()));
+    const past=lines(outline), marked=compare(past,lines(ctx.view()));
     const alone=press("preview-tab",tr("Read-only preview","معاينة للقراءة فقط"),()=>draw(false)), beside=press("preview-tab",tr("Side by side","جنبًا إلى جنب"),()=>draw(true));
     const tabs=el("div",null,"preview-tabs"), box=el("div",null,"preview-page"), acts=el("div",null,"preview-acts");
     tabs.append(alone,beside);
@@ -94,8 +93,14 @@ export function openHistory({panel,ctx,run,edits}) {
     }
     draw(false);
     if(edits()) acts.append(press("btn-restore",tr("Restore","استعادة"),run(async()=>{
-      const {rev}=chosen;
-      await session.restoreVersion(rev).catch(error=>{ throw error.message==="409" && rev===session.rev?Error("same"):error; });
+      try { await session.restoreVersion(version.rev,head); }
+      catch(error) {
+        if(error.reason==="unchanged") throw Error("same");
+        if(error.reason!=="changed") throw error;
+        // Somebody wrote since this was put beside the document. It is shown again, with that.
+        await show(version,row);
+        throw Error("newer");
+      }
       console.debug("live.version.restored");
       view.close();
       toast(panel,tr("Version restored","استُعيد الإصدار"));

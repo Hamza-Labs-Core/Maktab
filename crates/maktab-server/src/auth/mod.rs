@@ -8,6 +8,8 @@ pub mod native;
 pub mod oidc;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pg_restore;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod provider;
 pub mod session;
 pub mod store;
 pub mod transactions;

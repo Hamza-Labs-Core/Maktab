@@ -42,7 +42,7 @@ pub use genesis::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use pg::PostgresGenesisStore;
 pub use room::{
-    InMemoryOutboxConsumer, OutboxConsumer, RoomActor, RoomOutbound, SubscriberState,
+    CellConflict, InMemoryOutboxConsumer, OutboxConsumer, RoomActor, RoomOutbound, SubscriberState,
     ACCESS_RECHECK_INTERVAL_MS, DEFAULT_REPLAY_PAGE_BYTES, DEFAULT_REPLAY_PAGE_LIMIT,
     DEFAULT_ROOM_MAX_OUTBOUND_BYTES, DEFAULT_SUBSCRIBER_MAX_BYTES, DEFAULT_SUBSCRIBER_QUEUE_CAP,
     SESSION_TOUCH_THROTTLE_MS,

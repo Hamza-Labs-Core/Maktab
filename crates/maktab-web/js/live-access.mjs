@@ -66,15 +66,17 @@ export function openAccess({panel,ctx,run}) {
   past.append(history,tr("Viewers can see earlier versions","يمكن للمشاهدين رؤية الإصدارات السابقة"));
   body.append(row,people,box,past);
 
-  const person=({subject,role:has,expires})=>{
+  // `came` is the link that somebody has their role from. Less than that they cannot get by name:
+  // the link would still give it to them.
+  const person=({subject,role:has,expires,link:came})=>{
     const item=el("div",null,"access-row"), name=el("span",null,"access-person"), words=el("bdi",subject), acts=el("span",null,"link-meta-controls");
-    const choose=pick(roleName(has)+" · "+subject,roles(),has);
+    const choose=pick(roleName(has)+" · "+subject,came?roles().slice(GIVEN.indexOf(has)):roles(),has);
     choose.title=tr("Until ","حتى ")+when(expires);
     choose.addEventListener("change",run(async()=>{
       try { await ask("invite",{subject,role:choose.value,expires}); toast(panel,tr("Role changed","تغيّر الدور")); }
       finally { await load(); }
     }));
-    name.append(avatar(subject),words);
+    name.append(avatar(subject),words,...came?[el("span",tr("by link","عبر رابط"),"drawer-sub")]:[]);
     acts.append(choose,picture("juice-icon",tr("Revoke access","إلغاء الصلاحية"),ICONS.remove,run(async()=>{ await ask("revoke",{subject}); toast(panel,tr("Access revoked","أُلغيت الصلاحية")); await load(); })));
     item.append(name,acts);
     item.setAttribute("role","listitem");

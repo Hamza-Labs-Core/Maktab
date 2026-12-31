@@ -17,29 +17,35 @@ export function conflicts({panel,ctx,run}) {
   for(const value of [kept,lost]){ value.className="formula-pill"; value.dir="auto"; }
   both.append(el("dt",tr("Current","الحالية")),kept,el("dt",tr("Other","الأخرى")),lost);
   const may=()=>ctx.session?.app==="jadawel" && ctx.edits();
-  const now=item=>ctx.node(item.target)?.attrs[item.cell]??"";
+  const value=item=>ctx.node(item.target)?.attrs[item.cell]??null, now=item=>value(item)??"";
   const here=()=>{
     const at=ctx.session?.at;
     return may() && at && list.find(item=>item.target===at.target && cellNumber(...spot(item.cell))===at.start);
   };
   const gone=item=>{ list=list.filter(other=>key(other)!==key(item)); draw(); };
-  const other=press("btn-other","",run(async()=>{
-    const item=here(), before=now(item), {target,cell}=item;
-    ctx.session.restore(item);
+  /** `kept` is what this person sees there. The room refuses if it is not that any more. */
+  async function decide(item,restore) {
+    try { await ctx.session.settle({...item,kept:value(item)},restore); }
+    catch(error) {
+      if(error.reason==="settled"){ gone(item); throw Error("settled"); }
+      if(error.reason==="changed") refresh();
+      throw error;
+    }
     gone(item);
+  }
+  const other=press("btn-other","",run(async()=>{
+    const item=here(), before=value(item), {target,cell}=item;
+    await decide(item,true);
     console.debug("live.cell.restored");
     toast(panel,tr("Other formula restored","استُعيدت الصيغة الأخرى"),()=>{
       // Only back to what this undoes. Somebody may have written there since.
-      if(may() && now(item)===item.lost) ctx.write(model=>model.set(target,{[cell]:before===""?null:before}));
+      if(may() && value(item)===item.lost) ctx.write(model=>model.set(target,{[cell]:before}));
     });
   }));
   const keep=press("btn-keep",tr("Keep current","إبقاء الحالية"),run(async()=>{
-    const item=here();
-    try { await ctx.session.settle(item); }
-    // Somebody else has settled it already.
-    catch(error) { if(error.message!=="409") throw error; }
+    // That somebody else has settled it already is what was asked for.
+    await decide(here(),false).catch(error=>{ if(error.message!=="settled") throw error; });
     console.debug("live.cell.kept");
-    gone(item);
   }));
   // For this visit and this person only. Nobody has decided anything.
   const dismiss=press("btn-dismiss",tr("Dismiss","تجاهل"),()=>{ const item=here(); later.add(key(item)); gone(item); });
@@ -65,6 +71,8 @@ export function conflicts({panel,ctx,run}) {
     reword(desc,formula?tr("Two people edited the same formula.","حرّر شخصان الصيغة نفسها."):tr("Two people edited the same value.","حرّر شخصان القيمة نفسها."));
     kept.textContent=now(item) || tr("Empty","فارغة");
     lost.textContent=item.lost || tr("Empty","فارغة");
+    // Written again since: then it is not between these two any more.
+    other.hidden=value(item)!==item.kept;
     reword(other,formula?tr("Restore other formula","استعادة الصيغة الأخرى"):tr("Restore other value","استعادة القيمة الأخرى"));
   }
   async function refresh() {

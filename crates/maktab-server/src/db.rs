@@ -60,6 +60,9 @@ pub const BEGIN_APP_TRANSACTION_SQL: &str = "SET LOCAL ROLE maktab_app; \
 /// The collaboration service role (`0501_collab_genesis.sql`).
 pub const COLLAB_SERVICE_ROLE: &str = "maktab_collab";
 
+/// Reads the audit chain of a region, for its administrators and its checkpoints.
+pub const AUDIT_SIGNER_SERVICE_ROLE: &str = "maktab_audit_signer";
+
 /// First statement of every collaboration transaction: become `maktab_collab` until the
 /// transaction ends.
 pub const SET_COLLAB_ROLE_SQL: &str = "SET LOCAL ROLE maktab_collab";

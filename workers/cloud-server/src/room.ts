@@ -3,8 +3,8 @@
 import { CODEC, EPOCH, GENESIS_PEER, Inbound, LIMITS, Outbound, PROTOCOL as COLLAB, SCHEMA_VERSION, decodeFrame, handles, isUuid, opId, same, sha256 }
   from "../../../crates/maktab-web/js/live-wire.mjs";
 import { Model } from "../../../crates/maktab-web/js/live-document.mjs";
-import { PROTOCOL as LIVE, authorize, edits, identify, seat, tenantOf, validateUpgrade } from "./live.ts";
-import type { Grant, Identity, Meta, Role } from "./live.ts";
+import { GIVEN, PROTOCOL as LIVE, authorize, edits, granted, identify, members, seat, tenantOf, validateUpgrade } from "./live.ts";
+import type { Identity, Meta, Role } from "./live.ts";
 
 /** A snapshot in the blob store, and what a client needs to know to trust it. */
 export type Mark = {rev:number,id:string,size:number,digest:string,vector:string,frontier:string};
@@ -68,7 +68,7 @@ export interface Storage {
   setAlarm(time:number):Promise<void>;
 }
 // What a socket carries through hibernation. `heard` and `said` count its frames, `at` is its cursor.
-type Peer = Identity & {room:string,session:string,actor:string,mode:"collab"|"live",role:Role,joined:number,waiting:boolean,
+type Peer = Identity & {room:string,session:string,actor:string,mode:"collab"|"live",role:Role,joined:number,waiting:boolean,history?:boolean,
   heard:number,said:number,open:boolean,at?:string};
 type Person = Identity & {actor:string};
 type Options = {id:string,loro:any,store:Store,storage:Storage,origin:string,sockets:()=>Socket[],
@@ -77,7 +77,7 @@ type Options = {id:string,loro:any,store:Store,storage:Storage,origin:string,soc
 
 // What one change may leave behind of what it replaced. The history of the document has the rest.
 const CONFLICTS=1000, CONFLICT_BYTES=1000000, SHOWN=100;
-const GIVEN=["viewer","commenter","editor"], LABEL=120;
+const LABEL=120;
 const TAIL=500, CHECKPOINT=200, REMEMBERED=1000, LIGHT=5000;
 const ROLE=4001, REFUSED=4002, REVOKED=4003;
 const encoder=new TextEncoder(), strict=new TextDecoder("utf-8",{fatal:true,ignoreBOM:false});
@@ -121,6 +121,8 @@ async function passcode(value:string,salt:string) {
   return btoa(String.fromCharCode(...new Uint8Array(bits)));
 }
 const decodeOffer=(bytes:Uint8Array)=>decodeFrame(bytes).body;
+/** Whether somebody may see earlier versions. A link is no account, whatever it lets them read. */
+const remembers=(policy:Meta,{sub}:Identity,role:Role)=>!!sub && (edits(role) || !!policy.history);
 const spot=({target,cell}:{target:string,cell:string})=>target+" "+cell;
 const only=(value:object,...keys:string[])=>Object.keys(value).every(key=>keys.includes(key));
 const uuid=(s:string)=>[s.slice(0,8),s.slice(8,12),s.slice(12,16),s.slice(16,20),s.slice(20)].join("-");
@@ -200,7 +202,8 @@ export class Room {
     try { socket.close(code,reason); } catch {}
     if(at) this.everyone(undefined,...this.presence({session}));
   }
-  /** Whoever lost their access leaves, and whoever has another one starts again with it. */
+  /** Whoever lost their access leaves, and whoever has another one starts again with it. The
+      others hear what else the owner has changed for them. */
   private async review(row:Row) {
     const people=this.peers();
     const digests=[...new Set(people.map(({peer})=>peer.digest).filter(d=>d!==undefined))];
@@ -221,6 +224,12 @@ export class Room {
       if(next!==peer.role || waiting!==peer.waiting) {
         if(waiting!==peer.waiting) console.info("live.seat.changed",{waiting,editing:edits(next)});
         this.drop(socket,ROLE,"role");
+        continue;
+      }
+      const history=remembers(row.policy,peer,role);
+      if(history!==peer.history) {
+        this.note(socket,{history});
+        this.tell(socket,{kind:"policy",policy_rev:row.policy.rev??0,history});
       }
     }
   }
@@ -323,8 +332,8 @@ export class Room {
     const names=typeof text==="string"?handles(text):[];
     if(!names.length) return [];
     const now=Date.now(), found:string[]=[];
-    for(const sub of [policy.owner,...Object.keys(policy.grants)]) {
-      if(sub===author || found.includes(sub) || !authorize(policy,{sub},now)) continue;
+    for(const sub of [policy.owner,...members(policy)]) {
+      if(sub===author || !authorize(policy,{sub},now)) continue;
       // By the account id, or by the name that the panel shows for somebody.
       if(names.includes(sub) || names.includes((await identify(this.o.id+sub)).slice(0,12))) found.push(sub);
     }
@@ -606,22 +615,36 @@ export class Room {
     console.info("live.version.restored");
     return respond({rev:next});
   }
-  /** Whoever settles a conflict keeps what stands in the cell. Then nobody is asked again. */
+  /** Whoever settles a conflict keeps what stands in the cell, or with `restore` puts the other
+      value there. Then nobody is asked again. `kept` is what the cell had on their screen. */
   private async settle(req:Request,row:Row,person:Person) {
-    const {id,target,cell,lost,...rest}=await payload(req);
-    if(!isUuid(id) || Object.keys(rest).length || ![target,cell,lost].every(value=>typeof value==="string")) return respond({error:"invalid"},400);
+    const {id,target,cell,lost,kept,restore=false,...rest}=await payload(req,200000);
+    if(!isUuid(id) || Object.keys(rest).length || ![target,cell,lost].every(value=>typeof value==="string") || typeof restore!=="boolean" ||
+      !(kept===null || typeof kept==="string" || kept===undefined && !restore)) return respond({error:"invalid"},400);
     const prior=await this.o.store.find(id);
     if(prior) return prior.subject===person.sub?respond({rev:prior.rev}):denied();
-    if(!(await this.open(row)).some(c=>c.target===target && c.cell===cell && c.lost===lost)) return respond({error:"settled"},409);
-    const model=await this.load(row), before=this.stand(), update=model.settle(id,{target,cell});
-    const rev=await this.write(row,person,before,{id,kind:"settle",update,restored:[{target,cell,lost}],editorOnly:true},{kind:"settle",id});
-    console.info("live.cell.settled");
+    const clash=(await this.open(row)).find(c=>c.target===target && c.cell===cell && c.lost===lost);
+    if(!clash) return respond({error:"settled"},409);
+    const model=await this.load(row), now=model.get(target).attrs[cell]??null;
+    // Somebody wrote there since the conflict, or since this person looked. That is not theirs to
+    // put away unseen. All requests go one after the other, so nothing comes in between.
+    if(kept!==undefined && kept!==now || restore && clash.kept!==now) return respond({error:"changed"},409);
+    const before=this.stand();
+    let made;
+    try { made=restore?model.settle(id,{target,cell,value:lost}):model.settle(id,{target,cell}); }
+    catch(error:any) {
+      this.model=null;
+      if(error?.message==="budget_exceeded") throw Object.assign(Error("size"),{code:"MK413"});
+      throw error;
+    }
+    const rev=await this.write(row,person,before,{id,kind:"settle",update:made.update,restored:[{target,cell,lost}],editorOnly:true},{kind:"settle",id},made.patch);
+    console.info("live.cell.settled",{restored:restore});
     return respond({rev});
   }
   /** Who may be here, by the names that a comment can call them with. */
   private async people(row:Row,sub:string|undefined) {
     const now=Date.now(), here=new Set(this.peers().map(({peer})=>peer.actor)), people=[];
-    for(const who of [row.policy.owner,...Object.keys(row.policy.grants)]) {
+    for(const who of [row.policy.owner,...members(row.policy)]) {
       const role=authorize(row.policy,{sub:who},now);
       if(!role || people.length===SHOWN*5) continue;
       const handle=(await identify(this.o.id+who)).slice(0,12);
@@ -629,11 +652,12 @@ export class Room {
     }
     return respond({people});
   }
-  /** Everything that the owner has given away. A link is its hash: the secret is not kept. */
+  /** Everything that the owner has given away. A link is its hash: the secret is not kept. With
+      somebody it says that their role comes from it, and goes when it goes. */
   private access({policy}:Row) {
-    const now=Date.now(), {grants,links}=policy;
+    const now=Date.now(), {links}=policy;
     return respond({history:!!policy.history,
-      people:Object.entries(grants).filter(([,g])=>g.expires>now).map(([subject,{role,expires,link}])=>({subject,role,expires,...link && {link}})),
+      people:members(policy).flatMap(subject=>{ const grant=granted(policy,subject,now); return grant?[{subject,...grant}]:[]; }),
       links:Object.entries(links).filter(([,l])=>l.expires>now).map(([link,{role="viewer",expires,pass}])=>({link,role,expires,pass:!!pass}))});
   }
   /** The formulas that lost to another one, without those that were put back or settled. */
@@ -670,12 +694,16 @@ export class Room {
     let result={};
     if(action==="stop") {
       if(body.savedRev!==row.rev) return respond({error:"changed"},409);
-      Object.assign(policy,{stopped:true,links:{},grants:{}});
+      Object.assign(policy,{stopped:true,links:{},grants:{},joined:{}});
     } else if(action==="revoke") {
-      if(typeof body.subject==="string") delete policy.grants[body.subject];
+      if(typeof body.subject==="string"){ delete policy.grants[body.subject]; delete policy.joined?.[body.subject]; }
       if(typeof body.link==="string") {
         delete policy.links[body.link];
-        for(const [subject,{link}] of Object.entries(policy.grants)) if(link===body.link) delete policy.grants[subject];
+        // Whoever came with it keeps what they have from the owner or from another link.
+        for(const [subject,came] of Object.entries(policy.joined??{})) {
+          const left=came.filter(link=>link!==body.link);
+          if(left.length) policy.joined![subject]=left; else delete policy.joined![subject];
+        }
       }
     } else if(action==="access") {
       if(typeof body.history!=="boolean" || !only(body,"history")) return respond({error:"invalid"},400);
@@ -715,6 +743,9 @@ export class Room {
     const {storage,id}=this.o;
     const digest=await identify(token), link=Object.hasOwn(row.policy.links,digest) && row.policy.links[digest];
     if(!link || link.expires<=Date.now()) return denied();
+    // A document of an organization stays in it: a link leads only its own accounts there.
+    const tenant=tenantOf(row.policy.owner), known=await this.o.account(req);
+    if(tenant && tenantOf(known?.sub)!==tenant) return denied();
     const {password}=await payload(req,1024);
     if(link.pass) {
       const bucket="fail/"+digest, prior=await storage.get<{expires:number,count:number}>(bucket);
@@ -728,13 +759,15 @@ export class Room {
     }
     // To write takes an account, so that every change has somebody's name. For one, a link that
     // lets people comment or edit is an invitation. It never takes away what they have already.
-    const {role:offered="viewer"}=link, who=offered==="viewer"?null:await this.o.account(req);
-    const now=authorize(row.policy,who??{},Date.now());
-    if(who?.sub && tenantOf(who.sub)===tenantOf(row.policy.owner) && !(now && [...GIVEN,"owner"].indexOf(now)>=GIVEN.indexOf(offered))) {
-      const policy=structuredClone(row.policy);
-      policy.grants[who.sub]={role:offered,expires:link.expires,link:digest} satisfies Grant;
-      if(!await this.rule(row,policy,who,"acl_change")) return respond({error:"changed"},409);
+    const {role:offered="viewer"}=link, who=offered==="viewer" && !tenant?null:known;
+    if(who?.sub && who.sub!==row.policy.owner && tenantOf(who.sub)===tenant) {
+      const policy=structuredClone(row.policy), {joined={}}=policy, came=(Object.hasOwn(joined,who.sub)?joined[who.sub]:[]).filter(link=>Object.hasOwn(policy.links,link));
+      if(!came.includes(digest)) {
+        policy.joined={...joined,[who.sub]:[...came,digest]};
+        if(!await this.rule(row,policy,who,"acl_change")) return respond({error:"changed"},409);
+      }
     }
+    if(tenant) return respond({id});
     const ticket=crypto.randomUUID();
     await this.remember("ticket/"+await identify(ticket),{link:digest,expires:Math.min(link.expires,Date.now()+3600000)});
     return new Response(JSON.stringify({id,...offered!=="viewer" && !who && {offered}}),{headers:{"content-type":"application/json","cache-control":"no-store",
@@ -814,11 +847,11 @@ export class Room {
         const place=seat(role,this.peers().filter(({peer})=>peer.mode==="collab").length), waiting=place!==role;
         if(!req.headers.has("upgrade")) return respond({role:place,waiting,rev:row.rev,app:(await this.load(row)).app,
           ...edits(place) && row.source && {sourceFormat:row.source.format},policy_rev:row.policy.rev??0,actor,
-          history:!!identity.sub && (edits(role) || !!row.policy.history)});
+          history:remembers(row.policy,identity,role),account:!!identity.sub});
         if(!upgrade || upgrade===COLLAB && !edits(place)) return denied();
         const session=uuid(actor+hex(crypto.getRandomValues(new Uint8Array(10))));
         const {sub,link,expires,digest}=identity;
-        const peer:Peer={room:id,sub,link,expires,digest,session,actor,role:place,waiting,mode:upgrade===COLLAB?"collab":"live",joined:Date.now(),
+        const peer:Peer={room:id,sub,link,expires,digest,session,actor,role:place,waiting,history:remembers(row.policy,identity,role),mode:upgrade===COLLAB?"collab":"live",joined:Date.now(),
           heard:0,said:0,open:true};
         return this.o.upgrade(peer,upgrade);
       }

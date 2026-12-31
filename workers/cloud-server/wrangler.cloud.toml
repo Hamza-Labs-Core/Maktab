@@ -4,7 +4,9 @@ compatibility_date = "2026-02-01"
 compatibility_flags = ["nodejs_compat"]
 workers_dev = false
 preview_urls = false
-# No production routes. Set DATABASE_URL and OIDC_CLIENT_SECRET as secrets.
+# No production routes. Set DATABASE_URL and OIDC_CLIENT_SECRET as secrets. Two more are optional:
+# OIDC_ORG_SECRETS, a JSON object from the handle of an organization to its client secret, and
+# LIVE_OPERATORS, a JSON array of the account IDs that may add organizations.
 [vars]
 LIVE_ENABLED = "false"
 ORIGIN = "https://staging.maktab.hamzalabs.dev"

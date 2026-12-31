@@ -130,20 +130,30 @@ BEGIN
 END $$;
 CREATE OR REPLACE TRIGGER live_limit BEFORE INSERT OR UPDATE ON maktab_live.rooms
     FOR EACH ROW EXECUTE FUNCTION maktab_live.limit_room();
+-- What somebody may do in a room: the highest of what the owner gave them and what the links give
+-- that they came with, of all that has not ended. Null for nobody. `granted` of live.ts.
+CREATE OR REPLACE FUNCTION maktab_live.role_of(policy jsonb, who text, at timestamptz) RETURNS text
+LANGUAGE sql STABLE SET search_path=pg_catalog,maktab_live AS $$
+    SELECT CASE WHEN who=policy->>'owner' THEN 'owner' ELSE (
+        SELECT g.role FROM (
+            SELECT policy->'grants'->who->>'role' AS role,(policy->'grants'->who->>'expires')::bigint AS expires
+            UNION ALL
+            SELECT coalesce(policy->'links'->link->>'role','viewer'),(policy->'links'->link->>'expires')::bigint
+              FROM jsonb_array_elements_text(coalesce(policy->'joined'->who,'[]')) AS came(link)
+        ) g WHERE g.role IN ('viewer','commenter','editor') AND g.expires>extract(epoch FROM at)*1000
+        ORDER BY array_position(ARRAY['editor','commenter','viewer'],g.role) LIMIT 1) END;
+$$;
 -- The right to write, asked once more at the moment of writing: the room read the policy before
 -- that, and a grant may have changed or run out since. The regional service has live_edit_guard.
 CREATE OR REPLACE FUNCTION maktab_live.guard_change() RETURNS trigger
 LANGUAGE plpgsql SET search_path=pg_catalog,maktab_live AS $$
-DECLARE meta jsonb; given jsonb;
+DECLARE given text;
 BEGIN
-    SELECT policy INTO STRICT meta FROM maktab_live.rooms WHERE id=NEW.room;
-    given := meta->'grants'->NEW.subject;
-    IF NOT COALESCE(NEW.subject=meta->>'owner'
-        OR ((given->>'expires')::bigint > extract(epoch FROM clock_timestamp())*1000
-            AND (given->>'role'='editor'
-                OR (given->>'role'='commenter' AND NEW.event->>'kind' IN ('comment','reply','resolve')
-                    -- To settle what somebody else began, or to take a suggestion, is for editors.
-                    AND NOT COALESCE((NEW.event->>'editor_only')::boolean,false)))),false) THEN
+    SELECT maktab_live.role_of(policy,NEW.subject,clock_timestamp()) INTO STRICT given FROM maktab_live.rooms WHERE id=NEW.room;
+    IF NOT COALESCE(given IN ('owner','editor')
+        OR (given='commenter' AND NEW.event->>'kind' IN ('comment','reply','resolve')
+            -- To settle what somebody else began, or to take a suggestion, is for editors.
+            AND NOT COALESCE((NEW.event->>'editor_only')::boolean,false)),false) THEN
         RAISE EXCEPTION 'live permission changed' USING ERRCODE='MK401';
     END IF;
     RETURN NEW;
@@ -221,8 +231,8 @@ BEGIN
     -- Regranting an expired or revoked seat cannot bring its previous generation back.
     DELETE FROM maktab_live.recovery_envelopes e WHERE e.room=NEW.id AND
       (NEW.purge_after IS NOT NULL OR (e.subject<>NEW.owner AND
-        ((NEW.policy->'grants'->e.subject->>'role') IS DISTINCT FROM 'editor'
-         OR (OLD.policy->'grants'->e.subject->>'expires')::bigint <= extract(epoch FROM statement_timestamp())*1000)));
+        (maktab_live.role_of(NEW.policy,e.subject,statement_timestamp()) IS DISTINCT FROM 'editor'
+         OR maktab_live.role_of(OLD.policy,e.subject,statement_timestamp()) IS DISTINCT FROM 'editor')));
     RETURN NEW;
 END $$;
 CREATE OR REPLACE TRIGGER recovery_access AFTER UPDATE OF policy,purge_after ON maktab_live.rooms

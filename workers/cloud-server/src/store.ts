@@ -101,7 +101,8 @@ export function database(sql:Sql,blobs:Blobs,room:string):Store {
       const change=part`WITH written AS (
           UPDATE maktab_live.rooms SET rev=rev+1,bytes=${bytes}
           WHERE id=${room} AND rev=${rev-1} AND purge_after IS NULL
-          AND EXISTS(SELECT 1 FROM maktab_live.sessions WHERE digest=${digest??""} AND expires>now())
+          AND EXISTS(SELECT 1 FROM maktab_live.sessions s WHERE s.digest=${digest??""} AND s.expires>now()
+            AND (s.tenant IS NULL OR EXISTS(SELECT 1 FROM maktab_live.organizations o WHERE o.id=s.tenant AND o.enabled)))
           RETURNING rev,policy),
         change AS (
           INSERT INTO maktab_live.changes(room,rev,id,subject,event,peer,counter,offer,data)
@@ -112,8 +113,7 @@ export function database(sql:Sql,blobs:Blobs,room:string):Store {
           INSERT INTO maktab_live.mentions(room,comment,thread,subject)
           SELECT change.room,change.id,${thread}::uuid,m.subject
           FROM change,written,jsonb_array_elements_text(${JSON.stringify(mentions)}::jsonb) AS m(subject)
-          WHERE m.subject<>${subject} AND (m.subject=written.policy->>'owner'
-            OR (written.policy->'grants'->m.subject->>'expires')::bigint>extract(epoch FROM clock_timestamp())*1000)
+          WHERE m.subject<>${subject} AND maktab_live.role_of(written.policy,m.subject,clock_timestamp()) IS NOT NULL
           ON CONFLICT DO NOTHING RETURNING subject)
         SELECT written.policy,(SELECT coalesce(jsonb_agg(subject),'[]') FROM named) AS mentions FROM change,written`)
         :restoredFrom!==undefined?join(sql,change,part`,
@@ -218,8 +218,7 @@ export async function share(sql:Sql,blobs:Blobs,id:string,owner:string,app:strin
 export async function sweep(sql:Sql,blobs:Blobs) {
   await sql`DELETE FROM maktab_live.sessions WHERE expires<=now()`;
   await sql`DELETE FROM maktab_live.recovery_envelopes e USING maktab_live.rooms r
-    WHERE r.id=e.room AND r.owner<>e.subject AND
-      coalesce((r.policy->'grants'->e.subject->>'expires')::bigint,0)<=extract(epoch FROM now())*1000`;
+    WHERE r.id=e.room AND r.owner<>e.subject AND maktab_live.role_of(r.policy,e.subject,now()) IS DISTINCT FROM 'editor'`;
   const abandoned=await sql`SELECT u.id,r.id IS NULL AS orphan FROM maktab_live.uploads u
     LEFT JOIN maktab_live.rooms r ON r.id=u.id WHERE u.created_at<now()-interval '24 hours' LIMIT 100`;
   for(const {id,orphan} of abandoned) {

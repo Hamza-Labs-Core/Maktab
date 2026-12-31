@@ -5,7 +5,7 @@ import { Session, edits } from "./live-session.mjs";
 import { previous, provision, projectionJournal } from "./live-journal.mjs";
 import { blank, read, formats, exportFile, convertLocal, nativeSource, nativeFormats, exportNative } from "./live-files.mjs";
 import { openAccess } from "./live-access.mjs";
-import { openCompany } from "./live-company.mjs";
+import { openCompany, openOrganizations } from "./live-company.mjs";
 import { conflicts } from "./live-conflicts.mjs";
 import { openHistory } from "./live-history.mjs";
 import { inbox, mentionable, said } from "./live-mentions.mjs";
@@ -14,9 +14,14 @@ import { action, arrange, cellName, color, el, input, reword, tr, view } from ".
 
 const request=(path,body)=>fetch(path,{method:body?"POST":"GET",headers:{"content-type":"application/json"},
   body:body?JSON.stringify(body):undefined,credentials:"same-origin",cache:"no-store",redirect:"error"});
+/** Refusals that say more than their number. */
+const WORDED={issuer:"issuer",mfa:"mfa",secret:"secret"};
 async function api(path,body) {
   const response=await request(path,body);
-  if(!response.ok) throw Error(String(response.status));
+  if(!response.ok) {
+    const {error:reason,field}=await response.json().catch(()=>null)??{};
+    throw Object.assign(Error(Object.hasOwn(WORDED,reason)?WORDED[reason]:String(response.status)),{reason,field});
+  }
   return response.json();
 }
 const once=fn=>{ let running; return ()=>running??=fn().catch(error=>{ running=undefined; throw error; }); };
@@ -32,6 +37,12 @@ const WRONG={
   401:["Sign in, then try again.","سجّل الدخول ثم أعد المحاولة."],
   422:["This account belongs to another organization.","ينتمي هذا الحساب إلى مؤسسة أخرى."],
   same:["The document already looks like this version.","المستند مطابق لهذا الإصدار بالفعل."],
+  newer:["Somebody changed the document. Check the preview again, then restore.","غيّر شخص آخر المستند. راجع المعاينة من جديد ثم استعد الإصدار."],
+  settled:["Somebody else has already decided this.","حسم شخص آخر هذا الأمر بالفعل."],
+  long:["This log is too long to check in the browser.","هذا السجل أطول من أن يُتحقق منه في المتصفح."],
+  mfa:["Sign in with a second factor for this.","سجّل الدخول بعامل تحقق ثانٍ من أجل هذا."],
+  secret:["The client secret is not set up on the server yet.","لم يُضبط سر العميل على الخادم بعد."],
+  issuer:["The issuer did not answer as an identity provider.","لم تستجب جهة الإصدار بوصفها مزوّد هوية."],
   409:["The document changed meanwhile. Try again.","تغيّر المستند في هذه الأثناء. أعد المحاولة."],
   413:["This document is too large to share.","هذا المستند أكبر من أن تتم مشاركته."],
   429:["You have reached your limit for shared documents.","وصلت إلى الحد الأقصى للمستندات المشتركة."],
@@ -176,28 +187,32 @@ export function mount({loro,wasm,recovery},launch) {
     const name=tr("Unread mentions","إشارات غير مقروءة");
     mentionTool.title=name;
     mentionTool.setAttribute("aria-label",count?name+" ("+count+")":name);
-  },go({thread}) {
+  },go({thread,comment}) {
     const entry=entries.get(thread);
     selectTab(tabs.firstChild);
     if(!entry) return;
     if(!entry.item.detached) shown?.show(entry.item.anchor);
-    entry.node.tabIndex=-1;
-    entry.node.focus();
-    entry.node.scrollIntoView({block:"nearest"});
+    // The words themselves: in a long discussion the reply that is meant can be far from its start.
+    const node=entry.lines.get(comment)??entry.node;
+    node.tabIndex=-1;
+    node.focus({preventScroll:true});
+    node.classList.add("live-called");
+    node.addEventListener("blur",()=>node.classList.remove("live-called"),{once:true});
+    node.scrollIntoView({block:"nearest"});
   }});
   const editing=()=>ctx.edits(), panelTools={panel,ctx,run:runTool,edits:editing};
-  let company=null;
-  const historyTool=picture("btn-ghost",tr("Version history","سجل الإصدارات"),ICONS.history,()=>openHistory(panelTools));
+  let company=null, past=null;
+  const historyTool=picture("btn-ghost",tr("Version history","سجل الإصدارات"),ICONS.history,()=>{ past=openHistory(panelTools); });
   const mentionTool=picture("btn-ghost",tr("Unread mentions","إشارات غير مقروءة"),ICONS.mention,()=>calls.open());
-  const auditTool=picture("btn-ghost",tr("Audit log","سجل التدقيق"),ICONS.audit,()=>openCompany({...panelTools,api,company}));
+  const companyTool=picture("btn-ghost",tr("Organization","المؤسسة"),ICONS.audit,()=>openCompany({...panelTools,api,company}));
   const accessTool=press("btn-share",null,()=>openAccess(panelTools));
   accessTool.append(icon(ICONS.share),el("span",tr("Manage access","إدارة الوصول")));
   mentionTool.append(badge);
   badge.hidden=true;
   function equip() {
     const has=!!session?.role && !session.frozen && session.history!==undefined;
-    arrange(headTools,has?[...session.history?[historyTool]:[],...session.role==="viewer"?[]:[mentionTool],
-      ...company?.admin?[auditTool]:[],...session.role==="owner"?[accessTool]:[]]:[]);
+    arrange(headTools,has?[...session.history?[historyTool]:[],...session.account?[mentionTool]:[],
+      ...company?.admin?[companyTool]:[],...session.role==="owner"?[accessTool]:[]]:[]);
   }
   /** Whom one can name here. Asked for again after a while: people come and go. */
   let known={at:0};
@@ -398,19 +413,22 @@ export function mount({loro,wasm,recovery},launch) {
     reply.onkeydown=event=>{ if(event.key==="Enter" && !event.isComposing) answer(); };
     const entry={node:el("article"),reply:mentionable(reply,reachable),jump:action("",()=>shown?.show(entry.item.anchor)),answer:action(tr("Reply","رد"),answer),
       accept:action(tr("Accept","قبول"),run(()=>session.accept(entry.item))),
-      settle:action("",run(()=>session.note({kind:"resolve",thread:id,resolved:!entry.item.resolved})))};
+      settle:action("",run(()=>session.note({kind:"resolve",thread:id,resolved:!entry.item.resolved}))),
+      // Each reply stays the same element, so that whoever was led to one is still there.
+      lines:new Map()};
     return entry;
   }
   const words=(text,before="")=>{ const line=el("p"); line.append(before,...said(text)); return line; };
-  function tell({item,node,reply,jump,answer,accept,settle}) {
+  function tell({item,node,lines,reply,jump,answer,accept,settle}) {
     const {anchor,detached,suggestion,resolved}=item, may=session.role!=="viewer" && !session.over;
     node.classList.toggle("live-settled",resolved);
     reword(jump,detached?tr("Its text is gone","حُذف نصّه"):quote(anchor).slice(0,60)||tr("Go there","الانتقال إليه"));
     jump.disabled=detached;
+    for(const {id,text,actor} of [{...item,actor:""},...item.replies]) if(!lines.has(id)) lines.set(id,words(text,actor && actor.slice(0,6)+" · "));
     reword(settle,resolved?tr("Reopen","إعادة الفتح"):tr("Resolve","حلّ"));
-    arrange(node,[el("strong",item.actor.slice(0,6)),jump,words(item.text),
+    arrange(node,[el("strong",item.actor.slice(0,6)),jump,lines.get(item.id),
       ...suggestion===undefined?[]:[el("p",(suggestion?tr("Suggested: ","المقترح: ")+suggestion:tr("Suggested: delete it","المقترح: حذفه"))+(item.accepted?" · "+tr("accepted","قُبل"):""),"live-suggestion")],
-      ...item.replies.map(reply=>words(reply.text,reply.actor.slice(0,6)+" · ")),
+      ...item.replies.map(({id})=>lines.get(id)),
       ...may?[reply,answer]:[],
       ...may && suggestion!==undefined && !resolved && !detached && ctx.edits()?[accept]:[],
       ...may && (ctx.edits() || item.actor===session.actor)?[settle]:[]]);
@@ -682,6 +700,10 @@ export function mount({loro,wasm,recovery},launch) {
       say(tr(...status===409?["The text changed meanwhile. Select it again.","تغيّر النص في هذه الأثناء. حدّده من جديد."]:["This comment was not accepted.","لم يُقبل هذا التعليق."]));
     },
     mention:()=>void calls.refresh(),
+    policy() {
+      equip();
+      if(!session.history) past?.close();
+    },
     unsent:({count})=>say(tr(count+" changes were not sent: you can no longer edit this document.","لم يُرسل "+count+" من التغييرات: لم يعد بإمكانك تعديل هذا المستند.")),
   };
   async function join(id,info) {
@@ -780,6 +802,16 @@ export function mount({loro,wasm,recovery},launch) {
         "يمكن للمحررين رؤية التغييرات السابقة بما فيها النص المحذوف. افتراضيًا يُرفع المحتوى المرئي فقط.")),review,
       ...globalThis.maktabLocalCopy?[action(tr("Share the open document","مشاركة المستند المفتوح"),share(current))]:[],
       pick,...["nosos","jadawel","shara2e7","rosoom"].includes(app)?[action(tr("Start an empty one","بدء مستند فارغ"),share(async()=>blank(app)))]:[],signin,companyLogin());
+    operators(start);
+  }
+  /** Only whoever runs the service has a way from here to all organizations. */
+  function operators(start) {
+    api("/v1/live/organization").then(({operator,mfa})=>{
+      if(!operator || !start.isConnected) return;
+      const row=el("div",null,"juice");
+      row.append(press("btn-outline",tr("Organizations","المؤسسات"),()=>openOrganizations({...panelTools,api,mfa})));
+      start.append(row);
+    }).catch(()=>{});
   }
   function open(){ if(!panel.open) panel.showModal(); if(!session) begin(); }
   launch.onclick=open;

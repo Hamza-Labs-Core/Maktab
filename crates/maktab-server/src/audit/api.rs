@@ -1,4 +1,5 @@
-//! Reading the audit chain over HTTP: `GET /v1/audit?after=<seq>`.
+//! Reading the audit chain over HTTP: `GET /v1/audit?after=<seq>`, or the same under the
+//! paths of live sharing.
 //!
 //! The answer has what [`maktab_protocol::audit::AuditRecord`] is hashed from, so that the
 //! administrator's browser recomputes every hash itself and does not have to believe this
@@ -14,6 +15,8 @@ use maktab_protocol::audit::AuditHead;
 use serde_json::{json, Value};
 
 pub const PATH: &str = "/v1/audit";
+/// For a host that only passes on the paths of live sharing.
+pub const LIVE_PATH: &str = "/v1/live/audit";
 /// Records in one answer. The reader asks again after the last one it got.
 pub const PAGE_RECORDS: usize = 500;
 
@@ -52,7 +55,7 @@ fn error(status: u16, code: &str) -> ApiResponse {
 }
 
 pub fn handle(chain: &AuditChain, reader: &AuditReader, head: &RequestHead) -> ApiResponse {
-    if head.path() != PATH {
+    if !matches!(head.path(), PATH | LIVE_PATH) {
         return error(404, "missing");
     }
     if head.method != Method::Get {

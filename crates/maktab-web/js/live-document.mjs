@@ -682,13 +682,15 @@ export class Model {
     const patch=this.accept(this.changes());
     return {patch,update:this.doc.export({mode:"update",from:before})};
   }
-  /** That somebody looked at a conflict and kept the cell as it is. Only so that everybody hears. */
-  settle(id,{target,cell}) {
+  /** That somebody looked at a conflict and kept the cell as it is, only so that everybody hears.
+      With a `value`, that is what stands in the cell now. */
+  settle(id,{target,cell,value}) {
     const before=this.doc.oplogVersion();
+    const upserts=value===undefined?[]:this.set(target,{[cell]:value}).flatMap(op=>op.changes.upserts);
     this.doc.getMap("settled_cells").set(target+" "+cell,id);
     this.doc.commit();
     this.changes();
-    return this.doc.export({mode:"update",from:before});
+    return {patch:{upserts,removed:[]},update:this.doc.export({mode:"update",from:before})};
   }
 
   /** Comments are written by the room alone, in the name of whoever is signed in. */
