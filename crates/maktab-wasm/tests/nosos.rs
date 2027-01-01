@@ -5364,6 +5364,8 @@ struct Tab {
     worker: Option<(u32, Made, Dispatcher<Engine>)>,
     fonts: &'static BuiltPack,
     stopped: Option<WebErrorCode>,
+    /// Why edits were refused.
+    refused: Vec<WebErrorCode>,
 }
 
 impl Tab {
@@ -5378,6 +5380,7 @@ impl Tab {
             worker: None,
             fonts,
             stopped: None,
+            refused: Vec::new(),
         };
         let bytes = bytes.into();
         let actions = tab.sup.start(DocSource::Bytes { format, bytes });
@@ -5435,7 +5438,7 @@ impl Tab {
                     };
                     queue.extend(self.sup.reply(generation, &out.header, arrived));
                 }
-                HostAction::EditRejected(code) => panic!("refused: {code:?}"),
+                HostAction::EditRejected(code) => self.refused.push(code),
                 HostAction::Status(EngineStatus::Stopped(code)) => self.stopped = Some(code),
                 _ => {}
             }
@@ -5447,7 +5450,32 @@ impl Tab {
         let what = format!("{command:?}");
         let actions = self.sup.edit(command).unwrap();
         self.run(actions);
+        assert!(self.refused.is_empty(), "{what}: {:?}", self.refused);
         assert_eq!(self.sup.rev(), rev + 1, "{what}");
+    }
+
+    /// The worker refuses this edit, and the shell forgets it.
+    fn refused(&mut self, command: Command, why: WebErrorCode) {
+        let (rev, state) = (self.sup.rev(), self.sup.fingerprint());
+        let what = format!("{command:?}");
+        let actions = self.sup.edit(command).unwrap();
+        self.run(actions);
+        assert_eq!(std::mem::take(&mut self.refused), [why], "{what}");
+        assert_eq!(self.sup.take_refused().len(), 1, "{what}");
+        assert_eq!(self.sup.rev(), rev, "{what}");
+        assert_eq!(self.sup.fingerprint(), state, "{what}");
+    }
+
+    /// The text of a paragraph and the sizes it has.
+    fn sizes(&self, block: usize) -> (String, Vec<Option<f32>>) {
+        let nosos_core::Block::Paragraph(paragraph) = &self.document().blocks[block] else {
+            panic!("a paragraph");
+        };
+        let runs = paragraph.runs.iter().filter(|run| !run.text.is_empty());
+        let (text, mut sizes): (String, Vec<_>) =
+            runs.map(|run| (run.text.as_str(), run.format.size)).unzip();
+        sizes.dedup();
+        (text, sizes)
     }
 
     /// The worker breaks, and the page gets another one.
@@ -5672,6 +5700,167 @@ fn set_paragraphs_are_only_brought_back_as_they_were() {
             }
         }
     }
+}
+
+/// Text in 18 points, a table and an empty paragraph.
+fn large_text_and_table() -> String {
+    let large = "<w:p><w:r><w:rPr><w:sz w:val=\"36\"/></w:rPr><w:t>Quote</w:t></w:r></w:p>";
+    [large, &table(), &paragraph("", false)].concat()
+}
+
+/// A heading for everything from the second paragraph over the table to the last one.
+fn heading_over_table() -> Command {
+    let over = Selection {
+        anchor: at(1, 0),
+        focus: at(3, 0),
+    };
+    let heading = Command::Span(SpanEdit {
+        from: (1, 0),
+        to: (3, 0),
+        change: SpanChange::Paragraph(ParagraphFormat::Heading1),
+    });
+    Command::Over(over, Box::new(heading))
+}
+
+/// The shell does not keep an edit the worker refused, so the next worker never sees it. What
+/// is typed after it has to come out as if it had not been there: with the look from before
+/// Enter, and as one step to undo with the letters before it.
+#[test]
+fn typing_goes_on_after_a_refused_edit_and_outlives_its_worker() {
+    let cell = CellAt {
+        block: 2,
+        row: 0,
+        col: 0,
+    };
+    let refusals = [
+        (heading_over_table(), WebErrorCode::Unsupported),
+        (replace(1, 0, 99, 99, "x").command, WebErrorCode::Conflict),
+        (
+            Command::Within(cell, Box::new(typed(1, 0, 99, "x").command)),
+            WebErrorCode::Conflict,
+        ),
+        // There is nothing to do again.
+        (Command::Doc(DocEdit::Redo), WebErrorCode::Conflict),
+    ];
+    let file = docx(&large_text_and_table());
+    let large = |text: &str| (text.to_owned(), vec![Some(18.0)]);
+    for (refused, why) in refusals {
+        let what = format!("{refused:?}");
+        let mut tab = Tab::open(Made::Now, LocalFormat::Docx, &file);
+        tab.edit(Command::Doc(DocEdit::Split {
+            block: 0,
+            offset: 5,
+        }));
+        tab.refused(refused.clone(), why);
+        tab.edit(typed_with(1, 1, 0, "N", false, FormatPatch::default()).command);
+        tab.refused(refused.clone(), why);
+        tab.edit(typed(1, 1, 1, "ext").command);
+        assert_eq!(tab.sizes(1), large("Next"), "{what}");
+        tab.edit(Command::Doc(DocEdit::Undo));
+        assert_eq!(tab.sizes(1).0, "", "one step: {what}");
+        tab.edit(Command::Doc(DocEdit::Redo));
+
+        // A word typed over a selection is one step with it, too.
+        let over = Selection {
+            anchor: at(0, 0),
+            focus: at(0, 5),
+        };
+        let first = replace(1, 0, 0, 5, "W").command;
+        tab.edit(Command::Over(over, Box::new(first)));
+        tab.refused(refused, why);
+        tab.edit(typed(1, 0, 1, "ord").command);
+        assert_eq!(tab.sizes(0), large("Word"), "{what}");
+        tab.edit(Command::Doc(DocEdit::Undo));
+        assert_eq!(tab.sizes(0), large("Quote"), "one step: {what}");
+
+        let (rev, state, content) = (tab.sup.rev(), tab.sup.fingerprint(), tab.content());
+        tab.change_worker(Made::Now);
+        assert_eq!(tab.stopped, None, "{what}");
+        assert_eq!(tab.sup.stage(), Stage::Ready, "{what}");
+        assert_eq!(tab.sup.rev(), rev, "{what}");
+        assert_eq!(tab.sup.fingerprint(), state, "{what}");
+        assert_eq!(tab.content(), content, "{what}");
+        assert_eq!(tab.sizes(1), large("Next"), "{what}");
+    }
+}
+
+/// The look from before Enter waits for text in the new paragraph, also past a refused edit.
+/// It is not taken to another paragraph, and is gone once anything else was done.
+#[test]
+fn the_look_from_before_enter_is_kept_only_for_its_own_paragraph() {
+    let split = Command::Doc(DocEdit::Split {
+        block: 0,
+        offset: 5,
+    });
+    let after_refusal = || {
+        let mut page = Page::new(&large_text_and_table());
+        page.apply(split.clone()).unwrap();
+        let refused = page.apply(heading_over_table());
+        assert_eq!(refused, Err(WebErrorCode::Unsupported));
+        page
+    };
+    let mut page = after_refusal();
+    type_word(&mut page, 1, 0);
+    assert_eq!(looks(&mut page, 1).1, Some(18.0));
+
+    // The caret went elsewhere.
+    let mut page = after_refusal();
+    page.show(None, (3, 0), (3, 0));
+    type_word(&mut page, 3, 0);
+    assert_ne!(looks(&mut page, 3).1, Some(18.0));
+    type_word(&mut page, 1, 0);
+    assert_ne!(looks(&mut page, 1).1, Some(18.0));
+
+    // Another edit was made.
+    let mut page = after_refusal();
+    page.show(None, (0, 0), (0, 0));
+    page.set(ParagraphFormat::AlignCenter).unwrap();
+    type_word(&mut page, 1, 0);
+    assert_ne!(looks(&mut page, 1).1, Some(18.0));
+}
+
+/// Two documents that differ only in the style a paragraph names. The workers from before did
+/// not tell them apart, and where no paragraph was set that stays so. Once one was set they are
+/// two states, as the toolbar sets styles.
+#[test]
+fn the_style_of_a_paragraph_is_a_part_of_the_state_once_paragraphs_are_set() {
+    let style = |id: &str| {
+        format!(
+            "<w:style w:type=\"paragraph\" w:styleId=\"{id}\"><w:name w:val=\"{id}\"/>\
+             <w:basedOn w:val=\"Normal\"/></w:style>"
+        )
+    };
+    let styles = format!(
+        "<w:styles xmlns:w=\"{W}\"><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\">\
+         <w:name w:val=\"Normal\"/></w:style>{}{}</w:styles>",
+        style("Calm"),
+        style("Verse")
+    );
+    let related: Related = (
+        "styles.xml",
+        "styles",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
+        styles.into_bytes(),
+    );
+    let states = ["Calm", "Verse"].map(|id| {
+        let body = format!(
+            "<w:p><w:pPr><w:pStyle w:val=\"{id}\"/></w:pPr><w:r><w:t>River</w:t></w:r></w:p>{}",
+            paragraph("Bank", false)
+        );
+        let (adapter, fonts) = opened(&docx_related(&body, Some(&related)));
+        let mut page = Page::of(adapter, fonts);
+        page.apply(typed(1, 0, 0, "A").command).unwrap();
+        let plain = page.adapter.fingerprint();
+        page.show(None, (1, 0), (1, 0));
+        page.set(ParagraphFormat::AlignCenter).unwrap();
+        let doc = page.adapter.document().unwrap();
+        let before = state_before_paragraphs(LocalFormat::Docx, doc);
+        (plain, before, page.adapter.fingerprint())
+    });
+    let [calm, verse] = states;
+    assert_eq!(calm.0, verse.0);
+    assert_eq!(calm.1, verse.1);
+    assert_ne!(calm.2, verse.2);
 }
 
 /// A shell from before paragraphs could be set says only its release. It gets every view byte

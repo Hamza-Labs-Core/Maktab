@@ -489,8 +489,11 @@ fn fingerprint(format: LocalFormat, doc: &Document, set: bool) -> [u8; 32] {
                 list_kind(doc, paragraph).len() as u8,
                 format.level.min(usize::from(u8::MAX)) as u8,
             ]);
-            bytes.extend_from_slice(&(format.align.len() as u64).to_le_bytes());
-            bytes.extend_from_slice(format.align.as_bytes());
+            // A title or a quote can look like plain text and is another style in the file.
+            for name in [&format.align, &format.style_id] {
+                bytes.extend_from_slice(&(name.len() as u64).to_le_bytes());
+                bytes.extend_from_slice(name.as_bytes());
+            }
         }
     }
     sha256(&bytes)
@@ -679,6 +682,7 @@ fn fill_edge(
 
 /// The look text takes in a paragraph that Enter started, as long as nothing else is done.
 /// The paragraph itself has it nowhere: it has no text yet.
+#[derive(Clone)]
 struct NextLook {
     cell: Option<CellAt>,
     block: usize,
@@ -868,7 +872,8 @@ fn text_of(session: &EditSession, block: usize) -> Result<String, WebErrorCode> 
 }
 
 /// Do one edit of the shell, in the document or in the text of one cell. Everything is
-/// validated first: a refused edit leaves the text untouched. `typing` is the look
+/// validated first: a refused edit leaves the text untouched, and the word that is being typed
+/// goes on after it as the same undo step. `typing` is the look
 /// chosen for the run that is being typed, `next` the one it has after Enter, and `pages`
 /// tells the direction of the pages.
 fn change(
@@ -927,11 +932,6 @@ fn replace(
         return Err(WebErrorCode::Conflict);
     }
     let before = session.block_count();
-    // Letters typed at the caret start a typing run, or continue the run when the
-    // shell says so. Anything else stands alone.
-    if !join {
-        session.break_typing_coalesce();
-    }
     let explicit = match (chosen, session.document().blocks.get(block)) {
         (Some((_, look)), _) => Some(look),
         (None, Some(Block::Paragraph(paragraph))) if !format.is_empty() || next.is_some() => {
@@ -943,24 +943,27 @@ fn replace(
         if text.len() + edit.text.len() > MAX_INSERT_BYTES {
             return Err(WebErrorCode::Limit);
         }
+        // When the document is full, none of it stays.
+        session.begin_transaction();
+        // Letters typed at the caret start a typing run, or continue the run when the
+        // shell says so. Anything else stands alone.
+        if !join {
+            session.break_typing_coalesce();
+        }
         // One after the other, as if each had come by itself: the engine joins letters only.
-        let first = DocPos::new(block, start);
-        let mut at = first;
+        let mut at = DocPos::new(block, start);
         for letter in edit.text.graphemes(true) {
             match session.insert_text(at, letter, explicit.as_ref(), true) {
                 Ok(next) => at = next,
                 Err(message) => {
-                    if at != first {
-                        // The document is full. None of it stays.
-                        let _ = session.delete_range(DocRange::new(first, at));
-                    }
+                    session.rollback_transaction();
                     return Err(error_code(message));
                 }
             }
         }
+        session.commit_transaction();
         at
     } else {
-        session.break_typing_coalesce();
         let range = DocRange::new(DocPos::new(block, start), DocPos::new(block, end));
         let caret = session
             .replace_selection(range, &edit.text, explicit.as_ref())
@@ -1051,7 +1054,6 @@ fn change_span(
     let (from, to) = (edit.from.0 as usize, edit.to.0 as usize);
     let end = edit.to.1 as usize;
     let look = Trace::look(from, to, end);
-    session.break_typing_coalesce();
     let did = match &edit.change {
         SpanChange::Replace(text) | SpanChange::More(text) => {
             if text.len() > MAX_INSERT_BYTES {
@@ -1354,7 +1356,6 @@ fn renumbered(
 /// Split, join, format, undo or redo. Each one is a single undo step.
 fn restructure(session: &mut EditSession, edit: DocEdit) -> Result<Did, WebErrorCode> {
     let stop = |text: &str, at: u32| is_stop(text, at as usize);
-    session.break_typing_coalesce();
     let mut traces = None;
     let (from, count, focus) = match edit {
         DocEdit::Split { block, offset } => {
@@ -1823,8 +1824,19 @@ impl Open {
         }))
     }
 
-    /// Apply one edit and describe what it changed.
+    /// Apply one edit and describe what it changed. A refused one leaves no trace, also in what
+    /// is typed next: the shell does not keep it, so a worker that does the edits once more
+    /// never sees it.
     fn change(&mut self, command: &Command) -> Result<Patch, WebErrorCode> {
+        let before = (self.next.clone(), self.typing.clone(), self.over);
+        let result = self.change_now(command);
+        if result.is_err() {
+            (self.next, self.typing, self.over) = before;
+        }
+        result
+    }
+
+    fn change_now(&mut self, command: &Command) -> Result<Patch, WebErrorCode> {
         self.drop_draft();
         if let Command::Over(selection, command) = command {
             let (before, cell) = (
