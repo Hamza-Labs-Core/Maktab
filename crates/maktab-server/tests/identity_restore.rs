@@ -419,7 +419,7 @@ const SPENT: [u8; 32] = [0x44; 32];
 const LIVE: [u8; 32] = [0x45; 32];
 
 /// The identity tables a restore takes back, and the restore state with them.
-const RESTORED: [&str; 15] = [
+const RESTORED: [&str; 16] = [
     "org_identity_bindings",
     "organization_logins",
     "identities",
@@ -434,6 +434,7 @@ const RESTORED: [&str; 15] = [
     "refreshes",
     "dpop_replay",
     "auth_ledger_applied",
+    "auth_signout_applied",
     "auth_restore_state",
 ];
 
@@ -970,6 +971,24 @@ fn run_op(db: &IdentityDb, ledger: &ObjectLockedIdentityLedger, op: &IdentityOp)
     entry
 }
 
+/// The entry has exactly one receipt: of its own kind for a sign-out, and where lost
+/// history is looked for otherwise.
+fn assert_receipt(client: &mut Client, entry: &IdentityLedgerEntry, name: &str) {
+    let row = client
+        .query_one(
+            "SELECT (SELECT count(*) FROM auth_ledger_applied WHERE entry_id = $1), \
+                    (SELECT array_agg(entry_kind) FROM auth_signout_applied WHERE entry_id = $1)",
+            &[&entry.entry_id],
+        )
+        .unwrap();
+    let found: (i64, Option<Vec<String>>) = (row.get(0), row.get(1));
+    let expected = match entry.revocation.durability() {
+        Durability::SignOut => (0, Some(vec![entry.revocation.kind().to_owned()])),
+        Durability::Required => (1, None),
+    };
+    assert_eq!(found, expected, "{name}");
+}
+
 #[test]
 fn every_identity_revocation_survives_a_restore() {
     let Some(db) = IdentityDb::create("identity_ops") else {
@@ -991,6 +1010,7 @@ fn every_identity_revocation_survives_a_restore() {
         assert!((op.holds)(&mut su), "{}: did not take effect", op.name);
         let entries = ledger.read_all().unwrap();
         kinds.insert(entries[0].revocation.kind());
+        assert_receipt(&mut su, &entries[0], op.name);
 
         // The restore: the change is gone from the database, not from the ledger. The
         // database finds itself restored; startup leaves it fenced.
@@ -1004,12 +1024,8 @@ fn every_identity_revocation_survives_a_restore() {
         assert_eq!(done.redone, 1, "{}", op.name);
         assert!(done.lifted);
         assert!((op.holds)(&mut su), "{}: not made again", op.name);
-        assert!(flag(
-            &mut su,
-            &format!(
-                "SELECT EXISTS (SELECT 1 FROM auth_ledger_applied WHERE entry_id = '{entry}')"
-            )
-        ));
+        assert_eq!(entries[0].entry_id, entry);
+        assert_receipt(&mut su, &entries[0], op.name);
         assert!(!flag(
             &mut su,
             "SELECT reconcile_pending FROM auth_restore_state"
@@ -1835,6 +1851,338 @@ fn interleaved_org_receipts_follow_one_sequence_and_keep_tenures_separate() {
     assert_eq!(ledger.read_all().unwrap(), history);
 }
 
+/// Every sign-out an organization without devices can make, by kind.
+#[cfg(unix)]
+fn composite_sign_outs() -> [IdentityRevocation; 4] {
+    let sid_mac = Mac32::from_bytes(SID);
+    [
+        IdentityRevocation::Session {
+            tenant: TenantId(T),
+            handle_mac: Mac32::from_bytes(HANDLE),
+        },
+        IdentityRevocation::SessionsForSid {
+            issuer: Issuer::parse(ISS).unwrap(),
+            sid_mac,
+        },
+        IdentityRevocation::Family {
+            tenant: TenantId(T),
+            family: F,
+        },
+        IdentityRevocation::FamiliesForSid { sid_mac },
+    ]
+}
+
+/// The live server's sign-out: an id of its own, without asking any ledger.
+#[cfg(unix)]
+fn sign_out_as(app: &mut Client, entry: Uuid) {
+    let mut tx = app_tx(app);
+    tx.query(
+        "SELECT session_id FROM auth_revoke_session($1, $2)",
+        &[&HANDLE.as_slice(), &entry],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn sign_outs_do_not_block_the_offline_composite() {
+    let Some(db) = IdentityDb::with_fixture("signout_composite", |_| {}) else {
+        return;
+    };
+    let mut owner = db.superuser();
+    let dir = tempfile::tempdir().unwrap();
+    let (restore, ledger) = open_offline_org(&db, &mut owner, dir.path());
+    let open = || {
+        let client = Client::connect(&db.restore_url, NoTls).unwrap();
+        PgIdentityRestore::open(HomeRegion::Eu, client, ledger.clone(), now())
+    };
+    // The composite refuses each of these receipts, as storage that is down would.
+    let writer = PgIdentityRevocations::new(
+        db.app(),
+        IdentityRecorder::new(ledger.clone(), Arc::new(OsRandom)),
+    )
+    .unwrap();
+    for revocation in composite_sign_outs() {
+        writer.revoke(revocation, now()).unwrap();
+    }
+    let direct = fresh();
+    sign_out_as(&mut db.app(), direct);
+    assert!(session_revoked(&mut owner));
+    assert!(ledger.read_all().unwrap().is_empty());
+    let receipts = "SELECT NOT EXISTS (SELECT FROM auth_ledger_applied) \
+        AND (SELECT array_agg(entry_kind ORDER BY entry_kind COLLATE \"C\") = \
+                ARRAY['families_for_sid', 'family', 'session', 'session', 'sessions_for_sid'] \
+               FROM auth_signout_applied)";
+    assert!(flag(&mut owner, receipts));
+
+    // Startup, the fenced reconcile and the offline writer all go on.
+    assert_eq!(open().unwrap().1, Startup::Ready { redone: 0 });
+    restore.mark_restored().unwrap();
+    assert!(restore.reconcile(now()).unwrap().lifted);
+    let tenure: Uuid = owner
+        .query_one("SELECT tenure FROM org_members", &[])
+        .unwrap()
+        .get(0);
+    restore
+        .revoke_org_membership(
+            TenantId(T),
+            ActorId(A),
+            tenure,
+            MemberStatus::Suspended,
+            now(),
+        )
+        .unwrap();
+
+    // The backup is from before the sign-outs, and no file names them. Lifting the fence
+    // ends the session it brings back.
+    db.restore_elsewhere();
+    assert!(!session_revoked(&mut owner));
+    assert!(flag(
+        &mut owner,
+        "SELECT NOT EXISTS (SELECT FROM auth_signout_applied)"
+    ));
+    assert_eq!(open().unwrap().1, Startup::Fenced);
+    let done = restore.reconcile(now()).unwrap();
+    assert_eq!(
+        (done.redone, done.signed_out, done.lifted),
+        (1, 1, true),
+        "the membership is ended again and the session signed out"
+    );
+    assert!(session_revoked(&mut owner));
+    let again = restore.reconcile(now()).unwrap();
+    assert_eq!(
+        (again.redone, again.signed_out, again.lifted),
+        (0, 0, false)
+    );
+
+    // A backup that holds receipts of sign-outs restores the same way, twice.
+    sign_out_as(&mut db.app(), direct);
+    owner
+        .batch_execute("INSERT INTO seed_auth_signout_applied SELECT * FROM auth_signout_applied")
+        .unwrap();
+    for _ in 0..2 {
+        db.restore_elsewhere();
+        let done = restore.reconcile(now()).unwrap();
+        assert!(done.lifted && done.redone == 1 && done.signed_out == 1);
+        assert!(flag(
+            &mut owner,
+            "SELECT count(*) = 1 FROM auth_signout_applied"
+        ));
+        assert_eq!(open().unwrap().1, Startup::Ready { redone: 0 });
+    }
+
+    // An id without a file is still lost history, also when a sign-out has the same one.
+    // That is what the receipt of a sign-out from before 0913 looks like.
+    for unknown in [fresh(), direct] {
+        db.restore_backup();
+        assert_eq!(open().unwrap().1, Startup::Ready { redone: 1 });
+        owner
+            .execute(
+                "INSERT INTO auth_ledger_applied (entry_id) VALUES ($1)",
+                &[&unknown],
+            )
+            .unwrap();
+        assert!(matches!(open(), Err(StoreError::Unavailable)));
+        restore.mark_restored().unwrap();
+        assert_eq!(restore.reconcile(now()), Err(StoreError::Unavailable));
+        assert!(restore.fenced().unwrap());
+        assert!(flag(
+            &mut owner,
+            "SELECT count(*) = 2 FROM auth_ledger_applied"
+        ));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sign_out_cannot_claim_a_pending_regional_receipt() {
+    let Some(db) = IdentityDb::with_fixture("signout_claims", |_| {}) else {
+        return;
+    };
+    let mut owner = db.superuser();
+    let dir = tempfile::tempdir().unwrap();
+    let (restore, ledger) = open_offline_org(&db, &mut owner, dir.path());
+    let row = owner
+        .query_one(
+            "SELECT (SELECT enrollment_id FROM regional_auth_bindings), \
+                    (SELECT tenure FROM org_members)",
+            &[],
+        )
+        .unwrap();
+    let recorder = IdentityRecorder::new(ledger.clone(), Arc::new(OsRandom));
+    let pending = [
+        IdentityRevocation::Binding {
+            tenant: TenantId(T),
+            binding_ver: 2,
+            enabled: true,
+        },
+        regional_removal(row.get(0)),
+        IdentityRevocation::RegionalMember {
+            tenant: TenantId(T),
+            actor: ActorId(A),
+            tenure: row.get(1),
+            status: MemberStatus::Suspended,
+            sequence: 1,
+        },
+    ];
+    let mut app = db.app();
+    let mut claim = || {
+        for entry in ledger.read_all().unwrap() {
+            sign_out_as(&mut app, entry.entry_id);
+        }
+    };
+    for revocation in pending {
+        recorder.append(fresh(), revocation, now()).unwrap();
+    }
+    let replayed = "SELECT NOT EXISTS (SELECT FROM regional_auth_bindings) \
+        AND (SELECT binding_ver = 2 FROM org_identity_bindings) \
+        AND (SELECT status = 'suspended' FROM org_members) \
+        AND (SELECT count(*) = 3 FROM auth_ledger_applied) \
+        AND (SELECT count(*) = 3 FROM auth_signout_applied)";
+
+    // The application names each pending entry as its own sign-out first.
+    claim();
+    assert!(flag(
+        &mut owner,
+        "SELECT NOT EXISTS (SELECT FROM auth_ledger_applied)"
+    ));
+    let client = Client::connect(&db.restore_url, NoTls).unwrap();
+    let started = PgIdentityRestore::open(HomeRegion::Eu, client, ledger.clone(), now())
+        .unwrap()
+        .1;
+    assert_eq!(started, Startup::Ready { redone: 3 });
+    assert!(flag(&mut owner, replayed));
+
+    db.restore_elsewhere();
+    claim();
+    let done = restore.reconcile(now()).unwrap();
+    assert!(done.lifted && done.redone == 3);
+    assert!(flag(&mut owner, replayed));
+    assert_eq!(restore.reconcile(now()).unwrap().redone, 0);
+}
+
+#[test]
+fn receipts_of_different_kinds_never_stand_in_for_each_other() {
+    let Some(db) = IdentityDb::create("signout_kinds") else {
+        return;
+    };
+    db.restore_backup();
+    let mut su = db.superuser();
+    let ledger = Arc::new(ObjectLockedIdentityLedger::new(HomeRegion::Eu));
+    let entry_id = fresh();
+    // The sign-outs come first, so that they would hide the device if only ids counted.
+    for revocation in [
+        IdentityRevocation::Session {
+            tenant: TenantId(T),
+            handle_mac: Mac32::from_bytes(HANDLE),
+        },
+        IdentityRevocation::Family {
+            tenant: TenantId(T),
+            family: F,
+        },
+        IdentityRevocation::Device {
+            tenant: TenantId(T),
+            device: DeviceId(D),
+        },
+    ] {
+        ledger
+            .append_locked(&IdentityLedgerEntry {
+                entry_id,
+                region: HomeRegion::Eu,
+                revoked_at: now(),
+                revocation,
+            })
+            .unwrap();
+    }
+    let mut app = db.app();
+    let mut tx = app_tx(&mut app);
+    tx.query(
+        "SELECT * FROM auth_revoke_families_for_sid($1, $2)",
+        &[&[0x23u8; 32].as_slice(), &entry_id],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let holds = |su: &mut Client, signouts: i64| {
+        assert!(session_revoked(su) && family_revoked(su));
+        assert!(flag(su, "SELECT status = 'revoked' FROM devices"));
+        assert!(flag(
+            su,
+            &format!(
+                "SELECT (SELECT count(*) = 1 FROM auth_ledger_applied) \
+                    AND (SELECT count(*) = {signouts} FROM auth_signout_applied)"
+            )
+        ));
+    };
+    assert!(!session_revoked(&mut su) && !family_revoked(&mut su));
+    assert_eq!(db.restore(&ledger).1, Startup::Ready { redone: 3 });
+    holds(&mut su, 3);
+    assert_eq!(db.restore(&ledger).1, Startup::Ready { redone: 0 });
+
+    db.restore_elsewhere();
+    let (restore, started) = db.restore(&ledger);
+    assert_eq!(started, Startup::Fenced);
+    let done = restore.reconcile(now()).unwrap();
+    assert!(done.lifted && done.redone == 3);
+    holds(&mut su, 2);
+    assert_eq!(restore.reconcile(now()).unwrap().redone, 0);
+}
+
+/// Before 0913 a sign-out left its id with the lasting changes, without its kind. Such a
+/// row proves nothing, so the sign-out is made once more and then has its own receipt.
+#[test]
+fn sign_outs_recorded_before_their_own_receipts_are_made_again_once() {
+    let Some(db) = IdentityDb::create("signout_upgrade") else {
+        return;
+    };
+    let mut su = db.superuser();
+    let mut covered = 0;
+    for op in IDENTITY_OPS {
+        db.restore_backup();
+        let ledger = Arc::new(ObjectLockedIdentityLedger::new(HomeRegion::Eu));
+        let entry = run_op(&db, &ledger, op);
+        if ledger.read_all().unwrap()[0].revocation.durability() == Durability::Required {
+            continue;
+        }
+        covered += 1;
+        su.batch_execute(
+            "INSERT INTO auth_ledger_applied SELECT entry_id, applied_at FROM auth_signout_applied; \
+             DELETE FROM auth_signout_applied; \
+             DELETE FROM seed_auth_ledger_applied; \
+             INSERT INTO seed_auth_ledger_applied SELECT * FROM auth_ledger_applied;",
+        )
+        .unwrap();
+        let both = |su: &mut Client| {
+            flag(
+                su,
+                &format!(
+                    "SELECT (SELECT array_agg(entry_id) = ARRAY['{entry}'::uuid] \
+                               FROM auth_ledger_applied) \
+                        AND (SELECT array_agg(entry_id) = ARRAY['{entry}'::uuid] \
+                               FROM auth_signout_applied)"
+                ),
+            )
+        };
+        for redone in [1, 0] {
+            let (_, started) = db.restore(&ledger);
+            assert_eq!(started, Startup::Ready { redone }, "{}", op.name);
+            assert!(both(&mut su), "{}", op.name);
+        }
+
+        // The backup has only the older receipt.
+        db.restore_elsewhere();
+        let (restore, started) = db.restore(&ledger);
+        assert_eq!(started, Startup::Fenced, "{}", op.name);
+        let done = restore.reconcile(now()).unwrap();
+        assert!(done.lifted && done.redone == 1, "{}", op.name);
+        assert!((op.holds)(&mut su) && both(&mut su), "{}", op.name);
+        assert_eq!(restore.reconcile(now()).unwrap().redone, 0, "{}", op.name);
+        su.batch_execute("DELETE FROM seed_auth_ledger_applied")
+            .unwrap();
+    }
+    assert_eq!(covered, 5);
+}
+
 #[cfg(unix)]
 #[test]
 fn disabled_org_binding_requires_a_new_version_and_matching_settings() {
@@ -2586,7 +2934,8 @@ fn a_conflicting_enrollment_rolls_back_replay_until_the_correct_snapshot_is_rest
     assert!(flag(
         &mut su,
         "SELECT NOT EXISTS (SELECT FROM regional_auth_bindings) \
-            AND (SELECT count(*) = 2 FROM auth_ledger_applied)"
+            AND (SELECT count(*) = 1 FROM auth_ledger_applied) \
+            AND (SELECT count(*) = 1 FROM auth_signout_applied)"
     ));
     assert_eq!(restore.reconcile(now()).unwrap().redone, 0);
 }
@@ -2789,6 +3138,13 @@ fn a_revocation_without_its_ledger_entry_is_refused() {
         &mut app,
         &format!("SELECT * FROM auth_revoke_session({handle}, NULL)"),
     );
+    for sql in [
+        format!("SELECT * FROM auth_revoke_sessions_for_sid('{ISS}', {handle}, NULL)"),
+        format!("SELECT auth_revoke_family('{T}', '{F}', NULL)"),
+        format!("SELECT * FROM auth_revoke_families_for_sid({handle}, NULL)"),
+    ] {
+        refused(&mut app, &sql);
+    }
     refused(
         &mut app,
         "SELECT auth_end_membership('00000000-0000-0000-0000-0000001d0001', \
@@ -2834,6 +3190,16 @@ fn a_revocation_without_its_ledger_entry_is_refused() {
         "UPDATE auth_restore_state SET reconcile_pending = false",
     );
     refused(&mut app, "DELETE FROM auth_ledger_applied");
+    // Nor can it read, forge or remove a receipt of a sign-out.
+    for sql in [
+        "SELECT * FROM auth_signout_applied",
+        "INSERT INTO auth_signout_applied VALUES (gen_random_uuid(), 'session', now())",
+        "DELETE FROM auth_signout_applied",
+        "SELECT auth_record_signout(gen_random_uuid(), 'session')",
+        "SELECT * FROM auth_signout_applied_ids('{}', '{}')",
+    ] {
+        refused(&mut app, sql);
+    }
     // Only the restore role fences, reads what is applied, and lifts.
     refused(&mut app, "SELECT auth_restore_fence()");
     refused(&mut app, "SELECT * FROM auth_ledger_applied_ids('{}')");
@@ -2847,7 +3213,8 @@ fn a_revocation_without_its_ledger_entry_is_refused() {
     assert!(!session_revoked(&mut db.superuser()));
     assert!(!flag(
         &mut db.superuser(),
-        "SELECT EXISTS (SELECT 1 FROM auth_ledger_applied)"
+        "SELECT EXISTS (SELECT 1 FROM auth_ledger_applied) \
+             OR EXISTS (SELECT 1 FROM auth_signout_applied)"
     ));
 }
 
@@ -2886,6 +3253,13 @@ fn a_sign_out_without_the_ledger_still_ends_the_session_on_postgres() {
         RefreshRotation::Reused
     );
     assert!(family_revoked(&mut su));
+    // Neither looks like a lasting change whose ledger entry was lost.
+    assert!(flag(
+        &mut su,
+        "SELECT NOT EXISTS (SELECT FROM auth_ledger_applied) \
+            AND (SELECT array_agg(entry_kind ORDER BY entry_kind) = ARRAY['family', 'session'] \
+                   FROM auth_signout_applied)"
+    ));
     // A device removal outlasts the restore's sign-out: refused until the ledger is back.
     let device = IdentityRevocation::Device {
         tenant: TenantId(T),
@@ -3164,7 +3538,14 @@ fn the_app_role_writes_identity_tables_only_as_listed() {
     };
     let mut su = db.superuser();
     let mut tables: Vec<String> = IDENTITY_TABLES.iter().map(|t| (*t).to_owned()).collect();
-    tables.extend(["auth_ledger_applied", "auth_restore_state"].map(String::from));
+    tables.extend(
+        [
+            "auth_ledger_applied",
+            "auth_signout_applied",
+            "auth_restore_state",
+        ]
+        .map(String::from),
+    );
     let mut found = BTreeSet::new();
     for row in su
         .query(
@@ -3228,6 +3609,9 @@ enum Why {
     /// It ends something, under a ledger entry: the [`IDENTITY_OPS`] rows (or, for the
     /// in-memory stores, the [`IDENTITY_KINDS`]) that cover it.
     Rows(&'static [&'static str]),
+    /// It signs out, under a receipt of this kind and never one of a lasting change: the
+    /// [`IDENTITY_OPS`] rows that cover it.
+    SignOut(&'static str, &'static [&'static str]),
     /// The restore-only function atomically claims its own entry before deleting.
     RegionalReplay,
     /// It takes nothing away a restore could bring back, and why.
@@ -3299,23 +3683,23 @@ const IDENTITY_SQL_WRITES: &[(&str, Why)] = &[
     ),
     (
         "0609_identity_restore.sql::auth_rotate_refresh",
-        Rows(&["refresh secret reused"]),
+        No("replaced in 0913 with a receipt of its own"),
     ),
     (
         "0609_identity_restore.sql::auth_revoke_session",
-        Rows(&["sign-out"]),
+        No("replaced in 0913 with a receipt of its own"),
     ),
     (
         "0609_identity_restore.sql::auth_revoke_sessions_for_sid",
-        Rows(&["upstream sign-out (password change, account closed)"]),
+        No("replaced in 0913 with a receipt of its own"),
     ),
     (
         "0609_identity_restore.sql::auth_revoke_family",
-        Rows(&["native sign-out"]),
+        No("replaced in 0913 with a receipt of its own"),
     ),
     (
         "0609_identity_restore.sql::auth_revoke_families_for_sid",
-        Rows(&["native upstream sign-out"]),
+        No("replaced in 0913 with a receipt of its own"),
     ),
     (
         "0609_identity_restore.sql::auth_revoke_device",
@@ -3352,6 +3736,29 @@ const IDENTITY_SQL_WRITES: &[(&str, Why)] = &[
             "organization provider turned off",
         ]),
     ),
+    (
+        "0913_signout_receipts.sql::auth_rotate_refresh",
+        Why::SignOut("family", &["refresh secret reused"]),
+    ),
+    (
+        "0913_signout_receipts.sql::auth_revoke_session",
+        Why::SignOut("session", &["sign-out"]),
+    ),
+    (
+        "0913_signout_receipts.sql::auth_revoke_sessions_for_sid",
+        Why::SignOut(
+            "sessions_for_sid",
+            &["upstream sign-out (password change, account closed)"],
+        ),
+    ),
+    (
+        "0913_signout_receipts.sql::auth_revoke_family",
+        Why::SignOut("family", &["native sign-out"]),
+    ),
+    (
+        "0913_signout_receipts.sql::auth_revoke_families_for_sid",
+        Why::SignOut("families_for_sid", &["native upstream sign-out"]),
+    ),
 ];
 
 #[test]
@@ -3384,6 +3791,21 @@ fn every_migration_that_writes_an_identity_table_is_accounted_for() {
                 assert!(
                     found[*at].contains("auth_record_applied p_entry"),
                     "{at} ends something without recording its ledger entry"
+                );
+                for name in *names {
+                    assert!(rows.contains(name), "{at}: no row named {name}");
+                    used.insert(*name);
+                }
+            }
+            Why::SignOut(kind, names) => {
+                let sql = &found[*at];
+                assert!(
+                    sql.contains(&format!("auth_record_signout p_entry {kind} ")),
+                    "{at} signs out without a receipt of its kind"
+                );
+                assert!(
+                    !sql.contains("auth_record_applied") && !sql.contains("auth_ledger_applied"),
+                    "{at} signs out under the receipt of a lasting change"
                 );
                 for name in *names {
                     assert!(rows.contains(name), "{at}: no row named {name}");

@@ -122,6 +122,7 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
             "0605_", "0606_", "0607_", "0608_", "0609_", "0610_", "0611_", "0612_", "0613_",
             "0614_", "0803_", "0804_", "0805_", "0806_", "0807_", "0901_", "0902_", "0903_",
             "0904_", "0905_", "0906_", "0907_", "0908_", "0909_", "0910_", "0911_", "0912_",
+            "0913_",
         ]
         .iter()
         .any(|prefix| id.starts_with(prefix))
@@ -168,6 +169,7 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
             "0910_regional_membership",
             "0911_regional_org_revocation",
             "0912_workspace_member_tenure",
+            "0913_signout_receipts",
         ]
     );
 }
