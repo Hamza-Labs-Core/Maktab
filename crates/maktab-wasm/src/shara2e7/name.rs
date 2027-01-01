@@ -7,6 +7,7 @@ use shara2e7_core::edit::{families, ElementKind, KeptKind, ShapeKind, SlideEleme
 pub(crate) fn name_of(el: &SlideElement) -> ObjectName {
     let (en, ar) = match &el.kind {
         ElementKind::Chart(_) => ("Chart", "مخطط بياني"),
+        ElementKind::SmartArt(_) => ("SmartArt", "SmartArt"),
         ElementKind::Shape { shape, .. } => shape_name(shape),
         ElementKind::Image { .. } => ("Picture", "صورة"),
         ElementKind::Table { .. } => ("Table", "جدول"),

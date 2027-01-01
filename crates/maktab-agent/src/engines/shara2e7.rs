@@ -11,6 +11,7 @@ use maktab_protocol::agents::{
 };
 use serde::{Deserialize, Serialize};
 use shara2e7_core::{
+    diagram::SmartArt,
     edit::{
         Arrived, Background, DeckSession, Design, EditableSlide, ElementKind, ShapeKind,
         SlideAspect, SlideElement, SlideLayoutKind, Stack, TextAlign, TextParagraph, TextRun,
@@ -161,6 +162,12 @@ fn text_of(paragraphs: &[TextParagraph]) -> String {
     lines.join("\n")
 }
 
+/// The labels of a diagram, one after the other.
+fn labels_of(art: &SmartArt) -> String {
+    let labels: Vec<&str> = art.nodes().iter().map(|node| node.text.as_str()).collect();
+    labels.join("\n")
+}
+
 fn element_text(element: &SlideElement) -> String {
     match &element.kind {
         ElementKind::Shape { paragraphs, .. } => text_of(paragraphs),
@@ -173,6 +180,7 @@ fn element_text(element: &SlideElement) -> String {
         }
         ElementKind::Image { alt, .. } => alt.clone(),
         ElementKind::Chart(_) => element.description().to_owned(),
+        ElementKind::SmartArt(art) => labels_of(art),
         ElementKind::Kept { name, .. } => name.clone(),
     }
 }
@@ -183,6 +191,7 @@ const fn element_kind(element: &SlideElement) -> &'static str {
         ElementKind::Table { .. } => "table",
         ElementKind::Image { .. } => "picture",
         ElementKind::Chart(_) => "chart",
+        ElementKind::SmartArt(_) => "diagram",
         ElementKind::Kept { .. } => "object",
     }
 }
@@ -1177,6 +1186,12 @@ fn element_look(element: &SlideElement) -> String {
         ElementKind::Chart(chart) => {
             let _ = write!(look, "|{chart:?}");
         }
+        ElementKind::SmartArt(art) => {
+            let _ = write!(look, "|{}|{}", art.family().id(), art.rtl);
+            for node in art.nodes() {
+                let _ = write!(look, "\u{5}{}|{}", node.level, node.text);
+            }
+        }
         ElementKind::Kept { what, name, .. } => {
             let _ = write!(look, "|{what:?}|{name}");
         }
@@ -1189,9 +1204,11 @@ fn background_look(slide: &EditableSlide) -> String {
         Some(Background::Picture { bytes, opacity, .. }) => {
             format!("{}|{opacity}", hex(&sha256(bytes)))
         }
-        Some(fill @ (Background::Linear { .. } | Background::Pattern { .. })) => {
-            format!("{fill:?}")
-        }
+        Some(
+            fill @ (Background::Linear { .. }
+            | Background::Radial { .. }
+            | Background::Pattern { .. }),
+        ) => format!("{fill:?}"),
         _ => format!("{:?}", plain_background(slide)),
     }
 }

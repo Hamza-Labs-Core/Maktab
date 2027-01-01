@@ -11,6 +11,7 @@ use crate::studio::{clipped, ObjectKind, SlideObject, StudioCommand};
 use crate::text_window::{EditBlock, EditTarget};
 use crate::tiles::{scale_of, PixelRect, Rounding, Surface};
 use maktab_protocol::web::LocalFormat;
+use shara2e7_core::diagram::SmartArt;
 use shara2e7_core::edit::{DeckSession, ElementKind, TextParagraph};
 use shara2e7_core::{Box2, Deck, Item, Slide, Transform};
 use std::cell::OnceCell;
@@ -136,6 +137,12 @@ impl Shara2e7Engine {
 fn text_of(lines: &[TextParagraph]) -> String {
     let lines: Vec<_> = lines.iter().map(TextParagraph::plain_text).collect();
     lines.join("\n")
+}
+
+/// The labels of a diagram. They are no paragraphs of the slide and have no number there.
+fn labels_of(art: &SmartArt) -> String {
+    let labels: Vec<_> = art.nodes().iter().map(|node| node.text.as_str()).collect();
+    labels.join("\n")
 }
 
 impl DocumentEngine for Shara2e7Engine {
@@ -281,6 +288,7 @@ impl DocumentEngine for Shara2e7Engine {
                             ElementKind::Table { .. } => (ObjectKind::Table, String::new()),
                             ElementKind::Image { alt, .. } => (ObjectKind::Picture, alt.clone()),
                             ElementKind::Chart(_) => (ObjectKind::Chart, String::new()),
+                            ElementKind::SmartArt(art) => (ObjectKind::Other, labels_of(art)),
                             ElementKind::Kept { name, .. } => (ObjectKind::Other, name.clone()),
                         };
                         SlideObject {
