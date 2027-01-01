@@ -1978,11 +1978,7 @@ fn an_object_the_editor_has_no_tools_for_moves_and_is_saved() {
     let (_, Payload::Bytes(saved)) = h.send(Request::Export(LocalFormat::Pptx), None) else {
         panic!("the deck is not saved");
     };
-    let deck = shara2e7_core::open(&saved).expect("a deck");
-    let (again, flattened) =
-        shara2e7_core::edit::DeckSession::import(&deck, |_| unreachable!("nothing is flattened"))
-            .expect("an editable deck");
-    assert!(!flattened);
+    let again = edited(&saved);
     let kept = again.slides()[0].elements.last().expect("the connector");
     assert!(matches!(
         &kept.kind,
@@ -1990,6 +1986,89 @@ fn an_object_the_editor_has_no_tools_for_moves_and_is_saved() {
     ));
     assert!((kept.bounds.x - link.bounds.x() - 30.0).abs() < 0.01);
     assert!((kept.bounds.y - link.bounds.y() + 20.0).abs() < 0.01);
+}
+
+/// SmartArt with `labels` on a slide that says "Plan": the deck as it is edited, its slide and
+/// the state it begins with.
+fn deck_with_diagram(labels: [&str; 3], rtl: bool) -> (Shara2e7Harness, u64, [u8; 32]) {
+    use shara2e7_core::diagram::{Family, Node, SmartArt};
+    let (mut h, ..) = deck_with_text();
+    let (_, Payload::Bytes(plain)) = h.send(Request::Export(LocalFormat::Pptx), None) else {
+        panic!("the deck is not saved");
+    };
+    let mut deck = edited(&plain);
+    let nodes = labels.map(|label| Node::new(label, 0)).to_vec();
+    let art = SmartArt::new(Family::Cycle, nodes, rtl).expect("a diagram");
+    let place = shara2e7_core::Box2::new(560.0, 200.0, 320.0, 240.0);
+    deck.add_element(0, place, shara2e7_core::edit::ElementKind::SmartArt(art))
+        .expect("a place on the slide");
+    let bytes = shara2e7_core::write::write_pptx_bytes(&deck).expect("a file");
+
+    let mut h = Shara2e7Harness::ready();
+    let open = Request::Open {
+        format: LocalFormat::Pptx,
+        len: bytes.len() as u32,
+    };
+    assert!(matches!(h.send(open, Some(&bytes)).0, Reply::Opened(_)));
+    let begun = state_after(&mut h, 1, SceneOp::BeginDeckEdit);
+    let slide = h.inspect().slides[0].id;
+    (h, slide, begun)
+}
+
+/// The objects of a saved deck, as the engine reads them.
+fn edited(file: &[u8]) -> shara2e7_core::edit::DeckSession {
+    let deck = shara2e7_core::open(file).expect("a deck");
+    let (deck, flattened) =
+        shara2e7_core::edit::DeckSession::import(&deck, |_| unreachable!("nothing is flattened"))
+            .expect("an editable deck");
+    assert!(!flattened);
+    deck
+}
+
+#[test]
+fn smartart_shows_its_labels_moves_as_a_whole_and_is_saved() {
+    for (labels, rtl) in [
+        (["Plan it", "Build it", "Ship it"], false),
+        (["التخطيط", "التنفيذ", "التسليم"], true),
+    ] {
+        let (mut h, slide, begun) = deck_with_diagram(labels, rtl);
+        let detail = h.slide_detail(slide);
+        let art = detail.shapes.last().expect("the diagram");
+        assert_eq!(art.text, labels.join("\n"));
+        assert_eq!((art.rtl, art.editable), (rtl, false));
+        assert_eq!((&art.name, &art.look), (&None, &None));
+        let others = &detail.shapes[..detail.shapes.len() - 1];
+        assert!(others.iter().any(|shape| shape.text == "Plan"));
+
+        let target = SceneTarget::Shape {
+            slide,
+            shape: art.id,
+        };
+        let delta = SceneDelta::new(30.0, -20.0).unwrap();
+        let moved = state_after(&mut h, 2, SceneOp::Move { target, delta });
+        assert_ne!(moved, begun);
+        assert_eq!(state_after(&mut h, 3, SceneOp::Undo), begun);
+        assert_eq!(state_after(&mut h, 4, SceneOp::Redo), moved);
+
+        let (_, Payload::Bytes(saved)) = h.send(Request::Export(LocalFormat::Pptx), None) else {
+            panic!("the deck is not saved");
+        };
+        let again = edited(&saved);
+        let last = again.slides()[0].elements.last().expect("the diagram");
+        let kept = again.smart_art(0, last.id).expect("SmartArt");
+        let words: Vec<_> = kept.nodes().iter().map(|node| node.text.as_str()).collect();
+        assert_eq!((words.as_slice(), kept.rtl), (&labels[..], rtl));
+        assert!((last.bounds.x - 590.0).abs() < 0.01);
+        assert!((last.bounds.y - 180.0).abs() < 0.01);
+    }
+}
+
+#[test]
+fn smartart_without_words_is_named() {
+    let (mut h, slide, _) = deck_with_diagram([""; 3], false);
+    let art = h.slide_detail(slide).shapes.pop().expect("the diagram");
+    let name = art.name.map(|name| (name.en, name.ar));
+    assert_eq!(name, Some(("SmartArt".to_owned(), "SmartArt".to_owned())));
 }
 
 /// `macros.pptx` has a box that grows, text at the bottom, sideways and upside down, a

@@ -7,7 +7,7 @@ use maktab_mobile::ink::{InkFitter, InkSample, InkStroke};
 use maktab_mobile::session::{EditRequest, StudioReceipt};
 use maktab_mobile::studio::{
     ArrangeWay, CellArea, FieldIssue, FieldType, FillWay, FormFieldInfo, FormInfo, LayerInfo,
-    SlideObject, TextAlign, TextList, TextLook, TextStyle,
+    ObjectKind, SlideObject, TextAlign, TextList, TextLook, TextStyle,
 };
 use maktab_mobile::text_window::EditTarget;
 use maktab_mobile::{
@@ -15,6 +15,12 @@ use maktab_mobile::{
 };
 use maktab_protocol::collab::{decode_frame, encode_frame, FrameBody, OfferMetadata};
 use maktab_protocol::{ActorId, DocumentId};
+use shara2e7_core::{
+    diagram::{Family, Node, SmartArt},
+    edit::{DeckSession, ElementKind},
+    write::write_pptx_bytes,
+    Box2,
+};
 use std::sync::Arc;
 use support::{config, draw, settled, Host};
 
@@ -955,6 +961,59 @@ fn deck(host: &Host) -> Vec<u8> {
     settled(&deck);
     let odp = deck.export_as("odp".into()).unwrap();
     host.staged(&odp.id)
+}
+
+/// SmartArt is one object of its slide. Its labels are no texts that can be typed in, so the
+/// numbers of the texts after it stay what they are.
+#[test]
+fn smartart_is_an_object_and_no_text_of_the_presentation() {
+    let host = Host::new(true);
+    let odp = deck(&host);
+    let opened = shara2e7_core::open(&odp).unwrap();
+    let (mut deck, _) =
+        DeckSession::import(&opened, |_| unreachable!("no slide becomes a picture")).unwrap();
+    let open = |deck: &DeckSession| {
+        let file = write_pptx_bytes(deck).unwrap();
+        let session = host.open_staged(&host.stage(&file)).unwrap();
+        assert!(settled(&session).studio);
+        session
+    };
+    let before = open(&deck);
+    let labels = ["Director", "Sales", "الدعم"];
+    let nodes = labels.map(|label| Node::new(label, 0)).to_vec();
+    let art = SmartArt::new(Family::Process, nodes, false).unwrap();
+    let place = Box2::new(300.0, 200.0, 400.0, 160.0);
+    deck.add_element(0, place, ElementKind::SmartArt(art))
+        .unwrap();
+    let session = open(&deck);
+
+    let objects = session.slide_objects(0).unwrap();
+    let (diagram, others) = objects.split_last().unwrap();
+    assert_eq!(others, before.slide_objects(0).unwrap());
+    assert_eq!(diagram.kind, ObjectKind::Other);
+    assert_eq!(diagram.text, labels.join("\n"));
+    assert!(close_to(diagram, [300.0, 200.0, 400.0, 160.0]));
+    let texts = all_texts(&before);
+    assert!(!texts.is_empty());
+    assert_eq!(all_texts(&session), texts);
+
+    let command = StudioCommand::PlaceObject {
+        slide: 0,
+        object: diagram.object,
+        x: 340.0,
+        y: 220.0,
+        width: 300.0,
+        height: 120.0,
+    };
+    change(&session, command);
+    let moved = |session: &MobileSession| {
+        let object = session.slide_objects(0).unwrap().pop().unwrap();
+        assert_eq!(object.text, diagram.text);
+        assert!(close_to(&object, [340.0, 220.0, 300.0, 120.0]));
+        assert_eq!(all_texts(session), texts);
+    };
+    moved(&session);
+    moved(&saved(&host, &session));
 }
 
 /// The number of the last slide.
