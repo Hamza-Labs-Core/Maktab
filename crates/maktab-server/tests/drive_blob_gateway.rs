@@ -296,6 +296,7 @@ fn ksa_and_ae_cannot_construct_r2_grant_issuer_or_authorizer() {
             "0911_regional_org_revocation",
             "0912_workspace_member_tenure",
             "0913_signout_receipts",
+            "0914_regional_drive_history",
         ]
     );
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("FORCE ROW LEVEL SECURITY"));

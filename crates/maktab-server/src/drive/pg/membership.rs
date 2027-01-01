@@ -1,6 +1,7 @@
 //! Offline, dedicated workspace membership recovery. There is no serving
 //! caller. Stop all other writers and restore jobs through the final commit.
 mod history;
+mod observation;
 
 use super::{verify_runtime_login_role, PgDriveTx};
 use crate::drive::acl::AclTxBackend;
@@ -8,7 +9,7 @@ use crate::drive::{DriveDbRole, DriveError, DriveTxBackend};
 pub use history::MembershipLedger;
 use history::Receipt;
 use maktab_protocol::{auth::UnixTime, drive::DriveErrorCode, ActorId};
-use postgres::Client;
+use postgres::{Client, Row};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
@@ -71,6 +72,7 @@ impl Restriction {
     }
 }
 
+#[derive(PartialEq)]
 struct Member {
     tenure: Uuid,
     active: bool,
@@ -86,6 +88,7 @@ struct Applied {
     checksum: Option<Vec<u8>>,
 }
 
+#[derive(PartialEq)]
 struct Snapshot {
     epoch: i64,
     pending: bool,
@@ -114,7 +117,7 @@ fn snapshot(tx: &mut PgDriveTx<'_>, history: &[Receipt]) -> Result<Snapshot, Dri
         .map_err(unavailable)?;
     let epoch: i64 = row.get(0);
     let pending: bool = row.get(1);
-    let mut ids: HashMap<Uuid, Applied> = tx
+    let applied = tx
         .raw()
         .query(
             "SELECT entry_id, audit_pending, membership_after, membership_limit, membership_checksum
@@ -122,18 +125,7 @@ fn snapshot(tx: &mut PgDriveTx<'_>, history: &[Receipt]) -> Result<Snapshot, Dri
          WHERE tenant_id=$1 AND workspace_id=$2",
             &[&scope.tenant_id.0, &scope.workspace_id.0],
         )
-        .map_err(unavailable)?
-        .iter()
-        .map(|r| {
-            let record = Applied {
-                audit: r.get(1),
-                after: r.get(2),
-                limit: r.get(3),
-                checksum: r.get(4),
-            };
-            (r.get(0), record)
-        })
-        .collect();
+        .map_err(unavailable)?;
 
     // The admin holds the rows through validation and mutation. The app
     // can only read them. All ordinary writers must lock the workspace first.
@@ -146,17 +138,42 @@ fn snapshot(tx: &mut PgDriveTx<'_>, history: &[Receipt]) -> Result<Snapshot, Dri
             )
             .map_err(unavailable)?;
     }
-    let mut members = HashMap::new();
-    let mut tenures = HashMap::new();
-    for row in tx
+    let members = tx
         .raw()
         .query(
             "SELECT principal_id, tenure, active, kind='guest', expires_at FROM workspace_members
          WHERE tenant_id=$1 AND workspace_id=$2",
             &[&scope.tenant_id.0, &scope.workspace_id.0],
         )
-        .map_err(unavailable)?
-    {
+        .map_err(unavailable)?;
+    validate_snapshot(history, epoch, pending, applied, members)
+}
+
+// Recovery and private identity observation use different database roles.
+// Keep one interpretation of applied outcomes, tenure chains and expiry caps.
+fn validate_snapshot(
+    history: &[Receipt],
+    epoch: i64,
+    pending: bool,
+    applied_rows: Vec<Row>,
+    member_rows: Vec<Row>,
+) -> Result<Snapshot, DriveError> {
+    let mut ids: HashMap<Uuid, Applied> = applied_rows
+        .iter()
+        .map(|r| {
+            let record = Applied {
+                audit: r.get(1),
+                after: r.get(2),
+                limit: r.get(3),
+                checksum: r.get(4),
+            };
+            (r.get(0), record)
+        })
+        .collect();
+
+    let mut members = HashMap::new();
+    let mut tenures = HashMap::new();
+    for row in member_rows {
         let actor = ActorId(row.get(0));
         let tenure: Uuid = row.get(1);
         if actor.0.is_nil() || tenure.is_nil() || tenures.insert(tenure, actor).is_some() {

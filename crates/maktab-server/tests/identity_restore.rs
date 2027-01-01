@@ -41,6 +41,8 @@ use maktab_server::auth::session::SessionError;
 use maktab_server::auth::store::{AuthStore, StoreError};
 use maktab_server::auth::MemberStatus;
 use maktab_server::db::BEGIN_APP_TRANSACTION_SQL;
+#[cfg(unix)]
+use maktab_server::drive::pg::membership::{MembershipLedger, Restriction};
 use maktab_server::http::{Method, RequestHead};
 use postgres::{Client, NoTls, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1346,6 +1348,34 @@ fn single_tenant_history_cannot_replay_or_lift_outside_its_scope() {
 }
 
 #[cfg(unix)]
+fn workspace_ledger(
+    scope: maktab_protocol::drive::DriveScope,
+) -> (tempfile::TempDir, MembershipLedger) {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger =
+        MembershipLedger::provision(&dir.path().canonicalize().unwrap(), scope, fresh()).unwrap();
+    (dir, ledger)
+}
+
+// Only the disposable database opts in. Give the login no table access.
+#[cfg(unix)]
+fn enable_drive_observation(owner: &mut Client) {
+    owner.batch_execute(
+        "BEGIN;
+         GRANT maktab_storage_definer, maktab_collab_definer TO CURRENT_USER WITH INHERIT FALSE, SET TRUE;
+         SET LOCAL ROLE maktab_storage_definer;
+         GRANT EXECUTE ON FUNCTION public.auth_lock_drive_workspace(uuid,uuid,text),
+             public.auth_drive_receipts(uuid,uuid,text) TO maktab_identity_restore;
+         RESET ROLE;
+         SET LOCAL ROLE maktab_collab_definer;
+         GRANT EXECUTE ON FUNCTION public.auth_drive_members(uuid,uuid,text) TO maktab_identity_restore;
+         RESET ROLE;
+         REVOKE maktab_storage_definer, maktab_collab_definer FROM CURRENT_USER GRANTED BY CURRENT_USER;
+         COMMIT;"
+    ).unwrap();
+}
+
+#[cfg(unix)]
 fn regional_workspace(
     owner: &mut Client,
     region: HomeRegion,
@@ -1416,6 +1446,7 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
         };
         let mut owner = db.superuser();
         let scope = regional_workspace(&mut owner, region);
+        let (_drive_dir, drive) = workspace_ledger(scope);
         let qa = AuthEnvironment::Qa;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -1434,7 +1465,7 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
         let (restore, started) =
             PgIdentityRestore::open(region, connection, ledger.clone(), at).unwrap();
         assert_eq!(started, Startup::Ready { redone: 0 });
-        let check = || restore.check_regional_membership(scope, 1, &evidence, &clock);
+        let check = || restore.check_regional_membership(scope, &drive, 1, &evidence, &clock);
         let denied = Err(StoreError::Unavailable);
         assert_eq!(check(), denied);
         // Synthetic opt-in on this database only. No table grants.
@@ -1451,13 +1482,15 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
                  COMMIT;",
             )
             .unwrap();
+        assert_eq!(check(), denied, "identity opt-in alone is insufficient");
+        enable_drive_observation(&mut owner);
         assert_eq!(check(), Ok(()));
         for other in [HomeRegion::Eu, HomeRegion::Us, HomeRegion::MeKsa] {
             if other != region {
                 // Even an identical account and subject cannot cross web clients.
                 let foreign = removal_evidence(other, "restore-user", "restore-subject");
                 assert_eq!(
-                    restore.check_regional_membership(scope, 1, &foreign, &clock),
+                    restore.check_regional_membership(scope, &drive, 1, &foreign, &clock),
                     denied
                 );
             }
@@ -1475,7 +1508,7 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
             .restore(&Arc::new(ObjectLockedIdentityLedger::new(region)))
             .0;
         assert_eq!(
-            unscoped.check_regional_membership(scope, 1, &evidence, &clock),
+            unscoped.check_regional_membership(scope, &drive, 1, &evidence, &clock),
             denied
         );
         for wrong in [
@@ -1493,7 +1526,7 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
             },
         ] {
             assert_eq!(
-                restore.check_regional_membership(wrong, 1, &evidence, &clock),
+                restore.check_regional_membership(wrong, &drive, 1, &evidence, &clock),
                 denied
             );
         }
@@ -1502,7 +1535,7 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
             removal_evidence(region, "restore-user", "changed-subject"),
         ] {
             assert_eq!(
-                restore.check_regional_membership(scope, 1, &other, &clock),
+                restore.check_regional_membership(scope, &drive, 1, &other, &clock),
                 denied
             );
         }
@@ -1510,7 +1543,13 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
         assert_eq!(check(), denied);
         clock.set(at);
         assert_eq!(
-            restore.check_regional_membership(scope, 1, &evidence, &Expiring(ManualClock::new(at))),
+            restore.check_regional_membership(
+                scope,
+                &drive,
+                1,
+                &evidence,
+                &Expiring(ManualClock::new(at))
+            ),
             denied
         );
         for change in [
@@ -1573,8 +1612,9 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
                 &[&T, &wrong_home.workspace_id.0, &A],
             )
             .unwrap();
+        let (_other_dir, other_drive) = workspace_ledger(wrong_home);
         assert_eq!(
-            restore.check_regional_membership(wrong_home, 1, &evidence, &clock),
+            restore.check_regional_membership(wrong_home, &other_drive, 1, &evidence, &clock),
             denied
         );
         assert!(ledger.read_all().unwrap().is_empty());
@@ -1638,7 +1678,7 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
             Some(1)
         );
         assert_eq!(
-            restore.check_regional_membership(scope, 2, &evidence, &clock),
+            restore.check_regional_membership(scope, &drive, 2, &evidence, &clock),
             denied
         );
         owner.batch_execute(
@@ -1646,7 +1686,7 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
              SELECT tenant_id,issuer,client_id,false,2 FROM org_members CROSS JOIN regional_auth_bindings",
         ).unwrap();
         assert_eq!(
-            restore.check_regional_membership(scope, 2, &evidence, &clock),
+            restore.check_regional_membership(scope, &drive, 2, &evidence, &clock),
             Ok(())
         );
         assert_eq!(check(), denied);
@@ -1671,6 +1711,7 @@ fn enable_org_operations(owner: &mut Client) {
 #[cfg(unix)]
 fn open_offline_org(
     db: &IdentityDb,
+    region: HomeRegion,
     owner: &mut Client,
     root: &std::path::Path,
 ) -> (PgIdentityRestore, Arc<dyn IdentityLedgerSink>) {
@@ -1683,7 +1724,7 @@ fn open_offline_org(
     let ledger = Arc::new(
         SingleTenantBindingLedger::provision(
             &root,
-            HomeRegion::Eu,
+            region,
             AuthEnvironment::Qa,
             TenantId(T),
             fresh(),
@@ -1694,9 +1735,311 @@ fn open_offline_org(
     enable_org_operations(owner);
     let client = Client::connect(&db.restore_url, NoTls).unwrap();
     let (restore, started) =
-        PgIdentityRestore::open(HomeRegion::Eu, client, ledger.clone(), now()).unwrap();
+        PgIdentityRestore::open(region, client, ledger.clone(), now()).unwrap();
     assert_eq!(started, Startup::Ready { redone: 0 });
     (restore, ledger)
+}
+
+#[cfg(unix)]
+fn drive_tenure(owner: &mut Client, actor: Uuid) -> Uuid {
+    owner
+        .query_one(
+            "SELECT tenure FROM workspace_members WHERE principal_id=$1",
+            &[&actor],
+        )
+        .unwrap()
+        .get(0)
+}
+
+#[cfg(unix)]
+#[test]
+fn observation_requires_current_drive_history_even_with_a_clear_workspace_fence() {
+    use maktab_protocol::{drive::DriveScope, WorkspaceId};
+    use maktab_server::clock::{Clock, ManualClock};
+
+    // Simulate storage losing the pinned tail after the first successful
+    // scan. Cooperative writers cannot do this while the handle is locked.
+    struct LoseTail(std::path::PathBuf, std::sync::atomic::AtomicUsize);
+    impl Clock for LoseTail {
+        fn now(&self) -> UnixTime {
+            if self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1 {
+                std::fs::remove_file(&self.0).unwrap();
+            }
+            UnixTime(support::START_TIME)
+        }
+    }
+
+    for (region, suffix) in [
+        (HomeRegion::MeKsa, "observe_drive_ksa"),
+        (HomeRegion::Eu, "observe_drive_eu"),
+        (HomeRegion::Us, "observe_drive_us"),
+    ] {
+        let Some(db) = IdentityDb::with_fixture(suffix, |_| {}) else {
+            return;
+        };
+        let mut owner = db.superuser();
+        let scope = regional_workspace(&mut owner, region);
+        let identity = tempfile::tempdir().unwrap();
+        let (restore, _) = open_offline_org(&db, region, &mut owner, identity.path());
+        enable_drive_observation(&mut owner);
+        let clock = ManualClock::new(UnixTime(support::START_TIME));
+        let evidence = removal_evidence(region, "restore-user", "restore-subject");
+        let check = |ledger: &MembershipLedger| {
+            restore.check_regional_membership(scope, ledger, 1, &evidence, &clock)
+        };
+        let denied = Err(StoreError::Unavailable);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let id = fresh();
+        let mut drive = MembershipLedger::provision(&root, scope, id).unwrap();
+        let stale = MembershipLedger::open(&root, scope, id, drive.head()).unwrap();
+        let (_other_dir, other) = workspace_ledger(DriveScope {
+            workspace_id: WorkspaceId(fresh()),
+            ..scope
+        });
+        assert_eq!(check(&other), denied);
+        assert_eq!(check(&drive), Ok(()));
+        let mut busy = owner.transaction().unwrap();
+        busy.query_one("SELECT acl_epoch FROM workspaces FOR UPDATE", &[])
+            .unwrap();
+        assert_eq!(check(&drive), denied);
+        busy.rollback().unwrap();
+
+        let mut admin = db.db.connect_admin_role().0;
+        let mut app = db.db.connect_app().0;
+        let original = drive_tenure(&mut owner, A);
+        owner
+            .batch_execute(
+                "CREATE TEMP TABLE original AS TABLE workspace_members;
+             CREATE TEMP TABLE backup AS TABLE workspaces;",
+            )
+            .unwrap();
+        drive
+            .revoke_membership(&mut admin, ActorId(A), original, Restriction::Remove)
+            .unwrap();
+        assert_eq!(check(&drive), denied);
+
+        // Restore a consistent backup from before the restriction. Neither
+        // the identity inputs nor the clear workspace fence reveal the loss.
+        owner
+            .batch_execute(
+                "CREATE TEMP TABLE removal AS TABLE drive_ledger_applied;
+                 DELETE FROM drive_ledger_applied;
+                 DELETE FROM workspaces;
+                 INSERT INTO workspaces TABLE backup;
+                 INSERT INTO workspace_members TABLE original;",
+            )
+            .unwrap();
+        assert!(flag(
+            &mut owner,
+            "SELECT NOT reconcile_pending FROM workspaces"
+        ));
+        assert_eq!(
+            check(&stale),
+            denied,
+            "an old handle must rescan the directory"
+        );
+        assert_eq!(check(&drive), denied, "unapplied removal");
+        assert_eq!(drive_tenure(&mut owner, A), original);
+        // Even a different tenure and the correct applied receipt cannot
+        // make an older workspace epoch current.
+        owner
+            .batch_execute(
+                "INSERT INTO drive_ledger_applied TABLE removal;
+             UPDATE workspace_members SET tenure=gen_random_uuid()",
+            )
+            .unwrap();
+        assert_eq!(check(&drive), denied, "stale ACL epoch");
+        owner
+            .batch_execute(
+                "DELETE FROM drive_ledger_applied;
+             DELETE FROM workspace_members;
+             INSERT INTO workspace_members TABLE original",
+            )
+            .unwrap();
+        drive
+            .reconcile_membership(&mut app, &mut admin, ActorId(A), now())
+            .unwrap();
+        assert_eq!(check(&drive), denied);
+
+        // An old tenure alongside valid applied receipts is still revoked.
+        owner
+            .batch_execute("INSERT INTO workspace_members TABLE original")
+            .unwrap();
+        assert_eq!(check(&drive), denied);
+        owner
+            .batch_execute(
+                "DELETE FROM workspace_members;
+             INSERT INTO workspace_members(tenant_id,workspace_id,principal_id,kind)
+             SELECT tenant_id,workspace_id,principal_id,kind FROM original",
+            )
+            .unwrap();
+        let new = drive_tenure(&mut owner, A);
+        assert_ne!(new, original);
+        assert_eq!(check(&drive), Ok(()));
+        let (_empty_dir, empty) = workspace_ledger(scope);
+        assert_eq!(check(&empty), denied, "cannot omit applied history");
+        let file = root.join("00000000000000000001");
+        let bytes = std::fs::read(&file).unwrap();
+        let loss = LoseTail(file.clone(), Default::default());
+        assert_eq!(
+            restore.check_regional_membership(scope, &drive, 1, &evidence, &loss),
+            denied,
+            "the initial successful scan cannot authorize the observation"
+        );
+        assert!(!file.exists());
+        assert_eq!(check(&drive), denied);
+        std::fs::write(&file, bytes).unwrap();
+
+        drive
+            .revoke_membership(
+                &mut admin,
+                ActorId(A),
+                new,
+                Restriction::Ends(UnixTime(4_102_444_800)),
+            )
+            .unwrap();
+        assert_eq!(check(&drive), Ok(()));
+        owner
+            .batch_execute("CREATE TEMP TABLE intact AS TABLE drive_ledger_applied")
+            .unwrap();
+        for change in [
+            "UPDATE drive_ledger_applied SET audit_pending=true",
+            "UPDATE drive_ledger_applied SET membership_after=gen_random_uuid() WHERE membership_limit IS NOT NULL",
+            "UPDATE drive_ledger_applied SET membership_limit=membership_limit+1 WHERE membership_limit IS NOT NULL",
+            "UPDATE drive_ledger_applied SET membership_checksum=NULL WHERE membership_limit IS NOT NULL",
+            "DELETE FROM drive_ledger_applied WHERE membership_limit IS NOT NULL",
+            "INSERT INTO drive_ledger_applied(tenant_id,workspace_id) SELECT tenant_id,workspace_id FROM workspaces",
+        ] {
+            owner.batch_execute(change).unwrap();
+            assert_eq!(check(&drive), denied, "{change}");
+            owner.batch_execute("DELETE FROM drive_ledger_applied; INSERT INTO drive_ledger_applied TABLE intact").unwrap();
+        }
+        assert_eq!(check(&drive), Ok(()));
+        owner
+            .batch_execute(
+                "ALTER TABLE workspace_members DISABLE TRIGGER workspace_member_tenure;
+             UPDATE workspace_members SET expires_at=to_timestamp(4102444800.25);
+             ALTER TABLE workspace_members ENABLE TRIGGER workspace_member_tenure",
+            )
+            .unwrap();
+        assert_eq!(check(&drive), denied, "expiry widened on the same tenure");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_drive_commit_and_replayed_predecessor_affect_the_whole_observation() {
+    use maktab_server::clock::ManualClock;
+
+    let Some(db) = IdentityDb::with_fixture("observe_drive_chain", |_| {}) else {
+        return;
+    };
+    let mut owner = db.superuser();
+    let scope = regional_workspace(&mut owner, HomeRegion::MeKsa);
+    let identity = tempfile::tempdir().unwrap();
+    let (restore, _) = open_offline_org(&db, scope.region, &mut owner, identity.path());
+    enable_drive_observation(&mut owner);
+    let (_dir, mut drive) = workspace_ledger(scope);
+    let clock = ManualClock::new(UnixTime(support::START_TIME));
+    let evidence = removal_evidence(scope.region, "restore-user", "restore-subject");
+    let check = |ledger: &MembershipLedger| {
+        restore.check_regional_membership(scope, ledger, 1, &evidence, &clock)
+    };
+    let denied = Err(StoreError::Unavailable);
+    let other = ActorId(fresh());
+    owner
+        .execute(
+            "INSERT INTO workspace_members(tenant_id,workspace_id,principal_id,kind)
+        SELECT tenant_id,workspace_id,$1,'member' FROM workspaces",
+            &[&other.0],
+        )
+        .unwrap();
+    let original = drive_tenure(&mut owner, other.0);
+    let mut admin = db.db.connect_admin_role().0;
+    let mut app = db.db.connect_app().0;
+    owner
+        .batch_execute(
+            "CREATE TEMP TABLE original AS TABLE workspace_members;
+         CREATE TEMP TABLE backup AS TABLE workspaces;
+         CREATE FUNCTION stop_write() RETURNS trigger LANGUAGE plpgsql
+         AS $$ BEGIN RAISE EXCEPTION 'reject commit after append'; END $$;
+         CREATE CONSTRAINT TRIGGER stop_write AFTER INSERT ON drive_ledger_applied
+         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION stop_write()",
+        )
+        .unwrap();
+    let head = drive.head();
+    assert!(drive
+        .revoke_membership(
+            &mut admin,
+            other,
+            original,
+            Restriction::ToGuest {
+                shorten_to: Some(UnixTime(4_102_444_800))
+            }
+        )
+        .is_err());
+    assert_ne!(drive.head(), head);
+    owner
+        .batch_execute("DROP TRIGGER stop_write ON drive_ledger_applied")
+        .unwrap();
+    assert!(flag(&mut owner, "SELECT NOT reconcile_pending AND NOT EXISTS (SELECT FROM drive_ledger_applied) FROM workspaces"));
+    assert_eq!(check(&drive), denied);
+    drive
+        .reconcile_membership(&mut app, &mut admin, ActorId(A), now())
+        .unwrap();
+    assert_eq!(check(&drive), Ok(()), "a different member became a guest");
+    let guest = drive_tenure(&mut owner, other.0);
+    drive
+        .revoke_membership(&mut admin, other, guest, Restriction::Remove)
+        .unwrap();
+    assert_eq!(check(&drive), Ok(()));
+
+    // A second replay rotates the intermediate UUID. Only the receipt link
+    // identifies it as the input to the later removal on this timeline.
+    owner
+        .batch_execute(
+            "DELETE FROM drive_ledger_applied;
+         DELETE FROM workspace_members;
+         DELETE FROM workspaces;
+         INSERT INTO workspaces TABLE backup;
+         INSERT INTO workspace_members TABLE original;",
+        )
+        .unwrap();
+    assert_eq!(check(&drive), denied);
+    drive
+        .reconcile_membership(&mut app, &mut admin, ActorId(A), now())
+        .unwrap();
+    assert_eq!(check(&drive), Ok(()));
+    let replayed: Uuid = owner
+        .query_one(
+            "SELECT membership_after FROM drive_ledger_applied
+        WHERE membership_limit IS NOT NULL",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_ne!(replayed, guest);
+    owner.execute(
+        "INSERT INTO workspace_members(tenant_id,workspace_id,principal_id,kind,expires_at,tenure)
+         SELECT tenant_id,workspace_id,$1,'guest',to_timestamp(4102444800),$2 FROM workspaces",
+        &[&other.0, &replayed]
+    ).unwrap();
+    assert_eq!(check(&drive), denied, "resurrected replay outcome");
+    owner
+        .execute(
+            "DELETE FROM workspace_members WHERE principal_id=$1",
+            &[&other.0],
+        )
+        .unwrap();
+    owner
+        .execute("UPDATE workspace_members SET tenure=$1", &[&original])
+        .unwrap();
+    assert_eq!(
+        check(&drive),
+        denied,
+        "another actor cannot inherit a revoked tenure"
+    );
 }
 
 #[cfg(unix)]
@@ -1734,7 +2077,7 @@ fn interleaved_org_receipts_follow_one_sequence_and_keep_tenures_separate() {
     };
     let mut owner = db.superuser();
     let dir = tempfile::tempdir().unwrap();
-    let (restore, ledger) = open_offline_org(&db, &mut owner, dir.path());
+    let (restore, ledger) = open_offline_org(&db, HomeRegion::Eu, &mut owner, dir.path());
     let revoke = |actor, tenure, status, time| {
         restore.revoke_org_membership(TenantId(T), ActorId(actor), tenure, status, UnixTime(time))
     };
@@ -1892,7 +2235,7 @@ fn sign_outs_do_not_block_the_offline_composite() {
     };
     let mut owner = db.superuser();
     let dir = tempfile::tempdir().unwrap();
-    let (restore, ledger) = open_offline_org(&db, &mut owner, dir.path());
+    let (restore, ledger) = open_offline_org(&db, HomeRegion::Eu, &mut owner, dir.path());
     let open = || {
         let client = Client::connect(&db.restore_url, NoTls).unwrap();
         PgIdentityRestore::open(HomeRegion::Eu, client, ledger.clone(), now())
@@ -2002,7 +2345,7 @@ fn a_sign_out_cannot_claim_a_pending_regional_receipt() {
     };
     let mut owner = db.superuser();
     let dir = tempfile::tempdir().unwrap();
-    let (restore, ledger) = open_offline_org(&db, &mut owner, dir.path());
+    let (restore, ledger) = open_offline_org(&db, HomeRegion::Eu, &mut owner, dir.path());
     let row = owner
         .query_one(
             "SELECT (SELECT enrollment_id FROM regional_auth_bindings), \
@@ -2272,13 +2615,16 @@ fn disabled_org_binding_requires_a_new_version_and_matching_settings() {
     };
     let mut owner = db.superuser();
     let scope = regional_workspace(&mut owner, HomeRegion::Eu);
+    let (_drive_dir, drive) = workspace_ledger(scope);
+    enable_drive_observation(&mut owner);
     let dir = tempfile::tempdir().unwrap();
-    let (restore, ledger) = open_offline_org(&db, &mut owner, dir.path());
+    let (restore, ledger) = open_offline_org(&db, HomeRegion::Eu, &mut owner, dir.path());
     let recorder = IdentityRecorder::new(ledger.clone(), Arc::new(OsRandom));
     let at = UnixTime(support::START_TIME);
     let clock = ManualClock::new(at);
     let evidence = removal_evidence(scope.region, "restore-user", "restore-subject");
-    let check = |version| restore.check_regional_membership(scope, version, &evidence, &clock);
+    let check =
+        |version| restore.check_regional_membership(scope, &drive, version, &evidence, &clock);
     let apply_binding = |binding_ver, enabled| {
         recorder
             .append(
@@ -2381,6 +2727,7 @@ fn org_revocation_replays_only_missing_receipts_and_never_regrants_a_tenure() {
         };
         let mut owner = db.superuser();
         let scope = regional_workspace(&mut owner, region);
+        let (_drive_dir, drive) = workspace_ledger(scope);
         // Take a pre-revocation backup in this home, including the original tenure.
         owner.batch_execute(
             "UPDATE seed_org_identity_bindings SET region=(SELECT region FROM org_identity_bindings);
@@ -2407,11 +2754,12 @@ fn org_revocation_replays_only_missing_receipts_and_never_regrants_a_tenure() {
         };
         enable_history_lock(&mut owner);
         let (restore, _) = open(ledger.clone()).unwrap();
-        let check = || restore.check_regional_membership(scope, 1, &evidence, &clock);
+        let check = || restore.check_regional_membership(scope, &drive, 1, &evidence, &clock);
         let revoke = |id, status| restore.revoke_org_membership(tenant, actor, id, status, at);
         let denied = Err(StoreError::Unavailable);
         assert_eq!(revoke(initial, Suspended), denied);
         enable_org_operations(&mut owner);
+        enable_drive_observation(&mut owner);
         assert_eq!(check(), Ok(()));
         assert_eq!(revoke(initial, Active), denied);
         assert_eq!(revoke(fresh(), Removed), denied);

@@ -8,9 +8,13 @@ use crate::auth::ledger::{
 use crate::auth::regional_identity::VerifiedRegionalIdentity;
 use crate::auth::store::StoreError;
 use crate::auth::MemberStatus;
+#[cfg(unix)]
 use crate::clock::Clock;
+#[cfg(unix)]
+use crate::drive::pg::membership::MembershipLedger;
 use maktab_crypto::OsRandom;
 use maktab_protocol::auth::{registered_client, ClientId, Issuer, RegisteredClient, UnixTime};
+#[cfg(unix)]
 use maktab_protocol::drive::DriveScope;
 use maktab_protocol::{ActorId, TenantId};
 use postgres::Transaction;
@@ -249,11 +253,14 @@ impl PgIdentityRestore {
 
     /// Observe one existing membership during exclusive offline maintenance.
     /// Supply the deployment scope and original sign-in binding version from
-    /// trusted state. Independently verify the membership and Drive histories.
+    /// trusted state and the dedicated Drive ledger pinned to the independently
+    /// verified current head, including appends whose SQL commit failed.
     /// Success describes one database snapshot only. Never use it for admission.
+    #[cfg(unix)]
     pub fn check_regional_membership(
         &self,
         scope: DriveScope,
+        drive: &MembershipLedger,
         binding_ver: u64,
         evidence: &VerifiedRegionalIdentity,
         clock: &dyn Clock,
@@ -266,7 +273,7 @@ impl PgIdentityRestore {
         }
         let mut connection = self.client();
         let mut tx = begin(&mut connection, BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL)?;
-        let (newest, removed) = self.membership_history(&mut tx, tenant, client, binding_ver)?;
+        let identity = self.membership_history(&mut tx, tenant, client, binding_ver)?;
         tx.query_one(
             "SELECT pg_catalog.set_config('maktab.tenant_id', $1, true),
                     pg_catalog.set_config('maktab.workspace_id', $2, true),
@@ -278,6 +285,17 @@ impl PgIdentityRestore {
             ],
         )
         .map_err(unavailable)?;
+        let observation = drive.observe(&mut tx, scope).map_err(unavailable)?;
+        // Either scan may have taken us past the exchange lifetime. Recheck
+        // both inventories under their locks, then resolve the actor and
+        // check both live memberships (including expiry) in one statement.
+        if !evidence.current_at(clock.now())
+            || self.membership_history(&mut tx, tenant, client, binding_ver)? != identity
+        {
+            return Err(UNAVAILABLE);
+        }
+        observation.recheck(&mut tx).map_err(unavailable)?;
+        let (newest, removed) = identity;
         let matched: bool = tx
             .query_one(
                 "SELECT public.auth_matches_regional_member($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
@@ -297,8 +315,11 @@ impl PgIdentityRestore {
             )
             .map_err(unavailable)?
             .get(0);
+        if !matched {
+            return Err(UNAVAILABLE);
+        }
         tx.commit().map_err(unavailable)?;
-        if !matched || !evidence.current_at(clock.now()) {
+        if !evidence.current_at(clock.now()) {
             return Err(UNAVAILABLE);
         }
         Ok(())
@@ -306,6 +327,7 @@ impl PgIdentityRestore {
 
     // Applied receipts alone cannot rule out restored settings older than
     // their binding version or an enrollment resurrected with its old ID.
+    #[cfg(unix)]
     fn membership_history(
         &self,
         tx: &mut Transaction<'_>,
