@@ -125,6 +125,21 @@ For account events, `sub_id.sub` carries Auth's user row ID (`properties.id`). O
 
 Delivery remains disabled. There is no receiver route or account or session change. Activation still requires issuer-side regional filtering, a durable verified identity mapping scoped to the issuer and client, replay and ordering checks, and end-to-end validation. A valid event alone cannot establish regional membership or revoke access.
 
+### Regional sign-in bindings (schema only)
+
+Migration `0906_regional_auth_bindings` adds an empty table that links a Hamza account to an existing regional actor. The key is issuer, client ID and the Auth user row ID. Each row also holds the actor (`identities.id`) and its exact OIDC subject, and the database refuses a pair that `identities` does not have. Row security is forced without a policy and no runtime role has a grant, so nothing can use the table yet. Nobody is enrolled. A binding gives no access: `org_members` still decides that for each tenant, and one actor can belong to several.
+
+The migration builds a unique index on `identities` and locks that table meanwhile.
+
+Enrollment is not written. Before it may add rows, it has to meet these requirements:
+
+- **Evidence.** The schema checks shapes and pairs, not proof. Only a verified exchange for the client registered for this environment and region may create a row. Never match by email.
+- **Access.** Use a narrow `SECURITY DEFINER` function of a role without `BYPASSRLS`, with its own policy. Give the runtime roles no grant on the table.
+- **Locks.** An insert takes a key-share lock on the identity row. Deleting that identity, or changing its ID, issuer or subject, waits for it and is then refused. Lock the identity first and the binding second, for enrollment and removal alike.
+- **Deletion.** A purge removes the bindings before the identity, in one transaction. Ending a membership leaves the binding in place.
+- **A changed subject.** The subject cannot be updated while it is bound. Whether a new subject may keep its actor is still to be decided.
+- **Restore.** A restore brings removed bindings back and loses newer ones. Enrollment must be refused while `auth_restore_pending()` is true, and a removal needs an identity ledger entry that the reconcile applies again. Neither exists yet.
+
 ### Image verification
 
 CI starts the image against a database with a managed provider's limits in [`tests/image/run.sh`](tests/image/run.sh). [`tests/image/editor.sh`](tests/image/editor.sh) then opens the hosted editor in a browser, where two people edit a document and a guest reads it. CI runs this separately for EU and US QA hosts with fresh databases, regional packages and synthetic sessions. To run it locally, pass the image, the staged directory and its region (`eu` or `us`). To try it on Neon, see [`docs/runbooks/neon-trial-branch.md`](../../docs/runbooks/neon-trial-branch.md).

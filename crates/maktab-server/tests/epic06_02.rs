@@ -121,7 +121,7 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
         [
             "0605_", "0606_", "0607_", "0608_", "0609_", "0610_", "0611_", "0612_", "0613_",
             "0614_", "0803_", "0804_", "0805_", "0806_", "0807_", "0901_", "0902_", "0903_",
-            "0904_", "0905_",
+            "0904_", "0905_", "0906_",
         ]
         .iter()
         .any(|prefix| id.starts_with(prefix))
@@ -161,6 +161,7 @@ fn migration_order_places_the_acl_migration_right_after_drive() {
             "0903_regional_live",
             "0904_live_history",
             "0905_member_tenure",
+            "0906_regional_auth_bindings",
         ]
     );
 }
