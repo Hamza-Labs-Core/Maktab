@@ -7,6 +7,7 @@ use crate::auth::ledger::{
     validate_regional_history, RegionalBindingRemoval, RegionalBindingScope,
 };
 use crate::auth::MemberStatus;
+use crate::ledger_io::{directory, read, write_once};
 use maktab_crypto::sha256;
 use maktab_protocol::auth::{
     registered_client, AuthEnvironment, ClientId, Issuer, RegisteredClient, Subject, UnixTime,
@@ -15,8 +16,7 @@ use maktab_protocol::{ActorId, HomeRegion, TenantId};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
@@ -168,44 +168,6 @@ impl RegionalFiles {
     }
 }
 
-fn directory(path: &Path) -> Result<File, StoreError> {
-    // Require absolute physical paths, including all ancestors. Operators
-    // must prevent concurrent path replacement and mount changes.
-    if path.canonicalize().map_err(unavailable)? != path || !path.is_dir() {
-        return Err(UNAVAILABLE);
-    }
-    File::open(path).map_err(unavailable)
-}
-
-fn read(path: &Path) -> Result<Vec<u8>, StoreError> {
-    let meta = path.symlink_metadata().map_err(unavailable)?;
-    if !meta.is_file() || meta.nlink() != 1 || meta.len() > MAX_BYTES {
-        return Err(UNAVAILABLE);
-    }
-    let mut bytes = Vec::new();
-    File::open(path)
-        .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
-        .map_err(unavailable)?;
-    if bytes.len() as u64 != meta.len() {
-        return Err(UNAVAILABLE);
-    }
-    Ok(bytes)
-}
-
-fn write_once(root: &Path, name: &str, bytes: &[u8]) -> Result<(), StoreError> {
-    let mut file = File::options()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(root.join(name))
-        .map_err(unavailable)?;
-    // Never clean up an ambiguous result. A torn file blocks the next scan.
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(unavailable)?;
-    directory(root)?.sync_all().map_err(unavailable)
-}
-
 /// Restore history for one organization and its registered web client.
 /// PostgreSQL checks the snapshot. Historical coverage still needs independent verification.
 pub struct SingleTenantBindingLedger {
@@ -230,7 +192,8 @@ impl SingleTenantBindingLedger {
         {
             let _lock = ledger.lock()?;
             ledger.scan(false)?;
-            write_once(&ledger.regional.root, MANIFEST, &ledger.regional.manifest)?;
+            write_once(&ledger.regional.root, MANIFEST, &ledger.regional.manifest)
+                .map_err(unavailable)?;
         }
         Ok(ledger)
     }
@@ -282,10 +245,11 @@ impl SingleTenantBindingLedger {
     // A separate descriptor per operation serializes cooperating handles,
     // including two writers racing to put the same ID in different stores.
     fn lock(&self) -> Result<File, StoreError> {
-        let lock = directory(&self.regional.root)?;
+        let lock = directory(&self.regional.root).map_err(unavailable)?;
         lock.lock().map_err(unavailable)?;
         let a = lock.metadata().map_err(unavailable)?;
-        let b = directory(&self.organization.root)?
+        let b = directory(&self.organization.root)
+            .map_err(unavailable)?
             .metadata()
             .map_err(unavailable)?;
         if (a.dev(), a.ino()) == (b.dev(), b.ino()) {
@@ -368,7 +332,10 @@ impl SingleTenantBindingLedger {
     fn scan(&self, provisioned: bool) -> Result<Vec<IdentityLedgerEntry>, StoreError> {
         let mut entries = Vec::new();
         let mut inventory = HashMap::new();
-        if provisioned && read(&self.regional.root.join(MANIFEST))? != self.regional.manifest {
+        if provisioned
+            && read(&self.regional.root.join(MANIFEST)).map_err(unavailable)?
+                != self.regional.manifest
+        {
             return Err(UNAVAILABLE);
         }
         let mut found = false;
@@ -385,7 +352,7 @@ impl SingleTenantBindingLedger {
                     found = true;
                     continue;
                 }
-                let bytes = read(&item.path())?;
+                let bytes = read(&item.path()).map_err(unavailable)?;
                 let entry = if regional {
                     match serde_json::from_slice::<StoredRemoval>(&bytes) {
                         Ok(stored) => stored.removal.into_entry()?,
@@ -447,7 +414,7 @@ impl IdentityLedgerSink for SingleTenantBindingLedger {
         if seen.contains_key(&entry.entry_id) {
             return Err(UNAVAILABLE);
         }
-        write_once(root, &entry.entry_id.to_string(), &bytes)?;
+        write_once(root, &entry.entry_id.to_string(), &bytes).map_err(unavailable)?;
         seen.insert(entry.entry_id, sha256(&bytes));
         Ok(())
     }

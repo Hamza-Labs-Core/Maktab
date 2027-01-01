@@ -1,0 +1,175 @@
+//! An ordered, independently pinned history for exactly one workspace.
+use super::{unavailable, Restriction, UNAVAILABLE};
+use crate::drive::DriveError;
+use crate::ledger_io::{directory, read, write_once};
+use maktab_crypto::sha256;
+use maktab_protocol::{drive::DriveScope, ActorId, HomeRegion};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+#[derive(Serialize)]
+struct Manifest {
+    format: &'static str,
+    scope: DriveScope,
+    history: Uuid,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Receipt {
+    pub previous: [u8; 32],
+    pub id: Uuid,
+    // Reserved for the app's durable fence marker if this is the last
+    // entry at recovery. It is never an applied membership change.
+    pub fence_id: Uuid,
+    pub member: ActorId,
+    pub tenure: Uuid,
+    // Link consecutive restrictions even though the trigger will generate
+    // a different UUID during replay. A removal has no successor.
+    pub after: Option<Uuid>,
+    pub epoch: i64,
+    pub restriction: Restriction,
+}
+
+impl Receipt {
+    pub(super) fn valid_transition(&self) -> bool {
+        match (self.restriction, self.after) {
+            (Restriction::Remove, None) => true,
+            (Restriction::Remove, Some(_)) | (_, None) => false,
+            (change, Some(next)) => {
+                !next.is_nil() && (next != self.tenure || matches!(change, Restriction::Ends(_)))
+            }
+        }
+    }
+}
+
+/// Offline only. Keep the current digest independently of both the primary
+/// and its backup. An older handle cannot append to a newer history.
+pub struct MembershipLedger {
+    root: PathBuf,
+    pub(super) scope: DriveScope,
+    manifest: Vec<u8>,
+    head: [u8; 32],
+}
+
+impl MembershipLedger {
+    fn configured(root: &Path, scope: DriveScope, history: Uuid) -> Result<Self, DriveError> {
+        if !matches!(
+            scope.region,
+            HomeRegion::MeKsa | HomeRegion::Eu | HomeRegion::Us
+        ) || scope.tenant_id.0.is_nil()
+            || scope.workspace_id.0.is_nil()
+            || history.is_nil()
+        {
+            return Err(UNAVAILABLE);
+        }
+        let manifest = serde_json::to_vec(&Manifest {
+            format: "drive-workspace-membership-v1",
+            scope,
+            history,
+        })
+        .map_err(unavailable)?;
+        Ok(Self {
+            root: root.into(),
+            scope,
+            head: sha256(&manifest),
+            manifest,
+        })
+    }
+
+    /// Once, before enrollment. The empty directory must already be mounted.
+    pub fn provision(root: &Path, scope: DriveScope, history: Uuid) -> Result<Self, DriveError> {
+        let ledger = Self::configured(root, scope, history)?;
+        let _lock = ledger.lock()?;
+        if fs::read_dir(root).map_err(unavailable)?.next().is_some() {
+            return Err(UNAVAILABLE);
+        }
+        write_once(root, "manifest", &ledger.manifest).map_err(unavailable)?;
+        ledger.scan()?;
+        Ok(ledger)
+    }
+
+    /// Require the exact independently verified inventory through the last
+    /// append, including any receipt whose SQL commit failed.
+    pub fn open(
+        root: &Path,
+        scope: DriveScope,
+        history: Uuid,
+        head: [u8; 32],
+    ) -> Result<Self, DriveError> {
+        let mut ledger = Self::configured(root, scope, history)?;
+        ledger.head = head;
+        let _lock = ledger.lock()?;
+        ledger.scan()?;
+        Ok(ledger)
+    }
+
+    pub fn head(&self) -> [u8; 32] {
+        self.head
+    }
+
+    pub(super) fn lock(&self) -> Result<File, DriveError> {
+        let lock = directory(&self.root).map_err(unavailable)?;
+        lock.lock().map_err(unavailable)?;
+        Ok(lock)
+    }
+
+    // Sequence is the canonical filename. Each digest covers the preceding
+    // digest back to the manifest. A missing tail also fails on a fresh open.
+    pub(super) fn scan(&self) -> Result<Vec<Receipt>, DriveError> {
+        let mut paths = fs::read_dir(&self.root)
+            .map_err(unavailable)?
+            .map(|item| item.map(|entry| entry.path()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(unavailable)?;
+        paths.sort_unstable();
+        let manifest = self.root.join("manifest");
+        if paths.pop().as_ref() != Some(&manifest)
+            || read(&manifest).map_err(unavailable)? != self.manifest
+        {
+            return Err(UNAVAILABLE);
+        }
+        let mut previous = sha256(&self.manifest);
+        let mut ids = HashSet::new();
+        let mut epoch = 1;
+        let mut entries = Vec::new();
+        for (index, path) in paths.iter().enumerate() {
+            if *path != self.root.join(format!("{:020}", index + 1)) {
+                return Err(UNAVAILABLE);
+            }
+            let bytes = read(path).map_err(unavailable)?;
+            let entry: Receipt = serde_json::from_slice(&bytes).map_err(unavailable)?;
+            if entry.previous != previous
+                || entry.id.is_nil()
+                || entry.fence_id.is_nil()
+                || !ids.insert(entry.id)
+                || !ids.insert(entry.fence_id)
+                || entry.member.0.is_nil()
+                || entry.tenure.is_nil()
+                || !entry.valid_transition()
+                || entry.epoch <= epoch
+                || !entry.restriction.valid()
+                || serde_json::to_vec(&entry).map_err(unavailable)? != bytes
+            {
+                return Err(UNAVAILABLE);
+            }
+            epoch = entry.epoch;
+            previous = sha256(&bytes);
+            entries.push(entry);
+        }
+        if self.head != previous {
+            return Err(UNAVAILABLE);
+        }
+        Ok(entries)
+    }
+
+    pub(super) fn append(&mut self, sequence: usize, entry: &Receipt) -> Result<(), DriveError> {
+        let bytes = serde_json::to_vec(entry).map_err(unavailable)?;
+        write_once(&self.root, &format!("{sequence:020}"), &bytes).map_err(unavailable)?;
+        self.head = sha256(&bytes);
+        Ok(())
+    }
+}

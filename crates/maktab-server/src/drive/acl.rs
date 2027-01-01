@@ -1406,8 +1406,8 @@ impl AclAuthority {
     /// the next startup fences the workspace and the reconcile makes that change anyway
     /// (fails closed, see the DR runbook).
     ///
-    /// A home region without a blob gateway (ME-KSA, AE) has no restore reconcile of its
-    /// own, so nothing is written there.
+    /// KSA membership restrictions require the separate offline history. The
+    /// blob gateway cannot record them. Other non-blob changes retain their policy.
     pub(crate) fn ledger_revocation(
         &self,
         tx: &mut ScopedTx<'_>,
@@ -1468,6 +1468,17 @@ impl AclAuthority {
         let region = match scope.region {
             HomeRegion::Eu => BlobRegion::Eu,
             HomeRegion::Us => BlobRegion::Us,
+            HomeRegion::MeKsa
+                if matches!(
+                    revocation,
+                    AclRevocation::MemberRemoved { .. }
+                        | AclRevocation::MemberDeactivated { .. }
+                        | AclRevocation::MemberToGuest { .. }
+                        | AclRevocation::MemberEnds { .. }
+                ) =>
+            {
+                return Err(DriveError::new(DriveErrorCode::Unavailable))
+            }
             _ => return Ok(()),
         };
         let ledger = self
@@ -2785,10 +2796,23 @@ impl IdentityFence {
         let scope = Self::admin(tx)?;
         tx.backend().lock_workspace(scope)?;
         let now = authority.now();
-        let before = tx
-            .backend()
-            .acl_member(scope, principal)?
-            .filter(|before| before.is_current(now));
+        let before = tx.backend().acl_member(scope, principal)?;
+        // Reject before any mutation, even if the caller commits after an error.
+        if scope.region == HomeRegion::MeKsa
+            && before.is_some_and(|old| {
+                (old.active && !member.active)
+                    || (old.standing == Standing::Member && member.standing == Standing::Guest)
+                    || member.expires_at.is_some_and(|end| {
+                        // The legacy projection rounds fractional PG times to a
+                        // second. Even equality might shorten the actual grant.
+                        old.expires_at
+                            .is_none_or(|prior| end.secs() <= prior.secs())
+                    })
+            })
+        {
+            return Err(DriveError::new(DriveErrorCode::Unavailable));
+        }
+        let before = before.filter(|before| before.is_current(now));
         tx.backend().acl_put_member(scope, principal, &member)?;
         let epoch = tx.backend().bump_acl_epoch(scope)?;
         let Some(before) = before else {
@@ -2824,6 +2848,10 @@ impl IdentityFence {
     ) -> Result<AclEpoch, DriveError> {
         let scope = Self::admin(tx)?;
         tx.backend().lock_workspace(scope)?;
+        if scope.region == HomeRegion::MeKsa && tx.backend().acl_member(scope, principal)?.is_some()
+        {
+            return Err(DriveError::new(DriveErrorCode::Unavailable));
+        }
         let removed = tx.backend().acl_remove_member(scope, principal)?;
         let epoch = tx.backend().bump_acl_epoch(scope)?;
         if removed {

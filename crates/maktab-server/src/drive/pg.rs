@@ -25,6 +25,8 @@ use std::collections::BTreeSet;
 use uuid::Uuid;
 
 pub mod live;
+#[cfg(unix)]
+pub mod membership;
 mod search;
 mod share;
 mod templates;
