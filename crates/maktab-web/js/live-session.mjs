@@ -332,8 +332,13 @@ export class Session {
       await this.confirm(body.op_id);
       // That may have been the last one of its writer, and the end of this connection.
       if(socket===this.socket) this.arrive();
-    } else if(kind==="ack"){ this.rev=Math.max(this.rev,body.lsn); await this.confirm(body.op_id); }
-    else if(kind==="presence") this.meet(body.session,body.focus?JSON.parse(decoder.decode(body.selection)):null);
+    } else if(kind==="ack"){
+      // A receipt confirms just this edit. The regional server can still have earlier
+      // edits by others queued for its next broadcast, followed by our own. Keep the
+      // last contiguous revision for both that broadcast and any HELLO in the meantime.
+      if(body.lsn===this.rev+1) this.rev=body.lsn;
+      await this.confirm(body.op_id);
+    } else if(kind==="presence") this.meet(body.session,body.focus?JSON.parse(decoder.decode(body.selection)):null);
     else if(kind==="error"){ if(!body.retryable) return this.sealConflict(body.code); }
     else if(kind==="reset"){
       if(this.outbox.length || this.unsaved) {
