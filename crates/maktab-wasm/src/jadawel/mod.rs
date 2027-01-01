@@ -463,6 +463,18 @@ impl JadawelSession {
         if !self.editable || sheet.protected {
             return Err(WebErrorCode::Permission);
         }
+        // Check the exact decoded input, including the literal-text prefix.
+        // A late oversized field must not send an earlier prefix through calculation.
+        if text.len() >= MAX_CELL_TEXT_CHARS {
+            for cell in paste_cells(text) {
+                let raw = cell.value();
+                if raw.encode_utf16().count() + usize::from(raw.starts_with('='))
+                    > MAX_CELL_TEXT_CHARS
+                {
+                    return Err(WebErrorCode::Limit);
+                }
+            }
+        }
         // Never redirect two pasted fields to the same anchor. Look up actual
         // destinations only, since a short row does not overwrite missing fields.
         if !sheet.merged_cells.is_empty() {
@@ -487,7 +499,22 @@ impl JadawelSession {
                 if raw.starts_with('=') {
                     raw.insert(0, '\'');
                 }
-                edit.set_cell_input_on(index, top + cell.row, left + cell.col, &raw, date)?;
+                let (row, col) = (top + cell.row, left + cell.col);
+                edit.set_cell_input_on(index, row, col, &raw, date)?;
+                // Typing a header may invent a unique name (for example,
+                // "b2" halfway through swapping "a" and "b"). Reject the
+                // whole step, including any structured reference rewrites.
+                let sheet = &edit.workbook().sheets[index];
+                if sheet.tables.iter().any(|table| {
+                    table.is_header_row(row) && table.column_index_for_col(col).is_some()
+                }) {
+                    let expected = raw.strip_prefix('\'').unwrap_or(&raw);
+                    if !matches!(sheet.get_cell(row, col).map(|c| &c.value),
+                        Some(CellValue::Text(actual)) if actual.as_ref() == expected)
+                    {
+                        return Err(JadawelError::UnsupportedFormat);
+                    }
+                }
             }
             Ok(())
         })
@@ -544,9 +571,9 @@ impl JadawelSession {
     ) -> Result<RecalcReport, WebErrorCode> {
         let started = (self.telemetry_clock)();
         let session = self.session_mut()?;
-        // The engine may discard an oversized history step, including on undo
-        // if the new book is too large for redo. Exercise private stacks inside
-        // the rollback boundary before committing either clipboard operation.
+        // The outer step restores the book, report, revision and history on Err.
+        // Private stacks only check whether this step fits by itself. Earlier
+        // history can still cause the engine to evict redo on a later undo.
         session
             .as_one_step(|trial| {
                 trial.as_one_step(run)?;

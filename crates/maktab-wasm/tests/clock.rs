@@ -489,6 +489,64 @@ fn replay_across_simulated_midnight_reproduces_fingerprint_and_detects_divergenc
     ));
 }
 
+#[test]
+fn thousands_of_fields_with_a_late_oversize_input_never_start_calculating() {
+    let mut book = Workbook::new("Inputs", SourceFormat::Xlsx);
+    let mut sheet = Sheet::new("Inputs");
+    for row in 0..2048 {
+        sheet.set_cell(
+            row,
+            1,
+            Cell {
+                value: CellValue::Number(99.0),
+                formula: Some(format!("A{}+1", row + 1).into()),
+                ..Default::default()
+            },
+        );
+    }
+    book.sheets.push(sheet);
+    let bytes = write_xlsx(&book).unwrap();
+    let date = CivilDate::new(2026, 12, 25).unwrap();
+    let clock = FakeClock::new(vec![Ok(0.0)], CoreCivilDate::new(2027, 1, 1).unwrap());
+    let mut rig = WorkerRig::new(clock.clone(), EvalLimits::default());
+    let open = Request::Open {
+        format: LocalFormat::Xlsx,
+        len: bytes.len() as u32,
+    };
+    assert!(matches!(rig.send(open, Some(&bytes)), Reply::Opened(_)));
+    let cell = |rig: &mut WorkerRig, col| {
+        let at = CellRef::new(1, 0, col);
+        match rig.send(Request::Sheet(SheetRequest::CellDetail { at }), None) {
+            Reply::Sheet(SheetReply::Cell(cell)) => cell,
+            _ => panic!("missing cell detail"),
+        }
+    };
+    let before = [cell(&mut rig, 0), cell(&mut rig, 1)];
+    // The final field fits until the literal-text prefix is included.
+    let text = format!("{}={}", "1\n".repeat(2048), "x".repeat(32_766));
+    let edit = GridEdit::Paste {
+        at: CellRef::new(1, 0, 0),
+        text,
+        date,
+    };
+    let op = Op {
+        id: [1; 16],
+        command: Command::Grid(edit),
+    };
+    let reads = clock.idx.load(Ordering::SeqCst);
+    assert!(matches!(
+        rig.send(Request::Apply(op), None),
+        Reply::Failed {
+            code: WebErrorCode::Limit,
+            ..
+        }
+    ));
+    // Every real recalculation starts a deadline on this clock.
+    assert_eq!(clock.idx.load(Ordering::SeqCst), reads);
+    assert_eq!(rig.rev, 0);
+    assert_eq!([cell(&mut rig, 0), cell(&mut rig, 1)], before);
+}
+
 /// Two workers with clocks that agree in nothing, and the same recorded edits. After each edit
 /// every cell must be the same, or a crash would cost the edits.
 #[test]

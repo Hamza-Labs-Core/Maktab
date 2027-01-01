@@ -224,7 +224,7 @@
   "sheetClipboardWait": "The clipboard is still updating. Paste again when it is ready.",
   "sheetCutReady": "Cut ready. Paste in this workbook within a minute to move the original cells.",
   "sheetMoveConfirm": "Move the cut cells here and replace the destination? Cancel leaves both ranges unchanged.",
-  "sheetPasteRefused": "Nothing was pasted. Check the size of the copied cells and whether the destination contains merged or protected cells.",
+  "sheetPasteRefused": "Nothing was pasted. Check cell sizes, merged or protected cells, and table headers. Headers need unique, nonempty names. Swap them using a temporary name.",
   "sheetBusy": "Too much is waiting for the sheet. Wait a moment, then try again.",
   "sheetRefusedEntry": "This entry couldn't be made:",
   "sheetRefusedCellHolds": "Not entered, because the cell already holds something:",

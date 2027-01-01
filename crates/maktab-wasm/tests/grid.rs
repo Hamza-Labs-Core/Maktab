@@ -1462,6 +1462,51 @@ fn paste_is_one_revision_and_one_history_step_with_literal_formulas() {
 }
 
 #[test]
+fn paste_matches_typed_values_and_formats_including_ragged_rows() {
+    let original = sheet_with(&["A1:D2"], &[]);
+    let mut typed = open_sheet(original.clone());
+    let mut pasted = open_sheet(original);
+    let date = CivilDate::new(2026, 6, 15).unwrap();
+    let inputs = [
+        (0, 0, "007"),
+        (0, 1, "12.5%"),
+        (0, 2, "2026-06-15"),
+        (0, 3, "'001"),
+        (1, 0, "'=2+3"),
+        (1, 1, "a\r\nb"),
+        (1, 2, ""),
+    ];
+    for (i, (row, col, raw)) in inputs.into_iter().enumerate() {
+        let edit = GridEdit::SetInput {
+            at: CellRef::new(1, row, col),
+            raw: raw.into(),
+            date,
+        };
+        assert!(matches!(
+            grid_edit(&mut typed, i as u8 + 1, edit),
+            Reply::Applied { .. }
+        ));
+    }
+    let edit = paste("007\t12.5%\t2026-06-15\t'001\n=2+3\t\"a\r\nb\"\t");
+    assert!(matches!(
+        grid_edit(&mut pasted, 1, edit),
+        Reply::Applied { .. }
+    ));
+    for addr in ["A1", "B1", "C1", "D1", "A2", "B2", "C2", "D2"] {
+        let compare = |rig: &mut Rig| {
+            let cell = sync(rig, a1(addr), a1(addr));
+            (
+                cell.active_raw,
+                cell.active_display,
+                cell.active_is_formula,
+                cell.fingerprint,
+            )
+        };
+        assert_eq!(compare(&mut pasted), compare(&mut typed), "{addr}");
+    }
+}
+
+#[test]
 fn late_paste_failure_restores_cells_recalc_and_both_history_stacks() {
     let mut rig = open_sheet(sheet_with(&["A1:B1"], &[]));
     for (id, edit) in [(1, paste("2\t3")), (2, paste("4\t5")), (3, GridEdit::Undo)] {
@@ -1489,6 +1534,51 @@ fn late_paste_failure_restores_cells_recalc_and_both_history_stacks() {
     ));
     assert_eq!(sync(&mut rig, a1("A1"), a1("A1")).active_display, "4");
     assert_eq!(sync(&mut rig, a1("B1"), a1("B1")).active_display, "5");
+}
+
+#[test]
+fn paste_refuses_invented_table_headers_and_preserves_prior_history() {
+    let mut book = jadawel_core::edit::EditSession::new_blank(false);
+    book.set_cell_input(0, 0, 1, "a").unwrap();
+    book.set_cell_input(0, 0, 2, "b").unwrap();
+    book.create_table(0, 0, 1, 1, 2, Default::default())
+        .unwrap();
+    let mut rig = open_sheet(book.workbook().sheets[0].clone());
+    for (id, edit) in [
+        (1, paste("prior")),
+        (2, paste("later")),
+        (3, GridEdit::Undo),
+    ] {
+        assert!(matches!(
+            grid_edit(&mut rig, id, edit),
+            Reply::Applied { .. }
+        ));
+    }
+    let before = sync(&mut rig, a1("A1"), a1("C1"));
+    assert!(before.can_undo && before.can_redo);
+    for (id, text) in [(4, "prefix\tb\ta"), (5, "prefix\tx\tx"), (6, "prefix\tx\t")] {
+        assert!(matches!(
+            grid_edit(&mut rig, id, paste(text)),
+            Reply::Failed {
+                code: WebErrorCode::Unsupported,
+                ..
+            }
+        ));
+        assert_eq!(sync(&mut rig, a1("A1"), a1("C1")), before);
+        assert_eq!(rig.rev, 3);
+    }
+    assert!(matches!(
+        grid_edit(&mut rig, 7, GridEdit::Redo { date: None }),
+        Reply::Applied { .. }
+    ));
+    assert_eq!(sync(&mut rig, a1("A1"), a1("A1")).active_raw, "later");
+    assert!(matches!(
+        grid_edit(&mut rig, 8, paste("ok\tx\ty")),
+        Reply::Applied { .. }
+    ));
+    for (addr, name) in [("B1", "x"), ("C1", "y")] {
+        assert_eq!(sync(&mut rig, a1(addr), a1(addr)).active_raw, name);
+    }
 }
 
 #[test]
