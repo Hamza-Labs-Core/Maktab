@@ -129,6 +129,7 @@ jobs:
           workers/edge-gateway/tests/routes.test.ts
           workers/edge-gateway/tests/revocation.test.ts
           workers/edge-gateway/tests/stream.test.ts
+          workers/edge-gateway/tests/regional-archive.test.ts
 
   drive-gateway-rust:
     runs-on: ubuntu-latest

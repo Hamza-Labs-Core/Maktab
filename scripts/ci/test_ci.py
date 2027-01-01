@@ -57,6 +57,19 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("      - run: python3 -m unittest test_roundtrip test_calc\n", smoke + "\n")
         self.assertIn("node scripts/db/migrate-neon.mjs --check-sql", workflow("edge"))
 
+    def test_regional_archives_come_from_main(self):
+        jobs = re.split(r"\n(?=  [\w-]+:\n)", workflow("web").split("\njobs:\n")[1])
+        kept = [job for job in jobs if "name: maktab-web-" in job]
+        self.assertEqual(len(kept), 1)
+        self.assertIn("    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && ", kept[0])
+        for gate in ("wasm-shell-budget", "regional-editor", "edge-tests"):
+            self.assertIn(f"      - {gate}\n", kept[0])
+        for forbidden in ("secrets.", "environment:", "permissions:"):
+            self.assertNotIn(forbidden, kept[0])
+        # Only hosts whose editor was opened in a browser, and never the preview.
+        hosts = re.findall(r"name: maktab-web-(\S+)", kept[0])
+        self.assertEqual(hosts, ["eu.maktab.qa.hamzalabs.dev", "us.maktab.qa.hamzalabs.dev"])
+
     def test_rust_jobs(self):
         for name in ("ci", "web", "mobile", "edge"):
             header, jobs = workflow(name).split("\njobs:\n")
