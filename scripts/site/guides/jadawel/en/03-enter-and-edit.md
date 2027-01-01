@@ -554,6 +554,19 @@ Select a cell and press <kbd>Ctrl+K</kbd> or choose **Link** in the inspector. E
 
 To follow a link, press <kbd>Ctrl+K</kbd> and choose **Open**. A workbook reference takes you directly to the cell. Review the address before confirming an external link. Choose **Remove** to keep the cell value and delete the link.
 
-Press <kbd>Shift+F2</kbd> or choose **Comment**. Write or edit the note and press <kbd>Ctrl+Enter</kbd> to save. A red corner marks the cell. Select it to read the discussion. In a thread, editing changes the first post and preserves replies. **Remove** deletes the whole discussion.
+Press <kbd>Shift+F2</kbd> or choose **Comment**. Write or edit the note and press <kbd>Ctrl+Enter</kbd> to save. A red corner marks the cell. Select it to read the note.
 
-Use <kbd>Tab</kbd> to move between controls and <kbd>Esc</kbd> to cancel. Press <kbd>Ctrl+Z</kbd> to undo or <kbd>Ctrl+Y</kbd> to redo. Save as XLSX to retain threaded replies or ODS for plain notes.
+### Reply to a comment
+
+To answer a note, press <kbd>Shift+F2</kbd> and choose **Reply**. The note becomes a conversation. On a cell that has a conversation already, <kbd>Shift+F2</kbd> opens it right away.
+
+1. Check **Your name**. It appears beside your replies.
+2. Write under **Reply** and press <kbd>Ctrl+Enter</kbd> or choose **Send reply**.
+3. Use the buttons beside a message to change its text or to delete a reply. The other messages stay.
+4. When the question is settled, choose **Mark as resolved**. **Reopen** takes it back.
+
+To mention somebody, choose **Mention** under the text, select the person and choose **Add the name**. The list has everybody who wrote in this workbook. Two people with the same name both appear, and each mention stays with the right one. Jadawel does not send a message to the person.
+
+**Delete conversation** removes the first message and every reply.
+
+Use <kbd>Tab</kbd> to move between controls and <kbd>Esc</kbd> to cancel. Press <kbd>Ctrl+Z</kbd> to undo or <kbd>Ctrl+Y</kbd> to redo. Save as XLSX to retain threaded replies and mentions or ODS for plain notes.

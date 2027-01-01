@@ -56,9 +56,10 @@ In the **Accounts** view, choose an account. You then have:
 
 - **Reconnect** signs in to the account again when the sign-in has expired.
 - **Sender name** sets the name on your mail, and an optional reply-to address. Microsoft and Proton accounts send under the name set with the provider.
-- **Aliases** adds other addresses that belong to you, so Bareed knows your own mail.
+- **Aliases** adds other addresses that belong to you, so Bareed knows your own mail. Bareed finds the addresses you can send from in Gmail and Proton by itself. See [Choose the address you send from](04-writing-and-sending.md#choose-the-address-you-send-from).
 - **Signature** makes the signatures of the account and chooses when they are used. See [Signatures](04-writing-and-sending.md#signatures).
-- **Automatic replies** turns on replies while you are away. This needs a Microsoft account.
+- **Automatic replies** turns on replies while you are away. It works with Microsoft accounts, Gmail accounts added with Google sign-in, and IMAP accounts whose server supports it. For Gmail, choose **Reconnect** if Bareed asks for permission, and allow it in your browser.
+- **Encryption keys** shows the certificates and keys saved for the account. It is in **Settings**, under **More** beside the account. See [Manage your keys](04-writing-and-sending.md#manage-your-keys).
 - **Junk email** edits the blocked and safe senders of the account. See [Privacy and blocked content](09-privacy-and-blocked-content.md).
 - **Remove account** removes the account from Bareed. Bareed asks first. Read the next part before you do.
 
@@ -70,7 +71,7 @@ In the **Accounts** view, choose an account. You then have:
 - Drafts, and messages waiting in the **Outbox**. Only drafts you saved in a Proton account are also on the server.
 - Scheduled messages of accounts that are not Microsoft accounts.
 - Changes that have not reached the server yet.
-- Events, contacts and tasks of accounts that are not Microsoft accounts.
+- Events, contacts and tasks that no service syncs. Microsoft accounts, CalDAV, CardDAV and Google Tasks keep theirs on the server.
 
 To fix a sign-in, use **Reconnect** instead. It deletes nothing.
 
@@ -87,5 +88,5 @@ Choose the account, then **Reconnect**.
 
 - Bareed waits up to 10 minutes for you to finish signing in in the browser. After that, start again.
 - You can also choose **Add account** and enter the same address. The mailbox, its local mail and its rules stay as they were.
-- For Gmail, you can use an app password. An account added that way cannot show or change Gmail filters.
+- For Gmail, you can use an app password. An account added that way cannot show or change Gmail filters or automatic replies.
 - If Proton asks you to prove you are human, a verification page opens in a small window.

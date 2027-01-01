@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pivot tables, queries and analysis — Jadawel guide</title>
+  <meta name="description" content="Jadawel: Select a rectangle with headings and at least one data row. For example, select Date, Region, Sales and Cost in that order. Dates must be…" />
+  <meta name="robots" content="max-image-preview:large" />
+  <link rel="canonical" href="https://jadawel.hamzalabs.dev/guide/summaries-and-analysis" />
+  <link rel="alternate" hreflang="en" href="https://jadawel.hamzalabs.dev/guide/summaries-and-analysis" />
+  <link rel="alternate" hreflang="ar" href="https://jadawel.hamzalabs.dev/ar/guide/summaries-and-analysis" />
+  <link rel="alternate" hreflang="x-default" href="https://jadawel.hamzalabs.dev/guide/summaries-and-analysis" />
+  <meta property="og:url" content="https://jadawel.hamzalabs.dev/guide/summaries-and-analysis" />
+  <meta property="og:locale" content="en_US" />
+  <meta property="og:locale:alternate" content="ar_AR" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Maktab" />
+  <meta property="og:title" content="Pivot tables, queries and analysis — Jadawel guide" />
+  <meta property="og:description" content="Jadawel: Select a rectangle with headings and at least one data row. For example, select Date, Region, Sales and Cost in that order. Dates must be…" />
+  <meta property="og:image" content="https://jadawel.hamzalabs.dev/img/og-jadawel-en.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="The Jadawel icon: Right-to-left sheets with Umm al-Qura dates and formulas" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Pivot tables, queries and analysis — Jadawel guide" />
+  <meta name="twitter:description" content="Jadawel: Select a rectangle with headings and at least one data row. For example, select Date, Region, Sales and Cost in that order. Dates must be…" />
+  <meta name="twitter:image" content="https://jadawel.hamzalabs.dev/img/og-jadawel-en.png" />
+  <link rel="icon" type="image/svg+xml" href="../img/jadawel.svg" />
+  <script>(function(){try{var p=new URLSearchParams(location.search);var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
+  <link rel="stylesheet" href="../site.css" />
+  <link rel="stylesheet" href="../guide.css" />
+  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Jadawel","item":"https://jadawel.hamzalabs.dev/"},{"@type":"ListItem","position":2,"name":"Jadawel guide","item":"https://jadawel.hamzalabs.dev/guide/"},{"@type":"ListItem","position":3,"name":"Pivot tables, queries and analysis","item":"https://jadawel.hamzalabs.dev/guide/summaries-and-analysis"}]}]}</script>
+</head>
+<body class="app-jadawel guide" data-fixed-lang="en" data-asset-prefix="../" data-link-root="../">
+
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand-cluster">
+        <a class="suite-back" href="https://maktab.hamzalabs.dev/en/">
+          <img src="../img/maktab.svg" alt="" width="20" height="20" />
+          Maktab
+        </a>
+        <span class="brand-sep" aria-hidden="true">/</span>
+        <a class="brand" href="../">
+          <img src="../img/jadawel.svg" alt="" width="32" height="32" />
+          Jadawel
+        </a>
+      </div>
+
+      <nav class="main-nav" aria-label="Primary navigation">
+        <div class="apps-menu-wrap">
+          <button type="button" class="nav-trigger" id="apps-menu-btn" aria-expanded="false" aria-controls="apps-dropdown">
+            <span>Apps</span>
+            <svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          </button>
+          <div class="apps-dropdown" id="apps-dropdown" hidden>
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/">
+              <img src="../img/nosos.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Nosos</strong>
+                <span class="drop-line">Write Arabic and English reports on one page</span>
+              </span>
+            </a><a class="dropdown-app" href="../">
+              <img src="../img/jadawel.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Jadawel</strong>
+                <span class="drop-line">Right-to-left sheets with Umm al-Qura dates and formulas</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/">
+              <img src="../img/shara2e7.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Shara2e7</strong>
+                <span class="drop-line">Right-to-left decks with separate speaker notes</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/">
+              <img src="../img/rosoom.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Rosoom</strong>
+                <span class="drop-line">Draw workflows and approvals with Arabic and English labels</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/">
+              <img src="../img/wathaeq.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Wathaeq</strong>
+                <span class="drop-line">Read PDFs and watermark a copy</span>
+              </span>
+            </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/en/bareed/">
+              <img src="../img/bareed.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>Bareed</strong>
+                <span class="drop-line">Encrypted desktop mail, calendar, and local rules</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <a class="nav-link" href="./" aria-current="page">Guide</a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/en/web/">
+          <span>Maktab on the web</span>
+          <span class="nav-dev-tag">Preview</span>
+        </a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/en/downloads/">Downloads</a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/en/help/">Help</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="chip-btn" id="lang-toggle" href="../ar/guide/summaries-and-analysis" hreflang="ar" lang="ar" aria-label="التبديل إلى اللغة العربية">العربية</a>
+        <button type="button" class="chip-btn" id="theme-toggle" aria-pressed="false" aria-label="Switch to light theme">
+          <svg id="theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <span id="theme-toggle-text">Light</span>
+        </button>
+        <button type="button" class="chip-btn mobile-menu-btn" id="mobile-menu-btn" aria-expanded="false" aria-controls="mobile-drawer" aria-label="Open menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+          <span>Menu</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-drawer" id="mobile-drawer" hidden>
+      <div class="container">
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">Six apps</div>
+          <div class="mobile-apps-grid">
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/">
+              <img src="../img/nosos.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Nosos</strong>
+                <span class="drop-line">Documents</span>
+              </span>
+            </a><a class="dropdown-app" href="../">
+              <img src="../img/jadawel.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Jadawel</strong>
+                <span class="drop-line">Spreadsheets</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/">
+              <img src="../img/shara2e7.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Shara2e7</strong>
+                <span class="drop-line">Presentations</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/">
+              <img src="../img/rosoom.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Rosoom</strong>
+                <span class="drop-line">Diagrams</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/">
+              <img src="../img/wathaeq.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Wathaeq</strong>
+                <span class="drop-line">PDF Viewer</span>
+              </span>
+            </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/en/bareed/">
+              <img src="../img/bareed.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>Bareed</strong>
+                <span class="drop-line">Mail & Calendar</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">More</div>
+          <div class="mobile-links">
+            <a href="./" aria-current="page"><span>Jadawel guide</span></a>
+            <a href="https://maktab.hamzalabs.dev/en/"><span>Home</span></a>
+            <a href="https://maktab.hamzalabs.dev/en/web/">
+              <span>Maktab on the web</span>
+              <span class="nav-dev-tag">Preview</span>
+            </a>
+            <a href="https://maktab.hamzalabs.dev/en/downloads/"><span>Downloads</span></a>
+            <a href="https://maktab.hamzalabs.dev/en/help/"><span>Help</span></a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+
+    <div class="container guide-layout has-toc">
+      <div class="guide-side">
+      <form class="guide-search" role="search" data-none="No results" data-one="1 result" data-many="{} results" hidden>
+        <input type="search" aria-label="Search the guide" placeholder="Search the guide" autocomplete="off" spellcheck="false" />
+        <p class="sr-only" role="status"></p>
+        <ol class="guide-results" hidden></ol>
+      </form>
+      <nav class="guide-nav" aria-label="Contents">
+        <a class="guide-nav-title" href="./">Jadawel guide</a>
+        <ol><li><a href="start-here">Start here</a></li><li><a href="open-and-save">Open and save</a></li><li><a href="enter-and-edit">Enter and edit data</a></li><li><a href="formulas">Formulas and functions</a></li><li><a href="financial-and-auditing">Financial functions and formula auditing</a></li><li><a href="format-cells">Format cells</a></li><li><a href="sheets-rows-and-columns">Sheets, rows and columns</a></li><li><a href="sort-filter-and-charts">Sort, filter, tables and charts</a></li><li><a href="charts-and-shapes">Charts, pictures and shapes</a></li><li><a href="summaries-and-analysis" aria-current="page">Pivot tables, queries and analysis</a></li><li><a href="find-and-copy">Find, replace, copy and paste</a></li><li><a href="settings-and-themes">Settings, panes and zoom</a></li><li><a href="keyboard-shortcuts">Keyboard shortcuts</a></li><li><a href="not-supported-yet">Not supported yet</a></li><li><a href="fix-problems">Fixing problems</a></li></ol>
+      </nav>
+      </div>
+      <div class="guide-main">
+        <details class="guide-fold"><summary>Contents</summary><ol><li><a href="start-here">Start here</a></li><li><a href="open-and-save">Open and save</a></li><li><a href="enter-and-edit">Enter and edit data</a></li><li><a href="formulas">Formulas and functions</a></li><li><a href="financial-and-auditing">Financial functions and formula auditing</a></li><li><a href="format-cells">Format cells</a></li><li><a href="sheets-rows-and-columns">Sheets, rows and columns</a></li><li><a href="sort-filter-and-charts">Sort, filter, tables and charts</a></li><li><a href="charts-and-shapes">Charts, pictures and shapes</a></li><li><a href="summaries-and-analysis" aria-current="page">Pivot tables, queries and analysis</a></li><li><a href="find-and-copy">Find, replace, copy and paste</a></li><li><a href="settings-and-themes">Settings, panes and zoom</a></li><li><a href="keyboard-shortcuts">Keyboard shortcuts</a></li><li><a href="not-supported-yet">Not supported yet</a></li><li><a href="fix-problems">Fixing problems</a></li></ol></details>
+        <details class="guide-fold guide-fold-toc"><summary>On this page</summary><ul><li class="toc-2"><a href="#sales-by-month-as-a-percentage-of-the-total">Sales by month as a percentage of the total</a></li><li class="toc-2"><a href="#get-data-from-files-and-folders">Get data from files and folders</a></li><li class="toc-3"><a href="#repeat-a-data-transformation">Repeat a data transformation</a></li><li class="toc-3"><a href="#query-editor">Query editor</a></li><li class="toc-3"><a href="#group-and-unpivot-in-a-query">Group and unpivot in a query</a></li><li class="toc-3"><a href="#record-and-replay-sheet-actions">Record and replay sheet actions</a></li><li class="toc-3"><a href="#review-and-refresh">Review and refresh</a></li><li class="toc-2"><a href="#summarize-records-by-field">Summarize records by field</a></li><li class="toc-3"><a href="#values-and-calculated-fields">Values and calculated fields</a></li><li class="toc-3"><a href="#slicers">Slicers</a></li><li class="toc-3"><a href="#timelines">Timelines</a></li><li class="toc-2"><a href="#group-rows-and-columns">Group rows and columns</a></li><li class="toc-2"><a href="#subtotals-and-consolidation">Subtotals and consolidation</a></li><li class="toc-2"><a href="#find-a-price-with-goal-seek">Find a price with Goal Seek</a></li><li class="toc-2"><a href="#compare-prices-with-a-data-table">Compare prices with a data table</a></li><li class="toc-2"><a href="#save-and-compare-scenarios">Save and compare scenarios</a></li><li class="toc-2"><a href="#forecast-a-series">Forecast a series</a></li></ul></details>
+        <article class="guide-article">
+          <p class="guide-crumb"><a href="./">Jadawel guide</a></p>
+<h1 id="pivot-tables-queries-and-analysis">Pivot tables, queries and analysis</h1>
+<h2 id="sales-by-month-as-a-percentage-of-the-total">Sales by month as a percentage of the total <a class="guide-anchor" href="#sales-by-month-as-a-percentage-of-the-total" aria-label="Link to this section: Sales by month as a percentage of the total">#</a></h2>
+<p>Select a rectangle with headings and at least one data row. For example, select Date, Region, Sales and Cost in that order. Dates must be spreadsheet dates. Press <kbd>Ctrl+Shift+K</kbd>, choose <strong>Create pivot table</strong>, type <code dir="ltr">1 3 month grand slicer=2 timeline=1 chart</code> and press <kbd>Enter</kbd>. Each month now shows its share of the sales in the current filter. January sales of 40 and February sales of 60 give 40% and 60%.</p>
+<ul><li>Count columns from 1 inside the selection. The first number groups rows and the second gives the values to sum. Use <code dir="ltr">3-4</code> for sales less cost. A calculation can combine two columns with <code dir="ltr">+</code>, <code dir="ltr">-</code>, <code dir="ltr">*</code> or <code dir="ltr">/</code>. Calculation errors contribute zero.</li><li>Group by <code dir="ltr">year</code>, <code dir="ltr">quarter</code>, <code dir="ltr">month</code>, <code dir="ltr">day</code> or <code dir="ltr">hijri</code> for Umm al-Qura months. In Arabic the report opens right to left with Arabic month names. For numbers, <code dir="ltr">bin=20</code> groups values from 0 up to but excluding 20, then 20 up to 40, and so on. Use <code dir="ltr">desc</code> to reverse the order.</li><li>Add <code dir="ltr">columns=2</code> to compare regions across the page, or <code dir="ltr">then=2</code> for a second row field. Use <code dir="ltr">compact</code> to combine labels, <code dir="ltr">outline</code> to show each outer label once or <code dir="ltr">tabular</code> to repeat it. Add <code dir="ltr">accent</code> for colored headings.</li><li>Choose <code dir="ltr">sum</code>, <code dir="ltr">grand</code>, <code dir="ltr">row</code> or <code dir="ltr">column</code> for amounts or percentages of the grand, row or column total. A zero denominator gives zero. Use <code dir="ltr">difference</code> for change from the preceding row (zero for the first) or <code dir="ltr">running</code> for cumulative amounts.</li><li>With <code dir="ltr">slicer=2</code>, select B1 and run <strong>Open the list of the cell</strong> to choose a region. With <code dir="ltr">timeline=1</code>, choose the first and last dates in D1 and F1. Clear an input to remove that limit. The figures and optional column chart update together. Groups without matches show zero.</li><li>Select a figure and run <strong>Show pivot details</strong> from <kbd>Ctrl+Shift+K</kbd>. A new sheet lists the matching records for that group before percentage or running calculations.</li></ul>
+<p>Save as XLSX. Jadawel writes worksheet formulas, dropdowns and a range chart. Excel recalculates the formulas. This kind of report has no PivotTable refresh and no slicer cards. For those, use <a href="#summarize-records-by-field">Summarize records by field</a>. Create a fresh report after changing grouping keys or adding records. Leave the hidden calculation rows in place. The report supports up to 10,000 source rows, 256 fields, 50,000 source data cells and 10,000 result values. Charts support up to 12 series and 4,096 groups.</p>
+<h2 id="get-data-from-files-and-folders">Get data from files and folders <a class="guide-anchor" href="#get-data-from-files-and-folders" aria-label="Link to this section: Get data from files and folders">#</a></h2>
+<p>Press <kbd>Ctrl+Shift+K</kbd>, choose <strong>Get Data</strong> and press <kbd>Enter</kbd>. Type the full path and press <kbd>Enter</kbd> to read it. Jadawel puts values on a new sheet starting at A1. The first row must have a distinct, nonempty heading for each column.</p>
+<ul><li>Enter a CSV or TSV path such as C:\Sales\April.csv. Arabic text can use UTF-8, UTF-16 or Windows-1256.</li><li>For an XLSX or ODS workbook, append a vertical bar and the sheet name, as in C:\Sales\April.xlsx|Orders. You can also specify an Excel table name. Leave the name off to use the first visible sheet.</li><li>Enter a folder path to combine up to 256 supported files in filename order. Jadawel matches columns by heading even if their order changes. Keep unrelated files and the destination workbook outside that folder.</li></ul>
+<h3 id="repeat-a-data-transformation">Repeat a data transformation <a class="guide-anchor" href="#repeat-a-data-transformation" aria-label="Link to this section: Repeat a data transformation">#</a></h3>
+<p>For a table in this workbook, type <code dir="ltr">table:Items</code> using the table’s name. For JSON, choose a single UTF-8 file up to 8 MiB containing an array of objects. Use the same keys in every object and plain strings, numbers, booleans or nulls as values. Jadawel orders the columns by key.</p>
+<p>To run steps on every refresh, add two vertical bars after the path or table name and type a JSON array. If you selected a sheet or table in another workbook, put that name between the bars. This example cleans city names and sorts by sales.</p>
+<ul><li><code dir="ltr">table:Items||[{&quot;TrimClean&quot;:{&quot;column&quot;:&quot;City&quot;}},{&quot;SortRows&quot;:{&quot;column&quot;:&quot;Sales&quot;,&quot;descending&quot;:true}}]</code></li></ul>
+<p>Combine up to 64 steps. Use the headings as they appear after the previous step.</p>
+<ul><li><code dir="ltr">{&quot;FilterRows&quot;:{&quot;column&quot;:&quot;Sales&quot;,&quot;op&quot;:&quot;Greater&quot;,&quot;value&quot;:&quot;10&quot;}}</code> keeps sales above 10. Other comparisons are <code dir="ltr">Less</code>, <code dir="ltr">Equal</code>, <code dir="ltr">NotEqual</code> and <code dir="ltr">Contains</code>.</li><li><code dir="ltr">{&quot;SelectColumns&quot;:{&quot;columns&quot;:[&quot;City&quot;,&quot;Sales&quot;]}}</code> keeps these columns in this order.</li><li><code dir="ltr">{&quot;RenameColumn&quot;:{&quot;column&quot;:&quot;City&quot;,&quot;new&quot;:&quot;Town&quot;}}</code> changes a heading.</li><li><code dir="ltr">{&quot;SplitColumn&quot;:{&quot;column&quot;:&quot;Code&quot;,&quot;delimiter&quot;:&quot;-&quot;,&quot;new&quot;:&quot;Part&quot;}}</code> moves text after the first dash to an adjacent column.</li><li><code dir="ltr">{&quot;ChangeType&quot;:{&quot;column&quot;:&quot;Sales&quot;,&quot;to&quot;:&quot;Number&quot;}}</code> reads numbers with a decimal point. Other types are <code dir="ltr">Text</code> and <code dir="ltr">Boolean</code>.</li><li><code dir="ltr">{&quot;GroupByAggregate&quot;:{&quot;key&quot;:&quot;City&quot;,&quot;column&quot;:&quot;Sales&quot;,&quot;op&quot;:&quot;Sum&quot;,&quot;new&quot;:&quot;Total&quot;}}</code> totals sales for each city. You can also choose <code dir="ltr">Count</code>, <code dir="ltr">Average</code>, <code dir="ltr">Min</code> or <code dir="ltr">Max</code>.</li><li><code dir="ltr">{&quot;RemoveDuplicates&quot;:{&quot;columns&quot;:[&quot;City&quot;,&quot;Sales&quot;]}}</code> keeps the first row for each pair.</li></ul>
+<h3 id="query-editor">Query editor <a class="guide-anchor" href="#query-editor" aria-label="Link to this section: Query editor">#</a></h3>
+<p>Press <kbd>Ctrl+Shift+K</kbd> and choose <strong>Query editor</strong> to write the steps as a script and to combine tables.</p>
+<ol><li>Under <strong>Source</strong>, enter the full path of a file or folder, or <code dir="ltr">table:</code> and the name of a table or named range in this workbook. For a workbook file, enter the sheet under <strong>Sheet</strong>. To change an existing query, select it in the list instead.</li><li>Choose <strong>Start with this source</strong>. The first lines of the script appear.</li><li>Edit the script. <strong>Try the steps</strong> says how many rows and columns come out, without changing the workbook.</li><li>Choose <strong>Load</strong> for a new sheet, or <strong>Apply</strong> to change the selected query.</li></ol>
+<p>The script uses the language of Power Query. Each step has a name and works with the step before. Put a comma after each step but the last, and write the name of the last step under <code dir="ltr">in</code>. These two steps keep the larger orders and add a tax column.</p>
+<ul><li><code dir="ltr">Large = Table.SelectRows(Source, each [Sales] &gt; 10 and [City] &lt;&gt; null),</code></li><li><code dir="ltr">Taxed = Table.AddColumn(Large, &quot;Tax&quot;, each if [Sales] &gt; 100 then [Sales] * 0.15 else 0)</code></li></ul>
+<p>You can select, remove, rename, add and change columns, filter, sort and group rows, keep or skip the first rows, and remove duplicates. Row formulas know arithmetic, comparisons, <code dir="ltr">and</code>, <code dir="ltr">or</code>, <code dir="ltr">not</code>, <code dir="ltr">??</code>, <code dir="ltr">if … then … else …</code> and the text functions <code dir="ltr">Text.Trim</code>, <code dir="ltr">Text.Upper</code>, <code dir="ltr">Text.Lower</code>, <code dir="ltr">Text.Contains</code>, <code dir="ltr">Text.StartsWith</code> and <code dir="ltr">Text.Replace</code>. Other functions of Power Query do not run here. The editor never goes online, and reads only the source that you name and this workbook.</p>
+<p>To add columns from another table, choose <strong>Merge</strong> beside the script. Select the other table and which rows to keep, and enter the matching columns, for example <code dir="ltr">Customer</code>. Separate several columns with commas. If the columns have other names in the other table, enter those too. Then choose <strong>Add the merge step</strong>. To put the rows of another table under these, choose <strong>Append</strong> and <strong>Add the append step</strong>.</p>
+<p>A merge reads the values that the other table has at that moment. If they change, refresh the query.</p>
+<h3 id="group-and-unpivot-in-a-query">Group and unpivot in a query <a class="guide-anchor" href="#group-and-unpivot-in-a-query" aria-label="Link to this section: Group and unpivot in a query">#</a></h3>
+<p>The other two tools beside the script change the shape of the table.</p>
+<ul><li><strong>Group</strong> makes one row for each group. Enter the columns that make the groups, choose a function such as <strong>Sum</strong> and a column, and name the new column. Then choose <strong>Add the group step</strong>. Repeat it with the same groups for another column.</li><li><strong>Unpivot</strong> turns columns into rows, for example twelve columns of months into one column of months and one of values. Enter the columns and choose <strong>These columns</strong> to turn them, or <strong>All others</strong> to keep them and turn the rest. Then choose <strong>Add the unpivot step</strong>. Empty cells add no rows.</li></ul>
+<p>If the script has remarks after <code dir="ltr">//</code> or between <code dir="ltr">/*</code> and <code dir="ltr">*/</code>, a tool would write the steps again without them. Jadawel asks first. Choose <strong>Remove remarks</strong> to go on or <strong>Keep them</strong> to leave the script alone.</p>
+<h3 id="record-and-replay-sheet-actions">Record and replay sheet actions <a class="guide-anchor" href="#record-and-replay-sheet-actions" aria-label="Link to this section: Record and replay sheet actions">#</a></h3>
+<p>Choose <strong>Record sheet actions</strong> in the command field. Enter values, clear cells, apply bold or italic, or sort rows from the filter menu on this sheet. Formulas and other commands are skipped. Choose <strong>Save recording</strong>, review the steps and give the recording a new name. <strong>Cancel recording</strong> discards the recording and keeps your edits.</p>
+<p>Choose <strong>Inspect and run recording</strong> to see saved names, values and cell addresses. Enter a name to replay it on the same addresses. Sorting moves entire rows. Press <kbd>Ctrl+Z</kbd> once to undo the replay. A recording holds up to 128 actions and the recordings on a sheet share a 24 KiB limit. Save as XLSX to retain the recordings and their values. They never run on open.</p>
+<h3 id="review-and-refresh">Review and refresh <a class="guide-anchor" href="#review-and-refresh" aria-label="Link to this section: Review and refresh">#</a></h3>
+<p>Press <kbd>Ctrl+Shift+K</kbd> and choose <strong>Queries &amp; Connections</strong>. Use <kbd>Page Up</kbd> and <kbd>Page Down</kbd> to review each path, destination, row count and status. Cached means the saved data is on screen. Opening this list or a workbook does not read the sources. Excel provider connections and linked workbooks appear for reference.</p>
+<p>Enter a source number and press <kbd>Enter</kbd> to replace its imported values. To update every numbered source together, choose <strong>Refresh All</strong>, review the paths and press <kbd>Enter</kbd>. Press <kbd>Esc</kbd> to cancel. Only refresh paths you trust. If a file is missing or headings no longer match, the batch leaves your data unchanged. Press <kbd>Ctrl+Z</kbd> to undo a successful refresh.</p>
+<p>Save as XLSX to keep the source paths and the steps. CSV and TSV imports without transforms also include an Excel text connection. Refresh transformed data in Jadawel. Refresh folders and workbook imports in Jadawel. Check the paths before sharing a workbook.</p>
+<h2 id="summarize-records-by-field">Summarize records by field <a class="guide-anchor" href="#summarize-records-by-field" aria-label="Link to this section: Summarize records by field">#</a></h2>
+<p>Select a range with unique headings or one cell in a table. Press <kbd>Ctrl+Shift+K</kbd> and choose <strong>Create pivot table</strong>. Drag a heading to Rows, Columns, Values or Filters to put it last. You can also edit the field numbers directly. Number the selected columns from 1, starting at the right on a right-to-left sheet.</p>
+<p>For Region, Product and Sales, enter <code dir="ltr">rows=1,2 values=3:sum,3:average</code>. Swap the row numbers to group by product first. Try <code dir="ltr">rows=1 columns=2 values=3:sum filter=1:East at=F1</code> for one region on the same sheet. Omit <code dir="ltr">at=F1</code> for a new sheet. Separate filter items with a vertical bar. Use <code dir="ltr">count</code> for nonempty records, <code dir="ltr">numbers</code> for numeric records, or <code dir="ltr">min</code> and <code dir="ltr">max</code> for extremes.</p>
+<p>Other summaries are <code dir="ltr">product</code>, <code dir="ltr">stdDev</code>, <code dir="ltr">stdDevp</code>, <code dir="ltr">var</code> and <code dir="ltr">varp</code>. Add a third part to show values in another way: <code dir="ltr">values=3:sum:percentOfTotal</code>, or <code dir="ltr">percentOfRow</code>, <code dir="ltr">percentOfCol</code>, <code dir="ltr">percentOfParentRow</code>, <code dir="ltr">percentOfParentCol</code> and <code dir="ltr">index</code>. To go along a field, add its number: <code dir="ltr">values=3:sum:runTotal:1</code>, or <code dir="ltr">percentOfRunTotal</code>, <code dir="ltr">rankAscending</code> and <code dir="ltr">rankDescending</code>. <code dir="ltr">values=3:sum:diffFrom:1:East</code> compares each region with East, and so does <code dir="ltr">percentDiffFrom</code> in percent. Leave out the item to compare with the one before. The first item has none, so it stays blank.</p>
+<p>Select the first cell marked Pivot/2 and reopen the command. Type <code dir="ltr">refresh</code> after source edits or <code dir="ltr">edit rows=2 values=3:max</code> to replace the layout. Keep the marker, sheet order and source coordinates unchanged. Undo reverses one report change. If the destination is occupied, choose another area.
+Use <kbd>↑</kbd> and <kbd>↓</kbd> to choose a heading. Press <kbd>Ctrl+1</kbd> for Rows, <kbd>Ctrl+2</kbd> for Columns, <kbd>Ctrl+3</kbd> for Values or <kbd>Ctrl+4</kbd> for Filters. Assign a field again to move it to the end. Enter filter items after the colon, using <code dir="ltr">%20</code> for spaces or <code dir="ltr">*</code> for all items.</p>
+<p>Excel saves report filters and selected items in the pivot definition for new workbooks. Select a result in a supported imported worksheet pivot and open <strong>Create pivot table</strong> to edit its current layout or type <code dir="ltr">refresh</code>. External data sources and unsupported calculations remain read-only. ODS keeps the displayed cells and refresh instructions.</p>
+<h3 id="values-and-calculated-fields">Values and calculated fields <a class="guide-anchor" href="#values-and-calculated-fields" aria-label="Link to this section: Values and calculated fields">#</a></h3>
+<p>Select a cell in a pivot table, press <kbd>Ctrl+Shift+K</kbd> and choose <strong>PivotTable setup</strong>. It has three parts: <strong>Layout</strong>, <strong>Values</strong> and <strong>Calculated fields</strong>.</p>
+<ul><li>Under <strong>Layout</strong>, choose a field and add it to <strong>Rows</strong>, <strong>Columns</strong> or <strong>Filters</strong>. The buttons under each list reorder and remove fields. For a filter, select the items that it keeps.</li><li>Under <strong>Values</strong>, select a value on the left, then choose its field, how to <strong>Summarize by</strong> and how to <strong>Show values as</strong>, for example as a percentage of the grand total, a running total or a rank.</li><li>Some ways need a <strong>Base field</strong>, and a difference also needs a <strong>Base item</strong>. Choose <strong>(previous)</strong>, <strong>(next)</strong> or one item, such as a month to compare the others with. If a number and a text look the same, the list says which is which.</li><li>Use the buttons under the list to add, reorder or delete values.</li><li>Under <strong>Calculated fields</strong>, enter a name and a formula with the names of other fields, such as <code dir="ltr">=Sales-Cost</code>, and choose <strong>Save field</strong>. The formula works with the sum of each field, so <code dir="ltr">=Profit/Sales</code> gives the margin of the whole group, not a sum of margins. Put a name with spaces between &#x27; marks: <code dir="ltr">=&#x27;Net sales&#x27;*2</code>.</li></ul>
+<p>Choose <strong>Apply</strong> to change the pivot table. One <strong>Undo</strong> takes back everything you changed in the window.</p>
+<h3 id="slicers">Slicers <a class="guide-anchor" href="#slicers" aria-label="Link to this section: Slicers">#</a></h3>
+<p>A slicer is a card with the items of a field. It can filter several pivot tables together.</p>
+<ol><li>Select a cell in a pivot table and run <strong>Slicers and timelines</strong> from <kbd>Ctrl+Shift+K</kbd>. The pane opens beside the sheet.</li><li>Select a field and choose <strong>Add slicer</strong>.</li><li>Choose an item to see only that one. Hold <kbd>Ctrl</kbd> to choose several. A pale item has no records with the other filters.</li><li>To filter other pivot tables too, choose <strong>Connect PivotTables</strong> on the card and select them. They must summarize the same cells.</li></ol>
+<p><strong>Choose all items</strong> removes the filter. Each choice is one step for <strong>Undo</strong>, for all connected tables. Save as XLSX to keep the slicers and use them in Excel. An ODS copy keeps the filtered numbers but not the slicers, and Jadawel says so before it saves.</p>
+<h3 id="timelines">Timelines <a class="guide-anchor" href="#timelines" aria-label="Link to this section: Timelines">#</a></h3>
+<p>A timeline is a slicer for dates. It shows the periods in order, and you choose one or a range.</p>
+<ol><li>In the same pane, select a field that has only dates and choose <strong>Add timeline</strong>.</li><li>Choose <strong>Years</strong>, <strong>Quarters</strong>, <strong>Months</strong> or <strong>Days</strong> on the card.</li><li>Choose a period. Hold <kbd>Shift</kbd> or <kbd>Ctrl</kbd> and choose another one for everything between them.</li></ol>
+<p><strong>All periods</strong> removes the filter. A timeline can filter several pivot tables too, and is saved in the same way as a slicer.</p>
+<h2 id="group-rows-and-columns">Group rows and columns <a class="guide-anchor" href="#group-rows-and-columns" aria-label="Link to this section: Group rows and columns">#</a></h2>
+<p>Select detail rows and leave the summary outside the selection. Press <kbd>Alt+Shift+Right</kbd> to group or <kbd>Alt+Shift+Left</kbd> to ungroup. Select whole columns for a column group. In right-to-left sheets the row controls appear on the right.</p>
+<p>Choose <strong>Hide Detail</strong> or <strong>Show Detail</strong> from <kbd>Ctrl+Shift+K</kbd>, or use the minus and plus buttons. Level 1 shows summaries. Higher numbers reveal more detail. <strong>Auto Outline</strong> rebuilds groups from adjacent SUM and SUBTOTAL ranges. <strong>Clear Outline</strong> expands and removes the groups.</p>
+<h2 id="subtotals-and-consolidation">Subtotals and consolidation <a class="guide-anchor" href="#subtotals-and-consolidation" aria-label="Link to this section: Subtotals and consolidation">#</a></h2>
+<p>Sort by the grouping column. Select the headings and data, press <kbd>Ctrl+Shift+K</kbd> and choose <strong>Subtotal</strong>. Enter <code dir="ltr">1 2 SUM</code> to group by the first selected column and sum the second. Try COUNT, AVERAGE, MAX or MIN instead. Each change gets a subtotal, followed by a grand total. Select a cell in the report and choose <strong>Remove All Subtotals</strong> to restore the detail rows. Undo either operation with <kbd>Ctrl+Z</kbd>.</p>
+<p>Select an empty destination and choose <strong>Consolidate</strong>. Enter <code dir="ltr">SUM position A1:B4; Sheet2!A1:B4</code> to add matching positions. Replace <code dir="ltr">position</code> with <code dir="ltr">top</code>, <code dir="ltr">left</code> or <code dir="ltr">both</code> to match headings, row labels or both. Use SUM, AVERAGE, COUNT, MAX or MIN. The result is a snapshot.</p>
+<h2 id="find-a-price-with-goal-seek">Find a price with Goal Seek <a class="guide-anchor" href="#find-a-price-with-goal-seek" aria-label="Link to this section: Find a price with Goal Seek">#</a></h2>
+<p>Suppose A1 holds the selling price, A2 holds the cost per item and A3 holds the quantity. Put <code dir="ltr">=(A1-A2)*A3</code> in B1 to calculate profit.</p>
+<p>Press <kbd>Ctrl+Shift+K</kbd> and choose <strong>Goal Seek</strong>. Enter B1 as the formula cell, 500 as the target and A1 as the changing cell. Choose <strong>Seek</strong>. Review the proposed price and resulting profit, then choose <strong>Apply</strong>. Press <kbd>Esc</kbd> to leave the original price in place. If no solution converges, check the formula, try another starting price or change the target.</p>
+<p>Use <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd> to move between fields and buttons in these dialogs. Press <kbd>Enter</kbd> to activate a button. Use <kbd>Ctrl+Z</kbd> to undo an applied change.</p>
+<h2 id="compare-prices-with-a-data-table">Compare prices with a data table <a class="guide-anchor" href="#compare-prices-with-a-data-table" aria-label="Link to this section: Compare prices with a data table">#</a></h2>
+<p>Keep the profit example above. Leave the result cells empty. Select the complete rectangle, including headings, press <kbd>Ctrl+Shift+K</kbd> and choose <strong>Data Table</strong>. Use one of these layouts.</p>
+<ul><li>To try prices down a column, put <code dir="ltr">=B1</code> in E1 and prices in D2:D5. Select D1:E5 and enter A1 as the column input. Leave the row input empty.</li><li>To try prices across a row, put <code dir="ltr">=B1</code> in D2 and prices in E1:H1. Select D1:H2 and enter A1 as the row input. Leave the column input empty.</li><li>To vary both price and quantity, put <code dir="ltr">=B1</code> in D1, prices in E1:H1 and quantities in D2:D5. Select D1:H5. The row input is A1 and the column input is A3.</li></ul>
+<p>Choose <strong>Create</strong>. The original inputs stay in place. Change a heading to refresh results in Automatic mode. A table can have up to 4,096 results within the calculation budget. To remove it, clear the entire results rectangle together. Save as XLSX for an Excel data table or ODS for multiple operations.</p>
+<h2 id="save-and-compare-scenarios">Save and compare scenarios <a class="guide-anchor" href="#save-and-compare-scenarios" aria-label="Link to this section: Save and compare scenarios">#</a></h2>
+<p>Press <kbd>Ctrl+Shift+K</kbd> and choose <strong>Scenario Manager</strong>. Choose <strong>New</strong>, enter a name such as Weekend and enter <code dir="ltr">A1=12;A3=50</code> for the changing cells. To capture current values, enter just the addresses, as in <code dir="ltr">A1;A3</code>. Add a comment and choose <strong>Add</strong>. Each scenario holds up to 32 input cells on the current sheet.</p>
+<p>Use <strong>Previous</strong> and <strong>Next</strong> to review saved scenarios. Choose <strong>Save changes</strong> after editing, <strong>Show</strong> to apply saved values or <strong>Delete</strong> and <strong>Confirm delete</strong> to remove a scenario. Save as XLSX to keep the scenarios.</p>
+<p>Enter B1 under <strong>Summary result cells</strong> or separate several addresses with commas. Choose <strong>Scenario Summary</strong> for a new sheet comparing current values with each saved scenario. The summary is a snapshot. Generate it again after changes.</p>
+<h2 id="forecast-a-series">Forecast a series <a class="guide-anchor" href="#forecast-a-series" aria-label="Link to this section: Forecast a series">#</a></h2>
+<p>Select two columns of numeric data without headings, for example A2:B13. Use at least three observations at equal increasing time intervals. Press <kbd>Ctrl+Shift+K</kbd> and choose <strong>Forecast Sheet</strong>. Check the timeline and values ranges. Enter a later number or an end date such as <code dir="ltr">2027-06-30</code> and a confidence percentage such as 95.</p>
+<p>For seasonality, enter 1 for automatic detection, 0 for nonseasonal smoothing, or a cycle length such as 4 for quarterly observations with a yearly cycle. Include at least two full cycles. Enter <code dir="ltr">linear</code> for a straight trend. Choose <strong>Create</strong> for a linked worksheet with forecasts, lower and upper bounds and a line chart below the data. The final point is the last whole time step through the end you chose.</p>
+        </article>
+        <nav class="guide-steps" aria-label="Previous / Next"><a class="guide-prev" rel="prev" href="charts-and-shapes"><span>Previous</span><strong>Charts, pictures and shapes</strong></a><a class="guide-next" rel="next" href="find-and-copy"><span>Next</span><strong>Find, replace, copy and paste</strong></a></nav>
+      </div>
+      <nav class="guide-toc" aria-label="On this page"><p>On this page</p><ul><li class="toc-2"><a href="#sales-by-month-as-a-percentage-of-the-total">Sales by month as a percentage of the total</a></li><li class="toc-2"><a href="#get-data-from-files-and-folders">Get data from files and folders</a></li><li class="toc-3"><a href="#repeat-a-data-transformation">Repeat a data transformation</a></li><li class="toc-3"><a href="#query-editor">Query editor</a></li><li class="toc-3"><a href="#group-and-unpivot-in-a-query">Group and unpivot in a query</a></li><li class="toc-3"><a href="#record-and-replay-sheet-actions">Record and replay sheet actions</a></li><li class="toc-3"><a href="#review-and-refresh">Review and refresh</a></li><li class="toc-2"><a href="#summarize-records-by-field">Summarize records by field</a></li><li class="toc-3"><a href="#values-and-calculated-fields">Values and calculated fields</a></li><li class="toc-3"><a href="#slicers">Slicers</a></li><li class="toc-3"><a href="#timelines">Timelines</a></li><li class="toc-2"><a href="#group-rows-and-columns">Group rows and columns</a></li><li class="toc-2"><a href="#subtotals-and-consolidation">Subtotals and consolidation</a></li><li class="toc-2"><a href="#find-a-price-with-goal-seek">Find a price with Goal Seek</a></li><li class="toc-2"><a href="#compare-prices-with-a-data-table">Compare prices with a data table</a></li><li class="toc-2"><a href="#save-and-compare-scenarios">Save and compare scenarios</a></li><li class="toc-2"><a href="#forecast-a-series">Forecast a series</a></li></ul></nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="https://maktab.hamzalabs.dev/en/">
+            <img src="../img/maktab.svg" alt="" width="32" height="32" />
+            Maktab
+          </a>
+          <p>Six desktop office apps by Hamza Labs in Arabic and English, running locally for your documents and mail.</p>
+        </div>
+
+        <div class="footer-col">
+          <h2>Apps</h2>
+          <ul>
+            <li><a href="https://nosos.hamzalabs.dev/">Nosos — Documents</a></li>
+            <li><a href="../">Jadawel — Spreadsheets</a></li>
+            <li><a href="https://shara2e7.hamzalabs.dev/">Shara2e7 — Presentations</a></li>
+            <li><a href="https://rosoom.hamzalabs.dev/">Rosoom — Diagrams</a></li>
+            <li><a href="https://wathaeq.hamzalabs.dev/">Wathaeq — PDF Viewer</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/en/bareed/">Bareed — Mail & Calendar</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h2>Web & Downloads</h2>
+          <ul>
+            <li><a href="https://maktab.hamzalabs.dev/en/web/">Maktab on the web — Preview</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/en/downloads/">Downloads for all systems</a></li>
+            <li><a href="https://bareed.hamzalabs.dev/" rel="noopener noreferrer">Bareed website</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h2>Help & Source</h2>
+          <ul>
+            <li><a href="./">Jadawel guide</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/en/help/">Questions & shortcuts</a></li>
+            <li><a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer">Source code on GitHub</a></li>
+            <li><span>MPL-2.0 open-source license</span></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>Hamza Labs — Maktab suite. No tracking, no ads.</span>
+        <span class="mono">jadawel.hamzalabs.dev</span>
+      </div>
+    </div>
+  </footer>
+  <script src="../site.js"></script>
+  <script src="../guide.js"></script>
+</body>
+</html>

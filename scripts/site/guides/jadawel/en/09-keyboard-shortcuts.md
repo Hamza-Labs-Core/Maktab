@@ -11,8 +11,8 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>Ctrl+Backtick</kbd> (grave accent key) | Toggle Show Formulas on this sheet |
 | <kbd>Ctrl+Shift+K</kbd> or <kbd>Alt+Q</kbd> | Open the command field |
 | <kbd>Ctrl+K</kbd> | Insert, edit, open or remove a cell hyperlink |
-| <kbd>Shift+F2</kbd> | Add, edit or remove a cell comment or note |
-| <kbd>Ctrl+Enter</kbd> | Save in the comment dialog |
+| <kbd>Shift+F2</kbd> | Add, edit or remove a cell comment or note, or answer one |
+| <kbd>Ctrl+Enter</kbd> | Save in the comment dialog, or send a reply |
 | <kbd>Ctrl+N</kbd> | New workbook |
 | <kbd>Ctrl+Shift+N</kbd> | New from Template |
 | <kbd>Ctrl+O</kbd> | Open files |

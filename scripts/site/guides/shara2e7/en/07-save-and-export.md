@@ -27,7 +27,7 @@ If the file cannot be replaced, a message says why. It can be read-only, open in
 
 Choose **PowerPoint Show** and end the name in `.ppsx` to start playback on open. Choose **PowerPoint Template** and end the name in `.potx` to reuse the slides as a starting point. Both copies omit macros. If you see a macro warning, press <kbd>Esc</kbd> and save the original `.pptm` with <kbd>Ctrl+S</kbd> to keep them.
 
-For LibreOffice Impress, choose **OpenDocument Presentation** and use a name ending in `.odp`. Review the list of features that may be lost, such as animations or picture effects. Press <kbd>Escape</kbd> to cancel or confirm to save. Arabic paragraphs keep their right-to-left direction.
+For LibreOffice Impress, choose **OpenDocument Presentation** and use a name ending in `.odp`. Review the list of features that may be lost, such as animations or picture effects. SmartArt becomes ordinary shapes. Press <kbd>Escape</kbd> to cancel or confirm to save. Arabic paragraphs keep their right-to-left direction.
 
 After a save, the name in the title bar is the name of the new file, and <kbd>Ctrl+S</kbd> saves there.
 
@@ -103,7 +103,7 @@ To comment on an object, select it first. Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>
 
 Use **Next** and **Previous** to move between discussions across slides. Choose **Reply** to answer, **Edit** to change a message, or **Resolve** to mark the discussion as finished. **Reopen** keeps the replies. **Delete reply** removes one message. **Delete thread** removes the original comment and all its replies. Undo and redo work for each of these changes.
 
-New discussions use modern PowerPoint comments. Replying to or resolving a classic discussion converts that thread to the modern format. OpenDocument stores each message as an annotation. Other applications may show replies separately and omit the resolved state.
+New discussions use modern PowerPoint comments. Replying to or resolving a classic discussion converts that thread to the modern format. OpenDocument stores each message as an annotation, with its replies and resolved state in an extension of the format that comes from LibreOffice Writer. LibreOffice Impress shows each message as a comment of its own, in order, and does not show which ones are replies or resolved. Other applications may do the same. Shara2e7 reads both again.
 
 Saving keeps both older and threaded PowerPoint comments, including Arabic text and names, dates, times, positions and resolution status. Moving a slide moves its comments. Deleting the slide removes them. Undo restores both the slide and its comments. A slide you copy in the same presentation gets its own copy of them. When you delete an object that has a comment, the comment stays on the slide. When you change the words a comment is about, the comment stays on their object.
 
@@ -117,11 +117,13 @@ These are lost:
 - **A slide number, date or link whose text you replace together with the words around it.** It becomes ordinary text. A slide number or date also does when you change only its own text. In the speaker notes, a link also does when you type other words over all of its text. Size, font and color can change without that.
 - **Comments, and some links, of slides you paste into another presentation.** Slides pasted together keep their links to each other. A link to a slide that was not pasted is taken away. A slide you cut and paste in the same presentation keeps everything, unless you paste it with the design of another slide. A slide you copy and paste with the design of another slide comes without its comments.
 - **The colors of some tables you paste from another presentation.** A table brings its style along. PowerPoint does not always write its own ready-made styles into the file, though, and such a table gets the colors of the presentation you paste it into. Colors you gave to single cells stay. A picture that belongs to the style and fills the space behind the table does not come along, and Shara2e7 tells you before it saves.
-- **A SmartArt diagram, 3D model, embedded file or chart that you delete.** The editor cannot make it again, so Shara2e7 names it before it saves. The others stay as they were.
+- **SmartArt of a kind that cannot be edited, or a 3D model, embedded file or chart that you delete.** The editor cannot make it again, so Shara2e7 names it before it saves. The others stay as they were.
 - **Some "show slides 3 to 9" settings.** The show goes on to have the same slides when you add, delete or move slides. This is lost only when one range can no longer say which slides those are.
 - **Slides that opened as pictures.** If a save would replace the original slide with a picture, choose **Save a copy** or **Cancel**. See [Slides that open as pictures](02-open-a-presentation.md#slides-that-open-as-pictures).
 
 An OpenDocument file also keeps the objects you did not edit, in their place between the others. An embedded spreadsheet, a 3D scene or a drawing shown only as a picture becomes a picture when you change it, and Shara2e7 says so first. A flat OpenDocument file (`.fodp`) has no place for sound and video clips. Only their pictures stay, and Shara2e7 says that first too.
+
+An OpenDocument copy of a PowerPoint file has its master slides and layouts, with their groups, tables and charts. When one of these can't stay whole, Shara2e7 says so first. LibreOffice Impress shows them as drawings.
 
 A PowerPoint file that is built in an unusual way, such as one saved as "Strict Open XML Presentation", or an OpenDocument file converted to PowerPoint, loses more: its design and animations, for example.
 

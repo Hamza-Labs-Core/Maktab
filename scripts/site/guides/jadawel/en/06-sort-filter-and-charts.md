@@ -216,7 +216,7 @@ Double-click a chart, or select it and press <kbd>Enter</kbd>. You can also run 
 
 | Setting | What it does |
 | --- | --- |
-| **Type** | Switch between compatible chart types |
+| **Type** | Switch to any other type. See [Switch between kinds of charts](06-sort-filter-and-charts.md#switch-between-kinds-of-charts) |
 | **Title** | The text above the chart. Leave it empty for no title |
 | **Legend** | Where the names of the series are, or none |
 | **Show values on the chart** | Writes the number at every point. A pie chart shows percentages |
@@ -246,6 +246,10 @@ For stock, start with dates, then high, low and close in order. For OHLC, insert
 Select a series and choose **Trend line**. Try linear, exponential, logarithmic, polynomial, power or moving average. For fitted curves you can show the equation and R². Under **Error bars**, choose fixed, percentage, standard deviation, standard error or custom. Enter custom plus and minus amounts in point order, for example `2 3 / 1 2`. Choose **None** to remove a line or bars. Toggle **Chart data table** to show values below the plot.
 - A chart that two sheets of a file share can be moved, but not changed. Copy it, and change the copy.
 
+### Switch between kinds of charts
+
+A column chart can become a waterfall, a funnel or a region map, and the other way round. The chart keeps its cells, title, legend, colors and place. Waterfall, funnel, treemap, sunburst, histogram and region map show one series. If the chart has several, Jadawel says how many would go and asks first. Choose **Change type** to keep only the first one. After you save and open the workbook again, the others cannot come back. A box and whisker chart keeps every series. Settings that the new type does not have, such as axes and trend lines, go. **Undo** brings the old chart back whole.
+
 ### Totals, distributions and hierarchies
 
 Select the headings and data, then run a command such as **Insert Waterfall**. You can also press <kbd>Alt+F1</kbd>, use <kbd>Tab</kbd> to reach **Prev** or **Next**, and press <kbd>Enter</kbd> on the insert button for the type you want.
@@ -259,10 +263,11 @@ Select the headings and data, then run a command such as **Insert Waterfall**. Y
 | **Treemap** | Put broad groups first, then smaller groups and finally a positive value. For example, use region, product and sales. The area of each rectangle shows its share. |
 | **Sunburst** | Use the same columns as for a treemap. Read groups from the center outwards, one ring per level. |
 | **Funnel** | Put stages in process order with a non-negative count beside each. The centered bars show where the biggest drop occurs. |
+| **Region map** | Put the names of countries or regions first and one column of numbers beside them. |
 
 Run **Next chart** to hear the chart name and a summary with a screen reader. Press <kbd>Enter</kbd> to change the title, data range or type in the pane. With Arabic active or a right-to-left sheet, categories and legend entries start on the right. Save as XLSX to include the editable chart and a picture for older readers.
 
-An Excel map opens as a table of regions and values. Jadawel works offline and does not send place names to a geocoding service or download map tiles. You can change the source cells and resize the frame to see more rows. Saving keeps the original map definition.
+A region map appears in Jadawel as a list of regions with their values and colors, and Excel draws the map itself. Jadawel works offline and does not send place names to a geocoding service or download map tiles. Select the map to change its title, legend and cells. Under **Colors by value**, choose the colors for the smallest, middle and largest values. If you give an Excel map other cells, Excel looks up the places again when you open the file.
 
 ## Pictures
 
@@ -323,7 +328,7 @@ Select a rectangle with headings and at least one data row. For example, select 
 - With `slicer=2`, select B1 and run **Open the list of the cell** to choose a region. With `timeline=1`, choose the first and last dates in D1 and F1. Clear an input to remove that limit. The figures and optional column chart update together. Groups without matches show zero.
 - Select a figure and run **Show pivot details** from <kbd>Ctrl+Shift+K</kbd>. A new sheet lists the matching records for that group before percentage or running calculations.
 
-Save as XLSX. Jadawel writes worksheet formulas, dropdowns and a range chart. Excel recalculates the formulas. Excel PivotTable Refresh and native slicer objects are unavailable. Create a fresh report after changing grouping keys or adding records. Leave the hidden calculation rows in place. The report supports up to 10,000 source rows, 256 fields, 50,000 source data cells and 10,000 result values. Charts support up to 12 series and 4,096 groups.
+Save as XLSX. Jadawel writes worksheet formulas, dropdowns and a range chart. Excel recalculates the formulas. This kind of report has no PivotTable refresh and no slicer cards. For those, use [Summarize records by field](06-sort-filter-and-charts.md#summarize-records-by-field). Create a fresh report after changing grouping keys or adding records. Leave the hidden calculation rows in place. The report supports up to 10,000 source rows, 256 fields, 50,000 source data cells and 10,000 result values. Charts support up to 12 series and 4,096 groups.
 
 ## Get data from files and folders
 
@@ -351,6 +356,35 @@ Combine up to 64 steps. Use the headings as they appear after the previous step.
 - `{"GroupByAggregate":{"key":"City","column":"Sales","op":"Sum","new":"Total"}}` totals sales for each city. You can also choose `Count`, `Average`, `Min` or `Max`.
 - `{"RemoveDuplicates":{"columns":["City","Sales"]}}` keeps the first row for each pair.
 
+### Query editor
+
+Press <kbd>Ctrl+Shift+K</kbd> and choose **Query editor** to write the steps as a script and to combine tables.
+
+1. Under **Source**, enter the full path of a file or folder, or `table:` and the name of a table or named range in this workbook. For a workbook file, enter the sheet under **Sheet**. To change an existing query, select it in the list instead.
+2. Choose **Start with this source**. The first lines of the script appear.
+3. Edit the script. **Try the steps** says how many rows and columns come out, without changing the workbook.
+4. Choose **Load** for a new sheet, or **Apply** to change the selected query.
+
+The script uses the language of Power Query. Each step has a name and works with the step before. Put a comma after each step but the last, and write the name of the last step under `in`. These two steps keep the larger orders and add a tax column.
+
+- `Large = Table.SelectRows(Source, each [Sales] > 10 and [City] <> null),`
+- `Taxed = Table.AddColumn(Large, "Tax", each if [Sales] > 100 then [Sales] * 0.15 else 0)`
+
+You can select, remove, rename, add and change columns, filter, sort and group rows, keep or skip the first rows, and remove duplicates. Row formulas know arithmetic, comparisons, `and`, `or`, `not`, `??`, `if … then … else …` and the text functions `Text.Trim`, `Text.Upper`, `Text.Lower`, `Text.Contains`, `Text.StartsWith` and `Text.Replace`. Other functions of Power Query do not run here. The editor never goes online, and reads only the source that you name and this workbook.
+
+To add columns from another table, choose **Merge** beside the script. Select the other table and which rows to keep, and enter the matching columns, for example `Customer`. Separate several columns with commas. If the columns have other names in the other table, enter those too. Then choose **Add the merge step**. To put the rows of another table under these, choose **Append** and **Add the append step**.
+
+A merge reads the values that the other table has at that moment. If they change, refresh the query.
+
+### Group and unpivot in a query
+
+The other two tools beside the script change the shape of the table.
+
+- **Group** makes one row for each group. Enter the columns that make the groups, choose a function such as **Sum** and a column, and name the new column. Then choose **Add the group step**. Repeat it with the same groups for another column.
+- **Unpivot** turns columns into rows, for example twelve columns of months into one column of months and one of values. Enter the columns and choose **These columns** to turn them, or **All others** to keep them and turn the rest. Then choose **Add the unpivot step**. Empty cells add no rows.
+
+If the script has remarks after `//` or between `/*` and `*/`, a tool would write the steps again without them. Jadawel asks first. Choose **Remove remarks** to go on or **Keep them** to leave the script alone.
+
 ### Record and replay sheet actions
 
 Choose **Record sheet actions** in the command field. Enter values, clear cells, apply bold or italic, or sort rows from the filter menu on this sheet. Formulas and other commands are skipped. Choose **Save recording**, review the steps and give the recording a new name. **Cancel recording** discards the recording and keeps your edits.
@@ -363,7 +397,7 @@ Press <kbd>Ctrl+Shift+K</kbd> and choose **Queries & Connections**. Use <kbd>Pag
 
 Enter a source number and press <kbd>Enter</kbd> to replace its imported values. To update every numbered source together, choose **Refresh All**, review the paths and press <kbd>Enter</kbd>. Press <kbd>Esc</kbd> to cancel. Only refresh paths you trust. If a file is missing or headings no longer match, the batch leaves your data unchanged. Press <kbd>Ctrl+Z</kbd> to undo a successful refresh.
 
-Save as XLSX to keep the source paths. CSV and TSV imports without transforms also include an Excel text connection. Refresh transformed data in Jadawel. Refresh folders and workbook imports in Jadawel. Check the paths before sharing a workbook.
+Save as XLSX to keep the source paths and the steps. CSV and TSV imports without transforms also include an Excel text connection. Refresh transformed data in Jadawel. Refresh folders and workbook imports in Jadawel. Check the paths before sharing a workbook.
 
 ## Summarize records by field
 
@@ -371,10 +405,45 @@ Select a range with unique headings or one cell in a table. Press <kbd>Ctrl+Shif
 
 For Region, Product and Sales, enter `rows=1,2 values=3:sum,3:average`. Swap the row numbers to group by product first. Try `rows=1 columns=2 values=3:sum filter=1:East at=F1` for one region on the same sheet. Omit `at=F1` for a new sheet. Separate filter items with a vertical bar. Use `count` for nonempty records, `numbers` for numeric records, or `min` and `max` for extremes.
 
+Other summaries are `product`, `stdDev`, `stdDevp`, `var` and `varp`. Add a third part to show values in another way: `values=3:sum:percentOfTotal`, or `percentOfRow`, `percentOfCol`, `percentOfParentRow`, `percentOfParentCol` and `index`. To go along a field, add its number: `values=3:sum:runTotal:1`, or `percentOfRunTotal`, `rankAscending` and `rankDescending`. `values=3:sum:diffFrom:1:East` compares each region with East, and so does `percentDiffFrom` in percent. Leave out the item to compare with the one before. The first item has none, so it stays blank.
+
 Select the first cell marked Pivot/2 and reopen the command. Type `refresh` after source edits or `edit rows=2 values=3:max` to replace the layout. Keep the marker, sheet order and source coordinates unchanged. Undo reverses one report change. If the destination is occupied, choose another area.
 Use <kbd>↑</kbd> and <kbd>↓</kbd> to choose a heading. Press <kbd>Ctrl+1</kbd> for Rows, <kbd>Ctrl+2</kbd> for Columns, <kbd>Ctrl+3</kbd> for Values or <kbd>Ctrl+4</kbd> for Filters. Assign a field again to move it to the end. Enter filter items after the colon, using `%20` for spaces or `*` for all items.
 
 Excel saves report filters and selected items in the pivot definition for new workbooks. Select a result in a supported imported worksheet pivot and open **Create pivot table** to edit its current layout or type `refresh`. External data sources and unsupported calculations remain read-only. ODS keeps the displayed cells and refresh instructions.
+
+### Values and calculated fields
+
+Select a cell in a pivot table, press <kbd>Ctrl+Shift+K</kbd> and choose **PivotTable setup**. It has three parts: **Layout**, **Values** and **Calculated fields**.
+
+- Under **Layout**, choose a field and add it to **Rows**, **Columns** or **Filters**. The buttons under each list reorder and remove fields. For a filter, select the items that it keeps.
+- Under **Values**, select a value on the left, then choose its field, how to **Summarize by** and how to **Show values as**, for example as a percentage of the grand total, a running total or a rank.
+- Some ways need a **Base field**, and a difference also needs a **Base item**. Choose **(previous)**, **(next)** or one item, such as a month to compare the others with. If a number and a text look the same, the list says which is which.
+- Use the buttons under the list to add, reorder or delete values.
+- Under **Calculated fields**, enter a name and a formula with the names of other fields, such as `=Sales-Cost`, and choose **Save field**. The formula works with the sum of each field, so `=Profit/Sales` gives the margin of the whole group, not a sum of margins. Put a name with spaces between ' marks: `='Net sales'*2`.
+
+Choose **Apply** to change the pivot table. One **Undo** takes back everything you changed in the window.
+
+### Slicers
+
+A slicer is a card with the items of a field. It can filter several pivot tables together.
+
+1. Select a cell in a pivot table and run **Slicers and timelines** from <kbd>Ctrl+Shift+K</kbd>. The pane opens beside the sheet.
+2. Select a field and choose **Add slicer**.
+3. Choose an item to see only that one. Hold <kbd>Ctrl</kbd> to choose several. A pale item has no records with the other filters.
+4. To filter other pivot tables too, choose **Connect PivotTables** on the card and select them. They must summarize the same cells.
+
+**Choose all items** removes the filter. Each choice is one step for **Undo**, for all connected tables. Save as XLSX to keep the slicers and use them in Excel. An ODS copy keeps the filtered numbers but not the slicers, and Jadawel says so before it saves.
+
+### Timelines
+
+A timeline is a slicer for dates. It shows the periods in order, and you choose one or a range.
+
+1. In the same pane, select a field that has only dates and choose **Add timeline**.
+2. Choose **Years**, **Quarters**, **Months** or **Days** on the card.
+3. Choose a period. Hold <kbd>Shift</kbd> or <kbd>Ctrl</kbd> and choose another one for everything between them.
+
+**All periods** removes the filter. A timeline can filter several pivot tables too, and is saved in the same way as a slicer.
 
 ## Group rows and columns
 

@@ -6,14 +6,14 @@ These things do not work in this version of Shara2e7.
 
 - **Running macros.** Saving in place keeps macros in `.pptm` files. See [What a saved file loses](07-save-and-export.md#what-a-saved-file-loses).
 - **Saving in other formats.** New files are `.pptx`, `.ppsx`, `.potx` or `.odp`. Make a PDF from the print window. See [Print or save as PDF](07-save-and-export.md#print-or-save-as-pdf).
-- **Files over 32 MB.** They do not open.
+- **Files over 32 MB, not counting their video and sound.** They do not open.
 - **Presentations with more than 2,048 slides.** They do not open.
 
 ## Slides
 
 - **Objects shown as pictures.** You can move or resize the picture, but cannot edit its contents.
-- **The inside of combination charts, charts without cached data and SmartArt.** You can move, resize, copy and delete them.
-- **Online and externally linked media.** Embed a local file instead. One clip plays at a time. Small animated GIFs play directly. Other clips need local FFmpeg tools.
+- **SmartArt outside the four editable families, and charts without cached data.** You can move, resize, copy and delete them. Hierarchy, List, Process and Cycle diagrams can be edited. See [Edit SmartArt](04-work-with-objects.md#edit-smartart).
+- **Online and externally linked media.** Embed a local file instead. One clip plays at a time. Animated GIFs and WAV sound play directly. Other clips show their poster unless local FFmpeg tools are installed.
 - **Dashes and arrowheads of lines in OpenDocument files.** Such a line is drawn whole and without ends. In PowerPoint files they are drawn.
 - **Complex PowerPoint effects.** Some animations and transitions look simpler during playback. The saved file keeps the original timing until you edit the animation list, with [a few exceptions](07-save-and-export.md#what-a-saved-file-loses).
 

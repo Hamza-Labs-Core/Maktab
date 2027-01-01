@@ -63,7 +63,7 @@ To have `.odg` suggested instead of `.drawio`, choose it in [Settings](08-settin
 Any program can read and write these formats. Rosoom opens them, saves them in place, and offers them in **Save as** and **Export**.
 
 - **OpenDocument** (`.odg`, `.fodg` and the template `.otg`): the drawing format of LibreOffice Draw and other office programs. The file keeps everything in your diagram for Rosoom. If you change it in another program, Rosoom shows what that program saved. A `.fodg` is the same drawing as plain text.
-- **Editable SVG** (`.svg`): **Save as** writes a picture of the current page with the whole diagram inside. Browsers show the picture, and Rosoom and draw.io open the diagram.
+- **Editable SVG** (`.svg`): **Save as** writes a picture of the current page with the whole diagram inside. Browsers show the picture, and Rosoom and draw.io open the diagram. Drawing programs such as Inkscape find the layers with their names, and the groups.
 - **Mermaid** (`.mmd`): text for shapes, groups, labels, colors and connections. It does not say where the shapes are, so they are arranged anew when you open the file. Flowcharts can be saved in place. Sequence and class diagrams open for editing and are saved under a new name.
 - **Graphviz** (`.dot` or `.gv`): the same as text, and also where the shapes are.
 
@@ -75,7 +75,7 @@ Give the app a file and the name of a new one. The ending of the new name is the
 
 `rosoom plan.odg plan.mmd`
 
-No window opens, and an existing file is never replaced. The new file can end in `.drawio`, `.odg`, `.otg`, `.fodg`, `.svg`, `.mmd` or `.dot`.
+No window opens, and an existing file is never replaced. The new file can end in `.drawio`, `.odg`, `.otg`, `.fodg`, `.svg`, `.mmd`, `.dot` or `.pdf`. A `.pdf` has all pages, and [the diagram inside](02-open-and-save.md#edit-a-pdf-again). If a page cannot be drawn, no PDF is written.
 
 ### What can be lost
 
@@ -89,7 +89,7 @@ When you correct words, their formatting stays. In a table inside a label, edit 
 2. Type a fresh path or choose PNG, SVG, GIF, JPEG or WebP. The extension chooses the format. A .drawio or OpenDocument copy keeps the whole document and has the same limits as saving. The choices below are only for pictures.
 3. Choose **Current page**, **Selection only** or **All pages**. Selecting all pages adds a number such as -001 to each filename. Existing files stay untouched. Use **Next layer** and toggle the named layer to include or exclude it on the current page. Other pages use their visible layers.
 4. Enter a scale percentage and a border in pixels. At 200%, a 100-pixel drawing with an 8-pixel border becomes 216 pixels wide. The PNG presets switch to PNG and set the longest side before padding to the original size, 3840 or 7680 pixels. Raster images can be up to 8192 pixels on each side.
-5. Choose **Auto**, **Light** or **Dark** for the artwork. Use **Page** for the page background, **Solid** for opaque paper or **Transparent** to see through the picture. JPEG and GIF always use opaque paper. SVG keeps Arabic lettering as outlines, so the reader needs no matching font. Connectors with flow animation keep CSS dash motion in SVG (pausing when the viewer prefers reduced motion) and export as a looping animated GIF. Pages with numbered steps export one GIF frame per step.
+5. Choose **Auto**, **Light** or **Dark** for the artwork. Use **Page** for the page background, **Solid** for opaque paper or **Transparent** to see through the picture. JPEG and GIF always use opaque paper. SVG keeps Arabic lettering as outlines, so the reader needs no matching font. Drawing programs such as Inkscape find the visible layers with their names, and the groups. Connectors with flow animation keep CSS dash motion in SVG (pausing when the viewer prefers reduced motion) and export as a looping animated GIF. Pages with numbered steps export one GIF frame per step.
 6. For PNG or SVG, **Include a copy of my diagram** lets you open the picture in Rosoom or draw.io and edit it. The copy includes all pages and hidden layers, even when you export a selection. Leave this off when sharing only part of a document. Save edits to a new .drawio file.
 7. Use <kbd>Tab</kbd> to move, <kbd>Space</kbd> to choose a button and <kbd>Esc</kbd> to cancel. Choose **Export**.
 
@@ -116,6 +116,14 @@ Limits of printing:
 - The PDF has no accessibility tags. A screen reader can read its words, but does not learn what is a shape and what is a line between shapes.
 
 Web links of shapes and of words work in the PDF too.
+
+### Edit a PDF again
+
+A PDF is made for reading. Turn on **Include the editable diagram** in the print window before you save, and the PDF holds the diagram as well. Open that file in Rosoom or draw.io to edit it, with nothing lost.
+
+The diagram inside has all pages and hidden layers, also when you save only this page. Leave the switch off when you share only a part. It is off each time you open the window.
+
+<kbd>Ctrl+S</kbd> does not change the PDF. It opens **Save as** for a new `.drawio` file. A PDF without a diagram inside cannot be opened.
 
 You can print a view-only drawing too. If a page has parts that Rosoom does not show, the print window names them. It also tells you when a page has so many patterns that some are printed as one color.
 
