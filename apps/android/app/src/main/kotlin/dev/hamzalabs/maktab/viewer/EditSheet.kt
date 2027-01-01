@@ -66,7 +66,13 @@ fun EditSheet(model: ViewerModel, onError: (MobileException) -> Unit, onClose: (
             if (open == null) {
                 Text(
                     stringResource(if (loaded && blocks.isEmpty()) R.string.edit_empty else R.string.edit_hint),
-                    Modifier.padding(8.dp),
+                    Modifier.padding(8.dp).testTag(
+                        when {
+                            !loaded -> "edit-loading"
+                            blocks.isEmpty() -> "edit-empty"
+                            else -> "edit-ready"
+                        },
+                    ),
                     style = MaterialTheme.typography.titleMedium,
                 )
                 LazyColumn {
