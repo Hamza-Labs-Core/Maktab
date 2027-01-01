@@ -1020,9 +1020,26 @@ for (const engine of [chromium, firefox, webkit]) {
           if (mode === "deny") throw new DOMException("Denied", "NotAllowedError");
           const blob = await item.data["text/plain"];
           state.received = await blob.text();
-          if (mode === "delay") {
-            await new Promise<void>((resolve) =>
-              window.addEventListener("finish-write", () => resolve(), { once: true }));
+          if (mode === "navigate") {
+            // Exercise the pending paste and navigation inside the promised write.
+            // No browser-driver round trips race the three-second write deadline.
+            const grid = document.querySelector("#jadawelGrid")!;
+            const data = new DataTransfer();
+            data.setData("text/plain", "stale\tclipboard");
+            const paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true });
+            Object.defineProperty(paste, "clipboardData", { value: data });
+            await new Promise<void>((resolve) => {
+              const notice = new MutationObserver(() => {
+                if (!/still updating|جارٍ تحديث الحافظة/.test(document.body.innerText)) return;
+                notice.disconnect();
+                resolve();
+              });
+              notice.observe(document.body, { childList: true, characterData: true, subtree: true });
+              grid.dispatchEvent(paste);
+            });
+            grid.dispatchEvent(new KeyboardEvent("keydown", {
+              key: "ArrowUp", code: "ArrowUp", bubbles: true, cancelable: true,
+            }));
           }
           state.finished = state.writes;
         },
@@ -1065,14 +1082,12 @@ for (const engine of [chromium, firefox, webkit]) {
     await gesture(true, "deny");
     await cancelled();
     assert.equal(await at("A4"), original);
-    await gesture(true, "delay");
-    await page.waitForFunction(() => document.documentElement.dataset.received === "60");
-    await pasteText(page, "stale\tclipboard");
-    await page.waitForFunction(() => /still updating|جارٍ تحديث الحافظة/.test(document.body.innerText));
-    assert.equal(await at("D8"), "");
-    await page.evaluate(() => window.dispatchEvent(new Event("finish-write")));
+    await gesture(true, "navigate");
     await page.waitForFunction(() => document.documentElement.dataset.finished === "3");
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.received), "60");
     await page.waitForFunction(() => /Values copied|نُسخت القيم/.test(document.body.innerText));
+    await page.locator('#jadawelWorkspace[data-sheet-active="A3"]').waitFor();
+    assert.equal(await at("D8"), "");
     assert.equal(await at("A4"), original);
     await gesture(true);
     await page.waitForFunction(() => /Cut ready|الخلايا جاهزة للقص/.test(document.body.innerText));

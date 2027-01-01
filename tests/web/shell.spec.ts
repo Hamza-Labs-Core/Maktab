@@ -13,7 +13,7 @@ import {
 import { dropClasses, dropImports } from "../../scripts/web/drop-unused.mjs";
 import { checkRelease, simdIn } from "../../scripts/web/no-simd.mjs";
 import { shorten, sized, toLeb } from "../../scripts/web/shorten-imports.mjs";
-import { reorder, sortFunctions } from "../../scripts/web/sort-functions.mjs";
+import { alikeOrder, reorder, shortCallOrder, sortFunctions } from "../../scripts/web/sort-functions.mjs";
 import { crateOf, functionSizes, sizeList } from "../../scripts/web/wasm-sizes.mjs";
 
 describe("Maktab Web shell golden RTL/LTR, CSP hygiene, and transfer gates", () => {
@@ -505,21 +505,31 @@ it("puts the functions of the launcher in another order, and each is still calle
 
 it("preserves calls across the one-byte index boundary in the sheet worker sort", () => {
   const section = (id: number, bytes: number[]) => [id, ...sized(Buffer.from(bytes))];
-  // The exported function calls index 128, which in turn calls index 127.
+  // The exported function at 128 calls 129, which calls 127. Functions
+  // 0 and 129 share a run of instructions so the sorter takes 129 first.
   const bodies = Array.from({ length: 130 }, (_, index) => {
-    const code = index === 127 ? [0x41, 42] : [0x10, ...toLeb(index === 129 ? 128 : 127)];
+    const code = index === 127 ? [0x41, 40] : [0x10, ...toLeb(index === 128 ? 129 : 127)];
+    if (index === 0 || index >= 128) code.push(0x41, 1, 0x6a); // add one
     return [...sized(Buffer.from([0, ...code, 0x0b]))];
   });
   const wasm = Buffer.from([
     0, 97, 115, 109, 1, 0, 0, 0,
     ...section(1, [1, 0x60, 0, 1, 0x7f]),
     ...section(3, [...toLeb(bodies.length), ...bodies.map(() => 0)]),
-    ...section(7, [1, 2, 103, 111, 0, ...toLeb(129)]),
+    ...section(7, [1, 2, 103, 111, 0, ...toLeb(128)]),
     ...section(10, [...toLeb(bodies.length), ...bodies.flat()]),
   ]);
-  const sorted = sortFunctions(wasm, console.warn, true);
-  const { exports } = new WebAssembly.Instance(new WebAssembly.Module(sorted));
-  assert.equal((exports.go as () => number)(), 42);
+  const order = shortCallOrder(wasm, alikeOrder(wasm));
+  assert.ok(order);
+  assert.deepEqual(order, [...Array(128).keys(), 129, 128]);
+  // Exercise the candidate even if gzip prefers the original for this tiny module.
+  const candidate = reorder(wasm, order);
+  assert.ok(!candidate.equals(wasm));
+  assert.deepEqual(reorder(candidate, order), wasm);
+  for (const bytes of [candidate, sortFunctions(wasm, console.warn, true)]) {
+    const { exports } = new WebAssembly.Instance(new WebAssembly.Module(bytes));
+    assert.equal((exports.go as () => number)(), 42);
+  }
 });
 
 it("finds SIMD in a module of the release, wherever it is, and only there", t => {

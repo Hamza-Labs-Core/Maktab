@@ -254,6 +254,15 @@ function checkedOrder(wasm, order) {
   return out;
 }
 
+/** Keep wasm-opt's short indices for frequent calls, grouping the rest by similarity. */
+export function shortCallOrder(wasm, order) {
+  const imports = WebAssembly.Module.imports(new WebAssembly.Module(wasm));
+  const slots = 128 - imports.filter(entry => entry.kind === "function").length;
+  if (slots <= 0 || slots >= order.length) return null;
+  const prefix = Array.from({ length: slots }, (_, index) => index);
+  return prefix.concat(order.filter(old => old >= slots));
+}
+
 /** The module with functions that look alike side by side, if that makes it smaller. */
 export function sortFunctions(wasm, warn = console.warn, keepShortCalls = false) {
   if (!bodiesOf(wasm).length) return wasm;
@@ -261,16 +270,10 @@ export function sortFunctions(wasm, warn = console.warn, keepShortCalls = false)
   const order = alikeOrder(wasm);
   const sorted = checkedOrder(wasm, order);
   let best = packed(sorted) < packed(wasm) ? sorted : wasm;
-  if (keepShortCalls) {
-    // wasm-opt puts frequently called functions first. Keep its one-byte
-    // function indices (imports come first), grouping the rest by similarity.
-    const imports = WebAssembly.Module.imports(new WebAssembly.Module(wasm));
-    const slots = 128 - imports.filter(entry => entry.kind === "function").length;
-    if (slots > 0 && slots < order.length) {
-      const prefix = Array.from({ length: slots }, (_, index) => index);
-      const candidate = checkedOrder(wasm, prefix.concat(order.filter(old => old >= slots)));
-      if (packed(candidate) < packed(best)) best = candidate;
-    }
+  const short = keepShortCalls && shortCallOrder(wasm, order);
+  if (short) {
+    const candidate = checkedOrder(wasm, short);
+    if (packed(candidate) < packed(best)) best = candidate;
   }
   if (best === wasm) warn("Warning: function sorting gave no gain in gzip size. Keeping the original module.");
   return best;
