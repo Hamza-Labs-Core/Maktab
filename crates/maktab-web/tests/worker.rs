@@ -1006,6 +1006,37 @@ fn op(id: u8, text: &str) -> maktab_protocol::web::frame::Op {
 }
 
 #[test]
+fn only_acknowledged_moves_survive_a_worker_restart() {
+    use maktab_protocol::web::sheet::{
+        CellRef, CivilDate, GridEdit, GridRange, SheetId, SheetRange,
+    };
+    let command = Command::Grid(GridEdit::MoveRange {
+        source: SheetRange {
+            sheet: SheetId(1),
+            range: GridRange::spanning((0, 0), (1, 1)),
+        },
+        at: CellRef::new(1, 5, 0),
+        before: [9; 32],
+        date: CivilDate::new(2026, 6, 15).unwrap(),
+    });
+    for acknowledged in [true, false] {
+        let mut rig = Rig::new(WebEngine::Jadawel);
+        let actions = rig.sup.start(DocSource::Blank { rtl: true });
+        rig.run(actions);
+        rig.hold = !acknowledged;
+        rig.edit(command.clone());
+        rig.hold = false;
+        rig.held.clear();
+        rig.fault(Fault::WorkerError);
+        assert_eq!(rig.sup.stage(), Stage::Ready);
+        assert_eq!(rig.sup.rev(), u32::from(acknowledged));
+        assert_eq!(rig.dispatcher().rev(), rig.sup.rev());
+        assert!(rig.sup.drafts().is_empty());
+        assert_eq!(rig.sup.journal().len(), usize::from(acknowledged));
+    }
+}
+
+#[test]
 fn one_paste_is_reserved_retried_and_replayed_as_one_operation() {
     use maktab_protocol::web::sheet::{CellRef, CivilDate, GridEdit};
     let text = "مرحبا\t=1+1\n".repeat(70);

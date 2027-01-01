@@ -14,7 +14,7 @@ use maktab_protocol::web::frame::{
 };
 use maktab_protocol::web::sheet::{
     CellRef, CivilDate, ColId, GridEdit, GridFillDirection, GridNavDirection, GridRange,
-    GridViewport, RowId, SheetId, SheetReply, SheetRequest, MAX_GRID_PATCH_CELLS,
+    GridViewport, RowId, SheetId, SheetRange, SheetReply, SheetRequest, MAX_GRID_PATCH_CELLS,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound, Payload};
@@ -1231,6 +1231,190 @@ fn paste(text: &str) -> GridEdit {
         text: text.into(),
         date: CivilDate::new(2026, 6, 15).unwrap(),
     }
+}
+
+fn source(first: &str, last: &str) -> SheetRange {
+    SheetRange {
+        sheet: SheetId(1),
+        range: GridRange::spanning(a1(first), a1(last)),
+    }
+}
+
+fn clipboard(rig: &mut Rig, source: SheetRange, cut: bool) -> Reply {
+    rig.send(
+        Request::Sheet(SheetRequest::Clipboard { source, cut }),
+        None,
+    )
+    .0
+}
+
+#[test]
+fn clipboard_reads_complete_visible_values_in_logical_order() {
+    let mut sheet = sheet_with(&["A2:B2", "A4:B4", "B500"], &["A4:B4"]);
+    sheet.right_to_left = true;
+    sheet.rows.insert(
+        1,
+        RowSpec {
+            hidden: true,
+            ..Default::default()
+        },
+    );
+    let mut rig = open_sheet(sheet);
+    let long = "أ".repeat(3000);
+    let text = format!("{long}\t\"x\ty\"\n1\t2\n\"a\"\"b\nc\rd\"\t");
+    assert!(matches!(
+        grid_edit(&mut rig, 1, paste(&text)),
+        Reply::Applied { .. }
+    ));
+    let before = sync(&mut rig, a1("A1"), a1("B4"));
+    let read = |text: &str| Reply::Sheet(SheetReply::Clipboard(text.into()));
+    assert_eq!(
+        clipboard(&mut rig, source("A1", "B4"), false),
+        read(&format!("{long}\t\"x\ty\"\n\"a\"\"b\nc\rd\"\t\n1\t"))
+    );
+    assert_eq!(
+        clipboard(&mut rig, source("B500", "B501"), false),
+        read("1\n\"\"")
+    );
+    assert!(matches!(
+        clipboard(&mut rig, source("A1", "B4"), true),
+        Reply::Failed {
+            code: WebErrorCode::Permission,
+            ..
+        }
+    ));
+    assert!(matches!(
+        clipboard(&mut rig, source("A4", "A4"), false),
+        Reply::Failed {
+            code: WebErrorCode::MergeSize,
+            ..
+        }
+    ));
+    assert_eq!(sync(&mut rig, a1("A1"), a1("B4")), before);
+}
+
+#[test]
+fn clipboard_refuses_oversize_reads_and_protected_cuts() {
+    let mut sheet = sheet_with(&["A1"], &[]);
+    sheet.protected = true;
+    let mut rig = open_sheet(sheet);
+    let area = source("A1", "A1");
+    assert_eq!(
+        clipboard(&mut rig, area, false),
+        Reply::Sheet(SheetReply::Clipboard("1".into()))
+    );
+    assert!(matches!(
+        clipboard(&mut rig, area, true),
+        Reply::Failed {
+            code: WebErrorCode::Permission,
+            ..
+        }
+    ));
+    let mut rig = open_sheet(sheet_with(&[], &[]));
+    for row in 0..2 {
+        let edit = GridEdit::Paste {
+            at: CellRef::new(1, row, 0),
+            text: vec!["x".repeat(30_000); 4].join("\t"),
+            date: CivilDate::new(2026, 6, 15).unwrap(),
+        };
+        assert!(matches!(
+            grid_edit(&mut rig, row as u8 + 1, edit),
+            Reply::Applied { .. }
+        ));
+    }
+    assert!(matches!(
+        clipboard(&mut rig, source("A1", "D2"), false),
+        Reply::Failed {
+            code: WebErrorCode::Limit,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_refused_destination_keeps_source_destination_and_history() {
+    let mut sheet = sheet_with(&["A1:B1", "C2", "A3"], &["C2:D2"]);
+    sheet.rows.insert(
+        2,
+        RowSpec {
+            hidden: true,
+            ..Default::default()
+        },
+    );
+    let mut rig = open_sheet(sheet);
+    let original = sync(&mut rig, a1("A1"), a1("B1"));
+    for (row, col) in [(1, 1), (2, 0)] {
+        let edit = GridEdit::MoveRange {
+            source: source("A1", "B1"),
+            at: CellRef::new(1, row, col),
+            before: original.fingerprint,
+            date: CivilDate::new(2026, 6, 15).unwrap(),
+        };
+        assert!(matches!(
+            grid_edit(&mut rig, row as u8, edit),
+            Reply::Failed { .. }
+        ));
+        assert_eq!(sync(&mut rig, a1("A1"), a1("B1")), original);
+        assert_eq!(rig.rev, 0);
+    }
+}
+
+#[test]
+fn a_cut_moves_the_original_formula_and_its_references_in_one_step() {
+    let mut rig = open_sheet(sheet_with(&["A3"], &[]));
+    let date = CivilDate::new(2026, 6, 15).unwrap();
+    for (col, raw) in [(0, "=1+2"), (2, "=A1*2")] {
+        let edit = GridEdit::SetInput {
+            at: CellRef::new(1, 0, col),
+            raw: raw.into(),
+            date,
+        };
+        assert!(matches!(
+            grid_edit(&mut rig, col as u8 + 1, edit),
+            Reply::Applied { .. }
+        ));
+    }
+    let area = source("A1", "A1");
+    let read = |rig: &mut Rig, addr| sync(rig, a1(addr), a1(addr));
+    let original = read(&mut rig, "A1");
+    assert_eq!(
+        clipboard(&mut rig, area, true),
+        Reply::Sheet(SheetReply::Clipboard("3".into()))
+    );
+    let moving = |before| GridEdit::MoveRange {
+        source: area,
+        at: CellRef::new(1, 2, 0),
+        before,
+        date,
+    };
+    assert!(matches!(
+        grid_edit(&mut rig, 4, moving([0; 32])),
+        Reply::Failed {
+            code: WebErrorCode::Conflict,
+            ..
+        }
+    ));
+    assert_eq!(read(&mut rig, "A1"), original);
+    let edit = moving(original.fingerprint);
+    let applied = grid_edit(&mut rig, 5, edit.clone());
+    assert!(matches!(applied, Reply::Applied { next: 3, .. }));
+    assert_eq!(grid_edit(&mut rig, 5, edit), applied);
+    assert_eq!(read(&mut rig, "A1").active_raw, "");
+    assert_eq!(read(&mut rig, "A3").active_raw, "=1+2");
+    assert_eq!(read(&mut rig, "C1").active_display, "6");
+    assert!(read(&mut rig, "C1").active_raw.contains("A3"));
+    assert!(matches!(
+        grid_edit(&mut rig, 6, GridEdit::Undo),
+        Reply::Applied { .. }
+    ));
+    assert_eq!(read(&mut rig, "A1").fingerprint, original.fingerprint);
+    assert_eq!(read(&mut rig, "A3").active_display, "1");
+    assert!(matches!(
+        grid_edit(&mut rig, 7, GridEdit::Redo { date: None }),
+        Reply::Applied { .. }
+    ));
+    assert!(read(&mut rig, "A3").active_is_formula);
+    assert_eq!(read(&mut rig, "A1").active_raw, "");
 }
 
 #[test]

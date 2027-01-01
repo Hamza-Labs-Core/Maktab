@@ -993,6 +993,117 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(errors, []);
   });
 
+  test(name + " Jadawel: ordered range copy and a confirmed lossless cut", async (t) => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin, false);
+    await setLang(page, "ar");
+    await openSheet(page, "clipboard.xlsx", XLSX_MIME, rtlFrozenXlsx);
+    const grid = page.locator("#jadawelGrid");
+    const formula = page.locator("#sheetFormulaInput");
+    // Simulate the browser's promised ClipboardItem so all three engines can exercise
+    // rejection and delayed write acknowledgement without touching the system clipboard.
+    await page.evaluate(() => {
+      type Data = Record<string, Promise<Blob>>;
+      class Item {
+        data: Data;
+        constructor(data: Data) { this.data = data; }
+      }
+      Object.defineProperty(window, "ClipboardItem", { configurable: true, value: Item });
+      const state = document.documentElement.dataset;
+      state.writes = "0";
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+        async write([item]: Item[]) {
+          state.writes = String(Number(state.writes) + 1);
+          const mode = state.mode;
+          if (mode === "deny") throw new DOMException("Denied", "NotAllowedError");
+          const blob = await item.data["text/plain"];
+          state.received = await blob.text();
+          if (mode === "delay") {
+            await new Promise<void>((resolve) =>
+              window.addEventListener("finish-write", () => resolve(), { once: true }));
+          }
+          state.finished = state.writes;
+        },
+      } });
+    });
+    const gesture = async (cut: boolean, mode = "ok") => {
+      const taken = await grid.evaluate((el, { cut, mode }) => {
+        document.documentElement.dataset.mode = mode;
+        const handled = !el.dispatchEvent(new KeyboardEvent("keydown", {
+          key: cut ? "ء" : "ؤ", code: cut ? "KeyX" : "KeyC", ctrlKey: !cut, metaKey: cut,
+          bubbles: true, cancelable: true,
+        }));
+        el.dispatchEvent(new Event(cut ? "cut" : "copy", { bubbles: true, cancelable: true }));
+        return handled && document.activeElement === el;
+      }, { cut, mode });
+      assert.ok(taken);
+    };
+    const cancelled = () => page.waitForFunction(() =>
+      /Clipboard action cancelled|أُلغيت عملية الحافظة/.test(document.body.innerText));
+    const at = async (address: string) => {
+      await goTo(page, address);
+      await settled(page);
+      return formula.inputValue();
+    };
+    await at("A8");
+    const quoted = 'أ\t"say ""hi"""\n"two\nlines"\t';
+    await pasteText(page, quoted);
+    await gesture(false);
+    await page.waitForFunction(() => document.documentElement.dataset.finished === "1");
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.received), quoted);
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.writes), "1");
+    // A composition or an event in a native field stays with the browser.
+    assert.ok(await grid.evaluate((el) => el.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "ؤ", code: "KeyC", ctrlKey: true, isComposing: true, bubbles: true, cancelable: true,
+    }))));
+    assert.ok(await formula.evaluate((el) => el.dispatchEvent(
+      new Event("cut", { bubbles: true, cancelable: true }))));
+    const original = "=SUM(A1:A3)";
+    assert.equal(await at("A4"), original);
+    await gesture(true, "deny");
+    await cancelled();
+    assert.equal(await at("A4"), original);
+    await gesture(true, "delay");
+    await page.waitForFunction(() => document.documentElement.dataset.received === "60");
+    await pasteText(page, "stale\tclipboard");
+    await page.waitForFunction(() => /still updating|جارٍ تحديث الحافظة/.test(document.body.innerText));
+    assert.equal(await at("D8"), "");
+    await page.evaluate(() => window.dispatchEvent(new Event("finish-write")));
+    await page.waitForFunction(() => document.documentElement.dataset.finished === "3");
+    await cancelled();
+    assert.equal(await at("A4"), original);
+    await gesture(true);
+    await page.waitForFunction(() => /Cut ready|الخلايا جاهزة للقص/.test(document.body.innerText));
+    assert.equal(await at("D8"), "");
+    page.once("dialog", (dialog) => void dialog.accept());
+    await pasteText(page, "60");
+    await settled(page);
+    assert.equal(await formula.inputValue(), original);
+    assert.equal(await at("A4"), "");
+    await grid.press("Control+z");
+    await settled(page);
+    assert.equal(await at("A4"), original);
+    assert.equal(await at("D8"), "");
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.writes), "4");
+
+    // An intervening edit invalidates even a successful cut with identical text.
+    assert.equal(await at("A4"), original);
+    await gesture(true);
+    await page.waitForFunction(() => document.documentElement.dataset.finished === "5");
+    await at("D8");
+    await formula.fill("new edit");
+    await formula.press("Enter");
+    await settled(page);
+    assert.equal(await at("D8"), "new edit");
+    await pasteText(page, "60");
+    await cancelled();
+    assert.equal(await at("D8"), "new edit");
+    assert.equal(await at("A4"), original);
+    assert.deepEqual(errors, []);
+  });
+
   test(name + " Jadawel: paste, Arabic command keys and XLSX reopen in both directions", async (t) => {
     const { origin } = await serve(t);
     const browser = await engine.launch();

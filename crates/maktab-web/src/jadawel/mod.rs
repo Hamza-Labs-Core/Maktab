@@ -4,6 +4,8 @@
 //! Zero engine crates are linked here: all parsing, formula evaluation, layout and
 //! rendering execute inside the dedicated `jadawel` WASM worker.
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod clipboard;
 pub mod formula_bar;
 pub mod grid;
 pub mod queue;

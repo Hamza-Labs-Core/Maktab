@@ -35,10 +35,9 @@ const FAST = {
   // The slide worker also carries the vector and metafile readers. Use the
   // workspace size profile for it except for rasterization and hashing.
   shara2e7: ["tiny-skia", "tiny-skia-path", "sha2"],
-  // The sheet worker is the largest one. With its text shaping, font reading and sheet
-  // rendering built for speed, a first sheet is over the 4 MiB limit, so they use the size
-  // profile too.
-  jadawel: ["tiny-skia", "tiny-skia-path", "sha2"],
+  // The sheet worker includes the formula and reference rewrites for moving cells.
+  // Use the size profile for rasterization too to keep a first sheet within 4 MiB.
+  jadawel: ["sha2"],
   // `wathaeq-core` reads, changes and writes files. Drawing a page does not wait for it, so it
   // is built for size, like `jadawel-core`.
   wathaeq: [

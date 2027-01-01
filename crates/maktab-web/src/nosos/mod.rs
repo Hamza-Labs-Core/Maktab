@@ -13,7 +13,7 @@ pub mod semantics;
 pub mod toolbar;
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) use wired::by_finger;
+pub(crate) use wired::{by_finger, Reserved};
 #[cfg(target_arch = "wasm32")]
 pub use wired::{DraftReview, RichEditor, RichOverlay};
 
@@ -117,7 +117,7 @@ mod wired {
 
     /// A place on the clipboard, taken while the key is pressed and filled when the text is
     /// there. Some browsers refuse a page that comes to the clipboard later than its key.
-    struct Reserved {
+    pub(crate) struct Reserved {
         fill: Function,
         drop: Function,
         written: Promise,
@@ -125,7 +125,7 @@ mod wired {
 
     impl Reserved {
         /// Nothing where the browser has no such thing.
-        fn new() -> Option<Self> {
+        pub(crate) fn new() -> Option<Self> {
             let mut ends = None;
             let text = Promise::new(&mut |fill, drop| ends = Some((fill, drop)));
             let (fill, drop) = ends?;
@@ -152,7 +152,16 @@ mod wired {
             })
         }
 
-        fn fill(self, text: &str) -> Promise {
+        pub(crate) fn written(&self) -> Promise {
+            self.written.clone()
+        }
+
+        /// For callers already observing the write promise.
+        pub(crate) fn cancel(self) {
+            let _ = self.drop.call0(&JsValue::NULL);
+        }
+
+        pub(crate) fn fill(self, text: &str) -> Promise {
             let bag = web_sys::BlobPropertyBag::new();
             bag.set_type("text/plain");
             let parts = Array::of1(&JsValue::from_str(text));

@@ -35,8 +35,8 @@ use maktab_protocol::web::scene::{
     SceneRequest, SceneTarget, SceneTrial, SlideDetail, TextStyle,
 };
 use maktab_protocol::web::sheet::{
-    CellDetail, CellRef, ColId, GridEdge, GridHit, GridNavDirection, GridPatch, GridViewport,
-    RowId, SheetId, SheetReply, SheetRequest, WorkbookSummary,
+    CellDetail, CellRef, ColId, GridEdge, GridEdit, GridHit, GridNavDirection, GridPatch,
+    GridViewport, RowId, SheetId, SheetRange, SheetReply, SheetRequest, WorkbookSummary,
 };
 use maktab_protocol::web::studio::{StudioAsk, StudioView, MAX_RECIPIENT_BYTES};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
@@ -305,6 +305,7 @@ pub enum HostAction {
     },
     /// Jadawel cell detail for formula bar hydration.
     SheetCell(CellDetail),
+    SheetClipboard(u32, Option<String>),
     /// Jadawel whole-sheet data-edge navigation result (`Ctrl+Arrow` / `End+Arrow`).
     SheetEdge(GridEdge),
     /// The worker refused a jump, or the viewport that follows one (`jump == false`).
@@ -439,6 +440,7 @@ enum Pending {
     },
     SheetHit(u32),
     SheetCell,
+    SheetClipboard(u32),
     SheetEdge {
         nav_epoch: u32,
         nav_seq: u64,
@@ -1266,6 +1268,11 @@ impl WorkerSupervisor {
             self.journal.release(edit.reserved);
             self.queued.push_front(edit.op);
         }
+        // A move needs a fresh cut and confirmation in this generation.
+        // Only an acknowledged move may be replayed, never a pending draft.
+        let keep = |op: &Op| !matches!(op.command, Command::Grid(GridEdit::MoveRange { .. }));
+        self.queued.retain(keep);
+        self.drafts.retain(keep);
         let typed = |op: &Op| matches!(op.command, Command::SceneOp(SceneOp::Type(_)));
         if !resend && !self.queued.iter().all(typed) {
             // What a panel changed is offered again as a draft, like any other edit.
@@ -2427,6 +2434,23 @@ impl WorkerSupervisor {
         out
     }
 
+    pub fn sheet_clipboard(&mut self, id: u32, source: SheetRange, cut: bool) -> Vec<HostAction> {
+        let mut out = Vec::new();
+        if self.stage == Stage::Ready
+            && self.engine == WebEngine::Jadawel
+            && self.is_settled()
+            && source.is_valid()
+        {
+            let _ = self.send(
+                &mut out,
+                Request::Sheet(SheetRequest::Clipboard { source, cut }),
+                None,
+                Some((Pending::SheetClipboard(id), EDIT_WATCHDOG_MS)),
+            );
+        }
+        out
+    }
+
     /// Inspect one cell for formula bar hydration.
     pub fn sheet_cell_detail(&mut self, at: CellRef) -> Vec<HostAction> {
         let mut out = Vec::new();
@@ -3274,6 +3298,15 @@ impl WorkerSupervisor {
             // The click is not lost: the shell is told that nothing was found there.
             (Pending::SheetHit(id), Reply::Failed { .. }) => {
                 out.push(HostAction::SheetHit { id, hit: None });
+            }
+            (Pending::SheetClipboard(id), Reply::Sheet(SheetReply::Clipboard(text))) => {
+                out.push(HostAction::SheetClipboard(
+                    id,
+                    (envelope.rev == self.rev).then_some(text),
+                ));
+            }
+            (Pending::SheetClipboard(id), Reply::Failed { .. }) => {
+                out.push(HostAction::SheetClipboard(id, None));
             }
             (Pending::SheetCell, Reply::Sheet(SheetReply::Cell(cell))) => {
                 out.push(HostAction::SheetCell(cell));

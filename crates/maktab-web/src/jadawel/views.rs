@@ -77,6 +77,7 @@ type EffectsFn = Box<dyn Fn(Vec<SheetEffect>)>;
 /// Local callbacks bridging `JadawelWorkspaceView` to `AppShell`'s queue and worker host.
 #[derive(Clone, Copy)]
 pub struct SheetViewActions {
+    pub(crate) clipboard: &'static super::clipboard::GridClipboard,
     pub input: StoredValue<Box<dyn Fn(SheetInput) -> bool>, LocalStorage>,
     pub sync_viewport: StoredValue<Box<dyn Fn()>, LocalStorage>,
     pub settle: StoredValue<Box<dyn Fn()>, LocalStorage>,
@@ -226,7 +227,7 @@ fn sync_before(parent: &Element, child: &Element, anchor: &Element, show: bool) 
     }
 }
 
-fn sheet_step<T>(
+pub(super) fn sheet_step<T>(
     grid: RwSignal<JadawelGridState>,
     formula: RwSignal<FormulaBarState>,
     f: impl FnOnce(&mut JadawelGridState, &mut FormulaBarState) -> T,
@@ -777,6 +778,21 @@ pub fn JadawelWorkspaceView(
             csv_cancel_slot = Some(csv_cancel);
             csv_confirm_slot = Some(csv_confirm);
 
+            // The browser may also dispatch copy/cut for a handled shortcut.
+            // Only one gesture can own the outstanding clipboard write.
+            let copy = move |cut| {
+                if let Some(input) = actions.clipboard.begin(cut) {
+                    emit_input(input);
+                }
+            };
+            for (name, cut) in [("copy", false), ("cut", true)] {
+                bag.on(&grid_el, name, move |ev| {
+                    if !sheet_formula.with_untracked(|f| f.editing || f.composing) {
+                        ev.prevent_default();
+                        copy(cut);
+                    }
+                });
+            }
             // Grid keyboard, paste, and delegated cell click/dblclick
             bag.on(&grid_el, "keydown", move |ev| {
                 let Ok(kev) = ev.dyn_into::<KeyboardEvent>() else {
@@ -791,6 +807,16 @@ pub fn JadawelWorkspaceView(
                 if key.ctrl && !key.alt {
                     let code = kev.code();
                     let shortcut = crate::commands::shortcut_key(&key.key, &code);
+                    if !key.shift
+                        && matches!(shortcut, "c" | "C" | "x" | "X")
+                        && !sheet_formula.with_untracked(|f| f.editing || f.composing)
+                    {
+                        kev.prevent_default();
+                        if !kev.repeat() {
+                            copy(shortcut.eq_ignore_ascii_case("x"));
+                        }
+                        return;
+                    }
                     if matches!(shortcut, "Z" | "Y" | "D" | "R") {
                         key.key = shortcut.to_owned();
                     }
@@ -829,6 +855,10 @@ pub fn JadawelWorkspaceView(
                     return;
                 }
                 cev.prevent_default();
+                if let Some(effects) = actions.clipboard.paste(&pasted) {
+                    run_fx(effects);
+                    return;
+                }
                 if is_cell_block(&pasted) {
                     emit_input(SheetInput::Paste(pasted));
                     return;

@@ -2679,3 +2679,51 @@ fn jadawel_surface_geometry_clamps_dpr_and_scales_uniformly_under_surface_cap() 
     let aspect_px = f64::from(w2) / f64::from(h2);
     assert!((aspect_css - aspect_px).abs() < 0.01);
 }
+
+#[test]
+fn clipboard_reads_wait_for_edits_and_navigation_and_cancel_on_refusal() {
+    use SheetEffect::{Copy, Held, Sync};
+    let mut k = Keyboard::at(0, 0, false);
+    k.send(SheetInput::Paste("a\tb".into()));
+    assert_eq!(k.send(SheetInput::Copy(1)), [Held]);
+    assert_eq!(k.acked(), [Sync]);
+    assert_eq!(k.show("a", None), [Copy(1)]);
+    let source = k.grid.clipboard_source().unwrap();
+    assert_eq!(source.range, GridRange::spanning((0, 0), (0, 1)));
+
+    let ask = k.ask(SheetKey::ctrl("ArrowDown"));
+    assert_eq!(k.send(SheetInput::Copy(2)), [Held]);
+    assert!(k.grid.clipboard_source().is_none());
+    assert!(k.answer(ask, 7, 0).is_empty());
+    assert_eq!(k.show("", None), [Copy(2)]);
+    assert_eq!(k.grid.clipboard_source().unwrap().range.start_row, 7);
+
+    assert!(k.grid.move_cut(source, [0; 32], k.date).is_empty());
+    let out = k.grid.move_cut(source, [3; 32], k.date);
+    let [SheetEffect::Apply(edit @ GridEdit::MoveRange { .. }), Sync] = out.as_slice() else {
+        panic!("expected a single move")
+    };
+    assert!(k.grid.move_cut(source, [3; 32], k.date).is_empty());
+    assert_eq!(k.send(SheetInput::Copy(3)), [Held]);
+    k.grid.on_refused(vec![edit.clone()]);
+    assert_eq!(k.acked(), [Sync]);
+    assert!(k.show("", None).is_empty());
+    assert!(!k.grid.is_waiting());
+}
+
+#[test]
+fn a_later_selection_or_expired_clipboard_gesture_cancels_a_waiting_read() {
+    for expired in [false, true] {
+        let mut k = Keyboard::at(0, 0, false);
+        let ask = k.ask(SheetKey::ctrl("ArrowDown"));
+        assert_eq!(k.send(SheetInput::Copy(4)), [SheetEffect::Held]);
+        if expired {
+            k.grid.cancel_copy(4);
+        } else {
+            k.press(SheetKey::new("ArrowDown"));
+        }
+        let mut out = k.answer(ask, 7, 0);
+        out.extend(k.show("", None));
+        assert!(!out.contains(&SheetEffect::Copy(4)));
+    }
+}

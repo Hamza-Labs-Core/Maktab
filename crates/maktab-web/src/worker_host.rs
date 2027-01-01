@@ -37,7 +37,7 @@ use maktab_protocol::web::scene::{
     SceneTarget, SceneTrial, SlideDetail, TextStyle,
 };
 use maktab_protocol::web::sheet::{
-    CellDetail, CellRef, GridEdge, GridEdit, GridHit, GridPatch, GridViewport, SheetId,
+    CellDetail, CellRef, GridEdge, GridEdit, GridHit, GridPatch, GridViewport, SheetId, SheetRange,
     WorkbookSummary,
 };
 use maktab_protocol::web::studio::{StudioAsk, StudioEdit, StudioView};
@@ -132,6 +132,7 @@ pub enum SheetHostEvent {
         hit: Option<GridHit>,
     },
     Cell(CellDetail),
+    Clipboard(u32, Option<String>),
     Edge(GridEdge),
     NavFailed {
         jump: bool,
@@ -1112,6 +1113,20 @@ impl EngineHost {
         };
         self.run(actions, None);
         Ok(())
+    }
+
+    pub fn sheet_version(&self) -> Option<([u8; 16], u32, u32)> {
+        let inner = self.0.borrow();
+        let sup = inner.supervisor.as_ref()?;
+        (sup.engine() == WebEngine::Jadawel && sup.stage() == Stage::Ready)
+            .then(|| (sup.session(), sup.generation(), sup.rev()))
+    }
+
+    pub fn sheet_clipboard(&self, id: u32, source: SheetRange, cut: bool) -> bool {
+        let actions = self.with_supervisor(|sup| sup.sheet_clipboard(id, source, cut));
+        let sent = !actions.is_empty();
+        self.run(actions, None);
+        sent
     }
 
     /// Submit one journaled Jadawel grid edit (carrying a validated CivilDate when applicable).
@@ -2850,6 +2865,9 @@ impl EngineHost {
                 }
                 HostAction::SheetHit { id, hit } => {
                     self.emit_sheet(SheetHostEvent::Hit { id, hit });
+                }
+                HostAction::SheetClipboard(id, text) => {
+                    self.emit_sheet(SheetHostEvent::Clipboard(id, text));
                 }
                 HostAction::SheetCell(detail) => {
                     self.emit_sheet(SheetHostEvent::Cell(detail));

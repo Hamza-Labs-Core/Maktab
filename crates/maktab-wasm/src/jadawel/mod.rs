@@ -28,19 +28,23 @@ use jadawel_core::edit::{EditSession, FillDirection, MERGE_SIZE_MESSAGE};
 use jadawel_core::error::JadawelError;
 use jadawel_core::formula::{EvalLimits, RecalcReport};
 use jadawel_core::layout::GridLayout;
-use jadawel_core::model::{CellValue, Color, Workbook, MAX_EXCEL_COLS, MAX_EXCEL_ROWS};
+use jadawel_core::model::{
+    CellValue, Color, MergedRange, Workbook, MAX_CELL_TEXT_CHARS, MAX_EXCEL_COLS, MAX_EXCEL_ROWS,
+};
 use jadawel_core::parser::parse_bytes;
 use jadawel_core::security::SecurityLimits;
 use jadawel_core::write::{write_delimited, write_xlsx, CsvExportOptions};
 use jadawel_render::{FontRegistry, NososShaper, PictureLimits, RenderTheme, Renderer};
-use maktab_protocol::web::frame::{Command, Meta, Op, Point, Viewport, Window};
+use maktab_protocol::web::frame::{
+    Command, Meta, Op, Point, Viewport, Window, MAX_COMMAND_TEXT_BYTES,
+};
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_PATCH_NODES,
 };
 use maktab_protocol::web::sheet::{
     paste_cells, paste_range, CellDetail, CellRef, ColId, DeadlineOutcome, GridEdge, GridEdit,
     GridFillDirection, GridHit, GridNavDirection, GridPatch, GridRange, GridViewport, RowId,
-    SheetCacheState, SheetExportMode, SheetId, WorkbookSummary,
+    SheetCacheState, SheetExportMode, SheetId, SheetRange, WorkbookSummary,
 };
 use maktab_protocol::web::studio::{StudioAsk, StudioView};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
@@ -477,24 +481,75 @@ impl JadawelSession {
             }
         }
 
+        self.clipboard_step(date, &|edit| {
+            for cell in paste_cells(text) {
+                let mut raw = cell.value();
+                if raw.starts_with('=') {
+                    raw.insert(0, '\'');
+                }
+                edit.set_cell_input_on(index, top + cell.row, left + cell.col, &raw, date)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn apply_move(
+        &mut self,
+        source: SheetRange,
+        at: CellRef,
+        before: &[u8; 32],
+        date: CoreCivilDate,
+    ) -> Result<RecalcReport, WebErrorCode> {
+        let dest = source.destination(at).ok_or(WebErrorCode::Limit)?;
+        if source == dest || self.cached_fingerprint()? != *before {
+            return Err(WebErrorCode::Conflict);
+        }
+        // Recheck the source at commit and replay, even for a directly supplied op.
+        self.sheet_clipboard(source, true)?;
+        let from = self
+            .sheet_ids
+            .index_of(source.sheet)
+            .ok_or(WebErrorCode::Conflict)?;
+        let (to, row, col) = self.sheet_ids.resolve_cell(at)?;
+        let sheet = &self.session()?.workbook().sheets[to];
+        let target = dest.range;
+        if sheet.truncated {
+            return Err(WebErrorCode::Limit);
+        }
+        if sheet.protected
+            || (row..=target.end_row).any(|r| sheet.filtered_out(r) || sheet.is_row_hidden(r))
+            || (col..=target.end_col).any(|c| sheet.is_col_hidden(c))
+        {
+            return Err(WebErrorCode::Permission);
+        }
+        let r = source.range;
+        let area = MergedRange::clamped(r.start_row, r.start_col, r.end_row, r.end_col);
+        self.clipboard_step(date, &|edit| {
+            edit.set_civil_date(Some(date));
+            let result = edit.move_range(from, area, to, (row, col));
+            edit.set_civil_date(None);
+            if result.is_err() {
+                // A range too large for undo can be staged by the engine.
+                // Never retain or accept the destructive fallback.
+                edit.confirm_range_edit(false)?;
+            }
+            result.map(|_| ())
+        })
+    }
+
+    fn clipboard_step(
+        &mut self,
+        date: CoreCivilDate,
+        run: &dyn Fn(&mut EditSession) -> Result<(), JadawelError>,
+    ) -> Result<RecalcReport, WebErrorCode> {
         let started = (self.telemetry_clock)();
         let session = self.session_mut()?;
-        // as_one_step restores the book, report, revision and both stacks on
-        // Err. On success the pinned engine may silently drop an oversized
-        // history entry, including on undo if the new book is too large for
-        // redo. Check both directions with private stacks before committing.
+        // The engine may discard an oversized history step, including on undo
+        // if the new book is too large for redo. Exercise private stacks inside
+        // the rollback boundary before committing either clipboard operation.
         session
             .as_one_step(|trial| {
-                trial.as_one_step(|edit| {
-                    for cell in paste_cells(text) {
-                        let mut raw = cell.value();
-                        if raw.starts_with('=') {
-                            raw.insert(0, '\'');
-                        }
-                        edit.set_cell_input_on(index, top + cell.row, left + cell.col, &raw, date)?;
-                    }
-                    Ok(())
-                })?;
+                trial.as_one_step(run)?;
                 if !trial.undo() || !trial.redo() || !trial.can_undo() {
                     return Err(JadawelError::SecurityLimit("paste history".into()));
                 }
@@ -784,6 +839,22 @@ impl EngineSession for JadawelSession {
                         PatchStatus::Complete
                     };
                     (Some(node), status)
+                }
+                GridEdit::MoveRange {
+                    source,
+                    at,
+                    before,
+                    date,
+                } => {
+                    let report = self.apply_move(*source, *at, before, to_core_date(*date)?)?;
+                    (
+                        None,
+                        if report.incomplete() {
+                            PatchStatus::Partial
+                        } else {
+                            PatchStatus::Complete
+                        },
+                    )
                 }
                 GridEdit::Paste { at, text, date } => {
                     let report = self.apply_paste(*at, text, to_core_date(*date)?)?;
@@ -1397,6 +1468,97 @@ impl EngineSession for JadawelSession {
             sess.recalc_report(),
             self.shows_cached(),
         ))
+    }
+
+    fn sheet_clipboard(&mut self, source: SheetRange, cut: bool) -> Result<String, WebErrorCode> {
+        if !source.is_valid() {
+            return Err(WebErrorCode::Limit);
+        }
+        let idx = self
+            .sheet_ids
+            .index_of(source.sheet)
+            .ok_or(WebErrorCode::Conflict)?;
+        let range = source.range;
+        let layout = self.layout_for(idx)?;
+        let book = self.session()?.workbook();
+        let sheet = &book.sheets[idx];
+        if sheet.truncated || layout.merges_truncated() {
+            return Err(WebErrorCode::Limit);
+        }
+        if cut && (!self.editable || sheet.protected) {
+            return Err(WebErrorCode::Permission);
+        }
+        let mut text = String::new();
+        let mut has_rows = false;
+        for row in range.start_row..=range.end_row {
+            if sheet.filtered_out(row) || sheet.is_row_hidden(row) {
+                if cut {
+                    return Err(WebErrorCode::Permission);
+                }
+                continue;
+            }
+            let mut has_cols = false;
+            for col in range.start_col..=range.end_col {
+                if sheet.is_col_hidden(col) {
+                    if cut {
+                        return Err(WebErrorCode::Permission);
+                    }
+                    continue;
+                }
+                if has_cols {
+                    text.push('\t');
+                } else if has_rows {
+                    text.push('\n');
+                }
+                has_cols = true;
+                let merge = layout.merged_range_at(row, col);
+                if let Some(m) = merge {
+                    if m.start_row < range.start_row
+                        || m.start_col < range.start_col
+                        || m.end_row > range.end_row
+                        || m.end_col > range.end_col
+                    {
+                        return Err(WebErrorCode::MergeSize);
+                    }
+                }
+                // The full formatted value, never the expression or a clipped grid label.
+                let value = sheet
+                    .get_cell(row, col)
+                    .filter(|_| merge.is_none_or(|m| m.is_anchor(row, col)))
+                    .map(|cell| book.format_cell_value(&cell.value, cell.style_id))
+                    .unwrap_or_default();
+                if value.len() > MAX_COMMAND_TEXT_BYTES.saturating_sub(text.len())
+                    || value.encode_utf16().count() + usize::from(value.starts_with('='))
+                        > MAX_CELL_TEXT_CHARS
+                {
+                    return Err(WebErrorCode::Limit);
+                }
+                if value.contains('"') || value.chars().any(char::is_control) {
+                    text.push('"');
+                    text.push_str(&value.replace('"', "\"\""));
+                    text.push('"');
+                } else {
+                    text.push_str(&value);
+                }
+                if text.len() > MAX_COMMAND_TEXT_BYTES {
+                    return Err(WebErrorCode::Limit);
+                }
+            }
+            if !has_cols {
+                return Err(WebErrorCode::Permission);
+            }
+            has_rows = true;
+        }
+        if !has_rows {
+            return Err(WebErrorCode::Permission);
+        }
+        // A terminal newline normally ends the preceding row. Make a final
+        // one-column blank explicit so a paste keeps it.
+        if text.is_empty() || text.ends_with('\n') {
+            text.push_str("\"\"");
+        }
+        paste_range(CellRef::new(source.sheet.0, 0, 0), &text)?;
+        Ok(text)
     }
 
     fn sheet_cell_detail(&self, at: CellRef) -> Result<CellDetail, WebErrorCode> {
