@@ -1,6 +1,8 @@
 //! Inactive offline operations. The private entry points have no runtime grant.
 
 use super::{apply, begin, unavailable, PgIdentityRestore, BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL};
+#[cfg(unix)]
+use crate::auth::inventory::{HistoryInventory, Inventories, TrustedInventories};
 use crate::auth::ledger::{
     validate_regional_history, IdentityLedgerEntry, IdentityRecorder, IdentityRevocation,
     RegionalBindingRemoval, RegionalBindingScope,
@@ -50,6 +52,16 @@ impl PgIdentityRestore {
         tenant: TenantId,
         replay: bool,
     ) -> Result<Vec<IdentityLedgerEntry>, StoreError> {
+        self.locked_history(tx, tenant, replay, || self.ledger.read_all())
+    }
+
+    fn locked_history(
+        &self,
+        tx: &mut Transaction<'_>,
+        tenant: TenantId,
+        replay: bool,
+        read: impl FnOnce() -> Result<Vec<IdentityLedgerEntry>, StoreError>,
+    ) -> Result<Vec<IdentityLedgerEntry>, StoreError> {
         let RegionalBindingScope::SingleTenant {
             tenant: org,
             client,
@@ -73,7 +85,7 @@ impl PgIdentityRestore {
         if !ready && !replay {
             return Err(UNAVAILABLE);
         }
-        let history = self.ledger.read_all()?;
+        let history = read()?;
         validate_regional_history(&history, tenant, client)?;
         let ids: Vec<_> = history.iter().map(|entry| entry.entry_id).collect();
         let applied = Self::applied(tx, &ids)?;
@@ -253,14 +265,15 @@ impl PgIdentityRestore {
 
     /// Observe one existing membership during exclusive offline maintenance.
     /// Supply the deployment scope and original sign-in binding version from
-    /// trusted state and the dedicated Drive ledger pinned to the independently
-    /// verified current head, including appends whose SQL commit failed.
+    /// trusted state, the dedicated Drive ledger and a rollback-independent
+    /// authority covering both inventories through the last durable append.
     /// Success describes one database snapshot only. Never use it for admission.
     #[cfg(unix)]
     pub fn check_regional_membership(
         &self,
         scope: DriveScope,
         drive: &MembershipLedger,
+        inventories: &dyn TrustedInventories,
         binding_ver: u64,
         evidence: &VerifiedRegionalIdentity,
         clock: &dyn Clock,
@@ -273,7 +286,22 @@ impl PgIdentityRestore {
         }
         let mut connection = self.client();
         let mut tx = begin(&mut connection, BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL)?;
-        let identity = self.membership_history(&mut tx, tenant, client, binding_ver)?;
+        let current = || {
+            let pair = Inventories::read(inventories, client.environment, scope)?;
+            let now = clock.now();
+            if !evidence.current_at(now) || !pair.current_at(now) {
+                return Err(UNAVAILABLE);
+            }
+            Ok(pair)
+        };
+        let before = current()?;
+        let identity = self.membership_history(
+            &mut tx,
+            tenant,
+            client,
+            binding_ver,
+            &before.identity.inventory,
+        )?;
         tx.query_one(
             "SELECT pg_catalog.set_config('maktab.tenant_id', $1, true),
                     pg_catalog.set_config('maktab.workspace_id', $2, true),
@@ -285,16 +313,27 @@ impl PgIdentityRestore {
             ],
         )
         .map_err(unavailable)?;
-        let observation = drive.observe(&mut tx, scope).map_err(unavailable)?;
+        let observation = drive
+            .observe(&mut tx, scope, &before.drive.inventory)
+            .map_err(unavailable)?;
         // Either scan may have taken us past the exchange lifetime. Recheck
         // both inventories under their locks, then resolve the actor and
         // check both live memberships (including expiry) in one statement.
-        if !evidence.current_at(clock.now())
-            || self.membership_history(&mut tx, tenant, client, binding_ver)? != identity
+        let after = current()?;
+        if !before.matches(&after)
+            || self.membership_history(
+                &mut tx,
+                tenant,
+                client,
+                binding_ver,
+                &after.identity.inventory,
+            )? != identity
         {
             return Err(UNAVAILABLE);
         }
-        observation.recheck(&mut tx).map_err(unavailable)?;
+        observation
+            .recheck(&mut tx, &after.drive.inventory)
+            .map_err(unavailable)?;
         let (newest, removed) = identity;
         let matched: bool = tx
             .query_one(
@@ -319,7 +358,8 @@ impl PgIdentityRestore {
             return Err(UNAVAILABLE);
         }
         tx.commit().map_err(unavailable)?;
-        if !evidence.current_at(clock.now()) {
+        let now = clock.now();
+        if !evidence.current_at(now) || !before.current_at(now) || !after.current_at(now) {
             return Err(UNAVAILABLE);
         }
         Ok(())
@@ -334,8 +374,11 @@ impl PgIdentityRestore {
         tenant: TenantId,
         client: RegisteredClient,
         binding_ver: u64,
+        expected: &HistoryInventory,
     ) -> Result<(i64, Vec<Uuid>), StoreError> {
-        let history = self.regional_history(tx, tenant, false)?;
+        let history = self.locked_history(tx, tenant, false, || {
+            self.ledger.read_verified(expected).map_err(unavailable)
+        })?;
         let mut newest = 0;
         let mut removed = Vec::new();
         for entry in history {

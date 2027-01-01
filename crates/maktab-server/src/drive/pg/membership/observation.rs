@@ -1,5 +1,6 @@
 //! Private read-only bridge for the identity restore transaction.
 use super::{unavailable, validate_snapshot, MembershipLedger, Snapshot, UNAVAILABLE};
+use crate::auth::inventory::HistoryInventory;
 use crate::drive::DriveError;
 use maktab_protocol::drive::DriveScope;
 use postgres::Transaction;
@@ -18,12 +19,13 @@ impl MembershipLedger {
         &self,
         tx: &mut Transaction<'_>,
         scope: DriveScope,
+        expected: &HistoryInventory,
     ) -> Result<Observation<'_>, DriveError> {
         if scope != self.scope {
             return Err(UNAVAILABLE);
         }
         let lock = self.lock()?;
-        let before = self.applied_snapshot(tx)?;
+        let before = self.applied_snapshot(tx, expected)?;
         Ok(Observation {
             ledger: self,
             _lock: lock,
@@ -31,7 +33,11 @@ impl MembershipLedger {
         })
     }
 
-    fn applied_snapshot(&self, tx: &mut Transaction<'_>) -> Result<Snapshot, DriveError> {
+    fn applied_snapshot(
+        &self,
+        tx: &mut Transaction<'_>,
+        expected: &HistoryInventory,
+    ) -> Result<Snapshot, DriveError> {
         let scope = self.scope;
         let params: &[&(dyn postgres::types::ToSql + Sync)] = &[
             &scope.tenant_id.0,
@@ -45,7 +51,7 @@ impl MembershipLedger {
             .map_err(unavailable)?
             .get::<_, Option<i64>>(0)
             .ok_or(UNAVAILABLE)?;
-        let history = self.scan()?;
+        let history = self.scan_inventory(Some(expected))?;
         let applied = tx
             .query("SELECT * FROM public.auth_drive_receipts($1,$2,$3)", params)
             .map_err(unavailable)?;
@@ -61,8 +67,12 @@ impl MembershipLedger {
 }
 
 impl Observation<'_> {
-    pub(crate) fn recheck(&self, tx: &mut Transaction<'_>) -> Result<(), DriveError> {
-        if self.ledger.applied_snapshot(tx)? != self.before {
+    pub(crate) fn recheck(
+        &self,
+        tx: &mut Transaction<'_>,
+        expected: &HistoryInventory,
+    ) -> Result<(), DriveError> {
+        if self.ledger.applied_snapshot(tx, expected)? != self.before {
             return Err(UNAVAILABLE);
         }
         Ok(())
