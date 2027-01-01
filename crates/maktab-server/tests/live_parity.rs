@@ -40,9 +40,9 @@ use std::{
     path::Path,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc,
+        Arc, LazyLock,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, DuplexStream},
@@ -1564,11 +1564,13 @@ fn a_room_left_alone_outlives_its_lease(
     config: &live::Config,
     db: &live::Connections,
 ) {
+    // Only this scenario's workers see this clock. A slow database or a
+    // paused worker must never turn a six-second advance into an eviction.
+    static BASE: LazyLock<Instant> = LazyLock::new(Instant::now);
     static AHEAD: AtomicU64 = AtomicU64::new(0);
-    // Later than the renewal is due, and sooner than the room is let go.
-    let wait = || AHEAD.fetch_add(6, Ordering::SeqCst);
+    let advance = |seconds| AHEAD.fetch_add(seconds, Ordering::SeqCst);
     let config = live::Config {
-        now: || Instant::now() + Duration::from_secs(AHEAD.load(Ordering::SeqCst)),
+        now: || *BASE + Duration::from_secs(AHEAD.load(Ordering::SeqCst)),
         ..config.clone()
     };
     let server = start(config.clone(), db.clone());
@@ -1602,10 +1604,19 @@ fn a_room_left_alone_outlives_its_lease(
         let row = owner.query_one(sql, &[&id]).unwrap();
         (row.get(0), row.get(1), row.get(2))
     };
-    let until = |owner: &mut Client, end: &str| {
-        let sql =
-            format!("UPDATE collab_rooms SET lease_until=now()+interval '{end}' WHERE doc_id=$1");
-        assert_eq!(owner.execute(&sql, &[&id]).unwrap(), 1);
+    let until = |owner: &mut Client, end: &str| -> SystemTime {
+        let sql = "UPDATE collab_rooms SET lease_until=now()+$2::text::interval
+                   WHERE doc_id=$1 RETURNING lease_until";
+        owner.query_one(sql, &[&id, &end]).unwrap().get(0)
+    };
+    let deadline = |owner: &mut Client| -> SystemTime {
+        owner
+            .query_one(
+                "SELECT lease_until FROM collab_rooms WHERE doc_id=$1",
+                &[&id],
+            )
+            .unwrap()
+            .get(0)
     };
     let page = |server: &Server| {
         let mut page = ask(server, VIEWER, &path("projection"), None, 200);
@@ -1622,7 +1633,7 @@ fn a_room_left_alone_outlives_its_lease(
 
     // The first request after that is answered, and what it writes is written once.
     until(owner, "-1 second");
-    wait();
+    advance(6);
     let comment = json!({"id":operation(70),"kind":"comment","text":"note",
         "anchor":{"target":target,"start":0,"end":0}});
     let receipt = http(&one, OWNER, &path("comments"), Some(comment.clone()), 200);
@@ -1632,22 +1643,25 @@ fn a_room_left_alone_outlives_its_lease(
     let again = http(&one, OWNER, &path("comments"), Some(comment), 200);
     assert!(again == receipt, "comment retry changed the receipt");
     assert_eq!(page(&one), (json!("blue canary"), 1));
-    // A lease that is good is renewed, and not taken again.
-    until(owner, "1 hour");
-    wait();
+    // A renewal replaces the sentinel with the usual shorter lease. Skipping
+    // renewal entirely would also leave the fence, owner and log unchanged.
+    let sentinel = until(owner, "1 hour");
+    advance(6);
     assert_eq!(page(&one), (json!("blue canary"), 1));
     assert_eq!(lease(owner), second);
+    assert!(deadline(owner) < sentinel);
 
-    // So is a new connection. It ends with the lease it came in under, and opens nothing.
+    // A fresh connection can reopen an idle room. An existing socket closes
+    // when that lease ends and cannot take a new one.
     until(owner, "-1 second");
-    wait();
+    advance(6);
     let (status, mut reader) = request(&one, VIEWER, &path("room"), None, "maktab.live.v1");
     assert_eq!(status, 101);
     notice(&mut reader, "ready");
     let third = lease(owner);
     assert_eq!((third.0, third.2), (first.0 + 2, 1));
     until(owner, "-1 second");
-    wait();
+    advance(6);
     let mut closed = [0; 4];
     reader.read_exact(&mut closed).unwrap();
     assert_eq!(closed, [0x88, 2, 3, 243]);
@@ -1662,7 +1676,7 @@ fn a_room_left_alone_outlives_its_lease(
     let theirs = lease(owner);
     assert_eq!(theirs.0, first.0 + 4);
     until(owner, "1 hour");
-    wait();
+    advance(6);
     http(&one, VIEWER, &path("projection"), None, 503);
     let (status, _) = request(&one, VIEWER, &path("room"), None, "maktab.live.v1");
     assert_eq!(status, 503);
@@ -1671,6 +1685,20 @@ fn a_room_left_alone_outlives_its_lease(
     assert_eq!(lease(owner), theirs);
     drop(reader);
     one.stop();
+
+    // Keep the database lease live so a cold open cannot look like a
+    // renewal. At 14 seconds the cached owner can still renew. At exactly
+    // 15 seconds since that use the room is gone and a new owner is refused.
+    let sentinel = until(owner, "1 hour");
+    advance(14);
+    assert_eq!(page(&two), (json!("blue canary"), 1));
+    assert_eq!(lease(owner), theirs);
+    assert!(deadline(owner) < sentinel);
+    let sentinel = until(owner, "1 hour");
+    advance(15);
+    http(&two, VIEWER, &path("projection"), None, 503);
+    assert_eq!(lease(owner), theirs);
+    assert_eq!(deadline(owner), sentinel);
     two.stop();
 }
 
