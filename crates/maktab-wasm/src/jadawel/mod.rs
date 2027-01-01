@@ -24,7 +24,9 @@ use grid::{
     to_core_viewport, SheetIdMap, MAX_FILL_CELLS,
 };
 use jadawel_core::clock::{CalcClock, CivilDate as CoreCivilDate};
-use jadawel_core::edit::{EditSession, FillDirection, MERGE_SIZE_MESSAGE};
+use jadawel_core::edit::{
+    CellInput, EditSession, FillDirection, MERGE_SIZE_MESSAGE, PASTE_MERGE_MESSAGE,
+};
 use jadawel_core::error::JadawelError;
 use jadawel_core::formula::{EvalLimits, RecalcReport};
 use jadawel_core::layout::GridLayout;
@@ -93,7 +95,11 @@ fn map_jadawel_error(err: &JadawelError) -> WebErrorCode {
         }
         JadawelError::SecurityLimit(_) => WebErrorCode::Limit,
         JadawelError::UnsupportedFormat => WebErrorCode::Unsupported,
-        JadawelError::MalformedContent(why) if why == MERGE_SIZE_MESSAGE => WebErrorCode::MergeSize,
+        JadawelError::MalformedContent(why)
+            if why == MERGE_SIZE_MESSAGE || why == PASTE_MERGE_MESSAGE =>
+        {
+            WebErrorCode::MergeSize
+        }
         JadawelError::MalformedArchive(_)
         | JadawelError::MalformedXml { .. }
         | JadawelError::MalformedContent(_) => WebErrorCode::Unsupported,
@@ -470,58 +476,43 @@ impl JadawelSession {
         if !self.editable || sheet.protected {
             return Err(WebErrorCode::Permission);
         }
-        // Check the exact decoded input, including the literal-text prefix.
-        // A late oversized field must not send an earlier prefix through calculation.
-        if text.len() >= MAX_CELL_TEXT_CHARS {
-            for cell in paste_cells(text) {
-                if !fits_paste_input(&cell.value()) {
-                    return Err(WebErrorCode::Limit);
-                }
-            }
-        }
-        // Never redirect two pasted fields to the same anchor. Look up actual
-        // destinations only, since a short row does not overwrite missing fields.
-        if !sheet.merged_cells.is_empty() {
-            let layout = self.layout_for(index)?;
-            if layout.merges_truncated() {
-                return Err(WebErrorCode::Limit);
-            }
-            for cell in paste_cells(text) {
-                let (row, col) = (top + cell.row, left + cell.col);
-                if layout
-                    .merged_range_at(row, col)
-                    .is_some_and(|m| !m.is_anchor(row, col))
-                {
-                    return Err(WebErrorCode::MergeSize);
-                }
-            }
+        if !sheet.merged_cells.is_empty() && self.layout_for(index)?.merges_truncated() {
+            return Err(WebErrorCode::Limit);
         }
 
-        self.clipboard_step(date, &|edit| {
-            for cell in paste_cells(text) {
+        // Keep the decoded text alive for the borrowed inputs. Use physical
+        // coordinates even for filtered rows, and leave missing ragged fields alone.
+        let values: Vec<_> = paste_cells(text)
+            .map(|cell| {
                 let mut raw = cell.value();
                 if raw.starts_with('=') {
                     raw.insert(0, '\'');
                 }
-                let (row, col) = (top + cell.row, left + cell.col);
-                edit.set_cell_input_on(index, row, col, &raw, date)?;
-                // Typing a header may invent a unique name (for example,
-                // "b2" halfway through swapping "a" and "b"). Reject the
-                // whole step, including any structured reference rewrites.
-                let sheet = &edit.workbook().sheets[index];
-                if sheet.tables.iter().any(|table| {
-                    table.is_header_row(row) && table.column_index_for_col(col).is_some()
-                }) {
-                    let expected = raw.strip_prefix('\'').unwrap_or(&raw);
-                    if !matches!(sheet.get_cell(row, col).map(|c| &c.value),
-                        Some(CellValue::Text(actual)) if actual.as_ref() == expected)
-                    {
-                        return Err(JadawelError::UnsupportedFormat);
-                    }
-                }
-            }
-            Ok(())
-        })
+                (top + cell.row, left + cell.col, raw)
+            })
+            .collect();
+        let inputs: Vec<_> = values
+            .iter()
+            .map(|(row, col, raw)| CellInput {
+                row: *row,
+                col: *col,
+                raw,
+            })
+            .collect();
+        // The engine validates the whole batch (including UTF-16 lengths and
+        // merged followers), calculates once and reserves both history directions
+        // against the real stacks. An outer compound step would hide that history.
+        let started = (self.telemetry_clock)();
+        let report = self
+            .session_mut()?
+            .set_cell_inputs_on(index, &inputs, date)
+            .map_err(|e| map_jadawel_error(&e))?;
+        self.journaled_date = Some(date);
+        self.cache_only = false;
+        self.layout_cache = None;
+        self.fingerprint_cache = None;
+        self.emit_recalc_event(&report, started);
+        Ok(report)
     }
 
     fn apply_move(
@@ -555,7 +546,7 @@ impl JadawelSession {
         }
         let r = source.range;
         let area = MergedRange::clamped(r.start_row, r.start_col, r.end_row, r.end_col);
-        self.clipboard_step(date, &|edit| {
+        self.move_step(date, &|edit| {
             edit.set_civil_date(Some(date));
             let result = edit.move_range(from, area, to, (row, col));
             edit.set_civil_date(None);
@@ -568,7 +559,7 @@ impl JadawelSession {
         })
     }
 
-    fn clipboard_step(
+    fn move_step(
         &mut self,
         date: CoreCivilDate,
         run: &dyn Fn(&mut EditSession) -> Result<(), JadawelError>,
@@ -582,7 +573,7 @@ impl JadawelSession {
             .as_one_step(|trial| {
                 trial.as_one_step(run)?;
                 if !trial.undo() || !trial.redo() || !trial.can_undo() {
-                    return Err(JadawelError::SecurityLimit("paste history".into()));
+                    return Err(JadawelError::SecurityLimit("move history".into()));
                 }
                 Ok(())
             })

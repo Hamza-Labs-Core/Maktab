@@ -1069,7 +1069,8 @@ fn only_acknowledged_moves_survive_a_worker_restart() {
 #[test]
 fn one_paste_is_reserved_retried_and_replayed_as_one_operation() {
     use maktab_protocol::web::sheet::{CellRef, CivilDate, GridEdit};
-    let text = "مرحبا\t=1+1\n".repeat(70);
+    use maktab_web::supervisor::CALC_WATCHDOG_MS;
+    let text = "مرحبا\t=1+1\n".repeat(2048);
     let bytes = text.capacity();
     let command = Command::Grid(GridEdit::Paste {
         at: CellRef::new(1, 3, 4),
@@ -1092,9 +1093,14 @@ fn one_paste_is_reserved_retried_and_replayed_as_one_operation() {
         let actions = rig.sup.start(DocSource::Blank { rtl: true });
         rig.run(actions);
         rig.hold = !acknowledged;
+        let start = rig.watches.len();
         rig.edit(op.command.clone());
         rig.hold = false;
         rig.held.clear();
+        let restart = rig.watches.len();
+        assert!(rig.watches[start..restart]
+            .iter()
+            .any(|&(_, _, ms)| ms == CALC_WATCHDOG_MS));
         rig.fault(Fault::WorkerError);
         assert_eq!(rig.sup.stage(), Stage::Ready);
         if !acknowledged {
@@ -1107,6 +1113,10 @@ fn one_paste_is_reserved_retried_and_replayed_as_one_operation() {
         assert_eq!(rig.sup.rev(), 1);
         assert_eq!(rig.sup.journal().len(), 1);
         assert_eq!(rig.sup.journal().entries()[0].op.command, op.command);
+        assert_eq!(rig.applies(), if acknowledged { 2 } else { 1 });
+        assert!(rig.watches[restart..]
+            .iter()
+            .any(|&(generation, _, ms)| generation == 2 && ms == CALC_WATCHDOG_MS));
         assert_eq!(rig.dispatcher().rev(), 1);
         assert!(rig.sup.drafts().is_empty());
     }

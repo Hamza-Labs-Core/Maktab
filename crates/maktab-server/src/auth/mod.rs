@@ -4,6 +4,7 @@
 pub mod account_events;
 pub mod csrf;
 pub mod discovery;
+mod hamza;
 pub mod ledger;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ledger_files;
@@ -13,6 +14,7 @@ pub mod oidc;
 pub mod pg_restore;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod provider;
+pub mod regional_identity;
 pub mod session;
 pub mod store;
 pub mod transactions;

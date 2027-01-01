@@ -489,8 +489,7 @@ fn replay_across_simulated_midnight_reproduces_fingerprint_and_detects_divergenc
     ));
 }
 
-#[test]
-fn thousands_of_fields_with_a_late_oversize_input_never_start_calculating() {
+fn formula_inputs() -> Vec<u8> {
     let mut book = Workbook::new("Inputs", SourceFormat::Xlsx);
     let mut sheet = Sheet::new("Inputs");
     for row in 0..2048 {
@@ -504,8 +503,79 @@ fn thousands_of_fields_with_a_late_oversize_input_never_start_calculating() {
             },
         );
     }
+    sheet.set_cell(
+        0,
+        2,
+        Cell {
+            formula: Some("TODAY()".into()),
+            value: CellValue::Number(11111.0),
+            ..Default::default()
+        },
+    );
     book.sheets.push(sheet);
-    let bytes = write_xlsx(&book).unwrap();
+    write_xlsx(&book).unwrap()
+}
+
+#[test]
+fn thousands_of_inputs_take_one_calculation_on_apply_and_replay() {
+    let bytes = formula_inputs();
+    let date = CivilDate::new(2024, 2, 29).unwrap();
+    let paste = Op {
+        id: [1; 16],
+        command: Command::Grid(GridEdit::Paste {
+            at: CellRef::new(1, 0, 0),
+            text: "7\n".repeat(2048),
+            date,
+        }),
+    };
+    let run = |day| {
+        let clock = FakeClock::new(vec![Ok(0.0)], CoreCivilDate::new(2027, 1, day).unwrap());
+        let mut rig = WorkerRig::new(clock.clone(), EvalLimits::default());
+        let open = Request::Open {
+            format: LocalFormat::Xlsx,
+            len: bytes.len() as u32,
+        };
+        assert!(matches!(rig.send(open, Some(&bytes)), Reply::Opened(_)));
+        let reads = || clock.idx.load(Ordering::SeqCst);
+        let start = reads();
+        let Reply::Applied { next: 1, patch, .. } = rig.send(Request::Apply(paste.clone()), None)
+        else {
+            panic!("paste was refused")
+        };
+        let batch = reads() - start;
+        for (row, col, expected) in [(0, 1, "8"), (2047, 1, "8"), (0, 2, "45351")] {
+            let at = CellRef::new(1, row, col);
+            let Reply::Sheet(SheetReply::Cell(cell)) =
+                rig.send(Request::Sheet(SheetRequest::CellDetail { at }), None)
+            else {
+                panic!("missing cell")
+            };
+            assert_eq!(cell.display, expected);
+        }
+        // A control calculation on the same graph gives a deterministic bound
+        // on deadline checks, independent of the CI machine's wall clock.
+        let start = reads();
+        let recalc = Op {
+            id: [2; 16],
+            command: Command::Grid(GridEdit::Recalculate { date }),
+        };
+        assert!(matches!(
+            rig.send(Request::Apply(recalc), None),
+            Reply::Applied { next: 2, .. }
+        ));
+        let single = reads() - start;
+        assert!(
+            batch > 0 && batch <= single,
+            "{batch} clock reads vs {single} for one calculation"
+        );
+        patch.fingerprint
+    };
+    assert_eq!(run(1), run(2));
+}
+
+#[test]
+fn thousands_of_fields_with_a_late_oversize_input_never_start_calculating() {
+    let bytes = formula_inputs();
     let date = CivilDate::new(2026, 12, 25).unwrap();
     let clock = FakeClock::new(vec![Ok(0.0)], CoreCivilDate::new(2027, 1, 1).unwrap());
     let mut rig = WorkerRig::new(clock.clone(), EvalLimits::default());

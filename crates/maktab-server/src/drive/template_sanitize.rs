@@ -21,7 +21,7 @@ mod sheet;
 mod slide;
 mod vocab;
 mod word;
-mod xml;
+pub(super) mod xml;
 mod zip;
 
 use crate::drive::indexer::{BlockVisibility, ExtractableBlock, ProjectionDocument};

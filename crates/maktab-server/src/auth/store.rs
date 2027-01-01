@@ -6,8 +6,8 @@
 //! requests succeed at most once.
 
 use super::ledger::{
-    checkpoint_after, entries_for, newest, startup, IdentityLedgerEntry, IdentityReconcile,
-    IdentityRecorder, IdentityRestore, IdentityRevocation, IdentityTables,
+    check_memory_ledger, checkpoint_after, entries_for, newest, startup, IdentityLedgerEntry,
+    IdentityReconcile, IdentityRecorder, IdentityRestore, IdentityRevocation, IdentityTables,
 };
 use super::{MemberStatus, Membership, OrgBinding, OrgHandle};
 use maktab_crypto::{Mac32, SealedBox};
@@ -677,6 +677,7 @@ impl IdentityRestore for InMemoryAuthStore {
         ledger: &[IdentityLedgerEntry],
         now: UnixTime,
     ) -> Result<Option<usize>, StoreError> {
+        check_memory_ledger(ledger)?;
         let mut state = self.lock()?;
         if state.restore_pending {
             return Ok(None);
@@ -689,6 +690,7 @@ impl IdentityRestore for InMemoryAuthStore {
         ledger: &[IdentityLedgerEntry],
         now: UnixTime,
     ) -> Result<IdentityReconcile, StoreError> {
+        check_memory_ledger(ledger)?;
         let mut state = self.lock()?;
         if !state.restore_pending {
             // Not restored: only what is missing, as at startup.

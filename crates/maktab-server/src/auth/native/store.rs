@@ -7,8 +7,8 @@
 //! lock, which gives the same atomicity.
 
 use crate::auth::ledger::{
-    checkpoint_after, entries_for, newest, startup, IdentityLedgerEntry, IdentityReconcile,
-    IdentityRecorder, IdentityRestore, IdentityRevocation, IdentityTables,
+    check_memory_ledger, checkpoint_after, entries_for, newest, startup, IdentityLedgerEntry,
+    IdentityReconcile, IdentityRecorder, IdentityRestore, IdentityRevocation, IdentityTables,
 };
 use crate::auth::store::StoreError;
 use maktab_crypto::dpop::Thumbprint;
@@ -775,6 +775,7 @@ impl IdentityRestore for InMemoryNativeStore {
         ledger: &[IdentityLedgerEntry],
         now: UnixTime,
     ) -> Result<Option<usize>, StoreError> {
+        check_memory_ledger(ledger)?;
         let mut state = self.lock()?;
         if state.restore_pending {
             return Ok(None);
@@ -787,6 +788,7 @@ impl IdentityRestore for InMemoryNativeStore {
         ledger: &[IdentityLedgerEntry],
         now: UnixTime,
     ) -> Result<IdentityReconcile, StoreError> {
+        check_memory_ledger(ledger)?;
         let mut state = self.lock()?;
         let redone = self.redo_missing(&mut state, ledger, now);
         let mut done = IdentityReconcile {

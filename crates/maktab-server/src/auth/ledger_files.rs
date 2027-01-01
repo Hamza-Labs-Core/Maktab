@@ -16,6 +16,11 @@ use std::sync::{Mutex, MutexGuard};
 use std::{fs, io::Write, path::PathBuf};
 use uuid::Uuid;
 
+#[cfg(unix)]
+mod regional;
+#[cfg(unix)]
+pub use regional::SingleTenantBindingLedger;
+
 const MAX_BYTES: u64 = 4096;
 
 #[derive(Serialize, Deserialize)]
@@ -58,6 +63,28 @@ impl FileIdentityLedger {
             root,
             held: Mutex::new(None),
         }
+    }
+
+    fn binding(&self, entry: &IdentityLedgerEntry) -> Result<Record, StoreError> {
+        let IdentityRevocation::Binding {
+            tenant,
+            binding_ver: version,
+            enabled,
+        } = entry.revocation
+        else {
+            return Err(StoreError::Unavailable);
+        };
+        if entry.region != self.region || tenant != self.tenant {
+            return Err(StoreError::Unavailable);
+        }
+        Ok(Record {
+            region: self.region,
+            tenant,
+            id: entry.entry_id,
+            binding: version,
+            enabled,
+            at: entry.revoked_at,
+        })
     }
 
     fn records(&self) -> Result<Vec<Record>, StoreError> {
@@ -118,26 +145,8 @@ impl IdentityLedgerSink for FileIdentityLedger {
     }
 
     fn append_locked(&self, entry: &IdentityLedgerEntry) -> Result<(), StoreError> {
-        let IdentityRevocation::Binding {
-            tenant,
-            binding_ver: version,
-            enabled,
-        } = entry.revocation
-        else {
-            return Err(StoreError::Unavailable);
-        };
-        if entry.region != self.region || tenant != self.tenant {
-            return Err(StoreError::Unavailable);
-        }
-        let bytes = serde_json::to_vec(&Record {
-            region: self.region,
-            tenant,
-            id: entry.entry_id,
-            binding: version,
-            enabled,
-            at: entry.revoked_at,
-        })
-        .map_err(unavailable)?;
+        let record = self.binding(entry)?;
+        let bytes = serde_json::to_vec(&record).map_err(unavailable)?;
         let mut held = self.held()?;
         let path = self.root.join(entry.entry_id.to_string());
         let mut file = fs::File::create_new(path).map_err(unavailable)?;
@@ -153,8 +162,8 @@ impl IdentityLedgerSink for FileIdentityLedger {
         *held = known.map(|mut moves| {
             moves.push(Move {
                 entry: entry.entry_id,
-                version,
-                enabled,
+                version: record.binding,
+                enabled: record.enabled,
             });
             moves
         });
@@ -163,7 +172,13 @@ impl IdentityLedgerSink for FileIdentityLedger {
 
     fn read_all(&self) -> Result<Vec<IdentityLedgerEntry>, StoreError> {
         let _guard = self.held.lock().map_err(unavailable)?;
-        let entry = |record: Record| IdentityLedgerEntry {
+        Ok(self.records()?.into_iter().map(Into::into).collect())
+    }
+}
+
+impl From<Record> for IdentityLedgerEntry {
+    fn from(record: Record) -> Self {
+        Self {
             entry_id: record.id,
             region: record.region,
             revoked_at: record.at,
@@ -172,7 +187,6 @@ impl IdentityLedgerSink for FileIdentityLedger {
                 binding_ver: record.binding,
                 enabled: record.enabled,
             },
-        };
-        Ok(self.records()?.into_iter().map(entry).collect())
+        }
     }
 }

@@ -2,6 +2,7 @@
 // room. One engine can be chosen with MAKTAB_BROWSER.
 import test from "node:test";
 import { strict as assert } from "node:assert";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { chromium, firefox, webkit } from "playwright";
 import type { Browser, Page } from "playwright";
@@ -12,6 +13,23 @@ const engines=[chromium,firefox,webkit].filter(engine=>!process.env.MAKTAB_BROWS
 const fixture=(name:string)=>"tests/web/fixtures/desktop/"+name;
 const files=release();
 test.after(()=>files.remove());
+
+test("the browser host rejects invalid and over-budget originals without creating a room",async t=>{
+  const server=await host(files.out);
+  t.after(()=>server.close());
+  const {pack}=await import("../../workers/cloud-server/tests/office.ts");
+  const {LIMITS}=await import("../../crates/maktab-web/js/live-document.mjs");
+  for(const [body,status] of [[new Uint8Array([1,2,3]),400],[pack({"[Content_Types].xml":" ".repeat(LIMITS.bytes+1)}),413]] as const) {
+    const response=await fetch(server.origin+"/v1/live",{method:"POST",body,headers:{
+      origin:server.origin,cookie:"who=alice","content-type":"application/octet-stream","import-profile":"native-review",
+      "source-format":"docx","source-sha256":createHash("sha256").update(body).digest("hex"),"manifest-digest":"0".repeat(64)}});
+    assert.equal(response.status,status);
+    assert.equal(response.headers.get("cache-control"),"no-store");
+    assert.equal((await response.json()).error,status===400?"invalid":"limit");
+  }
+  assert.equal(server.rooms.size,0);
+  assert.deepEqual(server.problems,[]);
+});
 
 const SAVED=["Saved","تم الحفظ"];
 const saved=(page:Page)=>page.waitForFunction(words=>words.includes(document.querySelector("dialog output")?.textContent!),SAVED);
@@ -70,6 +88,7 @@ async function setup(t:any,browser:Browser) {
   return {server,person,share,well};
 }
 const button=(page:Page,name:string)=>page.locator("dialog").getByRole("button",{name,exact:true});
+const uploadRequest=(page:Page)=>page.waitForRequest(req=>new URL(req.url()).pathname==="/v1/live" && req.method()==="POST");
 
 const tab=(page:Page,name:string)=>page.locator("aside").getByRole("tab",{name,exact:true});
 const radio=(page:Page,name:string)=>page.getByRole("radiogroup").getByRole("radio",{name,exact:true});
@@ -86,12 +105,120 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     const page=await person("alice");
     await page.locator("#liveShare").click();
     assert.equal(await page.getByRole("checkbox",{name:/original file/i}).isChecked(),false);
+    const sent=uploadRequest(page);
     await page.locator('dialog input[type="file"]').setInputFiles(fixture("Loom Yard.docx"));
     await saved(page);
+    assert.equal((await sent).headers()["content-type"],"application/json");
     await button(page,"Save a copy without history").waitFor();
     await well(page);
   });
   t.after(()=>browser.close());
+
+  await t.test("a new empty document ignores original-file consent and reads no local copy",async t=>{
+    const {person,well}=await setup(t,browser);
+    const page=await person("alice");
+    await page.evaluate(()=>{ Object.assign(globalThis,{localReads:0,maktabLocalCopy:()=>{ (globalThis as any).localReads++; }}); });
+    await page.locator("#liveShare").click();
+    await page.getByRole("checkbox",{name:/original file/i}).check();
+    const sent=uploadRequest(page);
+    await button(page,"Start an empty one").click();
+    await saved(page);
+    const request=await sent;
+    assert.equal(request.headers()["content-type"],"application/json");
+    assert.deepEqual(request.postDataJSON(),{app:"nosos",nodes:[{ref:"0",kind:"paragraph"}]});
+    assert.equal(await page.evaluate(()=>(globalThis as any).localReads),0);
+    await well(page);
+  });
+
+  await t.test("only an explicit opt-in sends the original package to a supporting host",async t=>{
+    const {person,well}=await setup(t,browser);
+    const page=await person("alice"), file=fixture("Loom Yard.docx");
+    await page.locator("#liveShare").click();
+    await page.getByRole("checkbox",{name:/original file.*deleted revisions, speaker notes and properties/i}).check();
+    const sent=uploadRequest(page);
+    await page.locator('dialog input[type="file"]').setInputFiles(file);
+    await saved(page);
+    const headers=(await sent).headers();
+    assert.equal(headers["content-type"],"application/octet-stream");
+    assert.equal(headers["import-profile"],"native-review");
+    assert.equal(headers["source-format"],"docx");
+    assert.equal(headers["source-sha256"],createHash("sha256").update(readFileSync(file)).digest("hex"));
+    await well(page);
+  });
+
+  await t.test("unknown, malformed and legacy capabilities leave visible sharing available",async t=>{
+    const {person,well}=await setup(t,browser);
+    const page=await person("alice");
+    for(const originalUploadFormats of [["unknown"],["docx","docx"],["docx",null],"docx",undefined]) {
+      await page.route("**/v1/live",route=>route.fulfill({json:{subject:"alice",originalUploadFormats}}),{times:1});
+      await page.locator("#liveShare").click();
+      await page.getByText(/Only visible content is uploaded\.$/).waitFor();
+      assert.equal(await page.getByRole("checkbox",{name:/original file/i}).count(),0);
+      if(originalUploadFormats!==undefined) await page.keyboard.press("Escape");
+    }
+    const sent=uploadRequest(page);
+    await page.locator('dialog input[type="file"]').setInputFiles(fixture("Loom Yard.docx"));
+    await saved(page);
+    assert.equal((await sent).headers()["content-type"],"application/json");
+    await well(page);
+  });
+
+  await t.test("a format outside the offer or a withdrawn offer sends neither original nor visible copy",async t=>{
+    const {server,person,well}=await setup(t,browser);
+    const page=await person("alice"), uploads:string[]=[];
+    page.on("request",req=>{
+      if(req.url()===server.origin+"/v1/live" && req.method()==="POST") uploads.push(req.headers()["content-type"]);
+    });
+    await page.route("**/v1/live",route=>route.fulfill({json:{subject:"alice",originalUploadFormats:["docx"]}}),{times:1});
+    await page.locator("#liveShare").click();
+    await page.getByRole("checkbox",{name:/original file/i}).check();
+    const input=page.locator('dialog input[type="file"]'), refused=page.getByText("Nothing was uploaded.");
+    await input.setInputFiles(fixture("agreement-en.pdf"));
+    await refused.waitFor();
+    // Even if DOCX is still allowed, the consent was for a different offer.
+    await page.route("**/v1/live",route=>route.fulfill({json:{subject:"alice",originalUploadFormats:["docx","pdf"]}}),{times:1});
+    await input.setInputFiles(fixture("Loom Yard.docx"));
+    await page.getByText("Review the options and try again.").waitFor();
+    const updated=page.getByRole("checkbox",{name:/original file.*DOCX, PDF/i});
+    assert.equal(await updated.isChecked(),false);
+    await updated.check();
+    await page.route("**/v1/live",route=>route.fulfill({json:{subject:"alice",originalUploadFormats:[]}}),{times:1});
+    await input.setInputFiles(fixture("Loom Yard.docx"));
+    await refused.waitFor();
+    await page.getByText(/Only visible content is uploaded\.$/).waitFor();
+    assert.equal(await page.getByRole("checkbox",{name:/original file/i}).count(),0);
+    assert.deepEqual(uploads,[]);
+    await well(page);
+  });
+
+  await t.test("an expired session prompts sign-in and the same file can be retried after a temporary error",async t=>{
+    const {server,person,well}=await setup(t,browser);
+    const page=await person("alice"), file=fixture("Loom Yard.docx"), uploads:string[]=[];
+    const original=page.getByRole("checkbox",{name:/original file/i}), input=page.locator('dialog input[type="file"]');
+    page.on("request",req=>{
+      if(req.url()===server.origin+"/v1/live" && req.method()==="POST") uploads.push(req.headers()["content-type"]);
+    });
+    await page.locator("#liveShare").click();
+    await original.check();
+    await page.route("**/v1/live",route=>route.fulfill({status:401,json:{error:"login"}}),{times:1});
+    await input.setInputFiles(file);
+    const alert=page.locator(".live-message");
+    await alert.filter({hasText:"Sign in, then try again."}).waitFor();
+    assert.equal(await alert.getByRole("link",{name:"Sign in"}).getAttribute("href"),"/v1/live/login");
+    assert.equal(await input.inputValue(),"");
+    await page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+    assert.equal(await original.isChecked(),false);
+    await original.check();
+    await page.route("**/v1/live",route=>route.fulfill({status:503,json:{error:"unavailable"}}),{times:1});
+    await input.setInputFiles(file);
+    await page.getByText("That did not work. Try again.").waitFor();
+    assert.equal(await input.inputValue(),"");
+    assert.deepEqual(uploads,[]);
+    await input.setInputFiles(file);
+    await saved(page);
+    assert.deepEqual(uploads,["application/octet-stream"]);
+    await well(page);
+  });
 
   for(const lang of ["en","ar"]) await t.test("share sidebar keyboard, contrast and zoom in "+lang,async t=>{
     const {person,well}=await setup(t,browser);
@@ -169,7 +296,6 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
 
   await t.test("each app offers only its own formats and a verified original downloads unchanged",{timeout:60000},async t=>{
     const {person,well}=await setup(t,browser);
-    const {nativeSource}=await import("../../crates/maktab-web/js/live-files.mjs");
     for(const [app,file,expected] of [
       ["nosos","Loom Yard.docx","DOCX ODT MD TXT JSON"],
       ["jadawel","sales-en-light.xlsx","XLSX ODS CSV TSV JSON"],
@@ -187,21 +313,16 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
         g.maktabManifest={json:JSON.stringify(manifest)};
       },app);
       const original=readFileSync(fixture(file));
-      if(app==="nosos") {
-        const {headers}=await nativeSource(new Uint8Array(original),"docx");
-        await page.route("**/source",route=>route.fulfill({headers,body:original}));
-        await page.route("**/room",async route=>{
-          const response=await route.fetch();
-          await route.fulfill({json:{...await response.json(),sourceFormat:"docx"}});
-        });
-      }
+      if(app==="nosos") await page.getByRole("checkbox",{name:/original file/i}).check();
       await page.locator('dialog input[type="file"]').setInputFiles(fixture(file));
       await saved(page);
       assert.deepEqual(await formats(page),expected.split(" "),app);
       if(app==="nosos") {
         await radio(page,"DOCX").click();
         await page.locator("aside").getByText("Original file",{exact:true}).waitFor();
+        const source=page.waitForResponse(res=>res.url().endsWith("/source"));
         const [download]=await Promise.all([page.waitForEvent("download"),button(page,"Export DOCX").click()]);
+        assert.equal((await source).headers()["cache-control"],"no-store");
         assert.deepEqual(readFileSync(await download.path()),original);
       } else if(app!=="wathaeq") {
         await page.locator("aside").getByText(/Rebuilt copies may lose formatting/).waitFor();
@@ -226,7 +347,6 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
 
   await t.test("PDF waits for source confirmation and cannot be downloaded without history",async t=>{
     const {person,well}=await setup(t,browser);
-    const {nativeSource}=await import("../../crates/maktab-web/js/live-files.mjs");
     const page=await person("alice","en","wathaeq");
     await page.locator("#liveShare").click();
     await page.evaluate(()=>{
@@ -237,14 +357,13 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       (Window.prototype as any).showSaveFilePicker=undefined;
     });
     const file=fixture("agreement-en.pdf"), original=readFileSync(file);
-    const {headers}=await nativeSource(new Uint8Array(original),"pdf");
-    await page.route("**/source",route=>route.fulfill({headers,body:original}));
+    await page.getByRole("checkbox",{name:/original file/i}).check();
     let joined=false;
     const gate=Promise.withResolvers<void>();
     await page.route("**/room",async route=>{
       if(!joined){joined=true;return route.continue();}
       await gate.promise;
-      await route.fulfill({json:{sourceFormat:"pdf"}});
+      await route.continue();
     });
     await page.locator('dialog input[type="file"]').setInputFiles(file);
     await saved(page);
@@ -947,6 +1066,14 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await says("Not all of your latest edits could be read. Save the document and choose the file.");
     assert.doesNotMatch(alice.url(),/#live/);
     await holds(0);
+    // Consent for the original belongs to the account that saw the offer.
+    const original=alice.getByRole("checkbox",{name:/original file/i});
+    await original.check();
+    await alice.route("**/v1/live",route=>route.fulfill({json:{subject:"bob",originalUploadFormats:["docx"]}}),{times:1});
+    await button(alice,"Share the open document").click();
+    await says("Nothing was uploaded.");
+    assert.equal(server.rooms.size,0);
+    assert.equal(await original.isChecked(),false);
     await button(alice,"Share the open document").click();
     await saved(alice);
     const id=/#live\/(.*)/.exec(alice.url())![1];
