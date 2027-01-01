@@ -7,7 +7,8 @@ import { Model, Outline } from "./live-document.mjs";
 const LIVE="maktab.live.v1";
 const encoder=new TextEncoder(), decoder=new TextDecoder("utf-8",{fatal:true});
 export const edits=role=>role==="owner" || role==="editor";
-/** Numbers of writers are never used again, so a tab that was copied is no danger. */
+/** Numbers of writers are never used again, so a tab that was copied is no danger. What another
+    tab left in the journal still goes out under the number of that tab: see `rebind`. */
 function writer() {
   const raw=crypto.getRandomValues(new BigUint64Array(1))[0];
   const peer=Number(BigInt.asUintN(53,raw));
@@ -19,7 +20,7 @@ export class Session {
   constructor({id,journal,refresh,load,request,open,emit,later=setTimeout}) {
     Object.assign(this,{id,journal,refresh,load,request,open,emit,later,path:"/v1/live/"+id+"/",status:"pending",reason:null,
       role:null,waiting:false,app:null,actor:null,rev:-1,head:0,model:null,outline:null,notes:[],outbox:[],unsaved:0,
-      others:new Map(),socket:null,synced:false,lost:false,frozen:false,over:false,attempt:0,turn:0,at:null,
+      others:new Map(),socket:null,own:null,peer:null,synced:false,lost:false,frozen:false,over:false,attempt:0,turn:0,at:null,
       chain:Promise.resolve(),writing:Promise.resolve(),gate:null,holds:new Set(),told:new Set(),named:null,beside:[],gathering:0});
   }
   get view(){ return this.model?.outline??this.outline; }
@@ -129,8 +130,9 @@ export class Session {
     this.outbound=new Outbound(this.id);
     if(collab) socket.onopen=()=>{
       if(socket!==this.socket) return;
-      const peer=this.model?.peer??writer(), stamp=this.model?.stamp();
-      this.peer=peer;
+      // A new model always gets a new number, also when one of before waits in the queue.
+      this.own=this.model?.peer??writer();
+      const peer=this.peer=this.outbox.find(({op})=>op)?.op.peer??this.own, stamp=this.model?.stamp();
       this.frame("hello",{codec:CODEC,schema:SCHEMA_VERSION,peer,vector:stamp?.vector??new Uint8Array(1),frontier:stamp?.frontier??new Uint8Array(1),
         last_lsn:this.model?Math.max(this.rev,0):0,generation:0,capabilities:0});
     };
@@ -259,6 +261,16 @@ export class Session {
     this.status=status;
     this.emit({kind:"status",value:status});
   }
+  /** A connection belongs to the writer that its HELLO names, and carries the edits of no other
+      one. So the queue goes out in its order, each run of one writer over a connection of its
+      own, and the last connection is that of this tab. The room checks the right to edit anew
+      for each. */
+  rebind() {
+    const {socket}=this;
+    console.debug("live.writer.rebind",{queued:this.outbox.length});
+    socket.close(1000);
+    this.closed(socket,4001);
+  }
   /** Everything up to the room's version is here. Now what is still in the journal goes out. */
   arrive() {
     if(this.synced || !this.view || this.rev<this.head) return;
@@ -285,6 +297,7 @@ export class Session {
 
   // ---- What arrives ----
   async receive(bytes) {
+    const {socket}=this;
     this.quiet=false;
     const frame=await this.inbound.next(bytes);
     if(!frame || this.frozen) return;
@@ -304,7 +317,7 @@ export class Session {
       this.baseDigest=body.digest;
       this.checkpointRev=body.at_lsn;
       if(this.model) this.show(this.model.take(copy));
-      else { this.replaceModel(new Model(this.loro,{id:this.id,peer:this.peer,bytes:copy})); this.emit({kind:"view"}); }
+      else { this.replaceModel(new Model(this.loro,{id:this.id,peer:this.own,bytes:copy})); this.emit({kind:"view"}); }
       this.rev=Math.max(this.rev,body.at_lsn);
       this.arrive();
     } else if(kind==="offer") {
@@ -317,7 +330,8 @@ export class Session {
       if(patch.threads && this.synced) this.listen();
       // Our own: it was written, but the answer got lost.
       await this.confirm(body.op_id);
-      this.arrive();
+      // That may have been the last one of its writer, and the end of this connection.
+      if(socket===this.socket) this.arrive();
     } else if(kind==="ack"){ this.rev=Math.max(this.rev,body.lsn); await this.confirm(body.op_id); }
     else if(kind==="presence") this.meet(body.session,body.focus?JSON.parse(decoder.decode(body.selection)):null);
     else if(kind==="error"){ if(!body.retryable) return this.sealConflict(body.code); }
@@ -539,20 +553,25 @@ export class Session {
     if(!this.synced || this.frozen || this.waiting) return;
     if(this.gate) return void this.gate.then(()=>this.flush());
     try {
+      // All of it shows at once, also what has to wait for another connection.
+      for(const item of this.outbox) if(item.op && !item.fresh) {
+        const patch=this.model.take(item.op.update);
+        item.fresh=true;
+        this.show(patch);
+      }
       for(const item of this.outbox) {
-        if(item.op && !item.fresh){
-          const patch=this.model.take(item.op.update);
-          item.fresh=true;
-          this.show(patch);
-        }
         if(item.sent) continue;
         // A comment waits until the words it is about have arrived.
         if(item.note){ if(item===this.outbox[0]) this.post(item); return; }
         const {update,...op}=item.op;
+        // Everything before it has to be confirmed first: it may build on that.
+        if(op.peer!==this.peer){ if(item===this.outbox[0]) this.rebind(); return; }
         this.frame("offer",{...op,bytes:update.length,policy_rev:this.policy});
         this.frame("update",update);
         item.sent=true;
       }
+      // Nothing of anybody else is left. From here on this tab writes as itself.
+      if(this.model && !this.outbox.length && this.peer!==this.own) this.rebind();
     } catch { this.sealConflict("need_base"); }
   }
   async post(item) {
