@@ -1214,6 +1214,127 @@ fn sync(
     }
 }
 
+fn grid_edit(rig: &mut Rig, id: u8, edit: GridEdit) -> Reply {
+    rig.send(
+        Request::Apply(Op {
+            id: [id; 16],
+            command: Command::Grid(edit),
+        }),
+        None,
+    )
+    .0
+}
+
+fn paste(text: &str) -> GridEdit {
+    GridEdit::Paste {
+        at: CellRef::new(1, 0, 0),
+        text: text.into(),
+        date: CivilDate::new(2026, 6, 15).unwrap(),
+    }
+}
+
+#[test]
+fn paste_is_one_revision_and_one_history_step_with_literal_formulas() {
+    let mut sheet = sheet_with(&["A1:B2"], &[]);
+    sheet.right_to_left = true;
+    sheet.set_cell(
+        0,
+        2,
+        Cell {
+            formula: Some("A1+A2".into()),
+            value: CellValue::Number(2.0),
+            ..Default::default()
+        },
+    );
+    let mut rig = open_sheet(sheet);
+    let edit = paste("10\t\"=1+1\"\r\n20\t\r\n");
+    let first = grid_edit(&mut rig, 1, edit.clone());
+    assert!(matches!(first, Reply::Applied { next: 1, .. }));
+    assert_eq!(grid_edit(&mut rig, 1, edit), first, "retry is idempotent");
+    let read = |rig: &mut Rig, addr| sync(rig, a1(addr), a1(addr));
+    assert_eq!(read(&mut rig, "C1").active_display, "30");
+    let literal = read(&mut rig, "B1");
+    assert!(!literal.active_is_formula);
+    assert_eq!(literal.active_raw, "'=1+1");
+    assert_eq!(read(&mut rig, "B2").active_display, "");
+
+    assert!(matches!(
+        grid_edit(&mut rig, 2, GridEdit::Undo),
+        Reply::Applied { next: 2, .. }
+    ));
+    for addr in ["A1", "A2", "B1", "B2"] {
+        let cell = read(&mut rig, addr);
+        assert_eq!(cell.active_display, "1");
+        assert!(!cell.can_undo && cell.can_redo);
+    }
+    assert!(matches!(
+        grid_edit(&mut rig, 3, GridEdit::Redo { date: None }),
+        Reply::Applied { next: 3, .. }
+    ));
+    assert_eq!(read(&mut rig, "A1").active_display, "10");
+    assert_eq!(read(&mut rig, "A2").active_display, "20");
+    assert_eq!(read(&mut rig, "B1").fingerprint, literal.fingerprint);
+    assert!(!read(&mut rig, "B2").can_redo);
+}
+
+#[test]
+fn late_paste_failure_restores_cells_recalc_and_both_history_stacks() {
+    let mut rig = open_sheet(sheet_with(&["A1:B1"], &[]));
+    for (id, edit) in [(1, paste("2\t3")), (2, paste("4\t5")), (3, GridEdit::Undo)] {
+        assert!(matches!(
+            grid_edit(&mut rig, id, edit),
+            Reply::Applied { .. }
+        ));
+    }
+    let before = sync(&mut rig, a1("A1"), a1("A1"));
+    assert!(before.can_undo && before.can_redo);
+    // Within the wire limit, but the second entry exceeds Excel's UTF-16 limit.
+    let bad = paste(&format!("1234567890123\t{}", "x".repeat(32_768)));
+    assert!(matches!(
+        grid_edit(&mut rig, 4, bad),
+        Reply::Failed {
+            code: WebErrorCode::Limit,
+            ..
+        }
+    ));
+    assert_eq!(rig.rev, 3);
+    assert_eq!(sync(&mut rig, a1("A1"), a1("A1")), before);
+    assert!(matches!(
+        grid_edit(&mut rig, 5, GridEdit::Redo { date: None }),
+        Reply::Applied { .. }
+    ));
+    assert_eq!(sync(&mut rig, a1("A1"), a1("A1")).active_display, "4");
+    assert_eq!(sync(&mut rig, a1("B1"), a1("B1")).active_display, "5");
+}
+
+#[test]
+fn paste_cannot_overwrite_a_merged_follower_or_a_protected_sheet() {
+    for protected in [false, true] {
+        let mut sheet = sheet_with(&["A1"], &["B1:C1"]);
+        sheet.protected = protected;
+        let mut rig = open_sheet(sheet);
+        let before = sync(&mut rig, a1("A1"), a1("A1"));
+        let expected = if protected {
+            WebErrorCode::Permission
+        } else {
+            WebErrorCode::MergeSize
+        };
+        assert!(
+            matches!(grid_edit(&mut rig, 1, paste("2\t3\t4")), Reply::Failed { code, .. } if code == expected)
+        );
+        assert_eq!(rig.rev, 0);
+        assert_eq!(sync(&mut rig, a1("A1"), a1("A1")), before);
+        if !protected {
+            // C1 is not a destination of the shorter first row.
+            assert!(matches!(
+                grid_edit(&mut rig, 2, paste("2\t3\n4\t5\t6")),
+                Reply::Applied { .. }
+            ));
+            assert_eq!(sync(&mut rig, a1("C2"), a1("C2")).active_display, "6");
+        }
+    }
+}
+
 fn fill_down(rig: &mut Rig, id: u8, range: &str) -> Reply {
     let range = span(range);
     let edit = GridEdit::FillRange {

@@ -518,6 +518,11 @@ fn edits_with_random_or_changing_formulas_replay_to_the_same_state() {
             set(5, 6, "=D1"),
             GridEdit::Recalculate { date },
             set(4, 5, "12"),
+            GridEdit::Paste {
+                at: CellRef::new(1, 9, 0),
+                text: "7\t8\n9\t=TODAY()".into(),
+                date,
+            },
             GridEdit::Undo,
             GridEdit::Redo { date: Some(date) },
             GridEdit::FillRange {

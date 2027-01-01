@@ -993,6 +993,70 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(errors, []);
   });
 
+  test(name + " Jadawel: paste, Arabic command keys and XLSX reopen in both directions", async (t) => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin, false);
+    const grid = page.locator("#jadawelGrid");
+    const keys = { KeyZ: "ئ", KeyY: "غ", KeyD: "ي", KeyR: "ق" };
+    const command = async (code: keyof typeof keys, metaKey = false, shiftKey = false) => {
+      await grid.focus();
+      const taken = await grid.evaluate((el, init) =>
+        !el.dispatchEvent(new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true })),
+        { key: keys[code], code, ctrlKey: !metaKey, metaKey, shiftKey });
+      assert.ok(taken, code);
+      await settled(page);
+    };
+    const block = async () => {
+      await settled(page);
+      return Promise.all(["r7-c0", "r7-c1", "r8-c0", "r8-c1"].map((id) =>
+        page.locator("#grid-cell-" + id).textContent()));
+    };
+    for (const rtl of [false, true]) {
+      await setLang(page, rtl ? "ar" : "en");
+      await openSheet(page, "paste.xlsx", XLSX_MIME, rtl ? rtlFrozenXlsx : buildRoomXlsx());
+      await goTo(page, "A8");
+      assert.equal(await grid.getAttribute("dir"), rtl ? "rtl" : "ltr");
+      const before = await block();
+      // A later field exceeds the engine limit. The first field and history stay intact.
+      await pasteText(page, "early\t" + "x".repeat(32_768));
+      await page.waitForFunction(() => /Nothing was pasted|لم يُلصق أي شيء/.test(document.body.innerText));
+      assert.deepEqual(await block(), before);
+      assert.ok(await page.locator("#sheetUndoBtn").isDisabled());
+      await goTo(page, "A8");
+      const expected = ["أول", "=1+1", "third", "last"];
+      await pasteText(page, "أول\t\"=1+1\"\r\nthird\tlast\r\n");
+      assert.deepEqual(await block(), expected);
+      await command("KeyZ");
+      assert.deepEqual(await block(), before);
+      await command("KeyY", true);
+      assert.deepEqual(await block(), expected);
+
+      await command("KeyD");
+      assert.deepEqual(await block(), ["أول", "=1+1", "أول", "=1+1"]);
+      await command("KeyZ", true);
+      await command("KeyR", true);
+      assert.deepEqual(await block(), ["أول", "أول", "third", "third"]);
+      await command("KeyZ");
+      await command("KeyZ", true, true);
+      assert.deepEqual(await block(), ["أول", "أول", "third", "third"]);
+      await command("KeyZ");
+      assert.deepEqual(await block(), expected);
+
+      const saved = await downloadClick(page, "#btnSaveTop");
+      await closeDoc(page, true);
+      await openSheet(page, "reopened.xlsx", XLSX_MIME, saved);
+      await goTo(page, "A8");
+      assert.deepEqual(await block(), expected);
+      await goTo(page, "B8");
+      await settled(page);
+      assert.equal(await page.locator("#sheetFormulaInput").inputValue(), "'=1+1");
+      await closeDoc(page);
+    }
+    assert.deepEqual(errors, []);
+  });
+
   test(name + " Jadawel: columns and rows make room for what is typed, also after a crash, and undo takes it back", async (t) => {
     const { state, origin } = await serve(t);
     // Well after the edits and the first save. The test checks that it did not come sooner.
@@ -1021,6 +1085,11 @@ for (const engine of [chromium, firefox, webkit]) {
       await page.waitForFunction((sel) => document.querySelector(sel)?.textContent, cell);
       await settled(page);
     }
+    // A paste must replay as one edit alongside ordinary typed entries.
+    await goTo(page, "A7");
+    await pasteText(page, "first\tlast");
+    await page.waitForFunction(() => document.querySelector("#grid-cell-r6-c1")?.textContent === "last");
+    await settled(page);
     const typed = await save();
     // The usual column is about 9 wide and the usual row 15 high. What somebody chose stays.
     const [a, b, c, d] = typed.widths as [number, number, number, number];
@@ -1039,6 +1108,13 @@ for (const engine of [chromium, firefox, webkit]) {
     await settled(page);
     assert.match(log.join("\n"), /worker\.replay/);
     assert.deepEqual(await save(), typed);
+    await goTo(page, "A7");
+    await settled(page);
+    const pasted = () => Promise.all(["#grid-cell-r6-c0", "#grid-cell-r6-c1"].map((id) => page.locator(id).textContent()));
+    assert.deepEqual(await pasted(), ["first", "last"]);
+    await page.locator("#sheetUndoBtn").click();
+    await settled(page);
+    assert.deepEqual(await pasted(), ["", ""]);
 
     for (const _ of edits) {
       await page.locator("#sheetUndoBtn").click();
@@ -1053,10 +1129,8 @@ for (const engine of [chromium, firefox, webkit]) {
     await page.waitForFunction(() => document.querySelector("#grid-cell-r1-c1")?.textContent === "Text");
     await settled(page);
     assert.deepEqual((await save()).widths, [d, 6, 0, 0]);
-    for (let cell = 0; cell < 4; cell += 1) {
-      await page.locator("#sheetUndoBtn").click();
-      await settled(page);
-    }
+    await page.locator("#sheetUndoBtn").click();
+    await settled(page);
     assert.deepEqual(await save(), first);
     assert.deepEqual(errors, []);
   });

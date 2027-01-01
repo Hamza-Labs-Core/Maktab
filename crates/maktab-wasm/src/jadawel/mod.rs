@@ -38,9 +38,9 @@ use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_PATCH_NODES,
 };
 use maktab_protocol::web::sheet::{
-    CellDetail, CellRef, ColId, DeadlineOutcome, GridEdge, GridEdit, GridFillDirection, GridHit,
-    GridNavDirection, GridPatch, GridRange, GridViewport, RowId, SheetCacheState, SheetExportMode,
-    SheetId, WorkbookSummary,
+    paste_cells, paste_range, CellDetail, CellRef, ColId, DeadlineOutcome, GridEdge, GridEdit,
+    GridFillDirection, GridHit, GridNavDirection, GridPatch, GridRange, GridViewport, RowId,
+    SheetCacheState, SheetExportMode, SheetId, WorkbookSummary,
 };
 use maktab_protocol::web::studio::{StudioAsk, StudioView};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
@@ -442,6 +442,74 @@ impl JadawelSession {
         Ok(report)
     }
 
+    fn apply_paste(
+        &mut self,
+        at: CellRef,
+        text: &str,
+        date: CoreCivilDate,
+    ) -> Result<RecalcReport, WebErrorCode> {
+        paste_range(at, text)?;
+        let (index, top, left) = self.sheet_ids.resolve_cell(at)?;
+        let sheet = self
+            .session()?
+            .workbook()
+            .sheets
+            .get(index)
+            .ok_or(WebErrorCode::Conflict)?;
+        if !self.editable || sheet.protected {
+            return Err(WebErrorCode::Permission);
+        }
+        // Never redirect two pasted fields to the same anchor. Look up actual
+        // destinations only, since a short row does not overwrite missing fields.
+        if !sheet.merged_cells.is_empty() {
+            let layout = self.layout_for(index)?;
+            if layout.merges_truncated() {
+                return Err(WebErrorCode::Limit);
+            }
+            for cell in paste_cells(text) {
+                let (row, col) = (top + cell.row, left + cell.col);
+                if layout
+                    .merged_range_at(row, col)
+                    .is_some_and(|m| !m.is_anchor(row, col))
+                {
+                    return Err(WebErrorCode::MergeSize);
+                }
+            }
+        }
+
+        let started = (self.telemetry_clock)();
+        let session = self.session_mut()?;
+        // as_one_step restores the book, report, revision and both stacks on
+        // Err. On success the pinned engine may silently drop an oversized
+        // history entry, including on undo if the new book is too large for
+        // redo. Check both directions with private stacks before committing.
+        session
+            .as_one_step(|trial| {
+                trial.as_one_step(|edit| {
+                    for cell in paste_cells(text) {
+                        let mut raw = cell.value();
+                        if raw.starts_with('=') {
+                            raw.insert(0, '\'');
+                        }
+                        edit.set_cell_input_on(index, top + cell.row, left + cell.col, &raw, date)?;
+                    }
+                    Ok(())
+                })?;
+                if !trial.undo() || !trial.redo() || !trial.can_undo() {
+                    return Err(JadawelError::SecurityLimit("paste history".into()));
+                }
+                Ok(())
+            })
+            .map_err(|e| map_jadawel_error(&e))?;
+        let report = session.recalc_report().clone();
+        self.journaled_date = Some(date);
+        self.cache_only = false;
+        self.layout_cache = None;
+        self.fingerprint_cache = None;
+        self.emit_recalc_event(&report, started);
+        Ok(report)
+    }
+
     /// The range a clear acts on. The selection sent by the shell can end inside a merged
     /// cell that is off screen, so it is grown here.
     fn whole_merges(&self, sheet_idx: usize, range: GridRange) -> Result<GridRange, WebErrorCode> {
@@ -716,6 +784,15 @@ impl EngineSession for JadawelSession {
                         PatchStatus::Complete
                     };
                     (Some(node), status)
+                }
+                GridEdit::Paste { at, text, date } => {
+                    let report = self.apply_paste(*at, text, to_core_date(*date)?)?;
+                    let status = if report.incomplete() {
+                        PatchStatus::Partial
+                    } else {
+                        PatchStatus::Complete
+                    };
+                    (None, status)
                 }
                 GridEdit::Recalculate { date } => {
                     if !self.editable {
