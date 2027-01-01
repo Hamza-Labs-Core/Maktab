@@ -1,7 +1,7 @@
 //! Letters typed one after the other, several of which can come as one edit.
 
 use nosos_core::edit::{DocPos, EditSession};
-use nosos_core::Format;
+use nosos_core::{Block, Format};
 
 /// Put `letters`, which are `text` cut into its characters, in at `first`, as if each had come
 /// by itself: the engine joins only single letters to one undo step. With `join` they go on
@@ -21,6 +21,13 @@ pub(super) fn type_letters<'a>(
 ) -> nosos_core::Result<DocPos> {
     let several = !nosos_text::is_single_grapheme(text);
     let tracked = session.document().track_changes;
+    let locked = match session.document().blocks.get(first.block) {
+        Some(Block::Paragraph(paragraph)) => {
+            paragraph.format.control_locked
+                || paragraph.runs.iter().any(|run| run.format.control_locked)
+        }
+        _ => false,
+    };
     let type_all = |session: &mut EditSession| -> nosos_core::Result<DocPos> {
         // Letters typed at the caret start a typing run, or continue the run when the shell
         // says so. Anything else stands alone.
@@ -33,9 +40,11 @@ pub(super) fn type_letters<'a>(
         }
         Ok(at)
     };
-    if tracked && several {
-        // Each letter is a tracked change, and the engine writes the document anew for it. Any
-        // of them can be refused, so what was there is kept: once, not for every letter.
+    if several && (tracked || locked) {
+        // Any of the letters can be refused behind others, so what was there is kept: once, not
+        // for every letter. A tracked one is a change of its own, for which the engine writes
+        // the document anew. And beside locked text a letter can join the signs around it to
+        // one character, which moves the place of the next one into the locked text.
         let before = session.clone();
         let typed = type_all(session);
         if typed.is_err() {
@@ -44,9 +53,9 @@ pub(super) fn type_letters<'a>(
         return typed;
     }
     if several {
-        // All of it at once is refused for what any of its letters would be: the place is
-        // locked, or there is no room. Typed text itself is never locked. Taken out again, it
-        // leaves nothing behind.
+        // Nothing in this paragraph is locked, wherever the letters go. So there only has to be
+        // room, and all of them at once need as much as one after the other. Taken out again,
+        // they leave nothing behind.
         session.begin_transaction();
         let fits = session.insert_text(first, text, look, false);
         session.rollback_transaction();
@@ -71,7 +80,7 @@ pub(super) fn type_letters<'a>(
 mod tests {
     use super::*;
     use nosos_core::edit::MAX_PARAGRAPH_BYTES;
-    use nosos_core::{Block, Document, Paragraph, Run};
+    use nosos_core::{Document, Paragraph, Run};
     use std::sync::Arc;
     use unicode_segmentation::UnicodeSegmentation;
 
@@ -119,49 +128,119 @@ mod tests {
     #[test]
     fn copies_of_a_paragraph_do_not_add_up_with_the_letters() {
         const RUNS: u32 = 300;
-        let font: Arc<str> = "Counted".into();
-        let runs = (1..=RUNS).map(|id| {
-            let mut format = Format {
-                run: id,
-                ..Format::default()
+        // With locked text in it, what was there is kept until all letters are in.
+        for (locked, kept) in [(false, 0), (true, 1)] {
+            let font: Arc<str> = "Counted".into();
+            let runs = (1..=RUNS).map(|id| {
+                let mut format = Format {
+                    run: id,
+                    ..Format::default()
+                };
+                if id == 1 {
+                    format.font = font.clone();
+                    format.control = u32::from(locked);
+                    format.control_locked = locked;
+                }
+                run("a", format)
+            });
+            let mut session = session(runs.collect());
+            let old = text(&session);
+            let before = Arc::strong_count(&font);
+            let typed = "b".repeat(256);
+
+            let mut copies = Vec::new();
+            let letters = typed
+                .graphemes(true)
+                .inspect(|_| copies.push(Arc::strong_count(&font) - before));
+            let end = DocPos::new(0, old.len());
+            type_letters(&mut session, end, &typed, letters, None, false).unwrap();
+
+            // None is left of the look whether they fit, and then there is the one for Undo.
+            assert_eq!(copies.len(), typed.len());
+            assert_eq!(copies[0], kept);
+            assert!(copies[1..].iter().all(|now| *now == kept + 1), "{copies:?}");
+            assert_eq!(Arc::strong_count(&font), before + 1);
+            let Block::Paragraph(paragraph) = &session.document().blocks[0] else {
+                panic!("a paragraph");
             };
-            if id == 1 {
-                format.font = font.clone();
-            }
-            run("a", format)
-        });
-        let mut session = session(runs.collect());
-        let old = text(&session);
-        let before = Arc::strong_count(&font);
-        let typed = "b".repeat(256);
+            assert!(paragraph.runs.len() >= RUNS as usize);
 
-        let mut copies = Vec::new();
-        let letters = typed
-            .graphemes(true)
-            .inspect(|_| copies.push(Arc::strong_count(&font)));
-        let end = DocPos::new(0, old.len());
-        type_letters(&mut session, end, &typed, letters, None, false).unwrap();
+            assert_eq!(text(&session), format!("{old}{typed}"));
+            assert!(session.undo());
+            assert_eq!(text(&session), old);
+            assert!(!session.can_undo(), "one step");
+            assert!(session.redo());
+            assert_eq!(text(&session), format!("{old}{typed}"));
+            assert_eq!(Arc::strong_count(&font), before + 1);
+        }
+    }
 
-        // None is left of the look whether they fit, and then there is the one for Undo.
-        assert_eq!(copies.len(), typed.len());
-        assert_eq!(copies[0], before);
-        assert!(
-            copies[1..].iter().all(|now| *now == before + 1),
-            "{copies:?}"
-        );
-        assert_eq!(Arc::strong_count(&font), before + 1);
-        let Block::Paragraph(paragraph) = &session.document().blocks[0] else {
-            panic!("a paragraph");
+    /// Two signs, the first of them locked or not, that one letter between them makes one
+    /// character of. What is typed next goes in front of it then.
+    fn joinable(locked: bool) -> (EditSession, DocPos) {
+        let first = Format {
+            run: 1,
+            control: 1,
+            control_locked: locked,
+            ..Format::default()
         };
-        assert!(paragraph.runs.len() >= RUNS as usize);
+        let second = Format {
+            run: 2,
+            ..Format::default()
+        };
+        let runs = vec![run("a\u{1F469}", first), run("\u{1F467} ", second)];
+        (session(runs), DocPos::new(0, 5))
+    }
 
-        assert_eq!(text(&session), format!("{old}{typed}"));
+    fn type_at(
+        session: &mut EditSession,
+        at: DocPos,
+        text: &str,
+        join: bool,
+    ) -> nosos_core::Result<DocPos> {
+        type_letters(session, at, text, text.graphemes(true), None, join)
+    }
+
+    #[test]
+    fn letters_whose_place_moves_into_locked_text_are_all_taken_back() {
+        // Alone the first letter is taken and the second one is not.
+        let (mut alone, place) = joinable(true);
+        let next = type_at(&mut alone, place, "\u{200D}", false).unwrap();
+        assert!(type_at(&mut alone, next, "x", true).is_err());
+
+        let (mut session, place) = joinable(true);
+        put(&mut session, "b", false).unwrap();
+        put(&mut session, "c", false).unwrap();
         assert!(session.undo());
-        assert_eq!(text(&session), old);
-        assert!(!session.can_undo(), "one step");
+        for join in [false, true] {
+            let before = history(&session);
+            assert!(before.2 && before.3, "something to undo and to redo");
+            let blocks = format!("{:?}", session.document().blocks);
+            assert!(type_at(&mut session, place, "\u{200D}x", join).is_err());
+            assert_eq!(format!("{:?}", session.document().blocks), blocks);
+            assert_eq!(history(&session), before);
+        }
         assert!(session.redo());
-        assert_eq!(text(&session), format!("{old}{typed}"));
-        assert_eq!(Arc::strong_count(&font), before + 1);
+        assert_eq!(text(&session), "a\u{1F469}\u{1F467} bc");
+
+        // A word typed in the same paragraph goes on after a refusal.
+        put(&mut session, "d", false).unwrap();
+        assert!(type_at(&mut session, place, "\u{200D}x", false).is_err());
+        put(&mut session, "ef", true).unwrap();
+        assert!(session.undo());
+        assert_eq!(text(&session), "a\u{1F469}\u{1F467} bc", "one step");
+    }
+
+    /// Where nothing is locked the letters go where they always went, each by itself.
+    #[test]
+    fn letters_whose_place_moves_go_where_they_go_one_by_one() {
+        let (mut together, place) = joinable(false);
+        type_at(&mut together, place, "\u{200D}x", false).unwrap();
+        let (mut alone, place) = joinable(false);
+        let next = type_at(&mut alone, place, "\u{200D}", false).unwrap();
+        type_at(&mut alone, next, "x", true).unwrap();
+        assert_eq!(text(&together), text(&alone));
+        assert_eq!(history(&together), history(&alone));
     }
 
     /// Letters there is no room for leave the text, both ways of the history and the word

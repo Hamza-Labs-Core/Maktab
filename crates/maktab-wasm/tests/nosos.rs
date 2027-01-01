@@ -5813,6 +5813,80 @@ fn a_burst_in_a_paragraph_of_many_runs_is_one_step_and_outlives_its_worker() {
     assert_eq!(tab.sizes(0), whole);
 }
 
+/// A control that locks what is in it ends with a sign that the next one behind it can be
+/// joined with to one character. Of two letters typed between them the first one does that, and
+/// the place of the second is in the locked text then. Neither is put in, and the next worker,
+/// which never sees them, comes to the same document.
+#[test]
+fn letters_refused_beside_locked_text_leave_nothing_and_outlive_their_worker() {
+    let look = |size: u32, text: &str| {
+        format!("<w:r><w:rPr><w:sz w:val=\"{size}\"/></w:rPr><w:t>{text}</w:t></w:r>")
+    };
+    let locked = format!(
+        "<w:p><w:sdt><w:sdtPr><w:id w:val=\"7\"/><w:lock w:val=\"contentLocked\"/></w:sdtPr>\
+         <w:sdtContent>{}</w:sdtContent></w:sdt>{}</w:p>",
+        look(36, "a\u{1F469}"),
+        look(24, "\u{1F467}")
+    );
+    let file = docx(&[locked, paragraph("Bank", false)].concat());
+    let start = "a\u{1F469}\u{1F467}";
+    let burst = || typed_with(1, 0, 5, "\u{200D}x", false, FormatPatch::default()).command;
+    let undo = || Command::Doc(DocEdit::Undo);
+    let redo = || Command::Doc(DocEdit::Redo);
+    let live = |tab: &Tab| {
+        let (_, _, worker) = tab.worker.as_ref().unwrap();
+        let blocks = format!("{:?}", tab.document().blocks);
+        (worker.document().nosos.fingerprint(), worker.rev(), blocks)
+    };
+    // Also once a paragraph was set, when more belongs to the state.
+    for sets in [false, true] {
+        let mut tab = Tab::open(Made::Now, LocalFormat::Docx, &file);
+        // By itself the first letter is taken: it is the second one that is refused.
+        tab.edit(typed_with(1, 0, 5, "\u{200D}", false, FormatPatch::default()).command);
+        tab.edit(undo());
+        if sets {
+            tab.edit(Command::Span(SpanEdit {
+                from: (1, 0),
+                to: (1, 0),
+                change: SpanChange::Paragraph(ParagraphFormat::Heading2),
+            }));
+        }
+        tab.edit(typed_with(1, 1, 0, "N", false, FormatPatch::default()).command);
+        tab.edit(undo());
+
+        // There is something to do again, and a refusal leaves it there.
+        let before = live(&tab);
+        assert_eq!(before.0, Some(tab.sup.fingerprint()));
+        tab.refused(burst(), WebErrorCode::Unsupported);
+        assert_eq!(live(&tab), before);
+        assert_eq!(
+            tab.sizes(0),
+            (start.to_owned(), vec![Some(18.0), Some(12.0)])
+        );
+        tab.edit(redo());
+
+        // Typing goes on behind a refusal.
+        let before = live(&tab);
+        tab.refused(burst(), WebErrorCode::Unsupported);
+        assert_eq!(live(&tab), before);
+        tab.edit(typed(1, 1, 1, "ew").command);
+        assert_eq!(tab.sizes(1).0, "NewBank");
+        tab.edit(undo());
+        assert_eq!(tab.sizes(1).0, "NBank");
+        tab.edit(redo());
+
+        let (rev, before) = (tab.sup.rev(), live(&tab));
+        tab.change_worker(Made::Now);
+        assert_eq!(tab.stopped, None);
+        assert_eq!(tab.sup.stage(), Stage::Ready);
+        assert_eq!(tab.sup.rev(), rev);
+        assert_eq!(live(&tab).0, before.0);
+        assert_eq!(tab.sup.fingerprint(), before.0.unwrap());
+        assert_eq!(tab.sizes(0).0, start);
+        assert_eq!(tab.sizes(1).0, "NewBank");
+    }
+}
+
 /// The look from before Enter waits for text in the new paragraph, also past a refused edit.
 /// It is not taken to another paragraph, and is gone once anything else was done.
 #[test]
