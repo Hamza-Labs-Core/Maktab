@@ -20,7 +20,8 @@
 
 use super::ledger::{
     reconcile_region, startup, IdentityLedgerEntry, IdentityLedgerSink, IdentityReconcile,
-    IdentityRecorder, IdentityRestore, IdentityRevocation, Startup, CHECKPOINT_MARGIN_SECS,
+    IdentityRecorder, IdentityRestore, IdentityRevocation, RegionalBindingScope, Startup,
+    CHECKPOINT_MARGIN_SECS,
 };
 use super::store::StoreError;
 use crate::db::{
@@ -250,20 +251,40 @@ impl PgIdentityRestore {
         tx: &mut Transaction<'_>,
         entries: &[&IdentityLedgerEntry],
     ) -> Result<usize, StoreError> {
-        // A readable tenant-only ledger can look empty after a restore even
-        // though a regional removal is missing. Fail before advancing or lifting.
-        if !self.ledger.supports_regional_bindings() {
-            let present: bool = tx
-                .query_one("SELECT public.auth_has_regional_bindings()", &[])
-                .map_err(unavailable)?
-                .get(0);
-            if present
-                || entries
-                    .iter()
-                    .any(|entry| matches!(entry.revocation, IdentityRevocation::RegionalBinding(_)))
-            {
-                return Err(StoreError::Unavailable);
+        // The checkpoint and fence cover the whole primary. Check the snapshot
+        // in this transaction before even the first replay, including on an
+        // empty or already applied history.
+        let covered: bool = match self.ledger.regional_binding_scope() {
+            RegionalBindingScope::Unsupported => {
+                let present: bool = tx
+                    .query_one("SELECT public.auth_has_regional_bindings()", &[])
+                    .map_err(unavailable)?
+                    .get(0);
+                !present
+                    && !entries.iter().any(|entry| {
+                        matches!(entry.revocation, IdentityRevocation::RegionalBinding(_))
+                    })
             }
+            RegionalBindingScope::SingleTenant { tenant, client } => {
+                client.region == self.region
+                    && tx
+                        .query_one(
+                            "SELECT public.auth_matches_binding_scope($1, $2, $3, $4, $5)",
+                            &[
+                                &tenant.0,
+                                &self.region.as_str(),
+                                &client.environment.as_str(),
+                                &client.issuer,
+                                &client.client_id,
+                            ],
+                        )
+                        .map_err(unavailable)?
+                        .get(0)
+            }
+            RegionalBindingScope::RegionWide => true,
+        };
+        if !covered {
+            return Err(StoreError::Unavailable);
         }
         let ids: Vec<Uuid> = entries.iter().map(|entry| entry.entry_id).collect();
         let applied = Self::applied(tx, &ids)?;
