@@ -357,7 +357,7 @@ it("stages a regional release with sharing for its own host, and never into the 
     // The preview has neither sharing nor another host, and its manifest does not change.
     const preview = stage("preview", false);
     assert.equal(preview.host, CANONICAL_HOST);
-    assert.ok(!("live" in preview));
+    assert.ok(!("live" in preview) && !("pageSha256" in preview));
     assert.ok(!Object.keys(preview.assets).some(path => path.includes("/live-")));
     for (const wrong of ["me.maktab.hamzalabs.dev", "blobs.eu.maktab.hamzalabs.dev", "eu.maktab.hamzalabs.dev.example", "*"])
       assert.throws(() => stage("wrong", true, wrong), /Unknown host/);

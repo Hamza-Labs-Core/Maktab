@@ -335,10 +335,11 @@ it("runs the lockfile-matched web build, complete transfer gate and browser suit
   const order = ["target/wasm32-unknown-unknown/wasm-release/maktab-web.wasm",
     "stage-release.ts target/web-bindgen", "measure-transfer.ts workers/edge-gateway/public",
     "scripts/ci/install-browsers.sh ${{ matrix.browser }}", "tests/web/browser.spec.ts"];
-  // The required check needs the build and every browser, also when one was skipped.
+  // The required check needs the build, every browser and the editor of a region, also when one was skipped.
   const gate = workflow.slice(workflow.indexOf("  wasm-shell-budget:"), workflow.indexOf("  web-shell-build:"));
-  assert.match(gate, /needs: \[web-shell-build, web-browser-tests\]\s+if: \$\{\{ always\(\) \}\}/);
-  assert.ok(gate.includes('[ "$BUILD" = success ] && [ "$TESTS" = success ]'));
+  assert.match(gate, /needs: \[web-shell-build, web-browser-tests, regional-editor\]\s+if: \$\{\{ always\(\) \}\}/);
+  assert.ok(gate.includes('[ "$BUILD" = success ] && [ "$TESTS" = success ] && [ "$REGION" = success ]'));
+  assert.ok(gate.includes("REGION: ${{ needs.regional-editor.result }}"));
   // Each browser test runs in exactly one job: Chromium takes all the others leave.
   for (const line of ["browser: chromium\n            filter: --test-skip-pattern=/firefox|webkit/i\n",
     "browser: firefox\n            filter: --test-name-pattern=/firefox/i\n",

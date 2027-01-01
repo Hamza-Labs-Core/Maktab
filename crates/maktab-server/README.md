@@ -94,11 +94,11 @@ The server can have the editor on its own address, so that pages, API and socket
 
 3. Start with `MAKTAB_SHARING=on`. With sharing off the setting is not read and `/` answers 404.
 
-The server reads the whole pack once, as it starts, and checks every file against the manifest. It stops with exit code 2 when the pack is for another host, was staged without sharing, or has a file that is missing or changed. To update or go back, start it with the other pack. A page that was open before may then ask for a file that is gone, and has to be reloaded.
+The server reads the whole pack once, as it starts, and checks every file against the manifest, also the whole page. It stops with exit code 2 when the pack is for another host, was staged without sharing, or has a file that is missing or changed. To update or go back, start it with the other pack. A page that was open before may then ask for a file that is gone, and has to be reloaded.
 
 Anybody may load the pages. They hold no document and need no account, no cookie and no database; documents are protected by the API. Another host gets 403 for them too. They have the content security policy of the preview. The server does not compress. Let the proxy compress `/assets/`, and let it change nothing in `/` and `/manifest.json`, because the browser checks their content.
 
-Edits that could not be sent yet are kept under `/v1/live/<id>/recovery`, for the same person on the same device. The browser encrypts them before they leave it, and the server cannot read them. They are in `$MAKTAB_CHECKPOINT_DIR/recovery`, which the server creates. There are at most 8 copies for a person and 32 or 25 MB for a document. They are deleted when they have been sent, when the person may no longer edit, and when the document is stopped.
+Edits that could not be sent yet are kept under `/v1/live/<id>/recovery`, for the same person on the same device. The browser encrypts them before they leave it, and the server cannot read them. They are in `$MAKTAB_CHECKPOINT_DIR/recovery`, which the server creates. There are at most 8 copies for a person and 32 or 25 MB for a document. They are deleted when they have been sent, when the person may no longer edit, also because the invitation ran out, and when the document is stopped.
 
 #### The organization's own sign-in
 

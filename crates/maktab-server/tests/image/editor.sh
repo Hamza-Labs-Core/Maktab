@@ -89,7 +89,12 @@ sed "s/$host/us.maktab.qa.hamzalabs.dev/" "$pack/manifest.json" > "$work/foreign
 refused "holds a web editor that was staged for another host" -v "$work/foreign:/foreign:ro" \
   -e MAKTAB_WEB_DIR=/foreign
 refused "has no readable manifest.json" -e MAKTAB_WEB_DIR=/checkpoints
-passed "a pack of another region, or none, stops the start"
+# The page is cut off after the name of its manifest.
+cp -r "$pack" "$work/short"
+sed -i '/maktab-manifest-sha256/q' "$work/short/index.html"
+refused "has an index.html that is not the one in its manifest.json" -v "$work/short:/short:ro" \
+  -e MAKTAB_WEB_DIR=/short
+passed "a pack of another region, a page that is cut off, or no pack stops the start"
 
 docker run -d --name maktab-editor "${settings[@]}" -p 127.0.0.1:8080:8080 "$image" >/dev/null
 curl -fsS --retry 20 --retry-delay 1 --retry-all-errors "$base/livez" >/dev/null

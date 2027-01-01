@@ -16,6 +16,7 @@ use crate::clock::{Clock, SystemClock};
 pub use ledger::LiveLedger;
 use maktab_protocol::{drive::DriveErrorCode, ActorId, DocumentRole};
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use uuid::Uuid;
 
 pub struct Access {
@@ -216,6 +217,21 @@ impl PgDriveTx<'_> {
             .iter()
             .filter_map(|row| Some((ActorId(row.get(0)), role_of(row.get(1))?)))
             .collect())
+    }
+
+    /// Everybody who may edit a live document now, by the rules of `live_access`. With the lock
+    /// of the workspace held, no grant changes before the end of the transaction.
+    pub fn live_editors(&mut self, doc: Uuid) -> Result<BTreeSet<Uuid>, DriveError> {
+        const EDITORS: &str = "SELECT m.principal_id
+            FROM live_documents d JOIN drive_items i ON i.item_id=d.doc_id
+            JOIN workspace_members m ON m.active
+                AND (m.expires_at IS NULL OR m.expires_at>clock_timestamp())
+            LEFT JOIN acl_entries a ON a.item_id=d.doc_id AND a.subject_kind='user'
+                AND a.subject_id=m.principal_id
+            WHERE d.doc_id=$1 AND (i.owner_id=m.principal_id
+                OR live_rank(d.policy,m.principal_id,a.role::integer)>=3)";
+        let rows = self.tx.query(EDITORS, &[&doc]).map_err(map_pg_err)?;
+        Ok(rows.iter().map(|row| row.get(0)).collect())
     }
 
     /// Whether somebody is an active member of this workspace, as every grant asks for.

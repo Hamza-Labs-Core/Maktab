@@ -249,11 +249,12 @@ ${liveBoot}
   const html = readFileSync(join(web, "index.html"), "utf8");
   const release = html.match(/name="maktab-release" content="([^"]+)"/)?.[1];
   if (!release || !html.includes("{{manifest-sha256}}")) throw Error("Missing release metadata");
-  const manifest = { schema: 1, release, protocolVersion: 1, host, ...live && { live }, launcher, assets, workers, packs };
+  const page = html.replace("/assets/icon.svg", icon).replace("/assets/style.css", style).replace("/assets/launcher.js", boot);
+  // The page names the manifest, so the manifest can name the page only as it is before that.
+  const manifest = { schema: 1, release, protocolVersion: 1, host, ...live && { live, pageSha256: sha(page) }, launcher, assets, workers, packs };
   const json = JSON.stringify(manifest, null, 2) + "\n";
   writeFileSync(manifestPath, json);
-  writeFileSync(join(dir, "index.html"), html.replace("{{manifest-sha256}}", sha(json))
-    .replace("/assets/icon.svg", icon).replace("/assets/style.css", style).replace("/assets/launcher.js", boot));
+  writeFileSync(join(dir, "index.html"), page.replace("{{manifest-sha256}}", sha(json)));
   return manifest;
 }
 

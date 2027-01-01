@@ -16,6 +16,8 @@ use std::path::Path;
 const PAGE: &str = "/";
 const MANIFEST: &str = "/manifest.json";
 const ASSETS: &str = "/assets/";
+/// Where the page names the digest of the manifest, before that is known.
+const SLOT: &str = "{{manifest-sha256}}";
 
 /// The policy of the preview, word for word. `connect-src 'self'` takes in the sockets of the
 /// same origin.
@@ -38,6 +40,10 @@ struct Manifest {
     host: String,
     #[serde(default)]
     live: bool,
+    /// The digest of the page with `SLOT` in it. The page names the digest of the manifest, so
+    /// the manifest cannot name that of the finished page.
+    #[serde(default, rename = "pageSha256")]
+    page_sha256: Option<String>,
     assets: BTreeMap<String, Asset>,
 }
 
@@ -85,7 +91,7 @@ fn pinned(path: &str) -> Option<&str> {
 
 impl Pages {
     /// Reads the pack of `host`. The page names the digest of the manifest, and the manifest
-    /// that of every other file, as the browser checks it again.
+    /// that of every other file, as the browser checks it again, and of the page itself.
     pub fn load(dir: &Path, host: &str) -> Result<Self, &'static str> {
         let read = |name: &str| std::fs::read(dir.join(name));
         let listed = read("manifest.json").map_err(|_| "has no readable manifest.json")?;
@@ -103,8 +109,14 @@ impl Pages {
         let page = read("index.html").map_err(|_| "has no readable index.html")?;
         let pin = digest(&listed);
         let names = format!("name=\"maktab-manifest-sha256\" content=\"{pin}\"");
-        if !std::str::from_utf8(&page).is_ok_and(|html| html.contains(&names)) {
-            return Err("has an index.html that belongs to another manifest.json");
+        let html = std::str::from_utf8(&page)
+            .ok()
+            .filter(|html| html.contains(&names))
+            .ok_or("has an index.html that belongs to another manifest.json")?;
+        // The name alone says nothing about the rest: the page may be cut off after it.
+        let staged = digest(html.replacen(&pin, SLOT, 1).as_bytes());
+        if manifest.page_sha256.as_deref() != Some(staged.as_str()) {
+            return Err("has an index.html that is not the one in its manifest.json");
         }
         let mut files = HashMap::new();
         for (path, asset) in &manifest.assets {
@@ -244,10 +256,12 @@ pub mod tests {
         format!("/assets/launcher.{}.js", &digest(SCRIPT.as_bytes())[..12])
     }
 
+    const HTML: &str = "<!DOCTYPE html>\n<meta name=\"maktab-manifest-sha256\" content=\"{{manifest-sha256}}\">\n<script type=\"module\" src=\"/assets/launcher.js\"></script>\n</html>\n";
+
     /// A pack as `stage-release.ts` writes it, with one script.
     pub fn pack(dir: &Path, change: impl FnOnce(&mut serde_json::Value)) {
         let mut manifest = json!({"schema":1,"release":"test","protocolVersion":1,"host":HOST,
-            "live":true,"launcher":[script()],"assets":{
+            "live":true,"pageSha256":digest(HTML.as_bytes()),"launcher":[script()],"assets":{
                 "/":{"contentType":"text/html; charset=utf-8","immutable":false},
                 "/manifest.json":{"contentType":"application/json; charset=utf-8","immutable":false},
                 script():{"contentType":"text/javascript; charset=utf-8","immutable":true,
@@ -258,8 +272,44 @@ pub mod tests {
         std::fs::write(dir.join(&script()[1..]), SCRIPT).unwrap();
         std::fs::write(dir.join("manifest.json"), &listed).unwrap();
         let pin = digest(listed.as_bytes());
-        let page = format!("<meta name=\"maktab-manifest-sha256\" content=\"{pin}\">");
-        std::fs::write(dir.join("index.html"), page).unwrap();
+        std::fs::write(dir.join("index.html"), HTML.replace(SLOT, &pin)).unwrap();
+    }
+
+    #[test]
+    fn the_whole_page_is_the_staged_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let load = || Pages::load(dir.path(), HOST).err();
+        let page = dir.path().join("index.html");
+        pack(dir.path(), |_| {});
+        assert_eq!(load(), None);
+        let whole = std::fs::read_to_string(&page).unwrap();
+        let named = whole.find("\">\n<script").unwrap() + 2;
+        let pin = digest(&std::fs::read(dir.path().join("manifest.json")).unwrap());
+        // All of these still name the right manifest.
+        for other in [
+            whole[..named].to_owned(),
+            whole[..whole.len() - 1].to_owned(),
+            whole.replace("launcher.js", "launcher.mjs"),
+            format!("{whole}<script src=\"/assets/other.js\"></script>"),
+            format!("{whole}{pin}"),
+            format!("{whole}{SLOT}"),
+        ] {
+            std::fs::write(&page, other).unwrap();
+            assert!(load().is_some_and(|why| why.contains("not the one in its manifest")));
+        }
+        std::fs::write(&page, &whole).unwrap();
+        assert_eq!(load(), None);
+        // A pack that was staged before there was this digest, and one with another.
+        let changes: [fn(&mut serde_json::Value); 2] = [
+            |m| {
+                m.as_object_mut().unwrap().remove("pageSha256");
+            },
+            |m| m["pageSha256"] = json!(digest(b"other")),
+        ];
+        for change in changes {
+            pack(dir.path(), change);
+            assert!(load().is_some_and(|why| why.contains("not the one in its manifest")));
+        }
     }
 
     fn header<'a>(response: &'a Response, name: &str) -> &'a str {

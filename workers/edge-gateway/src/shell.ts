@@ -35,6 +35,8 @@ export interface ReleaseManifest {
   readonly host: string;
   /** Only on a release with sharing. The regional server takes no other one. */
   readonly live?: boolean;
+  /** With `live`: the digest of the page with `{{manifest-sha256}}` where it names this manifest. */
+  readonly pageSha256?: string;
   readonly assets: Readonly<Record<string, AssetEntry>>;
   /** Eager cold-launcher assets, in load order. */
   readonly launcher?: readonly string[];

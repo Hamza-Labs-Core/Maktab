@@ -146,15 +146,36 @@ impl Store {
         Shelf(self.cfg.root.join("recovery").join(id.to_string()))
     }
 
-    /// The generation of somebody who may edit, and a new one if they have none. The policy is
-    /// read again under its lock, for the grant may have ended since the request came.
+    /// End the generations of all who may not edit any more, also of those whose grant ran out
+    /// without anybody taking it back, and remove what was kept under them. Otherwise it would
+    /// count against the people who are left. Answers the policy as it is then, for somebody
+    /// who may edit now.
+    ///
+    /// Everything happens under the lock of the policy. Nobody can be given a new generation
+    /// between the reading and the removal, so no copy of a grant that holds is taken for an
+    /// old one. If the transaction fails after all, only what had ended is gone.
+    fn prune(&self, tx: &mut PgDriveTx<'_>, id: Uuid, actor: ActorId) -> Result<(Access, Value)> {
+        let row = tx.live_access(id, actor, true)?;
+        let editors = tx.live_editors(id)?;
+        if !editors.contains(&actor.0) {
+            return Err(DENIED);
+        }
+        let mut policy: Value = serde_json::from_str(&row.policy).map_err(|_| BUSY)?;
+        if let Some(all) = policy.get_mut("recovery").and_then(Value::as_object_mut) {
+            let before = all.len();
+            all.retain(|person, _| branch(person).is_some_and(|who| editors.contains(&who)));
+            if all.len() != before {
+                tx.live_save(id, &policy.to_string(), row.notes.as_deref())?;
+            }
+        }
+        self.shelf(id).sweep(&policy)?;
+        Ok((row, policy))
+    }
+
+    /// The generation of somebody who may edit, and a new one if they have none.
     fn generation(&self, id: Uuid, actor: ActorId) -> Result<Uuid> {
         self.drive(actor, |tx| {
-            let row = tx.live_access(id, actor, true)?;
-            if !row.role.is_some_and(edits) {
-                return Err(DENIED);
-            }
-            let mut meta: Value = serde_json::from_str(&row.policy).map_err(|_| BUSY)?;
+            let (row, mut meta) = self.prune(tx, id, actor)?;
             let key = actor.0.to_string();
             if let Some(known) = meta["recovery"][&key].as_str().and_then(branch) {
                 return Ok(known);
@@ -236,7 +257,12 @@ impl Store {
             {
                 return Err(INVALID);
             }
-            shelf.put(&dir, copy, data, who.access.limit as u64)?;
+            // Only what belongs to people who may edit now counts against the limits.
+            let (row, policy) = self.drive(actor, |tx| self.prune(tx, id, actor))?;
+            if policy["recovery"][actor.0.to_string()] != json!(generation) {
+                return Err(DENIED);
+            }
+            shelf.put(&dir, copy, data, row.limit as u64)?;
         } else {
             gone(fs::remove_file(dir.join(copy.to_string())))?;
         }
@@ -250,9 +276,7 @@ impl Store {
         let result = if stopped {
             gone(fs::remove_dir_all(&shelf.0))
         } else {
-            self.drive(owner, |tx| Ok(tx.live_access(id, owner, false)?))
-                .and_then(|row| serde_json::from_str(&row.policy).map_err(|_| BUSY))
-                .and_then(|policy| shelf.sweep(&policy))
+            self.drive(owner, |tx| self.prune(tx, id, owner).map(|_| ()))
         };
         if result.is_err() {
             tracing::warn!(name:"live.recovery.forget_failed", accepted = false);

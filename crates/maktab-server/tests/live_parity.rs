@@ -730,6 +730,98 @@ fn drafts_belong_to_one_grant(addr: &Server, root: &Path) {
     assert_eq!(status(EDITOR, "GET", generation, b""), 403);
 }
 
+/// A fifth document: a grant that runs out by itself leaves nothing that counts against the
+/// others, and what belongs to a grant that holds is never removed.
+fn drafts_end_when_a_grant_runs_out(addr: &Server, root: &Path, owner: &mut Client) {
+    let create = json!({"app":"nosos","nodes":[{"ref":"p","kind":"paragraph","text":"canary"}]});
+    let created = http(addr, OWNER, "/v1/live", Some(create), 201);
+    let id = response_uuid(&created, r#""id":""#);
+    let path = |leaf: &str| format!("/v1/live/{id}/{leaf}");
+    let site = format!("https://{HOST}");
+    let invite = || {
+        let body = json!({"subject":format!("user{EDITOR}"),"role":"editor","expires":EXPIRES});
+        http(addr, OWNER, &path("invite"), Some(body), 200);
+    };
+    let key = |actor: u8| {
+        let path = path("recovery/key");
+        let (status, body) = keep(addr, actor, ("POST", &path), (&site, ""), b"");
+        assert_eq!(status, 200);
+        let answer: Value = serde_json::from_slice(&body).unwrap();
+        answer["generation"].as_str().unwrap().to_owned()
+    };
+    let copy = operation(910);
+    let sealed = [&[1_u8][..], &[7; 100]].concat();
+    let put = |actor: u8, generation: &str| {
+        let path = path(&format!("recovery/{copy}"));
+        keep(addr, actor, ("PUT", &path), (&site, generation), &sealed).0
+    };
+    let editor = Uuid::from_u128(u128::from(EDITOR));
+    let person = root
+        .join("recovery")
+        .join(id.to_string())
+        .join(editor.to_string());
+    let files = |generation: &str| std::fs::read_dir(person.join(generation)).unwrap().count();
+    let generations = |owner: &mut Client| -> Value {
+        let sql = "SELECT (policy->'recovery')::text FROM live_documents WHERE doc_id=$1";
+        let text: String = owner.query_one(sql, &[&id]).unwrap().get(0);
+        serde_json::from_str(&text).unwrap()
+    };
+
+    invite();
+    let (mine, owners) = (key(EDITOR), key(OWNER));
+    assert_eq!(put(EDITOR, &mine), 200);
+    // As many copies as a document may have.
+    for n in 1..32 {
+        let name = operation(1000 + n).to_string();
+        std::fs::write(person.join(&mine).join(name), &sealed).unwrap();
+    }
+    assert_eq!(put(OWNER, &owners), 429);
+    assert_eq!(files(&mine), 32, "the grant still holds");
+
+    // Its time is over, and nobody took it back.
+    let run_out = format!(
+        "UPDATE live_documents SET policy=jsonb_set(jsonb_set(policy,
+             '{{direct,{editor},expires}}','1',false),'{{expires,{editor}}}','1',false)
+         WHERE doc_id='{id}'"
+    );
+    assert_eq!(owner.execute(&run_out, &[]).unwrap(), 1);
+    assert_eq!(put(EDITOR, &mine), 403);
+    assert_eq!(put(OWNER, &owners), 200);
+    assert!(!person.exists());
+    let actor = Uuid::from_u128(u128::from(OWNER)).to_string();
+    assert_eq!(generations(owner), json!({&actor:owners}));
+
+    // The next grant begins with nothing, and what comes after does not touch it.
+    invite();
+    let again = key(EDITOR);
+    assert_ne!(again, mine);
+    assert_eq!(put(EDITOR, &mine), 403);
+    assert_eq!(put(EDITOR, &again), 200);
+    assert_eq!(put(OWNER, &owners), 200);
+    assert_eq!(files(&again), 1);
+
+    // Nobody may edit who is no member of the workspace at the moment.
+    let mut member = |active: bool| {
+        let sql = "UPDATE workspace_members SET active=$2 WHERE principal_id=$1";
+        assert_eq!(owner.execute(sql, &[&editor, &active]).unwrap(), 1);
+    };
+    member(false);
+    assert_eq!(put(OWNER, &owners), 200);
+    assert!(!person.exists());
+    member(true);
+    assert_ne!(key(EDITOR), again);
+
+    // Generations of people who are gone do not use up those that a document may have.
+    let crowd = "UPDATE live_documents SET policy=jsonb_set(policy,'{recovery}',
+            (SELECT jsonb_object_agg(gen_random_uuid()::text,gen_random_uuid()::text)
+             FROM generate_series(1,1024)))
+         WHERE doc_id=$1";
+    assert_eq!(owner.execute(crowd, &[&id]).unwrap(), 1);
+    let last = key(EDITOR);
+    assert_eq!(generations(owner), json!({editor.to_string():last}));
+    http(addr, OWNER, &path("stop"), Some(json!({"savedRev":0})), 200);
+}
+
 /// A third document: grants by name next to those by link, versions and mentions.
 fn grants_versions_and_mentions(addr: &Server) {
     let create = json!({"app":"nosos","nodes":[{"ref":"p","kind":"paragraph","text":"canary"}]});
@@ -1923,6 +2015,7 @@ fn share_edit_restart_replay_export_and_stop() {
     grants_versions_and_mentions(addr);
     cells_written_at_once(addr);
     drafts_belong_to_one_grant(addr, dir.path());
+    drafts_end_when_a_grant_runs_out(addr, dir.path(), &mut owner);
     restores_whole_or_not_at_all(addr, &mut owner);
     organization_and_audit(addr, &mut owner, &entries);
 

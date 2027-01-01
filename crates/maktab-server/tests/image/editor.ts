@@ -8,7 +8,7 @@ import { request as ask } from "node:http";
 import { createServer } from "node:https";
 import { join } from "node:path";
 import { chromium } from "playwright";
-import type { Page } from "playwright";
+import type { BrowserContext, Page } from "playwright";
 import { STRICT_CSP } from "../../../../workers/edge-gateway/src/shell.ts";
 import { session, type Name } from "./editor-seed.ts";
 
@@ -59,6 +59,15 @@ async function shows(page: Page, want: string[]) {
   }
   assert.deepEqual(seen, want);
 }
+/** Waits until the server has this many copies of unsent edits of the person in front of a page. */
+async function keeps(page: Page, id: string, want: number) {
+  let seen = -1;
+  for (let i = 0; i < 100 && seen !== want; i++) {
+    if (i) await new Promise(resolve => setTimeout(resolve, 100));
+    seen = await page.evaluate(async id => (await (await fetch(`/v1/live/${id}/recovery`)).json()).branches.length, id);
+  }
+  assert.equal(seen, want, "copies on the server");
+}
 /** What the panel itself does, for the parts of it that other tests press. */
 const post = (page: Page, path: string, body: unknown) => page.evaluate(async ([path, body]) => {
   const res = await fetch(path as string, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -70,9 +79,8 @@ test("chromium: the editor of a region, its API and its sockets are one origin",
   const browser = await chromium.launch({ args: [`--host-resolver-rules=MAP ${HOST}:443 127.0.0.1:${proxy.port}`] });
   t.after(async () => { await browser.close(); proxy.close(); });
   const wrong: string[] = [], sockets: string[] = [];
-  const person = async (name?: Name) => {
-    const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 800 }, ignoreHTTPSErrors: true });
-    if (name) await context.addCookies([{ name: "__Host-maktab_session", value: session(name), url: ORIGIN, secure: true, httpOnly: true, sameSite: "Lax" }]);
+  /** Another tab of the same browser, watched like every other one. */
+  const tab = async (context: BrowserContext) => {
     const page = await context.newPage();
     page.setDefaultTimeout(30000);
     page.on("pageerror", error => wrong.push(error.message));
@@ -80,6 +88,11 @@ test("chromium: the editor of a region, its API and its sockets are one origin",
     page.on("request", req => { if (/^(https?|wss?):/.test(req.url()) && new URL(req.url()).origin !== ORIGIN) wrong.push("another origin: " + req.url()); });
     page.on("websocket", ws => sockets.push(ws.url()));
     return page;
+  };
+  const person = async (name?: Name) => {
+    const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 800 }, ignoreHTTPSErrors: true });
+    if (name) await context.addCookies([{ name: "__Host-maktab_session", value: session(name), url: ORIGIN, secure: true, httpOnly: true, sameSite: "Lax" }]);
+    return tab(context);
   };
   const open = async (page: Page, path: string) => {
     const response = await page.goto(ORIGIN + path);
@@ -110,7 +123,7 @@ test("chromium: the editor of a region, its API and its sockets are one origin",
   assert.equal(invited.body.url, `${ORIGIN}/#live/${id}`);
 
   // Two people write, each in their own browser, over the sockets of this origin.
-  const bob = await person("bob");
+  let bob = await person("bob");
   await open(bob, "/#live/" + id);
   await saved(bob);
   await shows(bob, ["canary one", "canary two"]);
@@ -121,15 +134,51 @@ test("chromium: the editor of a region, its API and its sockets are one origin",
   await Promise.all([saved(alice), saved(bob)]);
   assert.ok(sockets.length >= 2 && sockets.every(url => url === `wss://${HOST}/v1/live/${id}/room`), sockets.join());
 
-  // An edit that could not be sent is there again after a reload, and is sent then.
+  // An edit that could not be sent is kept on the server. Nothing of the edits before is left
+  // there, so the next copy that arrives is the one of this edit.
+  await keeps(bob, id, 0);
   await bob.evaluate(() => { WebSocket.prototype.send = () => {}; });
+  const copied = bob.waitForResponse(res => res.request().method() === "PUT" && res.url().includes(`/v1/live/${id}/recovery/`));
   await fields(bob).first().fill("canary kept");
   await bob.locator('output[data-state="local"]').waitFor();
-  await bob.waitForResponse(res => res.request().method() === "PUT" && res.url().includes("/recovery/") && res.status() === 200);
-  await bob.reload();
+  const copy = await copied;
+  assert.equal(copy.status(), 200);
+  const browsing = bob.context();
+  await bob.close();
+  // The browser loses the edit itself and has only its key left. The page that does this runs
+  // nothing of the editor, which would take the copy for one that is not needed any more.
+  const bare = await browsing.newPage();
+  await bare.goto(ORIGIN + "/manifest.json");
+  const lost = await bare.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const opening = indexedDB.open("maktab-live");
+      opening.onsuccess = () => resolve(opening.result);
+      opening.onerror = () => reject(opening.error);
+    });
+    const pending = ["edits", "branches", "meta"];
+    const tx = db.transaction([...pending, "devices"], "readwrite");
+    const count = (name: string) => tx.objectStore(name).count();
+    const before = count("edits");
+    for (const name of pending) tx.objectStore(name).clear();
+    const after = pending.map(count), devices = count("devices");
+    await new Promise<void>((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onabort = () => reject(tx.error); });
+    db.close();
+    return { before: before.result, after: after.map(left => left.result), devices: devices.result };
+  });
+  assert.ok(lost.before > 0, "the edit was in the browser");
+  assert.deepEqual([lost.after, lost.devices], [[0, 0, 0], 1]);
+  await keeps(bare, id, 1);
+  await bare.close();
+  assert.deepEqual(await texts(alice), ["canary from bob", "canary from alice"], "it was not sent");
+  // So it can only come back from the server. Then it is sent, and the copy goes.
+  bob = await tab(browsing);
+  const fetched = bob.waitForResponse(res => res.request().method() === "GET" && res.url() === copy.url());
+  await open(bob, "/#live/" + id);
+  assert.equal((await fetched).status(), 200);
   await saved(bob);
   await shows(bob, ["canary kept", "canary from alice"]);
   await shows(alice, ["canary kept", "canary from alice"]);
+  await keeps(bob, id, 0);
 
   // A share link leads back to the editor with its secret in the fragment, and only to read.
   const link = await post(alice, `/v1/live/${id}/link`, { expires });
