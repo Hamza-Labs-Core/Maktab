@@ -117,6 +117,12 @@ Sign-ins, refused sign-ins, changes of access, revocations, changes of the sign-
 
 The Worker is independently disabled by default. From `workers/cloud-server`, use `npm run dry-run` and `npm run dry-run -- --env live-staging` to inspect the two binding sets. Neither profile configures a public route.
 
+### Regional sign-in identity (verification library only)
+
+`auth::regional_identity::RegionalIdentityVerifier::registered` selects the environment and region from trusted deployment settings. Supply the callback request head, transaction nonce digest (SHA-256), original ID and access tokens, and current time. The verifier checks the exact host, both ES256 signatures against pinned discovery, issuer, single client, expiry, matching subjects and the ID token's mandatory `at_hash`. It requires a password sign-in and an ID token issued within the last five minutes. Both protected types must be exactly `JWT`, so each token also has its own required claims.
+
+The result contains the registration, OIDC subject and Auth user row ID from `properties.id`. This links one exchange only. Never log identifiers, email or tokens, or retain the bearer for matching. The verifier creates no mapping, establishes no membership and has no runtime caller. The contract comes from synthetic ME, EU and US QA exchanges in `hamza-labs-auth/scripts/fixtures/maktab-oidc.test.ts` at issuer `410eff9c` with OpenAuth 1.7.1. Recheck it on issuer upgrades and before live use.
+
 ### Regional account events (verification library only)
 
 `auth::account_events::AccountEventVerifier::registered` takes the deployment environment, region and pinned discovery cache. It verifies a compact ES256 `secevent+jwt` (up to 16 KiB) for exactly that issuer and single client. The signed payload must describe one disable, enable, purge, export request or verification event. The verifier allows five minutes of delivery age and 60 seconds of future clock skew on `iat`. Auth signs retries again, so the original `toe` may be older. The delivery `jti` is a canonical UUIDv4 and `seq` is a positive JavaScript safe integer.
