@@ -10,6 +10,7 @@ import { stageRelease } from "../../workers/edge-gateway/scripts/stage-release.t
 import { Room, payload, roomOf } from "../../workers/cloud-server/src/room.ts";
 import { MemoryStore, allows, loro } from "../../workers/cloud-server/tests/harness.ts";
 import { Model } from "../../crates/maktab-web/js/live-document.mjs";
+import { inspectSource, nativeFormats } from "../../crates/maktab-web/js/live-files.mjs";
 
 /** The release as it is published, but with a stand-in for the launcher's own WASM. */
 export function release() {
@@ -70,9 +71,11 @@ export async function host(out:string) {
     if(url.pathname==="/v1/live") {
       const owner=await account(request);
       if(!owner) reply=Response.json({},{status:401});
-      else if(req.method==="GET") reply=Response.json({subject:owner.sub});
+      else if(req.method==="GET") reply=Response.json({subject:owner.sub,originalUploadFormats:Object.values(nativeFormats)});
       else {
-        const id=crypto.randomUUID(), store=new MemoryStore(), model=await Model.create(loro,id,await payload(request,50000000)), bytes=model.snapshot();
+        const doc=request.headers.get("content-type")==="application/octet-stream"?
+          (await inspectSource(new Uint8Array(await request.arrayBuffer()),request.headers)).doc:await payload(request,50000000);
+        const id=crypto.randomUUID(), store=new MemoryStore(), model=await Model.create(loro,id,doc), bytes=model.snapshot();
         store.blobs.set(0,bytes);
         store.row={rev:0,bytes:model.bytes,policy:{owner:owner.sub,grants:{},links:{}},checkpoint:await Room.mark(model,0,bytes)};
         open(id,store);

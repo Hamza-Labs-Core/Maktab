@@ -50,6 +50,7 @@ const WRONG={
   invalid:["This value is not possible here.","هذه القيمة غير ممكنة هنا."],
   unreadable:["This file could not be read.","تعذّرت قراءة هذا الملف."],
   unsupported:["This kind of file cannot be shared yet.","لا يمكن مشاركة هذا النوع من الملفات بعد."],
+  noOriginal:["The original file cannot be shared here. Nothing was uploaded.","لا يمكن مشاركة الملف الأصلي هنا. لم يُرفع أي شيء."],
   nothing:["No document is open.","لا يوجد مستند مفتوح."],
   partial:["Not all of your latest edits could be read. Save the document and choose the file.","تعذّرت قراءة كل تعديلاتك الأخيرة. احفظ المستند ثم اختر الملف."]};
 
@@ -742,29 +743,36 @@ export function mount({loro,wasm,recovery},launch) {
     if(!result || partial) throw Error("partial");
     return {bytes:new Uint8Array(result),ending:data.ext};
   }
-  const original=el("input");
-  original.type="checkbox";
-  const share=source=>run(async()=>{
-    const review=original.checked;
-    const found=await source();
-    if(!found) return;
+  // Older hosts only return the account. Never infer upload support from the page or a room.
+  const nativeExtensions=Object.values(nativeFormats);
+  async function originalUploads() {
+    const {subject,originalUploadFormats:allowed}=await api("/v1/live").catch(()=>null)??{};
+    if(typeof subject!=="string" || !subject.trim() || !Array.isArray(allowed) || !allowed.length ||
+      !allowed.every(ext=>nativeExtensions.includes(ext))) return null;
+    return {subject,allowed};
+  }
+  async function shareOriginal({bytes,ending},offer) {
+    if(!bytes || !nativeExtensions.includes(ending)) throw Error("unsupported");
+    if(!offer?.allowed.includes(ending)) throw Error("noOriginal");
+    const upload=await nativeSource(bytes,ending).catch(error=>{
+      if(error.message==="too_large") throw Error("413");
+      throw error;
+    });
+    // Sign-in or server support may have changed while the picker was open.
+    const fresh=await originalUploads();
+    if(!fresh || fresh.subject!==offer.subject || !fresh.allowed.includes(ending)) throw Error("noOriginal");
+    const res=await fetch("/v1/live",{...upload,credentials:"same-origin",cache:"no-store",redirect:"error"});
+    if(!res.ok) throw Error(String(res.status));
+    await join((await res.json()).id);
+  }
+  async function shareVisible(found) {
     let made;
-    if(review && found.bytes) {
-      if(!Object.values(nativeFormats).includes(found.ending)) throw Error("unsupported");
-      const upload=await nativeSource(found.bytes,found.ending).catch(error=>{
-        if(error.message==="too_large") throw Error("413");
-        throw error;
-      });
-      const res=await fetch("/v1/live",{...upload,credentials:"same-origin",cache:"no-store",redirect:"error"});
-      if(!res.ok) throw Error(String(res.status));
-      return join((await res.json()).id);
-    }
     if(found.nodes) made=found;
     else try { made=await read(found.bytes,found.ending); }
     catch(error){ throw Error(error.message==="budget_exceeded"?"413":"unsupported"); }
     const {threads,...visible}=made;
     await join((await api("/v1/live",visible)).id);
-  });
+  }
   function localDownloads(app) {
     downloads.replaceChildren();
     if(!globalThis.maktabLocalCopy || !Object.hasOwn(formats,app) || app==="wathaeq") return;
@@ -785,24 +793,43 @@ export function mount({loro,wasm,recovery},launch) {
   }
   function begin() {
     const app=document.querySelector("#main-workspace")?.dataset.editor, file=el("input"), pick=el("label",tr("Share a file: ","مشاركة ملف: "));
+    const original=el("input"), notice=el("p",historyNotice()+" "+tr("By default only visible content is uploaded.","افتراضيًا يُرفع المحتوى المرئي فقط."));
+    original.type="checkbox";
+    let offer;
+    const share=source=>run(async()=>{
+      const review=original.checked;
+      const found=await source();
+      if(!found) return;
+      if(review) return shareOriginal(found,offer);
+      await shareVisible(found);
+    });
     title.textContent=label();
     localDownloads(app);
     file.type="file";
     file.accept=".docx,.xlsx,.pptx,.vsdx,.pdf,.csv,.tsv,.txt,.md,.odt,.ods,.odp,.odg,.svg,.drawio,.mktb,.json";
     file.onchange=share(async()=>{ const [chosen]=file.files; return chosen && {bytes:new Uint8Array(await chosen.arrayBuffer()),ending:chosen.name.split(".").at(-1).toLowerCase()}; });
     pick.append(file);
-    const start=el("div",null,"live-begin"), review=el("label");
-    original.checked=false;
-    review.append(original,tr("Share the original file with editors, including deleted revisions, speaker notes and properties.",
-      "مشاركة الملف الأصلي مع المحررين، بما فيه المراجعات المحذوفة وملاحظات المتحدث والخصائص."));
+    const start=el("div",null,"live-begin");
     content.replaceChildren(start);
     start.append(
       el("p",tr("The text, cells, shapes and notes of the whole document are shared. Everybody who may edit can also see its history.",
         "تتم مشاركة نصوص المستند كله وخلاياه وأشكاله وملاحظاته. يمكن لكل من يحق له التعديل عرض سجله أيضًا.")),
-      el("p",tr("Editors can see earlier changes, including deleted text. By default only visible content is uploaded.",
-        "يمكن للمحررين رؤية التغييرات السابقة بما فيها النص المحذوف. افتراضيًا يُرفع المحتوى المرئي فقط.")),review,
+      notice,
       ...globalThis.maktabLocalCopy?[action(tr("Share the open document","مشاركة المستند المفتوح"),share(current))]:[],
       pick,...["nosos","jadawel","shara2e7","rosoom"].includes(app)?[action(tr("Start an empty one","بدء مستند فارغ"),share(async()=>blank(app)))]:[],signin,companyLogin());
+    originalUploads().then(found=>{
+      if(!start.isConnected) return;
+      if(!found) {
+        notice.textContent=historyNotice()+" "+tr("Only visible content is uploaded.","يُرفع المحتوى المرئي فقط.");
+        return;
+      }
+      offer=found;
+      const review=el("label");
+      review.append(original,tr("Share the original file with editors, including deleted revisions, speaker notes and properties.",
+        "مشاركة الملف الأصلي مع المحررين، بما فيه المراجعات المحذوفة وملاحظات المتحدث والخصائص."));
+      if(!nativeExtensions.every(ext=>offer.allowed.includes(ext))) review.append(" ("+offer.allowed.join(", ").toUpperCase()+")");
+      notice.after(review);
+    });
     operators(start);
   }
   /** Only whoever runs the service has a way from here to all organizations. */

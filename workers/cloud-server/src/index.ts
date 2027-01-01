@@ -7,7 +7,7 @@ import { allows } from "./policy.ts";
 import { Room, TOKEN, bounded, denied, fault, payload, respond, roomOf } from "./room.ts";
 import { connect, database, share, sweep } from "./store.ts";
 import { LIMITS, Model } from "../../../crates/maktab-web/js/live-document.mjs";
-import { inspectSource } from "../../../crates/maktab-web/js/live-files.mjs";
+import { inspectSource, nativeFormats } from "../../../crates/maktab-web/js/live-files.mjs";
 
 /** Derive the visible nodes from the package, without trusting a second client payload. */
 async function genesis(req:Request) {
@@ -72,7 +72,7 @@ export default {
         const owner=await account(req,env);
         if(!owner) return respond({error:"login"},401);
         // Whoever wants to be invited has to know what to tell the owner.
-        if(req.method==="GET") return respond({subject:owner.sub});
+        if(req.method==="GET") return respond({subject:owner.sub,originalUploadFormats:Object.values(nativeFormats)});
         const {doc:{app,nodes,revision},source}=await genesis(req);
         const id=crypto.randomUUID();
         let model;

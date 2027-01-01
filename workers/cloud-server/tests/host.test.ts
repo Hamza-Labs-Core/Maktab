@@ -169,11 +169,13 @@ test("expired links, stopped rooms, downgraded users, wrong origin and protocol 
   assert.deepEqual([seat("editor",99),seat("editor",100),seat("owner",100),seat("commenter",100)],["editor","viewer","owner","commenter"]);
 });
 
-test("somebody who is signed in can see which account to name for an invitation",async()=>{
+test("only signed-in accounts see their invitation ID and the supported original uploads",async()=>{
   const {env,calls}=await fixture();
   const res=await host.fetch(request("/v1/live",undefined,"bob"),env);
-  assert.deepEqual([res.status,await res.json(),res.headers.get("cache-control")],[200,{subject:"bob"},"no-store"]);
-  assert.equal((await host.fetch(request("/v1/live",undefined,""),env)).status,401);
+  assert.deepEqual([res.status,await res.json(),res.headers.get("cache-control")],
+    [200,{subject:"bob",originalUploadFormats:["docx","xlsx","pptx","vsdx","pdf"]},"no-store"]);
+  const guest=await host.fetch(request("/v1/live",undefined,""),env);
+  assert.deepEqual([guest.status,await guest.json()],[401,{error:"login"}]);
   assert.equal((await host.fetch(new Request(origin+"/v1/live",{method:"DELETE",headers:{origin}}),env)).status,404);
   assert.equal(calls.length,0);
 });
