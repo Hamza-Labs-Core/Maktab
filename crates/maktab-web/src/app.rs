@@ -88,7 +88,6 @@ use maktab_protocol::web::pdf::UnlockInput;
 use maktab_protocol::web::scene::{
     AudienceEvent, SceneFallbackReason, SceneOp, ScenePoint, SceneTarget,
 };
-use maktab_protocol::web::sheet::GridEdit;
 use maktab_protocol::web::studio::{GridArea, StudioAsk};
 use maktab_protocol::web::{
     LocalFormat, WebEngine, WebErrorCode, DEFAULT_SESSION_MEMORY_ALLOWANCE,
@@ -1003,8 +1002,8 @@ pub fn AppShell() -> impl IntoView {
                 }
                 SheetEffect::Apply(edit) => {
                     if let Err(code) = engine_host.get_value().sheet_edit(edit.clone()) {
-                        let paste = matches!(edit, GridEdit::Paste { .. });
-                        let moving = matches!(edit, GridEdit::MoveRange { .. });
+                        let reason =
+                            strings.with_untracked(|s| sheet_edit_refusal(s, code, Some(&edit)));
                         let (pending, stalled) = engine_host.get_value().sheet_edit_state();
                         let room = engine_host.get_value().sheet_edit_room();
                         // Subtract Apply effects still sitting in this local queue so
@@ -1033,13 +1032,7 @@ pub fn AppShell() -> impl IntoView {
                         announce_error(strings.with_untracked(|s| {
                             format!(
                                 "{} {}",
-                                if moving {
-                                    s.sheet_clipboard_failed.clone()
-                                } else if paste {
-                                    s.sheet_paste_refused.clone()
-                                } else {
-                                    sheet_edit_refusal(s, code)
-                                },
+                                reason,
                                 sheet_dropped(s, locale.get_untracked(), dropped)
                             )
                             .trim_end()
@@ -1307,21 +1300,15 @@ pub fn AppShell() -> impl IntoView {
             }
             SheetHostEvent::EditRejected(code) => {
                 let refused = engine_host.get_value().take_refused_sheet_edits();
-                let paste = matches!(refused.first(), Some(GridEdit::Paste { .. }));
-                let moving = matches!(refused.first(), Some(GridEdit::MoveRange { .. }));
+                let reason =
+                    strings.with_untracked(|s| sheet_edit_refusal(s, code, refused.first()));
                 let dropped = sheet_grid
                     .try_update(|g| g.on_refused(refused))
                     .unwrap_or_default();
                 announce_error(strings.with_untracked(|s| {
                     format!(
                         "{} {}",
-                        if moving {
-                            s.sheet_clipboard_failed.clone()
-                        } else if paste {
-                            s.sheet_paste_refused.clone()
-                        } else {
-                            sheet_edit_refusal(s, code)
-                        },
+                        reason,
                         sheet_dropped(s, locale.get_untracked(), dropped)
                     )
                     .trim_end()

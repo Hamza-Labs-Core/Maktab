@@ -1362,9 +1362,8 @@ fn a_refused_destination_keeps_source_destination_and_history() {
     }
 }
 
-fn open_manual_spill() -> Rig {
-    use jadawel_core::{calculation::Mode, edit::EditSession, parser::parse_bytes};
-    use maktab_protocol::web::sheet::CellValueState;
+fn manual_spill_workbook() -> Workbook {
+    use jadawel_core::{calculation::Mode, edit::EditSession};
 
     // Let the engine generate the dynamic array, then save its cached results
     // in manual mode. The stale total makes an actual F9 observable.
@@ -1382,7 +1381,14 @@ fn open_manual_spill() -> Rig {
             ..Default::default()
         },
     );
-    let bytes = write_xlsx(&book).unwrap();
+    book
+}
+
+fn open_manual_spill() -> Rig {
+    use jadawel_core::{calculation::Mode, parser::parse_bytes};
+    use maktab_protocol::web::sheet::CellValueState;
+
+    let bytes = write_xlsx(&manual_spill_workbook()).unwrap();
     // The wire view shows values but cannot distinguish spill followers from
     // ordinary numbers. Check the metadata of the exact file the worker opens.
     let saved = parse_bytes(&bytes, Some("manual.xlsx"), &SecurityLimits::default()).unwrap();
@@ -1442,18 +1448,12 @@ fn recalculate_spill(rig: &mut Rig, id: u8) {
     assert_eq!(sync(rig, a1("D1"), a1("D1")).active_display, "6");
 }
 
-fn assert_partial_spill_cut_refused(from: &str, to: &str, expected: &str) {
+fn assert_partial_spill_cut_refused(from: &str, to: &str, expected: &str, refusal: WebErrorCode) {
     let mut rig = open_manual_spill();
     let before = sync(&mut rig, a1("C1"), a1("C1"));
     let reply = cut_one(&mut rig, 1, from, to, expected);
     assert!(
-        matches!(
-            reply,
-            Reply::Failed {
-                code: WebErrorCode::Unsupported,
-                ..
-            }
-        ),
+        matches!(reply, Reply::Failed { code, .. } if code == refusal),
         "{reply:?}"
     );
     assert_eq!(rig.rev, 0);
@@ -1488,12 +1488,48 @@ fn assert_partial_spill_cut_refused(from: &str, to: &str, expected: &str) {
 
 #[test]
 fn a_cut_cannot_replace_a_cached_result_that_f9_would_reclaim() {
-    assert_partial_spill_cut_refused("A1", "C2", "50");
+    assert_partial_spill_cut_refused("A1", "C2", "50", WebErrorCode::InputSpill);
 }
 
 #[test]
 fn cutting_only_the_formula_cannot_strand_its_cached_results() {
-    assert_partial_spill_cut_refused("C1", "B2", "1");
+    assert_partial_spill_cut_refused("C1", "B2", "1", WebErrorCode::MoveResults);
+}
+
+#[test]
+fn editing_a_formula_cannot_clear_results_that_may_belong_to_a_merged_cell() {
+    let mut book = manual_spill_workbook();
+    book.sheets[0].merged_cells.push(span("C2:D2"));
+    let mut rig = open_xlsx(&write_xlsx(&book).unwrap());
+    let before = sync(&mut rig, a1("C1"), a1("C1"));
+    assert!(before.has_merges);
+    assert_eq!(before.active_raw, "=SEQUENCE(3)");
+    // A batch that touches only part of the spill is refused before any input.
+    assert!(matches!(
+        grid_edit(&mut rig, 1, paste("new\tvalues\t42")),
+        Reply::Failed {
+            code: WebErrorCode::InputSpill,
+            ..
+        }
+    ));
+    assert_eq!(sync(&mut rig, a1("C1"), a1("C1")), before);
+    // Replacing the formula itself would normally clear its results, but C2
+    // also belongs to a merge so the engine cannot identify them safely.
+    let replace = GridEdit::SetInput {
+        at: CellRef::new(1, 0, 2),
+        raw: "42".into(),
+        date: CivilDate::new(2026, 6, 15).unwrap(),
+    };
+    assert!(matches!(
+        grid_edit(&mut rig, 2, replace),
+        Reply::Failed {
+            code: WebErrorCode::ResultsUnclear,
+            ..
+        }
+    ));
+    assert_eq!(rig.rev, 0);
+    assert_eq!(sync(&mut rig, a1("C1"), a1("C1")), before);
+    assert_eq!(sync(&mut rig, a1("A1"), a1("A1")).active_raw, "50");
 }
 
 #[test]

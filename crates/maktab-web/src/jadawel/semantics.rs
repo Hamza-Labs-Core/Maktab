@@ -6,7 +6,7 @@ use crate::jadawel::queue::Dropped;
 use crate::locale::{format_localized_count, isolate_bidi_text, Locale, LocaleStrings};
 use crate::small::put_in_order;
 use maktab_protocol::web::sheet::{
-    CellRef, CellSummary, CellValueState, GridPatch, RecalcStatus, SheetTabSummary,
+    CellRef, CellSummary, CellValueState, GridEdit, GridPatch, RecalcStatus, SheetTabSummary,
 };
 use maktab_protocol::web::WebErrorCode;
 
@@ -320,8 +320,17 @@ pub fn sheet_leave_out(
 }
 
 /// Why a sheet edit was refused, in the user's language.
-pub fn sheet_edit_refusal(s: &LocaleStrings, code: WebErrorCode) -> String {
+pub fn sheet_edit_refusal(
+    s: &LocaleStrings,
+    code: WebErrorCode,
+    edit: Option<&GridEdit>,
+) -> String {
     match code {
+        WebErrorCode::InputSpill => s.sheet_input_spill.clone(),
+        WebErrorCode::MoveResults => s.sheet_move_results.clone(),
+        WebErrorCode::ResultsUnclear => s.sheet_results_unclear.clone(),
+        _ if matches!(edit, Some(GridEdit::MoveRange { .. })) => s.sheet_clipboard_failed.clone(),
+        _ if matches!(edit, Some(GridEdit::Paste { .. })) => s.sheet_paste_refused.clone(),
         WebErrorCode::Permission => s.sheet_protected_edit_refused.clone(),
         WebErrorCode::MergeSize => s.sheet_fill_merge_refused.clone(),
         _ => s.save_failed.clone(),

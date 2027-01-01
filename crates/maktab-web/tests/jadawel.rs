@@ -1687,17 +1687,60 @@ fn a_refused_fill_names_the_merged_cells_in_both_languages() {
     let en = LocaleStrings::load(Locale::En);
     let ar = LocaleStrings::load(Locale::Ar);
     for (strings, words) in [(&en, "merged cells"), (&ar, "الخلايا المدمجة")] {
-        let shown = sheet_edit_refusal(strings, WebErrorCode::MergeSize);
+        let shown = sheet_edit_refusal(strings, WebErrorCode::MergeSize, None);
         assert!(shown.contains(words), "{shown}");
         assert_ne!(shown, strings.save_failed);
         assert_eq!(
-            sheet_edit_refusal(strings, WebErrorCode::Permission),
+            sheet_edit_refusal(strings, WebErrorCode::Permission, None),
             strings.sheet_protected_edit_refused
         );
         assert_eq!(
-            sheet_edit_refusal(strings, WebErrorCode::Trap),
+            sheet_edit_refusal(strings, WebErrorCode::Trap, None),
             strings.save_failed
         );
+    }
+}
+
+#[test]
+fn formula_result_refusals_take_priority_over_generic_clipboard_messages() {
+    use maktab_protocol::web::sheet::SheetRange;
+    let at = CellRef::new(1, 1, 2);
+    let date = CivilDate::new(2026, 6, 15).unwrap();
+    let moving = GridEdit::MoveRange {
+        source: SheetRange {
+            sheet: SheetId(1),
+            range: GridRange::spanning((0, 0), (0, 0)),
+        },
+        at,
+        before: [3; 32],
+        date,
+    };
+    let paste = GridEdit::Paste {
+        at,
+        text: "50".into(),
+        date,
+    };
+    for (locale, change, select, unchanged) in [
+        (
+            Locale::En,
+            "Change that formula",
+            "all of its results",
+            "Nothing was changed",
+        ),
+        (Locale::Ar, "غيّر تلك الصيغة", "وكل نتائجها", "لم يتغيّر شيء"),
+    ] {
+        let s = LocaleStrings::load(locale);
+        let message = |code, edit| sheet_edit_refusal(&s, code, Some(edit));
+        assert!(message(WebErrorCode::MoveResults, &moving).contains(select));
+        for edit in [&moving, &paste] {
+            assert!(message(WebErrorCode::InputSpill, edit).contains(change));
+            assert!(message(WebErrorCode::ResultsUnclear, edit).contains(unchanged));
+        }
+        assert_eq!(
+            message(WebErrorCode::Limit, &moving),
+            s.sheet_clipboard_failed
+        );
+        assert_eq!(message(WebErrorCode::Limit, &paste), s.sheet_paste_refused);
     }
 }
 
