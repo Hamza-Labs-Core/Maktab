@@ -503,6 +503,25 @@ it("puts the functions of the launcher in another order, and each is still calle
   assert.throws(() => sortFunctions(Buffer.concat([module, Buffer.from(part(0, ...text("name")))])), /names or notes/);
 });
 
+it("preserves calls across the one-byte index boundary in the sheet worker sort", () => {
+  const section = (id: number, bytes: number[]) => [id, ...sized(Buffer.from(bytes))];
+  // The exported function calls index 128, which in turn calls index 127.
+  const bodies = Array.from({ length: 130 }, (_, index) => {
+    const code = index === 127 ? [0x41, 42] : [0x10, ...toLeb(index === 129 ? 128 : 127)];
+    return [...sized(Buffer.from([0, ...code, 0x0b]))];
+  });
+  const wasm = Buffer.from([
+    0, 97, 115, 109, 1, 0, 0, 0,
+    ...section(1, [1, 0x60, 0, 1, 0x7f]),
+    ...section(3, [...toLeb(bodies.length), ...bodies.map(() => 0)]),
+    ...section(7, [1, 2, 103, 111, 0, ...toLeb(129)]),
+    ...section(10, [...toLeb(bodies.length), ...bodies.flat()]),
+  ]);
+  const sorted = sortFunctions(wasm, console.warn, true);
+  const { exports } = new WebAssembly.Instance(new WebAssembly.Module(sorted));
+  assert.equal((exports.go as () => number)(), 42);
+});
+
 it("finds SIMD in a module of the release, wherever it is, and only there", t => {
   const part = (kind: number, bytes: number[]) => [kind, ...sized(Buffer.from(bytes))];
   type Parts = { takes?: number[]; global?: number[]; locals?: number[]; code?: number[] };

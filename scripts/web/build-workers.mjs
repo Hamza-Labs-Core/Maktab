@@ -63,7 +63,7 @@ function optimizeWorker(engine, path) {
   const afterOpt = packed(optimized);
   // Large engine modules have many similar functions. The launcher sorter checks
   // that the permutation is reversible and keeps it only if gzip gets smaller.
-  const sorted = sortFunctions(optimized);
+  const sorted = sortFunctions(optimized, console.warn, engine === "jadawel");
   const afterSort = packed(sorted);
   const [best, bestSize] = afterSort <= before
     ? [sorted, afterSort]

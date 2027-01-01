@@ -246,18 +246,34 @@ export function alikeOrder(wasm) {
   return order;
 }
 
-/** The module with functions that look alike side by side, if that makes it smaller. */
-export function sortFunctions(wasm, warn = console.warn) {
-  if (!bodiesOf(wasm).length) return wasm;
-  const order = alikeOrder(wasm);
+function checkedOrder(wasm, order) {
   const out = reorder(wasm, order);
   const back = [];
   order.forEach((old, index) => (back[old] = index));
   if (!reorder(out, back).equals(wasm)) throw Error("The old order does not give the old module");
+  return out;
+}
+
+/** The module with functions that look alike side by side, if that makes it smaller. */
+export function sortFunctions(wasm, warn = console.warn, keepShortCalls = false) {
+  if (!bodiesOf(wasm).length) return wasm;
   const packed = bytes => gzipSync(bytes, { level: 9 }).length;
-  if (packed(out) < packed(wasm)) return out;
-  warn("Warning: function sorting gave no gain in gzip size. Keeping the original launcher.");
-  return wasm;
+  const order = alikeOrder(wasm);
+  const sorted = checkedOrder(wasm, order);
+  let best = packed(sorted) < packed(wasm) ? sorted : wasm;
+  if (keepShortCalls) {
+    // wasm-opt puts frequently called functions first. Keep its one-byte
+    // function indices (imports come first), grouping the rest by similarity.
+    const imports = WebAssembly.Module.imports(new WebAssembly.Module(wasm));
+    const slots = 128 - imports.filter(entry => entry.kind === "function").length;
+    if (slots > 0 && slots < order.length) {
+      const prefix = Array.from({ length: slots }, (_, index) => index);
+      const candidate = checkedOrder(wasm, prefix.concat(order.filter(old => old >= slots)));
+      if (packed(candidate) < packed(best)) best = candidate;
+    }
+  }
+  if (best === wasm) warn("Warning: function sorting gave no gain in gzip size. Keeping the original module.");
+  return best;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
