@@ -77,24 +77,50 @@ The server can have the editor on its own address, so that pages, API and socket
 
 For a signed-in account, `GET /v1/live` returns `subject` and `originalUploadFormats`. Regional servers return an empty list and accept only the visible document as JSON. The staging Worker lists the original formats it accepts. The editor shares visible content by default and offers the original only for a recognized list. An older server that omits the list still supports visible sharing. If support changes after someone chooses the original, the editor stops the upload.
 
-1. Stage a pack for the host, after the web build that the `web-shell-build` job in [`web.yml`](../../.github/workflows/web.yml) shows. A pack is for one environment and region:
+CI makes an archive for each host that it tests. The `regional-archives` job of [`web.yml`](../../.github/workflows/web.yml) keeps them for 30 days, for commits on `main` whose tests passed:
+
+| Host | Archive |
+|---|---|
+| `eu.maktab.qa.hamzalabs.dev`, `us.maktab.qa.hamzalabs.dev` | Artifact `maktab-web-<host>` |
+| `eu` and `us` in `stage` and `production` | None yet. The server and the scripts take these hosts, but no test opens them in a browser. |
+| `me` (`me-ksa`) | None, and the scripts refuse it, as the server does: no database in the Kingdom has been checked. |
+| `ae` | None. It has no registered host. |
+| `app.maktab.hamzalabs.dev` | None. The anonymous preview has its own release, without sharing. |
+
+An archive does not open a region. Admission, database and secrets are separate steps.
+
+1. Take the archive of the exact host from a finished run. The run has to say `push`, `main` and `success`. Files of a pull request are only for its tests.
 
    ```sh
-   npm ci --prefix workers/cloud-server --ignore-scripts
-   MAKTAB_LIVE=1 MAKTAB_HOST=eu.maktab.qa.hamzalabs.dev \
-     node --experimental-strip-types workers/edge-gateway/scripts/stage-release.ts \
-     target/web-bindgen target/regional-web target/worker-bindgen target/nosos-fonts/nosos-text/fonts
+   run=<run ID> host=eu.maktab.qa.hamzalabs.dev
+   gh run view "$run" -R Hamza-Labs-Core/Maktab --json workflowName,event,headBranch,conclusion,headSha
+   gh run download "$run" -R Hamza-Labs-Core/Maktab -n "maktab-web-$host"
    ```
 
-2. Give it to the server. Mount the folder read-only, for example with `-v "$PWD/target/regional-web:/web:ro" -e MAKTAB_WEB_DIR=/web`, or build an image on top of the server's:
+2. Check and unpack it. Compare the digest with the one in the summary of the run. The last command needs a checkout of this repository. It checks every file, the host and the commit, which is the `headSha` from above:
 
-   ```dockerfile
-   FROM maktab-server
-   COPY target/regional-web /web
-   ENV MAKTAB_WEB_DIR=/web
+   ```sh
+   commit=<headSha>
+   name="maktab-web-$host-$(printf %.12s "$commit")"
+   sha256sum -c "$name.tar.gz.sha256"
+   tar -xzf "$name.tar.gz"
+   node --experimental-strip-types <checkout>/workers/edge-gateway/scripts/regional-archive.ts check "$name" "$host" "$commit"
    ```
 
-3. Start with `MAKTAB_SHARING=on`. With sharing off the setting is not read and `/` answers 404.
+   `release.json` says where the files come from and has the digest of `web/manifest.json`, which has those of all other files.
+
+3. Give the folder `web` to the server. Mount it read-only, for example with `-v "$PWD/$name/web:/web:ro" -e MAKTAB_WEB_DIR=/web`, or build an image on top of the server's with `COPY <name>/web /web` and `ENV MAKTAB_WEB_DIR=/web`. Use a new folder for each archive and never unpack one over another. Keep the one before it, to go back.
+
+4. Start with `MAKTAB_SHARING=on`. With sharing off the setting is not read and `/` answers 404.
+
+To stage a pack by hand, after the web build that the `web-shell-build` job shows:
+
+```sh
+npm ci --prefix workers/cloud-server --ignore-scripts
+MAKTAB_LIVE=1 MAKTAB_HOST=eu.maktab.qa.hamzalabs.dev \
+  node --experimental-strip-types workers/edge-gateway/scripts/stage-release.ts \
+  target/web-bindgen target/regional-web target/worker-bindgen target/nosos-fonts/nosos-text/fonts
+```
 
 The server reads the whole pack once, as it starts, and checks every file against the manifest, also the whole page. It stops with exit code 2 when the pack is for another host, was staged without sharing, or has a file that is missing or changed. To update or go back, start it with the other pack. A page that was open before may then ask for a file that is gone, and has to be reloaded.
 
@@ -118,6 +144,14 @@ The issuer must be `https`, without a slash at its end, and must not lead to a p
 Sign-ins, refused sign-ins, changes of access, revocations, changes of the sign-in and readings of the log are appended to the chain of the tenant, in the transaction of the change itself where the same role makes both. The setting of the organization's sign-in and its record are saved by the same database function, so there is never one without the other. If the record cannot be written, the answer is 503 and nothing has changed. A document appears as a part of the hash of its ID, as on the Worker. `GET /v1/audit?after=<seq>` gives the log to an administrator who signed in with a second factor, and records that it was read.
 
 The Worker is independently disabled by default. From `workers/cloud-server`, use `npm run dry-run` and `npm run dry-run -- --env live-staging` to inspect the two binding sets. Neither profile configures a public route.
+
+### Regional account events (verification library only)
+
+`auth::account_events::AccountEventVerifier::registered` takes the deployment environment, region and pinned discovery cache. It verifies a compact ES256 `secevent+jwt` (up to 16 KiB) for exactly that issuer and single client. The signed payload must describe one disable, enable, purge, export request or verification event. The verifier allows five minutes of delivery age and 60 seconds of future clock skew on `iat`. Auth signs retries again, so the original `toe` may be older. The delivery `jti` is a canonical UUIDv4 and `seq` is a positive JavaScript safe integer.
+
+For account events, `sub_id.sub` carries Auth's user row ID (`properties.id`). OIDC login uses a separate subject. Verification events identify only the client. Never log the token or identifiers.
+
+Delivery remains disabled. There is no receiver route or account or session change. Activation still requires issuer-side regional filtering, a durable verified identity mapping scoped to the issuer and client, replay and ordering checks, and end-to-end validation. A valid event alone cannot establish regional membership or revoke access.
 
 ### Image verification
 

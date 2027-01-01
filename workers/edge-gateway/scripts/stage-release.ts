@@ -74,7 +74,7 @@ export interface EngineInputs {
 }
 
 /** The hosts of `AuthEnvironment::regional_host` where a regional server can run. */
-const REGIONAL_HOST = /^(?:eu|us)\.maktab(?:\.(?:stage|qa))?\.hamzalabs\.dev$/;
+export const REGIONAL_HOST = /^(?:eu|us)\.maktab(?:\.(?:stage|qa))?\.hamzalabs\.dev$/;
 
 /**
  * A release is for one host, which the server that holds it compares with its own. Without

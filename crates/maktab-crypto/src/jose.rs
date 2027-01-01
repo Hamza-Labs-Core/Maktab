@@ -10,7 +10,7 @@ use p256::ecdsa::{Signature, VerifyingKey};
 use serde::Deserialize;
 use serde_json::Value;
 
-/// Upper bound for a compact ID token.
+/// Upper bound for a compact ID token or Security Event Token.
 pub const MAX_COMPACT_JWS_BYTES: usize = 16 * 1024;
 /// Upper bound for a `kid`.
 pub const MAX_KID_BYTES: usize = 256;
@@ -92,9 +92,6 @@ fn is_json_object(bytes: &[u8]) -> bool {
 }
 
 fn parse_header(bytes: &[u8]) -> Result<JwsHeader, JoseError> {
-    if !is_json_object(bytes) {
-        return Err(JoseError::Malformed);
-    }
     let raw: RawHeader = serde_json::from_slice(bytes).map_err(|_| JoseError::Malformed)?;
     if raw.alg.as_deref() != Some(ES256) {
         return Err(JoseError::UnsupportedAlgorithm);
@@ -160,9 +157,44 @@ fn is_compact_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
 }
 
-/// Parse `base64url(header).base64url(payload).base64url(signature)` with no padding,
-/// no extra parts, a size cap and strict ES256 header rules.
+/// Parse an ID token with an absent or JWT protected type.
 pub fn parse_compact(token: &str) -> Result<CompactJws<'_>, JoseError> {
+    parse_compact_with(token, parse_header)
+}
+
+/// Parse the issuer's Security Event Token profile. Only its three protected
+/// header members are allowed. No key source can be supplied by the token.
+pub fn parse_compact_set(token: &str) -> Result<CompactJws<'_>, JoseError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SetHeader {
+        alg: String,
+        typ: String,
+        kid: String,
+    }
+
+    parse_compact_with(token, |bytes| {
+        let header: SetHeader = serde_json::from_slice(bytes).map_err(|_| JoseError::Malformed)?;
+        if header.alg != ES256 {
+            return Err(JoseError::UnsupportedAlgorithm);
+        }
+        if header.typ != "secevent+jwt" {
+            return Err(JoseError::UnsupportedType);
+        }
+        if header.kid.is_empty()
+            || header.kid.len() > MAX_KID_BYTES
+            || !header.kid.bytes().all(|byte| byte.is_ascii_graphic())
+        {
+            return Err(JoseError::MissingKid);
+        }
+        Ok(JwsHeader { kid: header.kid })
+    })
+}
+
+fn parse_compact_with(
+    token: &str,
+    parse_header: fn(&[u8]) -> Result<JwsHeader, JoseError>,
+) -> Result<CompactJws<'_>, JoseError> {
     if token.len() > MAX_COMPACT_JWS_BYTES {
         return Err(JoseError::TooLarge);
     }
@@ -179,6 +211,9 @@ pub fn parse_compact(token: &str) -> Result<CompactJws<'_>, JoseError> {
         return Err(JoseError::Malformed);
     }
     let header_bytes = base64url_decode(header).map_err(|_| JoseError::Malformed)?;
+    if !is_json_object(&header_bytes) {
+        return Err(JoseError::Malformed);
+    }
     let header_value = parse_header(&header_bytes)?;
     let payload_bytes = base64url_decode(payload).map_err(|_| JoseError::Malformed)?;
     let signature_bytes = base64url_decode(signature).map_err(|_| JoseError::Malformed)?;
