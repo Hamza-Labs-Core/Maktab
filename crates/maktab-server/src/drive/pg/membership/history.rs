@@ -5,7 +5,7 @@ use crate::ledger_io::{directory, read, write_once};
 use maktab_crypto::sha256;
 use maktab_protocol::{drive::DriveScope, ActorId, HomeRegion};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -27,14 +27,25 @@ pub(super) struct Receipt {
     pub fence_id: Uuid,
     pub member: ActorId,
     pub tenure: Uuid,
-    // Link consecutive restrictions even though the trigger will generate
-    // a different UUID during replay. A removal has no successor.
+    // Only set when the locked tenure matches the prior receipt's actual
+    // outcome in this primary. Independent of replay's random trigger UUID.
+    pub predecessor: Option<Uuid>,
     pub after: Option<Uuid>,
     pub epoch: i64,
     pub restriction: Restriction,
 }
 
 impl Receipt {
+    // A replay's actual UUID cannot be compared to the writer's UUID. Bind
+    // the local result to this receipt and its manifest-bound history. This
+    // detects damage, not a privileged rewrite of both result and checksum.
+    pub(super) fn outcome_checksum(&self, actual: Uuid) -> [u8; 32] {
+        let mut bytes = self.previous.to_vec();
+        bytes.extend_from_slice(self.id.as_bytes());
+        bytes.extend_from_slice(actual.as_bytes());
+        sha256(&bytes)
+    }
+
     pub(super) fn valid_transition(&self) -> bool {
         match (self.restriction, self.after) {
             (Restriction::Remove, None) => true,
@@ -67,7 +78,7 @@ impl MembershipLedger {
             return Err(UNAVAILABLE);
         }
         let manifest = serde_json::to_vec(&Manifest {
-            format: "drive-workspace-membership-v1",
+            format: "drive-workspace-membership-v2",
             scope,
             history,
         })
@@ -134,6 +145,7 @@ impl MembershipLedger {
         }
         let mut previous = sha256(&self.manifest);
         let mut ids = HashSet::new();
+        let mut prior = HashMap::new();
         let mut epoch = 1;
         let mut entries = Vec::new();
         for (index, path) in paths.iter().enumerate() {
@@ -149,12 +161,20 @@ impl MembershipLedger {
                 || !ids.insert(entry.fence_id)
                 || entry.member.0.is_nil()
                 || entry.tenure.is_nil()
+                || entry
+                    .predecessor
+                    .is_some_and(|id| prior.get(&entry.member) != Some(&id))
                 || !entry.valid_transition()
                 || entry.epoch <= epoch
                 || !entry.restriction.valid()
                 || serde_json::to_vec(&entry).map_err(unavailable)? != bytes
             {
                 return Err(UNAVAILABLE);
+            }
+            if entry.after.is_some() {
+                prior.insert(entry.member, entry.id);
+            } else {
+                prior.remove(&entry.member);
             }
             epoch = entry.epoch;
             previous = sha256(&bytes);
