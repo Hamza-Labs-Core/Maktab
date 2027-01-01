@@ -1,7 +1,7 @@
 //! Public document font packs: fixed identifiers, the pinned reference carried by the
 //! release manifest, and the opaque raw container that the worker validates.
 //!
-//! A pack is served as opaque Brotli-9 bytes with no `Content-Encoding`. The shell
+//! A pack is served as opaque Brotli bytes with no `Content-Encoding`. The shell
 //! only ever names a pack by its fixed public identifier. Characters, ranges and
 //! document font names never reach the asset host.
 

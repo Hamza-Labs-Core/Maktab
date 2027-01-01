@@ -1,5 +1,5 @@
 /**
- * Builds the public font packs, each one opaque Brotli-9 container. Base: Carlito Regular,
+ * Builds the public font packs, each one opaque Brotli container. Base: Carlito Regular,
  * Noto Naskh Arabic and the signs neither has, Nosos Symbols. Weights: Carlito Bold, for
  * diagrams, slides and sheets. The Arabic font is variable, so its bold is in the Base pack
  * already. The layout mirrors `build_container` in
@@ -13,7 +13,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { brotliCompressSync, constants } from "node:zlib";
+import { brotliCompressSync, brotliDecompressSync, constants } from "node:zlib";
 
 export const PACK_SCHEMA = 1;
 export const MAX_PACK_COMPRESSED_BYTES = 8 * 1024 * 1024;
@@ -91,14 +91,26 @@ export function buildContainer(pack: number, version: number, faces: readonly { 
 export function sealPack(id: string, wire: number, version: number,
   faces: readonly { input: FaceInput; data: Buffer }[], licenses = ""): BuiltPack {
   const raw = buildContainer(wire, version, faces);
-  const compressed = brotliCompressSync(raw, { params: {
-    [constants.BROTLI_PARAM_QUALITY]: 9,
+  if (raw.length > MAX_PACK_RAW_BYTES) throw Error("Font pack exceeds its size limit");
+  // These bytes ship as-is. Try denser encodings at staging time, keeping the
+  // existing quality-9 stream if neither improves it. No font data is subset.
+  const encode = (quality: number, mode: number) => brotliCompressSync(raw, { params: {
+    [constants.BROTLI_PARAM_QUALITY]: quality,
+    [constants.BROTLI_PARAM_MODE]: mode,
     [constants.BROTLI_PARAM_LGWIN]: 22,
     [constants.BROTLI_PARAM_SIZE_HINT]: raw.length,
   } });
-  if (raw.length > MAX_PACK_RAW_BYTES || compressed.length > MAX_PACK_COMPRESSED_BYTES) {
-    throw Error("Font pack exceeds its size limit");
+  const baseline = encode(9, constants.BROTLI_MODE_GENERIC);
+  let compressed = baseline;
+  for (const mode of [constants.BROTLI_MODE_GENERIC, constants.BROTLI_MODE_FONT]) {
+    const candidate = encode(11, mode);
+    if (candidate.length < compressed.length) compressed = candidate;
   }
+  if (compressed.length > MAX_PACK_COMPRESSED_BYTES) throw Error("Font pack exceeds its size limit");
+  if (!brotliDecompressSync(compressed, { maxOutputLength: raw.length }).equals(raw)) {
+    throw Error("Compressed font pack changed the container");
+  }
+  console.log(id + " Brotli bytes: " + baseline.length + " at quality 9, " + compressed.length + " staged");
   return {
     descriptor: { id, schema: PACK_SCHEMA, version, brLen: compressed.length, rawLen: raw.length,
       brSha256: sha(compressed), rawSha256: sha(raw) },
