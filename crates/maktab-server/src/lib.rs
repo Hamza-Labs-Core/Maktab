@@ -134,7 +134,7 @@ pub struct Migration {
 /// `0807_integrations` -> `0901_history_guard` -> `0902_agent_grants` -> `0903_regional_live` ->
 /// `0904_live_history` -> `0905_member_tenure` -> `0906_regional_auth_bindings` ->
 /// `0907_regional_binding_restore` -> `0908_identity_restore_scope` ->
-/// `0909_regional_removal_lock`.
+/// `0909_regional_removal_lock` -> `0910_regional_membership`.
 /// The storage migrations come last: they change the Drive and gateway tables, so they
 /// run after `0301_drive_blob_grants`. `0501_collab_genesis` keeps the slot after
 /// `0402_devices` it took when collab landed (it touches no Drive table); every migration
@@ -287,5 +287,9 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         id: "0909_regional_removal_lock",
         sql: include_str!("../migrations/0909_regional_removal_lock.sql"),
+    },
+    Migration {
+        id: "0910_regional_membership",
+        sql: include_str!("../migrations/0910_regional_membership.sql"),
     },
 ];
