@@ -26,7 +26,7 @@ nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "0b97419c
 # Diagrams.
 rosoom-core = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "71ee7d0fa36a2607f872b4547103a712dab5be30", default-features = false }
 # Presentations.
-shara2e7-core = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "e98403a63b2c67e60bdc32f1003936e95fb17c70", default-features = false }
+shara2e7-core = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "395622ac4d551681c5c5db113232f59ab7d93337", default-features = false }
 # PDF files.
 wathaeq-core = { git = "https://github.com/Hamza-Labs-Core/Wathaeq", rev = "9277e9ae53af832c6119af8c14a071845a6a56a7", default-features = false }
 
