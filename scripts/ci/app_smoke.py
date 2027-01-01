@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -34,7 +35,15 @@ def build(profile, *args):
     return [json.loads(line) for line in result.stdout.splitlines()]
 
 
-def launch(args, data=b"", *, timeout=90, on_start=None):
+def poll_app(child):
+    # Popen.poll() would reap the process and discard its peak RSS.
+    pid, status, usage = os.wait4(child.pid, os.WNOHANG)
+    if pid:
+        child.returncode = os.waitstatus_to_exitcode(status)
+        return usage
+
+
+def launch(args, data=b"", *, timeout=90, wm=None):
     # Use files so a full pipe cannot deadlock a busy app. wait4 returns the high
     # water mark of this PID, independent of Cargo, Xvfb and earlier children.
     with tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
@@ -42,14 +51,16 @@ def launch(args, data=b"", *, timeout=90, on_start=None):
         source.seek(0)
         child = subprocess.Popen(args, stdin=source, stdout=out, stderr=err)
         try:
-            if on_start:
-                on_start(child.pid)
+            if wm is not None:
+                close_hub(child, wm)
             deadline = time.monotonic() + timeout
             while True:
-                pid, status, usage = os.wait4(child.pid, os.WNOHANG)
-                if pid:
-                    child.returncode = (os.WEXITSTATUS(status) if os.WIFEXITED(status)
-                                        else -os.WTERMSIG(status))
+                usage = poll_app(child)
+                if child.returncode:
+                    raise GateFailure(f"app exit code {child.returncode} (negative means signal)")
+                if wm is not None:
+                    check_openbox(wm)
+                if usage is not None:
                     break
                 if time.monotonic() >= deadline:
                     raise GateFailure("app timed out")
@@ -58,8 +69,6 @@ def launch(args, data=b"", *, timeout=90, on_start=None):
             if child.returncode is None:
                 child.kill()
                 child.wait()
-        if child.returncode:
-            raise GateFailure(f"app exit code {child.returncode} (negative means signal)")
         err.seek(0)
         if re.search(rb"panicked at|fatal runtime error|a document could not be processed", err.read()):
             raise GateFailure("panic in app process")
@@ -134,38 +143,83 @@ def agent_smoke(binary, mode):
         measurement(mode, "Agent MCP", peak, AGENT_LIMIT, MIB)
 
 
-def close_hub(pid):
+def check_openbox(wm):
+    code = wm.poll()
+    if code is not None:
+        raise GateFailure(f"Openbox exited (code {code}, negative means signal)")
+
+
+def check_hub(child, wm):
+    if poll_app(child) is not None:
+        raise GateFailure(f"desktop Hub exited before close (code {child.returncode}, negative means signal)")
+    check_openbox(wm)
+
+
+def wmctrl(action, *args, timeout=5):
+    try:
+        result = subprocess.run(["wmctrl", *args], capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise GateFailure(f"wmctrl {action} timed out") from None
+    except OSError:
+        raise GateFailure(f"could not run wmctrl for {action}") from None
+    if result.returncode:
+        raise GateFailure(f"wmctrl {action} failed (code {result.returncode})")
+    return result.stdout
+
+
+def close_hub(child, wm):
     # Require a mapped window owned by the launched Hub. Ask the window manager
     # for a normal close so teardown crashes and a stuck event loop fail the gate.
-    for _ in range(150):
-        listing = subprocess.run(["wmctrl", "-lp"], capture_output=True, timeout=5)
-        for row in listing.stdout.splitlines():
-            fields = row.split()
-            if len(fields) >= 3 and fields[2] == str(pid).encode():
+    owner = str(child.pid).encode()
+    deadline = time.monotonic() + 30
+    while True:
+        check_hub(child, wm)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise GateFailure("desktop Hub still running but no window mapped for its PID")
+        try:
+            listing = wmctrl("window enumeration", "-lp", timeout=min(5, remaining))
+        finally:
+            # Prefer the process status if the Hub or WM died during enumeration.
+            check_hub(child, wm)
+        for row in listing.splitlines():
+            fields = row.split(None, 3)
+            if len(fields) < 3 or not re.fullmatch(rb"0x[0-9a-fA-F]+", fields[0]) or not fields[2].isdigit():
+                raise GateFailure("invalid wmctrl window enumeration")
+            if fields[2] == owner:
                 time.sleep(1)
-                subprocess.run(["wmctrl", "-ic", fields[0].decode("ascii")], check=True, timeout=5)
+                check_hub(child, wm)
+                try:
+                    wmctrl("window close", "-ic", fields[0].decode("ascii"))
+                except GateFailure:
+                    check_hub(child, wm)
+                    raise
                 return
-        time.sleep(0.2)
-    raise GateFailure("desktop Hub never mapped its window")
+        time.sleep(max(0, min(0.2, deadline - time.monotonic())))
 
 
 def desktop_smoke(binary, mode):
-    with subprocess.Popen(["openbox", "--sm-disable"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as wm:
-        try:
-            for _ in range(100):
-                if subprocess.run(["wmctrl", "-m"], capture_output=True, timeout=5).returncode == 0:
-                    break
-                time.sleep(0.1)
-            else:
-                raise GateFailure("window manager did not start")
-            _, peak = launch([binary], on_start=close_hub, timeout=30)
-            measurement(mode, "Desktop Hub", peak, HUB_LIMIT, MIB)
-        finally:
-            wm.terminate()
+    with tempfile.TemporaryDirectory() as folder:
+        ready = Path(folder) / "display-ready"
+        command = ["openbox", "--sm-disable", "--startup", shlex.join(["touch", str(ready)])]
+        with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as wm:
             try:
-                wm.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                wm.kill()
+                for _ in range(100):
+                    check_openbox(wm)
+                    if ready.is_file():
+                        break
+                    time.sleep(0.1)
+                else:
+                    check_openbox(wm)
+                    raise GateFailure("Openbox startup timed out")
+                _, peak = launch([binary], wm=wm, timeout=30)
+                measurement(mode, "Desktop Hub", peak, HUB_LIMIT, MIB)
+            finally:
+                wm.terminate()
+                try:
+                    wm.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    wm.kill()
 
 
 def main():
