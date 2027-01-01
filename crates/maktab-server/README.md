@@ -151,6 +151,11 @@ Enrollment is not written. Before it may add rows, it has to meet these requirem
 - **A changed subject.** The subject cannot be updated while it is bound. Whether a new subject may keep its actor is still to be decided.
 - **Restore.** Before enabling writes, provide an immutable, region-wide `IdentityLedgerSink` outside the database and an authorized removal path that requires a durable `RegionalBinding` entry before commit. The current single-organization file ledger refuses these entries. Never reuse an enrollment ID. Replay removes only the original enrollment and cannot recreate later enrollments missing from a backup. Require new verified evidence for those.
 
+Before the first enrollment, verify both migration prerequisites in every region.
+
+1. Carry the complete organization `Binding` history from every existing organization ledger into the regional ledger. Preserve entry IDs, tenant and region, timestamps, versions and enabled flags. Account for writes during cutover and verify gap-free replay from the oldest supported backup through the final write. Startup and reconciliation share one checkpoint across entry kinds. A new ledger containing only regional removals could silently skip older organization changes.
+2. Retire every server and recovery build that lacks ledger completeness and enrollment conflict checks. Once enrollments exist, exclude those builds from normal operation, failover, restore and rollback. Verify that the replacement refuses incomplete history before allowing it to serve or lift a fence.
+
 ### Image verification
 
 CI starts the image against a database with a managed provider's limits in [`tests/image/run.sh`](tests/image/run.sh). [`tests/image/editor.sh`](tests/image/editor.sh) then opens the hosted editor in a browser, where two people edit a document and a guest reads it. CI runs this separately for EU and US QA hosts with fresh databases, regional packages and synthetic sessions. To run it locally, pass the image, the staged directory and its region (`eu` or `us`). To try it on Neon, see [`docs/runbooks/neon-trial-branch.md`](../../docs/runbooks/neon-trial-branch.md).

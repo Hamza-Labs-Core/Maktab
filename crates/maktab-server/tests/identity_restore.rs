@@ -36,7 +36,7 @@ use maktab_server::auth::ledger_files::FileIdentityLedger;
 use maktab_server::auth::native::revocation::DEVICES_PATH_PREFIX;
 use maktab_server::auth::pg_restore::{PgIdentityRestore, PgIdentityRevocations, RefreshRotation};
 use maktab_server::auth::session::SessionError;
-use maktab_server::auth::store::AuthStore;
+use maktab_server::auth::store::{AuthStore, StoreError};
 use maktab_server::auth::MemberStatus;
 use maktab_server::db::BEGIN_APP_TRANSACTION_SQL;
 use maktab_server::http::{Method, RequestHead};
@@ -1104,6 +1104,80 @@ fn an_organization_ledger_cannot_clear_a_regional_restore() {
         .unwrap();
     assert!(restore.reconcile(now()).unwrap().lifted);
     assert_eq!(open().unwrap().1, Startup::Ready { redone: 0 });
+}
+
+#[test]
+fn a_conflicting_enrollment_rolls_back_replay_until_the_correct_snapshot_is_restored() {
+    let Some(db) = IdentityDb::create("regional_conflict") else {
+        return;
+    };
+    let mut su = db.superuser();
+    let enrollment: Uuid = su
+        .query_one("SELECT enrollment_id FROM regional_auth_bindings", &[])
+        .unwrap()
+        .get(0);
+    let ledger = Arc::new(ObjectLockedIdentityLedger::new(HomeRegion::Eu));
+    let recorder = IdentityRecorder::new(ledger.clone(), Arc::new(OsRandom));
+    // Replay something else first so a partial commit is observable.
+    recorder
+        .append(
+            fresh(),
+            IdentityRevocation::Session {
+                tenant: TenantId(T),
+                handle_mac: Mac32::from_bytes(HANDLE),
+            },
+            UnixTime(10_000),
+        )
+        .unwrap();
+    let entry = fresh();
+    recorder
+        .append(entry, regional_removal(enrollment), UnixTime(10_001))
+        .unwrap();
+
+    // Only the copy is inconsistent. The immutable ledger and backup stay intact.
+    su.batch_execute(
+        "UPDATE auth_restore_state SET ledger_checkpoint = to_timestamp(100); \
+         UPDATE regional_auth_bindings SET auth_user_id = 'Restore-user';",
+    )
+    .unwrap();
+    let client = Client::connect(&db.restore_url, NoTls).unwrap();
+    assert!(matches!(
+        PgIdentityRestore::open(HomeRegion::Eu, client, ledger.clone(), now()),
+        Err(StoreError::Unavailable)
+    ));
+    let unchanged = |su: &mut Client| {
+        assert!(!session_revoked(su));
+        assert!(flag(
+            su,
+            "SELECT NOT EXISTS (SELECT FROM auth_ledger_applied) \
+                AND (SELECT ledger_checkpoint = to_timestamp(100) FROM auth_restore_state) \
+                AND (SELECT auth_user_id = 'Restore-user' FROM regional_auth_bindings)"
+        ));
+    };
+    unchanged(&mut su);
+
+    su.batch_execute("UPDATE auth_restore_state SET reconcile_pending = true")
+        .unwrap();
+    let (restore, startup) = db.restore(&ledger);
+    assert_eq!(startup, Startup::Fenced);
+    assert_eq!(restore.reconcile(now()), Err(StoreError::Unavailable));
+    assert!(restore.fenced().unwrap());
+    unchanged(&mut su);
+
+    db.restore_elsewhere();
+    let done = restore.reconcile(now()).unwrap();
+    assert!(done.lifted && done.redone == 2);
+    assert!(!restore.fenced().unwrap());
+    assert_eq!(
+        restore.checkpoint().unwrap(),
+        Some(UnixTime(10_001 - CHECKPOINT_MARGIN_SECS))
+    );
+    assert!(flag(
+        &mut su,
+        "SELECT NOT EXISTS (SELECT FROM regional_auth_bindings) \
+            AND (SELECT count(*) = 2 FROM auth_ledger_applied)"
+    ));
+    assert_eq!(restore.reconcile(now()).unwrap().redone, 0);
 }
 
 #[test]

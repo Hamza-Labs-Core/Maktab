@@ -70,28 +70,51 @@ DECLARE
     enrollment constant uuid := '00000000-0000-0000-0000-0000000907b1';
     issuer constant text := 'https://auth.example';
     seen constant uuid := '00000000-0000-0000-0000-0000000907c1';
+    attempt constant uuid := gen_random_uuid();
+    checkpoint constant timestamptz := public.auth_restore_checkpoint();
+    mismatch record;
 BEGIN
     BEGIN
         PERFORM public.auth_replay_regional_binding(NULL, enrollment, issuer, 'App', 'Account', actor, 'Subject');
         RAISE EXCEPTION 'missing entry accepted';
     EXCEPTION WHEN SQLSTATE 'MK409' THEN NULL;
     END;
-    -- Vary one coordinate at a time. Even a new payload under a spent ID does nothing.
+    -- An absent enrollment consumes the entry, even if the same pair exists.
     PERFORM public.auth_replay_regional_binding(seen, gen_random_uuid(), issuer, 'App', 'Account', actor, 'Subject');
     PERFORM public.auth_replay_regional_binding(seen, enrollment, issuer, 'App', 'Account', actor, 'Subject');
-    PERFORM public.auth_replay_regional_binding(gen_random_uuid(), enrollment, upper(issuer), 'App', 'Account', actor, 'Subject');
-    PERFORM public.auth_replay_regional_binding(gen_random_uuid(), enrollment, issuer, 'app', 'Account', actor, 'Subject');
-    PERFORM public.auth_replay_regional_binding(gen_random_uuid(), enrollment, issuer, 'App', 'account', actor, 'Subject');
-    PERFORM public.auth_replay_regional_binding(gen_random_uuid(), enrollment, issuer, 'App', 'Account', gen_random_uuid(), 'Subject');
-    PERFORM public.auth_replay_regional_binding(gen_random_uuid(), enrollment, issuer, 'App', 'Account', actor, 'subject');
-END $$;
-RESET ROLE;
-DO $$
-BEGIN
-    IF (SELECT count(*) FROM public.regional_auth_bindings) <> 1
-       OR NOT EXISTS (SELECT 1 FROM public.auth_ledger_applied
-                       WHERE entry_id = '00000000-0000-0000-0000-0000000907c1') THEN
-        RAISE EXCEPTION 'inexact or repeated removal';
+
+    -- The same enrollment ID with any conflicting identifier must abort the claim.
+    FOR mismatch IN SELECT * FROM (VALUES
+        (upper(issuer), 'App', 'Account', actor, 'Subject'),
+        (issuer, 'app', 'Account', actor, 'Subject'),
+        (issuer, 'App', 'account', actor, 'Subject'),
+        (issuer, 'App', 'Account', gen_random_uuid(), 'Subject'),
+        (issuer, 'App', 'Account', actor, 'subject')
+    ) AS t(iss, client_id, account_id, actor_id, sub) LOOP
+        BEGIN
+            PERFORM public.auth_replay_regional_binding(attempt, enrollment, mismatch.iss,
+                mismatch.client_id, mismatch.account_id, mismatch.actor_id, mismatch.sub);
+            RAISE EXCEPTION 'inconsistent enrollment accepted';
+        EXCEPTION WHEN SQLSTATE 'MK409' THEN
+            IF SQLERRM <> 'regional binding replay conflict' THEN
+                RAISE EXCEPTION 'unexpected replay diagnostic';
+            END IF;
+        END;
+        IF NOT public.auth_has_regional_bindings()
+           OR EXISTS (SELECT FROM public.auth_ledger_applied_ids(ARRAY[attempt]))
+           OR NOT public.auth_restore_pending()
+           OR public.auth_restore_checkpoint() IS DISTINCT FROM checkpoint THEN
+            RAISE EXCEPTION 'replay conflict changed restore state';
+        END IF;
+    END LOOP;
+
+    -- The failed entry remains replayable with the matching snapshot.
+    PERFORM public.auth_replay_regional_binding(attempt, enrollment, issuer, 'App', 'Account', actor, 'Subject');
+    PERFORM public.auth_replay_regional_binding(attempt, enrollment, issuer, 'App', 'Account', actor, 'Subject');
+    IF public.auth_has_regional_bindings()
+       OR (SELECT count(*) FROM public.auth_ledger_applied_ids(ARRAY[seen, attempt])) <> 2 THEN
+        RAISE EXCEPTION 'exact replay or retry failed';
     END IF;
 END $$;
+RESET ROLE;
 ROLLBACK;

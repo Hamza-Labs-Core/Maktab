@@ -55,6 +55,8 @@ RETURNS void
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp
 AS $$
+DECLARE
+    exact_match boolean;
 BEGIN
     IF p_entry IS NULL OR p_enrollment IS NULL OR p_issuer IS NULL OR p_client IS NULL
        OR p_account IS NULL OR p_actor IS NULL OR p_subject IS NULL THEN
@@ -65,9 +67,17 @@ BEGIN
     IF NOT FOUND THEN
         RETURN;
     END IF;
+
+    -- Check the row actually removed, without a separate lookup that could race.
+    -- A missing enrollment is already gone, even if the pair enrolled again.
+    -- A conflicting row aborts the delete and the entry claim together.
     DELETE FROM public.regional_auth_bindings
-     WHERE enrollment_id = p_enrollment AND issuer = p_issuer AND client_id = p_client
-       AND auth_user_id = p_account AND actor_id = p_actor AND oidc_sub = p_subject;
+     WHERE enrollment_id = p_enrollment
+    RETURNING issuer = p_issuer AND client_id = p_client AND auth_user_id = p_account
+              AND actor_id = p_actor AND oidc_sub = p_subject INTO exact_match;
+    IF FOUND AND exact_match IS NOT TRUE THEN
+        RAISE EXCEPTION 'regional binding replay conflict' USING ERRCODE = 'MK409';
+    END IF;
 END;
 $$;
 REVOKE ALL ON FUNCTION public.auth_replay_regional_binding(uuid, uuid, text, text, text, uuid, text)
