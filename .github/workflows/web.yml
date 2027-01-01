@@ -40,7 +40,7 @@ jobs:
         with:
           node-version: "22"
       - name: Run edge-gateway and web shell contract tests
-        run: node --test --experimental-strip-types workers/edge-gateway/tests/static.test.ts tests/web/shell.spec.ts tests/web/recovery.test.mjs
+        run: node --test --experimental-strip-types workers/edge-gateway/tests/static.test.ts workers/edge-gateway/tests/regional-archive.test.ts tests/web/shell.spec.ts tests/web/recovery.test.mjs
 
   # The required check. It passes only when the release was built within its limits and
   # every browser and the editor of a region passed their tests, so a skipped or cancelled job fails it too.
@@ -254,16 +254,28 @@ jobs:
           MAKTAB_LIVE: "1"
         run: |
           npm ci --prefix workers/cloud-server --ignore-scripts
+          # Staging keeps the files of an earlier release. An archive has only its own.
+          rm -rf target/regional-web target/regional-archives
           for region in eu us; do
             MAKTAB_HOST="$region.maktab.qa.hamzalabs.dev" node --experimental-strip-types \
               workers/edge-gateway/scripts/stage-release.ts target/web-bindgen "target/regional-web/$region" \
               target/worker-bindgen target/nosos-fonts/nosos-text/fonts
           done
-      - name: Upload the regional editors
+      # Only the hosts that the regional-editor job opens in a browser. The server refuses me-ksa,
+      # and ae has no host.
+      - name: Pack one archive for each of these hosts
+        run: |
+          for region in eu us; do
+            node --experimental-strip-types workers/edge-gateway/scripts/regional-archive.ts pack \
+              "target/regional-web/$region" "$region.maktab.qa.hamzalabs.dev" target/regional-archives
+          done
+      - name: Upload the archives for the tests
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: regional-web-editor
-          path: target/regional-web
+          path: target/regional-archives
+          if-no-files-found: error
+          compression-level: 0
           retention-days: 1
 
   # The image of the regional server with that editor, a throwaway database and a browser.
@@ -282,7 +294,20 @@ jobs:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: regional-web-editor
-          path: target/regional-web
+          path: target/regional-archives
+      # As the server's README says.
+      - name: Unpack and check the archives
+        id: archives
+        run: |
+          cd target/regional-archives
+          sha256sum -c ./*.sha256
+          for region in eu us; do
+            name="maktab-web-$region.maktab.qa.hamzalabs.dev-${GITHUB_SHA::12}"
+            tar -xzf "$name.tar.gz"
+            node --experimental-strip-types ../../workers/edge-gateway/scripts/regional-archive.ts check \
+              "$name" "$region.maktab.qa.hamzalabs.dev" "$GITHUB_SHA"
+            echo "$region=$PWD/$name/web" >> "$GITHUB_OUTPUT"
+          done
       - name: Build the server image
         run: docker build -f crates/maktab-server/Dockerfile -t maktab-server .
       - name: Install pinned Playwright package
@@ -293,10 +318,58 @@ jobs:
         run: bash scripts/ci/install-browsers.sh chromium
       - name: Share, edit and recover a document in the EU editor
         timeout-minutes: 15
-        run: bash crates/maktab-server/tests/image/editor.sh maktab-server target/regional-web/eu eu
+        run: bash crates/maktab-server/tests/image/editor.sh maktab-server "$WEB" eu
+        env:
+          WEB: ${{ steps.archives.outputs.eu }}
       - name: Repeat with a fresh database and the US editor
         timeout-minutes: 15
-        run: bash crates/maktab-server/tests/image/editor.sh maktab-server target/regional-web/us us
+        run: bash crates/maktab-server/tests/image/editor.sh maktab-server "$WEB" us
+        env:
+          WEB: ${{ steps.archives.outputs.us }}
+
+  # Keeps the archives of a commit on main after its tests passed, one artifact for each host.
+  # It deploys nothing, opens no region and has no secrets.
+  regional-archives:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Hamza-Labs-Core/Maktab'
+    needs:
+      - edge-gateway-and-web-tests
+      - wasm-shell-budget
+      - regional-editor
+      - shared-nosos
+      - nosos-engine
+      - wathaeq-engine
+      - jadawel-engine
+      - rosoom-engine
+      - shara2e7-engine
+      - edge-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: regional-web-editor
+          path: archives
+      - name: Show the digests of the tested archives
+        working-directory: archives
+        run: |
+          sha256sum -c ./*.sha256
+          { echo '```'; cat ./*.sha256; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the archive of the EU QA host
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: maktab-web-eu.maktab.qa.hamzalabs.dev
+          path: archives/maktab-web-eu.maktab.qa.hamzalabs.dev-*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+      - name: Keep the archive of the US QA host
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: maktab-web-us.maktab.qa.hamzalabs.dev
+          path: archives/maktab-web-us.maktab.qa.hamzalabs.dev-*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
 
   # One machine for each browser. Each gets the staged release that was built once.
   web-browser-tests:
