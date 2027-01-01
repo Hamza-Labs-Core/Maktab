@@ -282,6 +282,19 @@ it("preserves WASM features until binding generation and strips worker metadata 
   assert.match(source(".github/workflows/edge.yml"), /wasm-bindgen .*--remove-name-section.*--remove-producers-section/);
 });
 
+it("builds the two largest workers for size, except what draws and hashes", () => {
+  // The script builds as soon as it is loaded, so the list is read from its text.
+  const list = source("scripts/web/build-workers.mjs").match(/const FAST = (\{[\s\S]*?\n\});/)?.[1];
+  assert.ok(list, "the crates that are built for speed");
+  const fast: Record<string, string[]> = Function(`"use strict"; return (${list});`)();
+  assert.deepEqual(Object.keys(fast).sort(), ["jadawel", "nosos", "rosoom", "shara2e7", "wathaeq"]);
+  for (const engine of ["jadawel", "shara2e7"]) {
+    assert.deepEqual(fast[engine], ["tiny-skia", "tiny-skia-path", "sha2"], engine);
+  }
+  // A large worker gets smaller. The limit for a first document does not get larger.
+  assert.equal(COLD_DOCUMENT_BUDGET_BYTES, 4_194_304);
+});
+
 it("initializes each CI database with explicit authentication", () => {
   for (const job of ["ci", "edge"]) {
     const workflow = source(".github/workflows/" + job + ".yml");

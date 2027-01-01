@@ -20,7 +20,7 @@ sha2 = "0.10"
 tracing = { workspace = true, features = ["std", "attributes"] }
 uuid.workspace = true
 # Spreadsheets.
-jadawel-core = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "969d271a5fb3a02c8dfd0d7fa08ab3d5a22e5907", default-features = false }
+jadawel-core = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "a33d6888f216f4cddaad000a50a06bbd07a29de3", default-features = false }
 # Word documents.
 nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "0b97419cdbcf8df41076ca3da7eafad0b376e058", default-features = false }
 # Diagrams.
