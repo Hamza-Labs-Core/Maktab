@@ -16,8 +16,8 @@
 //!    helpers, one account, workspace, or tenant can NEVER read or modify another's data.
 //! 6. Transaction-local `SET LOCAL ROLE` + `set_config(..., true)` leaves zero session state
 //!    after transaction end (safe under PgBouncer transaction pooling).
-//! 7. `0906_regional_auth_bindings` installs over existing accounts as that owner: it changes
-//!    no identity or membership, binds nobody and opens nothing to a runtime role.
+//! 7. `0906` and `0907` install over existing accounts as that owner: they change
+//!    no identity or membership, bind nobody and grant no runtime role table access.
 //!
 //! When `MAKTAB_REQUIRE_POSTGRES=1` (CI) a missing `DATABASE_URL` fails; elsewhere skipped.
 
@@ -875,9 +875,16 @@ fn regional_auth_bindings_install_over_existing_accounts_without_changing_them()
     // Back to the schema before 0906, with one actor in two tenants.
     owner
         .batch_execute(
-            "DROP TABLE public.regional_auth_bindings; \
+            "BEGIN; \
+             GRANT maktab_preauth TO CURRENT_USER WITH INHERIT FALSE, SET TRUE; \
+             SET LOCAL ROLE maktab_preauth; \
+             DROP FUNCTION public.auth_has_regional_bindings(); \
+             DROP FUNCTION public.auth_replay_regional_binding(uuid, uuid, text, text, text, uuid, text); \
+             RESET ROLE; \
+             REVOKE maktab_preauth FROM CURRENT_USER GRANTED BY CURRENT_USER; \
+             DROP TABLE public.regional_auth_bindings; \
              ALTER TABLE public.identities DROP CONSTRAINT identities_id_iss_sub_key; \
-             DELETE FROM public.schema_migrations WHERE id = '0906_regional_auth_bindings'; \
+             DELETE FROM public.schema_migrations WHERE id IN ('0906_regional_auth_bindings', '0907_regional_binding_restore'); COMMIT; \
              INSERT INTO public.org_identity_bindings \
                  (tenant_id, org_handle, region, environment, identity_mode, enabled) \
              VALUES ('00000000-0000-0000-0000-0000000906a1', 'one', 'eu', 'qa', \
@@ -910,7 +917,7 @@ fn regional_auth_bindings_install_over_existing_accounts_without_changing_them()
 
     // The second run finds it recorded and changes nothing.
     for _ in 0..2 {
-        apply_all_migrations(&mut owner).expect("apply 0906");
+        apply_all_migrations(&mut owner).expect("apply 0906 and 0907");
         assert_eq!(accounts(&mut owner), before);
         let row = owner
             .query_one(
@@ -918,6 +925,7 @@ fn regional_auth_bindings_install_over_existing_accounts_without_changing_them()
                         (SELECT count(*) FROM public.schema_migrations), \
                         (SELECT count(*) FROM pg_catalog.pg_roles r \
                           WHERE starts_with(r.rolname::text, 'maktab_') AND NOT r.rolcanlogin \
+                            AND r.rolname <> 'maktab_preauth' \
                             AND (has_any_column_privilege(r.oid, \
                                      'public.regional_auth_bindings', \
                                      'SELECT, INSERT, UPDATE, REFERENCES') \

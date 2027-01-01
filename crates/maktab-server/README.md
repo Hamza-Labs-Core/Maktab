@@ -125,11 +125,22 @@ For account events, `sub_id.sub` carries Auth's user row ID (`properties.id`). O
 
 Delivery remains disabled. There is no receiver route or account or session change. Activation still requires issuer-side regional filtering, a durable verified identity mapping scoped to the issuer and client, replay and ordering checks, and end-to-end validation. A valid event alone cannot establish regional membership or revoke access.
 
-### Regional sign-in bindings (schema only)
+### Regional sign-in bindings (inactive)
 
-Migration `0906_regional_auth_bindings` adds an empty table that links a Hamza account to an existing regional actor. The key is issuer, client ID and the Auth user row ID. Each row also holds the actor (`identities.id`) and its exact OIDC subject, and the database refuses a pair that `identities` does not have. Row security is forced without a policy and no runtime role has a grant, so nothing can use the table yet. Nobody is enrolled. A binding gives no access: `org_members` still decides that for each tenant, and one actor can belong to several.
+Migration `0906_regional_auth_bindings` adds an empty table that links a Hamza account to an existing regional actor. The key is issuer, client ID and the Auth user row ID. Each row also holds the actor (`identities.id`) and its exact OIDC subject, and the database refuses a pair that `identities` does not have. Row security is forced and no runtime role has table access. Nobody is enrolled. A binding gives no access: `org_members` still decides that for each tenant, and one actor can belong to several.
 
-The migration builds a unique index on `identities` and locks that table meanwhile.
+**Before 0906**, plan for a lock on `identities` while PostgreSQL builds the new index. As the migration owner in each region, check only aggregate byte lengths. A long issuer and subject can approach the index entry limit once the actor UUID and index overhead are added.
+
+```sql
+SELECT count(*) FILTER (WHERE pair_bytes >= 2500) AS unusually_long_pairs,
+       max(pair_bytes) AS max_pair_bytes
+FROM (SELECT octet_length(iss) + octet_length(sub) AS pair_bytes
+      FROM public.identities) AS lengths;
+```
+
+The threshold is a conservative screen for 8 KiB pages. If any pairs are flagged, pause and validate index creation on an isolated copy before rollout. Keep identifiers out of logs and preserve their exact values.
+
+Migration `0907_regional_binding_restore` requires the 0906 table to be empty. It fences inserts during recovery and gives each new enrollment a fresh UUID. Only the identity restore role can invoke replay through the private definer. The database trusts that reader to supply durable entries. A UUID by itself proves nothing.
 
 Enrollment is not written. Before it may add rows, it has to meet these requirements:
 
@@ -138,7 +149,7 @@ Enrollment is not written. Before it may add rows, it has to meet these requirem
 - **Locks.** An insert takes a key-share lock on the identity row. Deleting that identity, or changing its ID, issuer or subject, waits for it and is then refused. Lock the identity first and the binding second, for enrollment and removal alike.
 - **Deletion.** A purge removes the bindings before the identity, in one transaction. Ending a membership leaves the binding in place.
 - **A changed subject.** The subject cannot be updated while it is bound. Whether a new subject may keep its actor is still to be decided.
-- **Restore.** A restore brings removed bindings back and loses newer ones. Enrollment must be refused while `auth_restore_pending()` is true, and a removal needs an identity ledger entry that the reconcile applies again. Neither exists yet.
+- **Restore.** Before enabling writes, provide an immutable, region-wide `IdentityLedgerSink` outside the database and an authorized removal path that requires a durable `RegionalBinding` entry before commit. The current single-organization file ledger refuses these entries. Never reuse an enrollment ID. Replay removes only the original enrollment and cannot recreate later enrollments missing from a backup. Require new verified evidence for those.
 
 ### Image verification
 
