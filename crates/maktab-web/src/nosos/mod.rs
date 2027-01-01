@@ -372,7 +372,7 @@ mod wired {
             if self.pressed.get_untracked() != marks {
                 self.pressed.set(marks);
             }
-            let look = self.doc.read_value().look();
+            let look = self.doc.read_value().paragraph_look();
             if self.look.get_untracked() != look {
                 self.look.set(look);
             }

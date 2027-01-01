@@ -3843,7 +3843,7 @@ fn paragraphs_are_set_in_one_edit_and_a_list_goes_when_all_are_in_it() {
         })
     };
     let select = across().surface().unwrap().select;
-    assert_eq!(across().look(), ParagraphLook::default());
+    assert_eq!(across().paragraph_look(), ParagraphLook::default());
     for (known, key, sent_as) in [
         (None, Heading1, Heading1),
         (look(&[Bullets], &[]), Bullets, Bullets),
@@ -3858,7 +3858,7 @@ fn paragraphs_are_set_in_one_edit_and_a_list_goes_when_all_are_in_it() {
         };
         doc.select_all(select);
         doc.viewed(doc.asked(), answer.clone());
-        assert_eq!(doc.look(), known.unwrap_or_default());
+        assert_eq!(doc.paragraph_look(), known.unwrap_or_default());
         let step = doc.key(Key::Paragraph(key), select);
         assert_eq!(step.notice, Some(Notice::Paragraph(sent_as)));
         let [Command::Over(selection, edit)] = &sent(&step)[..] else {

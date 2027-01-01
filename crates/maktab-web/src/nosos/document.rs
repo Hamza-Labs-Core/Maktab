@@ -620,7 +620,7 @@ impl RichDocument {
     }
 
     /// How the selected paragraphs are set.
-    pub fn look(&self) -> ParagraphLook {
+    pub fn paragraph_look(&self) -> ParagraphLook {
         self.look
     }
 
