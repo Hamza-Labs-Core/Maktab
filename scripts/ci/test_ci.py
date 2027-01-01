@@ -1,4 +1,5 @@
-"""Guard CI cache writes and build profiles."""
+"""Guard CI cache writes, build profiles and package licensing."""
+import json
 import re
 import tomllib
 import unittest
@@ -9,6 +10,23 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def workflow(name):
     return (ROOT / f".github/workflows/{name}.yml").read_text(encoding="utf-8")
+
+
+class PackageLicenseTests(unittest.TestCase):
+    def test_maktab_packages(self):
+        # Consumers like Jadawel check even unpublished crates pulled from Git.
+        workspace = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
+        self.assertEqual(workspace["package"]["license"], "MPL-2.0")
+        for directory in workspace["members"] + workspace["exclude"]:
+            with self.subTest(package=directory):
+                path = ROOT / directory / "Cargo.toml"
+                package = tomllib.loads(path.read_text(encoding="utf-8"))["package"]
+                expected = {"workspace": True} if directory in workspace["members"] else "MPL-2.0"
+                self.assertEqual(package.get("license"), expected)
+        for path in (ROOT / "workers").glob("*/package.json"):
+            with self.subTest(package=path.parent.name):
+                package = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(package.get("license"), "MPL-2.0")
 
 
 class WorkflowTests(unittest.TestCase):
