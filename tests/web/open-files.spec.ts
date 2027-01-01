@@ -9,7 +9,7 @@ import { test, type TestContext } from "node:test";
 import { type BrowserType, chromium, firefox, type Page, webkit } from "playwright";
 import { unpack } from "../../crates/maktab-web/js/recovery.mjs";
 import { portsDrawio, portsOpener } from "./diagram-kit.ts";
-import { closeDocument, locales, open, serve, setLang } from "./nosos-kit.ts";
+import { closeDocument, locales, open, presented, rev, serve, setLang } from "./nosos-kit.ts";
 import { holdReads, type Lang } from "./nosos-typing-kit.ts";
 import { breakWorker, holdWorker } from "./scene-kit.ts";
 
@@ -646,6 +646,8 @@ for (const engine of [chromium, firefox, webkit]) {
       const note = await pickNoteAndNext(page, fails);
       await page.locator("#editorSurface").fill("note, edited");
       await page.locator("#modeChip.dirty").waitFor({ state: "attached" });
+      // The mark comes before the worker has the edit, and until then the next file asks first.
+      await presented(page, { rev: "1", sync: "true", drafts: "false" });
       await note.save();
       await page.locator("#btnOpenTop").click();
       await says(page, locales.en.openWaits.replace("{file}", "next.txt"), "polite");
@@ -664,6 +666,30 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.equal(await note.saved(), fails ? "note" : "note, edited");
     });
   }
+
+  test(`${name} a file chosen while one is saved asks first if the worker does not have the edit yet`, async t => {
+    const page = await launcher(t, engine);
+    const note = await pickNoteAndNext(page);
+    await presented(page, { rev: "0", sync: "true", drafts: "false" });
+    const release = await holdWorker(page);
+    await page.locator("#editorSurface").fill("note, edited");
+    await page.locator("#modeChip.dirty").waitFor({ state: "attached" });
+    await note.save();
+    await page.locator("#btnOpenTop").click();
+    await says(page, locales.en.openWaits.replace("{file}", "next.txt"), "polite");
+    await note.letGo();
+    await asksAbout(page, "next.txt");
+    await says(page, "note.txt: " + locales.en.toastSaved, "polite");
+    assert.equal(await rev(page), 0, "the worker has not answered");
+    assert.equal(await note.saved(), "note, edited");
+    await page.locator("#btnStay").click();
+    await question(page).waitFor({ state: "detached" });
+    await isOpen(page, "note.txt", "note, edited");
+    // With the answer nothing is left to lose, and closing does not ask.
+    assert.ok(await release() > 0, "the edit was on its way");
+    await presented(page, { rev: "1", sync: "true", drafts: "false" });
+    await closeDocument(page);
+  });
 
   test(`${name} a size that is being typed is not lost to a file that opens by itself`, async t => {
     const { page, open } = await portsOpener(engine)(t);
