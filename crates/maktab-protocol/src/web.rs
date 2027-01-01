@@ -290,6 +290,8 @@ pub enum WebErrorCode {
     MoveResults,
     /// The engine cannot safely distinguish formula results from other cells.
     ResultsUnclear,
+    /// A move would disturb a table or filter header, totals row or whole table.
+    MoveHeader,
 }
 
 impl WebErrorCode {
@@ -312,6 +314,7 @@ impl WebErrorCode {
             Self::InputSpill => "input_spill",
             Self::MoveResults => "move_results",
             Self::ResultsUnclear => "results_unclear",
+            Self::MoveHeader => "move_header",
         }
     }
 }

@@ -1702,7 +1702,7 @@ fn a_refused_fill_names_the_merged_cells_in_both_languages() {
 }
 
 #[test]
-fn formula_result_refusals_take_priority_over_generic_clipboard_messages() {
+fn specific_refusals_take_priority_over_generic_clipboard_messages() {
     use maktab_protocol::web::sheet::SheetRange;
     let at = CellRef::new(1, 1, 2);
     let date = CivilDate::new(2026, 6, 15).unwrap();
@@ -1731,6 +1731,20 @@ fn formula_result_refusals_take_priority_over_generic_clipboard_messages() {
     ] {
         let s = LocaleStrings::load(locale);
         let message = |code, edit| sheet_edit_refusal(&s, code, Some(edit));
+        let (merge, headers) = match locale {
+            Locale::En => ("split a merged cell", "filter headers"),
+            Locale::Ar => ("تقسيم خلية مدمجة", "عناوين الجدول أو التصفية"),
+        };
+        assert!(message(WebErrorCode::MergeSize, &moving).contains(merge));
+        assert!(message(WebErrorCode::MoveHeader, &moving).contains(headers));
+        assert_eq!(
+            message(WebErrorCode::MergeSize, &paste),
+            s.sheet_paste_refused
+        );
+        assert_eq!(
+            message(WebErrorCode::Permission, &moving),
+            s.sheet_clipboard_failed
+        );
         assert!(message(WebErrorCode::MoveResults, &moving).contains(select));
         for edit in [&moving, &paste] {
             assert!(message(WebErrorCode::InputSpill, edit).contains(change));

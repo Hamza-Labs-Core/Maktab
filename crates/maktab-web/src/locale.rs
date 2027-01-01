@@ -424,6 +424,8 @@ pub struct Texts {
     pub sheet_move_confirm: String,
     pub sheet_input_spill: String,
     pub sheet_move_results: String,
+    pub sheet_move_merge: String,
+    pub sheet_move_header: String,
     pub sheet_results_unclear: String,
     pub sheet_refused_entry: String,
     pub sheet_refused_cell_holds: String,

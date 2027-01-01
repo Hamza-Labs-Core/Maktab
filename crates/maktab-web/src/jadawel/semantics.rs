@@ -329,7 +329,11 @@ pub fn sheet_edit_refusal(
         WebErrorCode::InputSpill => s.sheet_input_spill.clone(),
         WebErrorCode::MoveResults => s.sheet_move_results.clone(),
         WebErrorCode::ResultsUnclear => s.sheet_results_unclear.clone(),
-        _ if matches!(edit, Some(GridEdit::MoveRange { .. })) => s.sheet_clipboard_failed.clone(),
+        _ if matches!(edit, Some(GridEdit::MoveRange { .. })) => match code {
+            WebErrorCode::MergeSize => s.sheet_move_merge.clone(),
+            WebErrorCode::MoveHeader => s.sheet_move_header.clone(),
+            _ => s.sheet_clipboard_failed.clone(),
+        },
         _ if matches!(edit, Some(GridEdit::Paste { .. })) => s.sheet_paste_refused.clone(),
         WebErrorCode::Permission => s.sheet_protected_edit_refused.clone(),
         WebErrorCode::MergeSize => s.sheet_fill_merge_refused.clone(),

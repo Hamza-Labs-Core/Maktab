@@ -26,7 +26,7 @@ use grid::{
 use jadawel_core::clock::{CalcClock, CivilDate as CoreCivilDate};
 use jadawel_core::edit::{
     CellInput, EditSession, FillDirection, INPUT_SPILL_MESSAGE, MERGE_SIZE_MESSAGE,
-    MOVE_RESULTS_MESSAGE, PASTE_MERGE_MESSAGE, RESULTS_UNCLEAR_MESSAGE,
+    MOVE_HEADER_MESSAGE, MOVE_RESULTS_MESSAGE, PASTE_MERGE_MESSAGE, RESULTS_UNCLEAR_MESSAGE,
 };
 use jadawel_core::error::JadawelError;
 use jadawel_core::formula::{EvalLimits, RecalcReport};
@@ -99,6 +99,7 @@ fn map_jadawel_error(err: &JadawelError) -> WebErrorCode {
         JadawelError::MalformedContent(why) => match why.as_str() {
             MERGE_SIZE_MESSAGE | PASTE_MERGE_MESSAGE => WebErrorCode::MergeSize,
             INPUT_SPILL_MESSAGE => WebErrorCode::InputSpill,
+            MOVE_HEADER_MESSAGE => WebErrorCode::MoveHeader,
             MOVE_RESULTS_MESSAGE => WebErrorCode::MoveResults,
             RESULTS_UNCLEAR_MESSAGE => WebErrorCode::ResultsUnclear,
             _ => WebErrorCode::Unsupported,
