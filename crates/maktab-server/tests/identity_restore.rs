@@ -1016,7 +1016,7 @@ fn every_identity_revocation_survives_a_restore() {
         ));
         assert!(!restore.fenced().unwrap());
     }
-    // Restore-only, covered separately by regional_removal_replays_only_the_original_enrollment.
+    // Private removal and replay are covered separately.
     let mut app_kinds: BTreeSet<&str> = IDENTITY_KINDS.into_iter().collect();
     assert!(app_kinds.remove(regional_removal(fresh()).kind()));
     assert_eq!(kinds, app_kinds, "every application revocation has a row");
@@ -1035,6 +1035,57 @@ fn regional_removal(enrollment_id: Uuid) -> IdentityRevocation {
         actor: ActorId(A),
         oidc_sub: Subject::new("restore-subject").unwrap(),
     })
+}
+
+#[test]
+fn regional_removal_has_no_serving_caller() {
+    for body in write_guard::rust_functions() {
+        assert!(
+            !write_guard::references(&body.code, "remove_regional_binding"),
+            "unexpected regional writer in {}",
+            body.at
+        );
+    }
+}
+
+fn removal_evidence(
+    region: HomeRegion,
+    account: &str,
+    subject: &str,
+) -> maktab_server::auth::regional_identity::VerifiedRegionalIdentity {
+    use maktab_crypto::{base64url_encode, sha256, SecretString};
+    use maktab_server::auth::discovery::DiscoveryCache;
+    use maktab_server::auth::regional_identity::RegionalIdentityVerifier;
+    use maktab_server::clock::ManualClock;
+    use serde_json::json;
+    use support::{public_jwk, sign_compact, signing_key, FakeIdp, START_TIME};
+
+    let qa = AuthEnvironment::Qa;
+    let at = UnixTime(START_TIME);
+    let clock = Arc::new(ManualClock::new(at));
+    let idp = Arc::new(FakeIdp::new(qa, region, clock.clone(), "unused"));
+    let key = signing_key();
+    idp.publish_raw(public_jwk(&key, "removal"));
+    let discovery = Arc::new(DiscoveryCache::new(idp, clock));
+    let verifier = RegionalIdentityVerifier::registered(qa, region, discovery).unwrap();
+    let head = RequestHead::new(Method::Get, "/v1/live/callback")
+        .with_header("host", qa.regional_host(region).unwrap());
+    let client = qa.maktab_web_client_id(region).unwrap();
+    let header = json!({"alg":"ES256", "kid":"removal", "typ":"JWT"});
+    let sign = |claims| SecretString::new(sign_compact(&key, &header, &claims));
+    let access = sign(json!({
+        "iss": ISS, "aud": client, "client_id": client, "exp": START_TIME + 60,
+        "sub": subject, "mode": "access", "type": "user", "properties": {"id": account}
+    }));
+    let id = sign(json!({
+        "iss": ISS, "aud": client, "azp": client, "sub": subject,
+        "iat": START_TIME, "exp": START_TIME + 300, "auth_time": START_TIME,
+        "amr": ["pwd"], "sid": "session", "nonce": "nonce",
+        "at_hash": base64url_encode(&sha256(access.expose().as_bytes())[..16])
+    }));
+    verifier
+        .verify(&head, sha256(b"nonce"), &id, &access, at)
+        .unwrap()
 }
 
 #[test]
@@ -1113,6 +1164,18 @@ fn an_organization_ledger_cannot_clear_a_regional_restore() {
     assert!(restore.reconcile(now()).is_err());
     assert!(restore.fenced().unwrap());
     assert_eq!(restore.checkpoint().unwrap(), None);
+
+    let evidence = removal_evidence(HomeRegion::Eu, "restore-user", "restore-subject");
+    assert!(restore
+        .remove_regional_binding(
+            TenantId(T),
+            ActorId(A),
+            fresh(),
+            &evidence,
+            UnixTime(support::START_TIME)
+        )
+        .is_err());
+    assert!(ledger.read_all().unwrap().is_empty());
 
     // The existing deployment has no enrollments. Its normal recovery still works.
     db.superuser()
@@ -1240,6 +1303,213 @@ fn single_tenant_history_cannot_replay_or_lift_outside_its_scope() {
     let done = restore.reconcile(now()).unwrap();
     assert!(done.lifted && done.redone == 2 && done.signed_out == 1);
     assert_eq!(restore.checkpoint().unwrap(), Some(UnixTime(100)));
+}
+
+#[cfg(unix)]
+#[test]
+fn private_removal_checks_evidence_before_recording_and_survives_rollback() {
+    use maktab_server::auth::ledger_files::SingleTenantBindingLedger;
+    use std::fs;
+
+    let Some(db) = IdentityDb::with_fixture("regional_exact", |_| {}) else {
+        return;
+    };
+    let mut owner = db.superuser();
+    let enrollment: Uuid = owner
+        .query_one("SELECT enrollment_id FROM regional_auth_bindings", &[])
+        .unwrap()
+        .get(0);
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let regional = root.join("regional-binding-removals");
+    fs::create_dir(root.join("identity-revocations")).unwrap();
+    fs::create_dir(&regional).unwrap();
+    let tenant = TenantId(T);
+    let actor = ActorId(A);
+    let eu = HomeRegion::Eu;
+    let at = UnixTime(support::START_TIME);
+    let ledger = Arc::new(
+        SingleTenantBindingLedger::provision(&root, eu, AuthEnvironment::Qa, tenant, fresh())
+            .unwrap(),
+    );
+    let open = || {
+        let client = Client::connect(&db.restore_url, NoTls).unwrap();
+        PgIdentityRestore::open(eu, client, ledger.clone(), at).unwrap()
+    };
+    let (restore, started) = open();
+    assert_eq!(started, Startup::Ready { redone: 0 });
+    let evidence = removal_evidence(eu, "restore-user", "restore-subject");
+    let remove = |id| restore.remove_regional_binding(tenant, actor, id, &evidence, at);
+
+    // Even a valid exchange and the composite are inert on the installed schema.
+    assert!(remove(enrollment).is_err());
+    assert!(ledger.read_all().unwrap().is_empty());
+    // Only this throwaway database opts into the private preflight.
+    owner
+        .batch_execute(
+            "BEGIN;
+         GRANT maktab_preauth TO CURRENT_USER WITH INHERIT FALSE, SET TRUE;
+         SET LOCAL ROLE maktab_preauth;
+         GRANT EXECUTE ON FUNCTION public.auth_lock_regional_removal(
+            uuid,text,text,uuid,text,text,text,uuid,text) TO maktab_identity_restore;
+         RESET ROLE;
+         REVOKE maktab_preauth FROM CURRENT_USER GRANTED BY CURRENT_USER;
+         COMMIT;",
+        )
+        .unwrap();
+
+    // A simulator with region-wide replay has no single-tenant client scope.
+    let simulator = Arc::new(ObjectLockedIdentityLedger::new(eu));
+    assert!(db
+        .restore(&simulator)
+        .0
+        .remove_regional_binding(tenant, actor, enrollment, &evidence, at)
+        .is_err());
+    assert!(simulator.read_all().unwrap().is_empty());
+
+    // A successful scan is insufficient if the required append fails.
+    struct MissingReceipt {
+        acknowledge: bool,
+    }
+    impl IdentityLedgerSink for MissingReceipt {
+        fn region(&self) -> HomeRegion {
+            HomeRegion::Eu
+        }
+
+        fn regional_binding_scope(&self) -> maktab_server::auth::ledger::RegionalBindingScope {
+            maktab_server::auth::ledger::RegionalBindingScope::SingleTenant {
+                tenant: TenantId(T),
+                client: maktab_protocol::auth::registered_client(
+                    AuthEnvironment::Qa,
+                    self.region(),
+                )
+                .unwrap(),
+            }
+        }
+
+        fn read_all(&self) -> Result<Vec<IdentityLedgerEntry>, StoreError> {
+            Ok(Vec::new())
+        }
+
+        fn append_locked(&self, _: &IdentityLedgerEntry) -> Result<(), StoreError> {
+            if self.acknowledge {
+                Ok(())
+            } else {
+                Err(StoreError::Unavailable)
+            }
+        }
+    }
+    for acknowledge in [false, true] {
+        let client = Client::connect(&db.restore_url, NoTls).unwrap();
+        let sink = Arc::new(MissingReceipt { acknowledge });
+        let (broken, _) = PgIdentityRestore::open(eu, client, sink, at).unwrap();
+        assert!(broken
+            .remove_regional_binding(tenant, actor, enrollment, &evidence, at)
+            .is_err());
+    }
+    assert!(flag(
+        &mut owner,
+        "SELECT EXISTS (SELECT FROM regional_auth_bindings)
+        AND NOT EXISTS (SELECT FROM auth_ledger_applied)"
+    ));
+
+    assert!(remove(fresh()).is_err());
+    assert!(restore
+        .remove_regional_binding(TenantId(fresh()), actor, enrollment, &evidence, at)
+        .is_err());
+    assert!(restore
+        .remove_regional_binding(tenant, ActorId(fresh()), enrollment, &evidence, at)
+        .is_err());
+    assert!(restore
+        .remove_regional_binding(tenant, actor, enrollment, &evidence, at.plus(60))
+        .is_err());
+    // A new authorization may change sub even for the same Auth user.
+    for other in [
+        removal_evidence(eu, "Restore-user", "restore-subject"),
+        removal_evidence(eu, "restore-user", "new-subject"),
+        removal_evidence(HomeRegion::Us, "restore-user", "restore-subject"),
+        removal_evidence(HomeRegion::MeKsa, "restore-user", "restore-subject"),
+    ] {
+        assert!(restore
+            .remove_regional_binding(tenant, actor, enrollment, &other, at)
+            .is_err());
+    }
+    owner
+        .batch_execute("UPDATE org_identity_bindings SET region = 'us'")
+        .unwrap();
+    assert!(remove(enrollment).is_err());
+    db.restore_elsewhere();
+    assert!(remove(enrollment).is_err());
+    assert!(restore.fenced().unwrap());
+    db.restore_backup();
+    fs::rename(&regional, root.join("missing")).unwrap();
+    assert!(remove(enrollment).is_err());
+    fs::rename(root.join("missing"), &regional).unwrap();
+    assert!(ledger.read_all().unwrap().is_empty());
+    assert!(flag(
+        &mut owner,
+        "SELECT EXISTS (SELECT FROM regional_auth_bindings)
+        AND NOT EXISTS (SELECT FROM auth_ledger_applied)"
+    ));
+
+    remove(enrollment).unwrap();
+    remove(enrollment).unwrap();
+    let entries = ledger.read_all().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].revocation, regional_removal(enrollment));
+    assert!(flag(&mut owner, "SELECT NOT EXISTS (SELECT FROM regional_auth_bindings)
+        AND (SELECT count(*) = 1 FROM auth_ledger_applied)
+        AND (SELECT jsonb_agg(i) FROM identities i) = (SELECT jsonb_agg(i) FROM seed_identities i)
+        AND (SELECT jsonb_agg(m) FROM org_members m) = (SELECT jsonb_agg(m) FROM seed_org_members m)"));
+    assert!(!session_revoked(&mut owner));
+    assert_eq!(restore.checkpoint().unwrap(), None);
+    db.restore_elsewhere();
+    assert!(remove(enrollment).is_err());
+    let done = restore.reconcile(at).unwrap();
+    assert!(done.lifted && done.redone == 1);
+
+    // A fresh enrollment of the identical pair survives the previous retry.
+    let replacement: Uuid = owner
+        .query_one(
+            "INSERT INTO regional_auth_bindings (issuer,client_id,auth_user_id,actor_id,oidc_sub)
+         SELECT issuer,client_id,auth_user_id,actor_id,oidc_sub FROM seed_regional_auth_bindings
+         RETURNING enrollment_id",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_ne!(replacement, enrollment);
+    remove(enrollment).unwrap();
+    assert_eq!(ledger.read_all().unwrap(), entries);
+
+    // Force rollback after append. Only startup may finish the missing receipt.
+    owner
+        .batch_execute(
+            "CREATE FUNCTION fail_removal() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN RAISE EXCEPTION 'synthetic failure'; END $$;
+         CREATE TRIGGER fail_removal BEFORE DELETE ON regional_auth_bindings
+           FOR EACH ROW EXECUTE FUNCTION fail_removal();",
+        )
+        .unwrap();
+    assert!(remove(replacement).is_err());
+    assert!(flag(
+        &mut owner,
+        "SELECT EXISTS (SELECT FROM regional_auth_bindings)
+        AND (SELECT count(*) = 1 FROM auth_ledger_applied)"
+    ));
+    owner
+        .batch_execute("DROP TRIGGER fail_removal ON regional_auth_bindings")
+        .unwrap();
+    assert!(remove(replacement).is_err());
+    assert_eq!(ledger.read_all().unwrap().len(), 2);
+    assert_eq!(open().1, Startup::Ready { redone: 1 });
+    remove(replacement).unwrap();
+    assert_eq!(ledger.read_all().unwrap().len(), 2);
+    assert!(flag(
+        &mut owner,
+        "SELECT NOT EXISTS (SELECT FROM regional_auth_bindings)
+        AND (SELECT count(*) = 2 FROM auth_ledger_applied)"
+    ));
 }
 
 #[cfg(unix)]

@@ -29,9 +29,30 @@ use VerificationError::InvalidToken;
 /// can change. Only the Auth user ID corresponds to an account SET's sub_id.sub.
 #[non_exhaustive]
 pub struct VerifiedRegionalIdentity {
-    pub registration: RegisteredClient,
-    pub subject: Subject,
-    pub auth_user_id: SecretString,
+    registration: RegisteredClient,
+    subject: Subject,
+    auth_user_id: SecretString,
+    verified_at: UnixTime,
+    expires_at: UnixTime,
+}
+
+// A consumer must not be able to substitute identifiers after verification.
+impl VerifiedRegionalIdentity {
+    pub fn registration(&self) -> RegisteredClient {
+        self.registration
+    }
+
+    pub fn subject(&self) -> &Subject {
+        &self.subject
+    }
+
+    pub fn auth_user_id(&self) -> &SecretString {
+        &self.auth_user_id
+    }
+
+    pub fn current_at(&self, now: UnixTime) -> bool {
+        self.verified_at <= now && now < self.expires_at
+    }
 }
 
 impl fmt::Debug for VerifiedRegionalIdentity {
@@ -119,6 +140,11 @@ impl RegionalIdentityVerifier {
             registration,
             subject,
             auth_user_id: opaque_id(user_id).ok_or(InvalidToken)?,
+            verified_at: now,
+            expires_at: id
+                .exp
+                .min(access.exp)
+                .min(id.iat.plus(MAX_ID_TOKEN_AGE_SECS + 1)),
         })
     }
 
