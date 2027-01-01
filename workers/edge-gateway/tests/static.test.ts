@@ -347,6 +347,28 @@ it("stages a fully pinned launcher, measures every byte source and keeps the pre
   }
 });
 
+it("stages a regional release with sharing for its own host, and never into the preview", async () => {
+  const root = mkdtempSync(join(tmpdir(), "maktab-"));
+  const host = "eu.maktab.qa.hamzalabs.dev";
+  const stage = (dir: string, live: boolean, name?: string) => stageRelease(root, join(root, dir), undefined, live, name);
+  try {
+    writeFileSync(join(root, "maktab-web.js"), "export default function init() {}");
+    writeFileSync(join(root, "maktab-web_bg.wasm"), Buffer.from("0061736d01000000", "hex"));
+    // The preview has neither sharing nor another host, and its manifest does not change.
+    const preview = stage("preview", false);
+    assert.equal(preview.host, CANONICAL_HOST);
+    assert.ok(!("live" in preview));
+    assert.ok(!Object.keys(preview.assets).some(path => path.includes("/live-")));
+    for (const wrong of ["me.maktab.hamzalabs.dev", "blobs.eu.maktab.hamzalabs.dev", "eu.maktab.hamzalabs.dev.example", "*"])
+      assert.throws(() => stage("wrong", true, wrong), /Unknown host/);
+    assert.throws(() => stage("regional", false, host), /MAKTAB_LIVE=1/);
+    assert.throws(() => stage("preview", true, host), /another host/);
+    assert.equal(JSON.parse(readFileSync(join(root, "preview/manifest.json"), "utf8")).host, CANONICAL_HOST);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it("checks the published preview against the staged files, and the website's own address", async () => {
   const root = mkdtempSync(join(tmpdir(), "maktab-"));
   const dir = join(root, "public");

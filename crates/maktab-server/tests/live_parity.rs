@@ -604,6 +604,132 @@ fn operation(n: u128) -> Uuid {
 }
 const EXPIRES: i64 = 4_102_444_800_000;
 
+/// A request about what a browser keeps for later, with the generation that it knows.
+fn keep(
+    addr: &Server,
+    actor: u8,
+    (method, path): (&str, &str),
+    (origin, generation): (&str, &str),
+    data: &[u8],
+) -> (u16, Vec<u8>) {
+    let token = base64url_encode(&[actor; 32]);
+    let mut io = addr.connect();
+    write!(io.get_mut(),"{method} {path} HTTP/1.1\r\nHost: {HOST}\r\nOrigin: {origin}\r\nCookie: __Host-maktab_session={token}\r\nConnection: close\r\nRecovery-Generation: {generation}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",data.len()).unwrap();
+    io.get_mut().write_all(data).unwrap();
+    let mut head = String::new();
+    while !head.ends_with("\r\n\r\n") {
+        assert_ne!(io.read_line(&mut head).unwrap(), 0);
+    }
+    assert!(head
+        .to_ascii_lowercase()
+        .contains("cache-control: no-store"));
+    let mut body = Vec::new();
+    io.take(1_048_577).read_to_end(&mut body).unwrap();
+    (
+        head.split_whitespace().nth(1).unwrap().parse().unwrap(),
+        body,
+    )
+}
+
+/// A fourth document: what an editor has not sent yet is kept for them alone, and only for as
+/// long as they may edit.
+fn drafts_belong_to_one_grant(addr: &Server, root: &Path) {
+    let create = json!({"app":"nosos","nodes":[{"ref":"p","kind":"paragraph","text":"canary"}]});
+    let created = http(addr, OWNER, "/v1/live", Some(create), 201);
+    let id = response_uuid(&created, r#""id":""#);
+    let path = |leaf: &str| format!("/v1/live/{id}/{leaf}");
+    let site = format!("https://{HOST}");
+    let invite = |role: &str| {
+        let body = json!({"subject":format!("user{EDITOR}"),"role":role,"expires":EXPIRES});
+        http(addr, OWNER, &path("invite"), Some(body), 200);
+    };
+    let call = |actor: u8, method: &str, leaf: &str, generation: &str, data: &[u8]| {
+        keep(
+            addr,
+            actor,
+            (method, &path(leaf)),
+            (&site, generation),
+            data,
+        )
+    };
+    let key = |actor: u8| -> Value {
+        let (status, body) = call(actor, "POST", "recovery/key", "", b"");
+        assert_eq!(status, 200);
+        serde_json::from_slice(&body).unwrap()
+    };
+    invite("editor");
+    let mine = key(EDITOR);
+    assert_eq!(mine, key(EDITOR), "the same grant has the same key");
+    assert_eq!(mine["actor"], handle(id, EDITOR));
+    assert_eq!(mine["material"].as_str().unwrap().len(), 64);
+    let owners = key(OWNER);
+    assert_ne!(mine["material"], owners["material"]);
+    let generation = mine["generation"].as_str().unwrap();
+
+    let copy = format!("recovery/{}", operation(900));
+    let sealed = [&[1_u8][..], &[7; 100]].concat();
+    let status = |actor: u8, method: &str, generation: &str, data: &[u8]| {
+        call(actor, method, &copy, generation, data).0
+    };
+    assert_eq!(status(EDITOR, "GET", generation, b""), 404);
+    assert_eq!(status(EDITOR, "PUT", generation, &sealed), 200);
+    assert_eq!(
+        call(EDITOR, "GET", &copy, generation, b""),
+        (200, sealed.clone())
+    );
+    let listed = |actor: u8| ask(addr, actor, &path("recovery"), None, 200)["branches"].take();
+    assert_eq!(listed(EDITOR), json!([operation(900)]));
+    // Nobody else has it, not even the owner of the document, and nobody without an account.
+    assert_eq!(listed(OWNER), json!([]));
+    assert_eq!(status(OWNER, "GET", generation, b""), 404);
+    assert_eq!(status(OWNER, "PUT", generation, &sealed), 403);
+    assert_eq!(status(VIEWER, "GET", generation, b""), 403);
+    assert_eq!(status(NOBODY, "GET", generation, b""), 401);
+    // Not from another site, not for another generation, and nothing that is not sealed.
+    for origin in ["https://app.maktab.hamzalabs.dev", "null"] {
+        let (status, _) = keep(
+            addr,
+            EDITOR,
+            ("PUT", &path(&copy)),
+            (origin, generation),
+            &sealed,
+        );
+        assert_eq!(status, 403);
+    }
+    assert_eq!(status(EDITOR, "PUT", "", &sealed), 403);
+    let other = operation(901).to_string();
+    assert_eq!(status(EDITOR, "DELETE", &other, b""), 403);
+    assert_eq!(status(EDITOR, "PUT", generation, &[1; 28]), 400);
+    assert_eq!(status(EDITOR, "PUT", generation, &[2; 100]), 400);
+
+    // A longer invitation is the same grant.
+    invite("editor");
+    assert_eq!(key(EDITOR), mine);
+    // Without the right to edit everything is gone, and the next grant does not bring it back.
+    let files = root.join("recovery").join(id.to_string());
+    let person = files.join(Uuid::from_u128(u128::from(EDITOR)).to_string());
+    assert!(person.exists());
+    invite("viewer");
+    assert!(!person.exists());
+    assert_eq!(status(EDITOR, "GET", generation, b""), 403);
+    assert_eq!(call(EDITOR, "POST", "recovery/key", "", b"").0, 403);
+    invite("editor");
+    let again = key(EDITOR);
+    assert_ne!(again["generation"], mine["generation"]);
+    assert_ne!(again["material"], mine["material"]);
+    assert_eq!(listed(EDITOR), json!([]));
+    assert_eq!(status(EDITOR, "PUT", generation, &sealed), 403);
+    let generation = again["generation"].as_str().unwrap();
+    assert_eq!(status(EDITOR, "PUT", generation, &sealed), 200);
+    assert_eq!(status(EDITOR, "DELETE", generation, b""), 200);
+    assert_eq!(status(EDITOR, "DELETE", generation, b""), 200);
+    assert_eq!(listed(EDITOR), json!([]));
+    assert_eq!(status(EDITOR, "PUT", generation, &sealed), 200);
+    http(addr, OWNER, &path("stop"), Some(json!({"savedRev":0})), 200);
+    assert!(!files.exists());
+    assert_eq!(status(EDITOR, "GET", generation, b""), 403);
+}
+
 /// A third document: grants by name next to those by link, versions and mentions.
 fn grants_versions_and_mentions(addr: &Server) {
     let create = json!({"app":"nosos","nodes":[{"ref":"p","kind":"paragraph","text":"canary"}]});
@@ -1796,6 +1922,7 @@ fn share_edit_restart_replay_export_and_stop() {
     mentions_and_downgrades(addr, &mut owner, &config, &db);
     grants_versions_and_mentions(addr);
     cells_written_at_once(addr);
+    drafts_belong_to_one_grant(addr, dir.path());
     restores_whole_or_not_at_all(addr, &mut owner);
     organization_and_audit(addr, &mut owner, &entries);
 

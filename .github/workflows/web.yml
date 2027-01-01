@@ -247,6 +247,51 @@ jobs:
           path: workers/edge-gateway/public
           retention-days: 1
 
+      # The same application for a regional server, in a folder of its own. The preview above
+      # does not change. Only the job below uses it, with the host of the QA environment.
+      - name: Stage the editor of a region with sharing
+        env:
+          MAKTAB_LIVE: "1"
+          MAKTAB_HOST: eu.maktab.qa.hamzalabs.dev
+        run: |
+          npm ci --prefix workers/cloud-server --ignore-scripts
+          node --experimental-strip-types workers/edge-gateway/scripts/stage-release.ts target/web-bindgen target/regional-web target/worker-bindgen target/nosos-fonts/nosos-text/fonts
+      - name: Upload the editor of a region
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: regional-web-editor
+          path: target/regional-web
+          retention-days: 1
+
+  # The image of the regional server with that editor, a throwaway database and a browser.
+  # Nothing is published and no real region is asked.
+  regional-editor:
+    needs: web-shell-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: regional-web-editor
+          path: target/regional-web
+      - name: Build the server image
+        run: docker build -f crates/maktab-server/Dockerfile -t maktab-server .
+      - name: Install pinned Playwright package
+        timeout-minutes: 5
+        run: npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.0
+      - name: Install Chromium and its system dependencies
+        timeout-minutes: 15
+        run: bash scripts/ci/install-browsers.sh chromium
+      - name: Share, edit and recover a document in the hosted editor
+        timeout-minutes: 15
+        run: bash crates/maktab-server/tests/image/editor.sh maktab-server target/regional-web
+
   # One machine for each browser. Each gets the staged release that was built once.
   web-browser-tests:
     needs: web-shell-build
