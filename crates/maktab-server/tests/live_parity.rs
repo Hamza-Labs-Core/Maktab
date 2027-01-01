@@ -659,11 +659,12 @@ fn drafts_belong_to_one_grant(addr: &Server, root: &Path) {
     };
     invite("editor");
     let mine = key(EDITOR);
-    assert_eq!(mine, key(EDITOR), "the same grant has the same key");
+    // Do not dump the recovery material when an assertion fails.
+    assert!(mine == key(EDITOR), "the same grant has the same key");
     assert_eq!(mine["actor"], handle(id, EDITOR));
     assert_eq!(mine["material"].as_str().unwrap().len(), 64);
     let owners = key(OWNER);
-    assert_ne!(mine["material"], owners["material"]);
+    assert!(mine["material"] != owners["material"]);
     let generation = mine["generation"].as_str().unwrap();
 
     let copy = format!("recovery/{}", operation(900));
@@ -704,7 +705,7 @@ fn drafts_belong_to_one_grant(addr: &Server, root: &Path) {
 
     // A longer invitation is the same grant.
     invite("editor");
-    assert_eq!(key(EDITOR), mine);
+    assert!(key(EDITOR) == mine);
     // Without the right to edit everything is gone, and the next grant does not bring it back.
     let files = root.join("recovery").join(id.to_string());
     let person = files.join(Uuid::from_u128(u128::from(EDITOR)).to_string());
@@ -716,7 +717,7 @@ fn drafts_belong_to_one_grant(addr: &Server, root: &Path) {
     invite("editor");
     let again = key(EDITOR);
     assert_ne!(again["generation"], mine["generation"]);
-    assert_ne!(again["material"], mine["material"]);
+    assert!(again["material"] != mine["material"]);
     assert_eq!(listed(EDITOR), json!([]));
     assert_eq!(status(EDITOR, "PUT", generation, &sealed), 403);
     let generation = again["generation"].as_str().unwrap();
@@ -728,6 +729,17 @@ fn drafts_belong_to_one_grant(addr: &Server, root: &Path) {
     http(addr, OWNER, &path("stop"), Some(json!({"savedRev":0})), 200);
     assert!(!files.exists());
     assert_eq!(status(EDITOR, "GET", generation, b""), 403);
+}
+
+fn expire_invitation(owner: &mut Client, document: Uuid, editor: Uuid) {
+    let sql = "UPDATE live_documents SET policy=jsonb_set(
+                   jsonb_set(policy,ARRAY['direct',$2::text,'expires'],'1',false),
+                   ARRAY['expires',$2::text],'1',false)
+               WHERE doc_id=$1";
+    let changed = owner
+        .execute(sql, &[&document, &editor.to_string()])
+        .unwrap();
+    assert_eq!(changed, 1);
 }
 
 /// A fifth document: a grant that runs out by itself leaves nothing that counts against the
@@ -780,12 +792,7 @@ fn drafts_end_when_a_grant_runs_out(addr: &Server, root: &Path, owner: &mut Clie
     assert_eq!(files(&mine), 32, "the grant still holds");
 
     // Its time is over, and nobody took it back.
-    let run_out = format!(
-        "UPDATE live_documents SET policy=jsonb_set(jsonb_set(policy,
-             '{{direct,{editor},expires}}','1',false),'{{expires,{editor}}}','1',false)
-         WHERE doc_id='{id}'"
-    );
-    assert_eq!(owner.execute(&run_out, &[]).unwrap(), 1);
+    expire_invitation(owner, id, editor);
     assert_eq!(put(EDITOR, &mine), 403);
     assert_eq!(put(OWNER, &owners), 200);
     assert!(!person.exists());
@@ -857,7 +864,7 @@ fn drafts_need_an_unbroken_right(addr: &Server, root: &Path, owner: &mut Client)
             .join(name(key))
     };
     let holds = |actor: u8, known: &Value, why: &str| {
-        assert_eq!(&key(actor), known, "{why}");
+        assert!(&key(actor) == known, "{why}");
         assert_eq!(call(actor, "GET", known), (200, sealed.clone()), "{why}");
     };
 
@@ -901,7 +908,7 @@ fn drafts_need_an_unbroken_right(addr: &Server, root: &Path, owner: &mut Client)
         assert_eq!(call(EDITOR, "DELETE", &mine).0, 403, "{why}");
         let next = key(EDITOR);
         assert_ne!(next["generation"], mine["generation"], "{why}");
-        assert_ne!(next["material"], mine["material"], "{why}");
+        assert!(next["material"] != mine["material"], "{why}");
         assert!(!folder(EDITOR, &mine).exists(), "{why}");
         assert_eq!(call(EDITOR, "GET", &next).0, 404, "{why}");
         assert_eq!(call(EDITOR, "PUT", &next).0, 200, "{why}");
@@ -920,12 +927,7 @@ fn drafts_need_an_unbroken_right(addr: &Server, root: &Path, owner: &mut Client)
         assert_eq!(owner.execute(sql, &[&editor, &status]).unwrap(), 1);
     }
     ended("the account was suspended and is active again");
-    let run_out = format!(
-        "UPDATE live_documents SET policy=jsonb_set(jsonb_set(policy,
-             '{{direct,{editor},expires}}','1',false),'{{expires,{editor}}}','1',false)
-         WHERE doc_id='{id}'"
-    );
-    assert_eq!(owner.execute(&run_out, &[]).unwrap(), 1);
+    expire_invitation(owner, id, editor);
     invite(later);
     ended("the invitation ran out and was renewed");
     http(addr, OWNER, &path("stop"), Some(json!({"savedRev":0})), 200);
@@ -987,11 +989,6 @@ fn drafts_of_a_suspended_account_count_for_nobody(addr: &Server, root: &Path, ow
     ];
     for (statuses, request) in cases {
         let why = format!("{statuses:?}, then {request}");
-        let mut account = |status: &str| {
-            let sql = "UPDATE org_members SET status=$2 WHERE actor_id=$1 AND tenant_id<>$3";
-            let changed = owner.execute(sql, &[&editor, &status, &other]).unwrap();
-            assert_eq!(changed, 1, "{why}");
-        };
         let mine = key(EDITOR);
         assert_eq!(call(EDITOR, "PUT", &mine), 200, "{why}");
         // As many copies as a document may have. They count for as long as the account does.
@@ -1003,8 +1000,10 @@ fn drafts_of_a_suspended_account_count_for_nobody(addr: &Server, root: &Path, ow
         let files = std::fs::read_dir(person.join(&mine)).unwrap().count();
         assert_eq!(files, 32, "{why}");
 
-        for status in statuses {
-            account(status);
+        for &status in statuses {
+            let sql = "UPDATE org_members SET status=$2 WHERE actor_id=$1 AND tenant_id<>$3";
+            let changed = owner.execute(sql, &[&editor, &status, &other]).unwrap();
+            assert!(changed == 1, "expected one membership change");
         }
         match request {
             "PUT" => assert_eq!(call(OWNER, "PUT", &owners), 200, "{why}"),
