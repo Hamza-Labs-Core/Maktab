@@ -1638,6 +1638,298 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
 }
 
 #[cfg(unix)]
+fn enable_org_operations(owner: &mut Client) {
+    owner.batch_execute(
+        "BEGIN;
+         GRANT maktab_preauth TO CURRENT_USER WITH INHERIT FALSE, SET TRUE;
+         SET LOCAL ROLE maktab_preauth;
+         GRANT EXECUTE ON FUNCTION public.auth_org_transition(uuid,uuid,uuid,text,boolean),
+            public.auth_matches_regional_member(uuid,uuid,text,text,text,text,text,text,bigint,bigint,uuid[])
+            TO maktab_identity_restore;
+         RESET ROLE;
+         REVOKE maktab_preauth FROM CURRENT_USER GRANTED BY CURRENT_USER;
+         COMMIT;"
+    ).unwrap();
+}
+
+#[cfg(unix)]
+fn open_offline_org(
+    db: &IdentityDb,
+    owner: &mut Client,
+    root: &std::path::Path,
+) -> (PgIdentityRestore, Arc<dyn IdentityLedgerSink>) {
+    use maktab_server::auth::ledger_files::SingleTenantBindingLedger;
+
+    let root = root.canonicalize().unwrap();
+    for name in ["identity-revocations", "regional-binding-removals"] {
+        std::fs::create_dir(root.join(name)).unwrap();
+    }
+    let ledger = Arc::new(
+        SingleTenantBindingLedger::provision(
+            &root,
+            HomeRegion::Eu,
+            AuthEnvironment::Qa,
+            TenantId(T),
+            fresh(),
+        )
+        .unwrap(),
+    );
+    enable_history_lock(owner);
+    enable_org_operations(owner);
+    let client = Client::connect(&db.restore_url, NoTls).unwrap();
+    let (restore, started) =
+        PgIdentityRestore::open(HomeRegion::Eu, client, ledger.clone(), now()).unwrap();
+    assert_eq!(started, Startup::Ready { redone: 0 });
+    (restore, ledger)
+}
+
+#[cfg(unix)]
+#[test]
+fn interleaved_org_receipts_follow_one_sequence_and_keep_tenures_separate() {
+    use maktab_server::auth::MemberStatus::{Removed, Suspended};
+
+    const B: Uuid = Uuid::from_u128(0x1D_00B1);
+    fn member(owner: &mut Client, actor: Uuid) -> (String, Uuid) {
+        let row = owner
+            .query_one(
+                "SELECT status, tenure FROM org_members WHERE tenant_id=$1 AND actor_id=$2",
+                &[&T, &actor],
+            )
+            .unwrap();
+        (row.get(0), row.get(1))
+    }
+
+    let Some(db) = IdentityDb::with_fixture("org_interleaved", |owner| {
+        owner
+            .execute(
+                "INSERT INTO identities(id,iss,sub) VALUES ($1,$2,'second-subject')",
+                &[&B, &ISS],
+            )
+            .unwrap();
+        owner
+            .execute(
+                "INSERT INTO org_members(tenant_id,actor_id,role,status)
+                       VALUES ($1,$2,'member','active')",
+                &[&T, &B],
+            )
+            .unwrap();
+    }) else {
+        return;
+    };
+    let mut owner = db.superuser();
+    let dir = tempfile::tempdir().unwrap();
+    let (restore, ledger) = open_offline_org(&db, &mut owner, dir.path());
+    let revoke = |actor, tenure, status, time| {
+        restore.revoke_org_membership(TenantId(T), ActorId(actor), tenure, status, UnixTime(time))
+    };
+    let a = member(&mut owner, A).1;
+    let b = member(&mut owner, B).1;
+    assert_eq!(revoke(B, a, Removed, 40), Err(StoreError::Unavailable));
+    assert!(ledger.read_all().unwrap().is_empty());
+
+    // The wall clock runs backwards across the two actors.
+    revoke(A, a, Suspended, 30).unwrap();
+    let suspended_a = member(&mut owner, A).1;
+    assert_ne!(suspended_a, a);
+    assert_eq!(member(&mut owner, B), ("active".to_owned(), b));
+    revoke(B, b, Suspended, 20).unwrap();
+    assert_eq!(member(&mut owner, A), ("suspended".to_owned(), suspended_a));
+
+    // Save a snapshot with two applied IDs and a genuine new tenure for B.
+    owner
+        .execute(
+            "UPDATE org_members SET status='active' WHERE actor_id=$1",
+            &[&B],
+        )
+        .unwrap();
+    let later_b = member(&mut owner, B).1;
+    assert_ne!(later_b, b);
+    owner
+        .batch_execute(
+            "CREATE TABLE prefix_members AS TABLE org_members;
+             CREATE TABLE prefix_applied AS TABLE auth_ledger_applied;",
+        )
+        .unwrap();
+    revoke(A, suspended_a, Removed, 10).unwrap();
+    assert_eq!(member(&mut owner, B), ("active".to_owned(), later_b));
+    let history = ledger.read_all().unwrap();
+    let receipts: Vec<_> = history
+        .iter()
+        .map(|entry| {
+            let IdentityRevocation::RegionalMember {
+                actor,
+                tenure,
+                status,
+                sequence,
+                ..
+            } = entry.revocation
+            else {
+                panic!("unexpected receipt kind")
+            };
+            (sequence, actor.0, tenure, status)
+        })
+        .collect();
+    assert_eq!(
+        receipts,
+        [
+            (3, A, suspended_a, Removed),
+            (2, B, b, Suspended),
+            (1, A, a, Suspended)
+        ]
+    );
+
+    // A foreign tenure on just one actor blocks the entire recovery.
+    db.restore_elsewhere();
+    owner
+        .execute(
+            "UPDATE org_members SET tenure=$1 WHERE actor_id=$2",
+            &[&a, &B],
+        )
+        .unwrap();
+    assert_eq!(restore.reconcile(now()), Err(StoreError::Unavailable));
+    assert!(restore.fenced().unwrap());
+    assert!(flag(
+        &mut owner,
+        "SELECT NOT EXISTS (SELECT FROM auth_ledger_applied)"
+    ));
+    assert_eq!(member(&mut owner, A), ("active".to_owned(), a));
+
+    // Observe replay order at each update. Final statuses alone cannot
+    // distinguish a direct removal from suspension followed by removal.
+    db.restore_elsewhere();
+    owner.batch_execute(&format!(
+        "CREATE FUNCTION require_org_order() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+           IF (SELECT count(*) FROM public.auth_ledger_applied) <>
+              (CASE WHEN OLD.actor_id = '{A}' AND OLD.status='active' AND NEW.status='suspended' THEN 1
+                    WHEN OLD.actor_id = '{B}' AND OLD.status='active' AND NEW.status='suspended' THEN 2
+                    WHEN OLD.actor_id = '{A}' AND OLD.status='suspended' AND NEW.status='removed' THEN 3
+                    ELSE -1 END) THEN
+             RAISE EXCEPTION 'unexpected organization replay order';
+           END IF;
+           RETURN NEW;
+         END $$;
+         CREATE TRIGGER require_org_order BEFORE UPDATE ON org_members
+            FOR EACH ROW EXECUTE FUNCTION require_org_order();"
+    )).unwrap();
+    let full = restore.reconcile(now()).unwrap();
+    assert!(full.lifted && full.redone == 3);
+    assert_eq!(member(&mut owner, A).0, "removed");
+    let (status, replayed_b) = member(&mut owner, B);
+    assert_eq!(status, "suspended");
+    assert_ne!(replayed_b, b);
+    assert_eq!(restore.reconcile(now()).unwrap().redone, 0);
+
+    owner
+        .batch_execute(
+            "DELETE FROM seed_org_members;
+             INSERT INTO seed_org_members TABLE prefix_members;
+             INSERT INTO seed_auth_ledger_applied TABLE prefix_applied;",
+        )
+        .unwrap();
+    db.restore_elsewhere();
+    let partial = restore.reconcile(now()).unwrap();
+    assert!(partial.lifted && partial.redone == 1);
+    assert_eq!(member(&mut owner, A).0, "removed");
+    assert_eq!(member(&mut owner, B), ("active".to_owned(), later_b));
+    assert_eq!(ledger.read_all().unwrap(), history);
+}
+
+#[cfg(unix)]
+#[test]
+fn disabled_org_binding_requires_a_new_version_and_matching_settings() {
+    use maktab_server::clock::ManualClock;
+
+    let Some(db) = IdentityDb::with_fixture("org_reactivation", |_| {}) else {
+        return;
+    };
+    let mut owner = db.superuser();
+    let scope = regional_workspace(&mut owner, HomeRegion::Eu);
+    let dir = tempfile::tempdir().unwrap();
+    let (restore, ledger) = open_offline_org(&db, &mut owner, dir.path());
+    let recorder = IdentityRecorder::new(ledger.clone(), Arc::new(OsRandom));
+    let at = UnixTime(support::START_TIME);
+    let clock = ManualClock::new(at);
+    let evidence = removal_evidence(scope.region, "restore-user", "restore-subject");
+    let check = |version| restore.check_regional_membership(scope, version, &evidence, &clock);
+    let apply_binding = |binding_ver, enabled| {
+        recorder
+            .append(
+                fresh(),
+                IdentityRevocation::Binding {
+                    tenant: scope.tenant_id,
+                    binding_ver,
+                    enabled,
+                },
+                UnixTime(binding_ver),
+            )
+            .unwrap();
+        assert_eq!(
+            restore
+                .apply_missing(&ledger.read_all().unwrap(), at)
+                .unwrap(),
+            Some(1)
+        );
+    };
+    let denied = Err(StoreError::Unavailable);
+    assert_eq!(check(1), Ok(()));
+    apply_binding(2, false);
+    assert!(flag(
+        &mut owner,
+        "SELECT binding_ver=2 AND NOT enabled FROM org_identity_bindings"
+    ));
+
+    // Everything else matches. The applied disable must block both
+    // observation and fence lift even if someone flips the flag back.
+    owner.batch_execute(
+        "INSERT INTO organization_logins (tenant_id,issuer,client_id,enabled,binding_ver)
+         SELECT tenant_id,issuer,client_id,false,2 FROM org_members CROSS JOIN regional_auth_bindings;
+         UPDATE org_identity_bindings SET enabled=true;"
+    ).unwrap();
+    assert_eq!(check(2), denied);
+    assert_eq!(
+        restore.apply_missing(&ledger.read_all().unwrap(), at),
+        Err(StoreError::Unavailable)
+    );
+    restore.mark_restored().unwrap();
+    assert_eq!(restore.reconcile(at), Err(StoreError::Unavailable));
+    assert!(restore.fenced().unwrap());
+    owner
+        .batch_execute("UPDATE org_identity_bindings SET enabled=false")
+        .unwrap();
+    assert!(restore.reconcile(at).unwrap().lifted);
+
+    // A later receipt advances the version but replay never grants access.
+    apply_binding(3, true);
+    assert!(flag(
+        &mut owner,
+        "SELECT binding_ver=3 AND NOT enabled FROM org_identity_bindings"
+    ));
+    owner
+        .batch_execute("UPDATE org_identity_bindings SET enabled=true")
+        .unwrap();
+    assert_eq!(check(3), denied);
+    owner
+        .batch_execute("UPDATE organization_logins SET binding_ver=3")
+        .unwrap();
+    assert_eq!(check(2), denied);
+    assert_eq!(check(3), Ok(()));
+    restore.mark_restored().unwrap();
+    let current = restore.reconcile(at).unwrap();
+    assert!(current.lifted && current.redone == 0);
+    assert_eq!(check(3), Ok(()));
+
+    db.restore_elsewhere();
+    let older = restore.reconcile(at).unwrap();
+    assert!(older.lifted && older.redone == 2);
+    assert!(flag(
+        &mut owner,
+        "SELECT binding_ver=3 AND NOT enabled FROM org_identity_bindings"
+    ));
+    assert_eq!(check(3), denied);
+}
+
+#[cfg(unix)]
 #[test]
 fn org_revocation_replays_only_missing_receipts_and_never_regrants_a_tenure() {
     use maktab_server::auth::ledger_files::SingleTenantBindingLedger;
@@ -1692,17 +1984,7 @@ fn org_revocation_replays_only_missing_receipts_and_never_regrants_a_tenure() {
         let revoke = |id, status| restore.revoke_org_membership(tenant, actor, id, status, at);
         let denied = Err(StoreError::Unavailable);
         assert_eq!(revoke(initial, Suspended), denied);
-        owner.batch_execute(
-            "BEGIN;
-             GRANT maktab_preauth TO CURRENT_USER WITH INHERIT FALSE, SET TRUE;
-             SET LOCAL ROLE maktab_preauth;
-             GRANT EXECUTE ON FUNCTION public.auth_org_transition(uuid,uuid,uuid,text,boolean),
-                public.auth_matches_regional_member(uuid,uuid,text,text,text,text,text,text,bigint,bigint,uuid[])
-                TO maktab_identity_restore;
-             RESET ROLE;
-             REVOKE maktab_preauth FROM CURRENT_USER GRANTED BY CURRENT_USER;
-             COMMIT;"
-        ).unwrap();
+        enable_org_operations(&mut owner);
         assert_eq!(check(), Ok(()));
         assert_eq!(revoke(initial, Active), denied);
         assert_eq!(revoke(fresh(), Removed), denied);
