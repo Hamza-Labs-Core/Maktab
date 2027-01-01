@@ -113,6 +113,47 @@ def check_reader() -> None:
     fails(lambda: guides.Guide("nosos", sample(text, **{**pictures, "img/x-light@2x.png": png(40, 30)})))
     fails(lambda: guides.Guide("nosos", sample(text.replace("A window", " "), **pictures)))
 
+    # A long page gives its sections to pages of their own. Old addresses and links still lead to them.
+    for slug, file, split, order, sections in (
+        ("nosos", "03-write-and-format.md", ("tables-and-pages", "Tables, pictures and pages", "الجداول والصور والصفحات"),
+         ["write-and-format", "tables-and-pages", "sections-and-review", "references-and-tools"], (
+             ("Type", "الكتابة", "write-and-format"),
+             ("Edit a table inside a cell", "تعديل جدول داخل خلية", "tables-and-pages"),
+             ("Set up the page", "إعداد الصفحة", "tables-and-pages"),
+             ("Insert and update a field", "إدراج حقل وتحديثه", "sections-and-review"),
+             ("Charts, text boxes and shapes", "المخططات ومربعات النص والأشكال", "references-and-tools"),
+         )),
+        ("jadawel", "06-sort-filter-and-charts.md",
+         ("summaries-and-analysis", "Pivot tables, queries and analysis", "الجداول المحورية والاستعلامات والتحليل"),
+         ["sort-filter-and-charts", "charts-and-shapes", "summaries-and-analysis"], (
+             ("Sort and filter", "الفرز والتصفية", "sort-filter-and-charts"),
+             ("Insert a chart", "إدراج مخطط", "charts-and-shapes"),
+             ("Sales by month as a percentage of the total", "مبيعات كل شهر كنسبة من الإجمالي", "summaries-and-analysis"),
+             ("Forecast a series", "توقع سلسلة", "summaries-and-analysis"),
+         )),
+    ):
+        files = {}
+        for n, lang in enumerate(guides.LANGS):
+            heads = [x[n] for x in sections]
+            links = "".join(f"- [{h}]({file}#{guides.slugify(h)})\n" for h in heads)
+            files[f"{lang}/{file}"] = ("# T\n\n" + "\n".join(f"## {h}\n\nwords {i}\n" for i, h in enumerate(heads))).encode()
+            files[f"{lang}/12-links.md"] = f"# L\n\n{links}".encode()
+        guide = guides.Guide(slug, files)
+        for n, lang in enumerate(guides.LANGS):
+            pages = {p.slug: p for p in guide.pages[lang]}
+            assert list(pages) == [*order, "links"], (slug, lang, list(pages))
+            assert pages[split[0]].title == split[1 + n], (slug, lang, pages[split[0]].title)
+            for name in order:
+                heads = [x[n] for x in sections if x[2] == name]
+                assert [h[2] for h in pages[name].heads[1:]] == heads, (slug, lang, name)
+            old = guides.Renderer(guide, lang, pages[order[0]]).body()
+            linked = guides.Renderer(guide, lang, pages["links"]).body()
+            for x in sections:
+                anchor = guides.slugify(x[n])
+                assert old.count(f' id="{anchor}"') == 1, (slug, lang, anchor)
+                assert f'href="{x[2]}#{anchor}"' in linked, (slug, lang, anchor)
+                assert x[2] == order[0] or f'<li id="{anchor}"><a href="{x[2]}#{anchor}">' in old, (slug, lang, anchor)
+
 
 def check_refresh() -> None:
     """The rules of --refresh, on invented repositories."""
