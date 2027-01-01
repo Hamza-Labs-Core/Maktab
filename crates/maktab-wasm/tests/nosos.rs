@@ -5784,6 +5784,35 @@ fn typing_goes_on_after_a_refused_edit_and_outlives_its_worker() {
     }
 }
 
+/// A burst of letters in a paragraph of many runs, with characters of several code points and
+/// letters of both directions: they come out as typed, are one step to undo and redo with the
+/// word they go on with, and outlive their worker.
+#[test]
+fn a_burst_in_a_paragraph_of_many_runs_is_one_step_and_outlives_its_worker() {
+    const RUNS: usize = 300;
+    let part = "<w:r><w:rPr><w:sz w:val=\"36\"/></w:rPr><w:t>a</w:t></w:r>";
+    let file = docx(&format!("<w:p>{}</w:p>", part.repeat(RUNS)));
+    let old = "a".repeat(RUNS);
+    let burst = "e\u{301}\u{1F469}\u{200D}\u{1F467}\u{645}\u{64F} b".repeat(10);
+    assert!(burst.len() <= 256);
+    let mut tab = Tab::open(Made::Now, LocalFormat::Docx, &file);
+    let end = RUNS as u32;
+    tab.edit(typed_with(1, 0, end, "N", false, FormatPatch::default()).command);
+    tab.edit(typed(1, 0, end + 1, &burst).command);
+    let whole = (format!("{old}N{burst}"), vec![Some(18.0)]);
+    assert_eq!(tab.sizes(0), whole);
+    let done = tab.sup.fingerprint();
+    tab.edit(Command::Doc(DocEdit::Undo));
+    assert_eq!(tab.sizes(0).0, old, "one step");
+    tab.edit(Command::Doc(DocEdit::Redo));
+    assert_eq!(tab.sup.fingerprint(), done);
+    tab.change_worker(Made::Now);
+    assert_eq!(tab.stopped, None);
+    assert_eq!(tab.sup.stage(), Stage::Ready);
+    assert_eq!(tab.sup.fingerprint(), done);
+    assert_eq!(tab.sizes(0), whole);
+}
+
 /// The look from before Enter waits for text in the new paragraph, also past a refused edit.
 /// It is not taken to another paragraph, and is gone once anything else was done.
 #[test]

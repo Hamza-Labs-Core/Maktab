@@ -43,6 +43,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 mod caret;
 mod merge;
+mod typing;
 use caret::{Drawn, Place};
 
 /// The shell cuts a long text into parts of this size.
@@ -943,26 +944,10 @@ fn replace(
         if text.len() + edit.text.len() > MAX_INSERT_BYTES {
             return Err(WebErrorCode::Limit);
         }
-        // When the document is full, none of it stays.
-        session.begin_transaction();
-        // Letters typed at the caret start a typing run, or continue the run when the
-        // shell says so. Anything else stands alone.
-        if !join {
-            session.break_typing_coalesce();
-        }
-        // One after the other, as if each had come by itself: the engine joins letters only.
-        let mut at = DocPos::new(block, start);
-        for letter in edit.text.graphemes(true) {
-            match session.insert_text(at, letter, explicit.as_ref(), true) {
-                Ok(next) => at = next,
-                Err(message) => {
-                    session.rollback_transaction();
-                    return Err(error_code(message));
-                }
-            }
-        }
-        session.commit_transaction();
-        at
+        let first = DocPos::new(block, start);
+        let letters = edit.text.graphemes(true);
+        typing::type_letters(session, first, &edit.text, letters, explicit.as_ref(), join)
+            .map_err(error_code)?
     } else {
         let range = DocRange::new(DocPos::new(block, start), DocPos::new(block, end));
         let caret = session
