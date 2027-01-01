@@ -5887,6 +5887,113 @@ fn letters_refused_beside_locked_text_leave_nothing_and_outlive_their_worker() {
     }
 }
 
+/// Letters that came together can be several steps to undo: where changes are tracked, and
+/// where a letter moves the place of the next one. Undo stops between them, and the state there
+/// has in it how the paragraphs are set, just as after the same letters one by one. So it does
+/// where the typing branches off from there, and the next worker comes to the same states.
+#[test]
+fn undo_within_a_burst_knows_how_the_paragraphs_are_set() {
+    let settings: Related = (
+        "settings.xml",
+        "settings",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml",
+        format!("<w:settings xmlns:w=\"{W}\"><w:trackRevisions/></w:settings>").into_bytes(),
+    );
+    let tracked = docx_related(&paragraph("River", false), Some(&settings));
+    let signs = docx(&paragraph("a\u{1F469}\u{1F467}", false));
+    let letter =
+        |at, text: &str, join| typed_with(1, 0, at, text, join, FormatPatch::default()).command;
+    let cases = [
+        (
+            tracked,
+            letter(0, "ab", false),
+            [letter(0, "a", false), letter(1, "b", true)],
+            "aRiver",
+        ),
+        // The first letter makes one character of both signs, and the second goes before it.
+        (
+            signs,
+            letter(5, "\u{200D}x", false),
+            [letter(5, "\u{200D}", false), letter(1, "x", true)],
+            "a\u{1F469}\u{200D}\u{1F467}",
+        ),
+    ];
+    let undo = || Command::Doc(DocEdit::Undo);
+    let redo = || Command::Doc(DocEdit::Redo);
+    let center = Command::Span(SpanEdit {
+        from: (0, 0),
+        to: (0, 0),
+        change: SpanChange::Paragraph(ParagraphFormat::AlignCenter),
+    });
+    let before = |tab: &Tab| state_before_paragraphs(LocalFormat::Docx, tab.document());
+    for (file, burst, letters, between) in cases {
+        let mut together = Tab::open(Made::Now, LocalFormat::Docx, &file);
+        let mut apart = Tab::open(Made::Now, LocalFormat::Docx, &file);
+        let plain = together.sup.fingerprint();
+        assert_eq!(plain, before(&together));
+        for tab in [&mut together, &mut apart] {
+            tab.edit(center.clone());
+        }
+        let centered = together.sup.fingerprint();
+        assert_ne!(centered, before(&together));
+        together.edit(burst);
+        for letter in letters {
+            apart.edit(letter);
+        }
+        let whole = together.sup.fingerprint();
+        assert_eq!(whole, apart.sup.fingerprint());
+
+        // Between the letters, and where something else is typed from there.
+        for tab in [&mut together, &mut apart] {
+            tab.edit(undo());
+            assert_eq!(tab.sizes(0).0, between);
+        }
+        let middle = together.sup.fingerprint();
+        assert_eq!(middle, apart.sup.fingerprint());
+        assert_ne!(middle, before(&together));
+        for tab in [&mut together, &mut apart] {
+            tab.edit(redo());
+            assert_eq!(tab.sup.fingerprint(), whole);
+            tab.edit(undo());
+            tab.change_worker(Made::Now);
+            assert_eq!(tab.stopped, None, "{between}");
+            assert_eq!(tab.sup.stage(), Stage::Ready, "{between}");
+            assert_eq!(tab.sup.fingerprint(), middle);
+            // The worker itself is there as well, and not only what the shell was told.
+            let (_, _, worker) = tab.worker.as_ref().unwrap();
+            assert_eq!(worker.document().nosos.fingerprint(), Some(middle));
+            tab.edit(letter(0, "c", false));
+            assert_ne!(tab.sup.fingerprint(), before(tab));
+        }
+        let branch = together.sup.fingerprint();
+        assert_eq!(branch, apart.sup.fingerprint());
+
+        for tab in [&mut together, &mut apart] {
+            tab.change_worker(Made::Now);
+            assert_eq!(tab.stopped, None, "{between}");
+            assert_eq!(tab.sup.fingerprint(), branch);
+            // All the way back it is the state from before, and the setting can be done again.
+            for state in [middle, centered, plain] {
+                tab.edit(undo());
+                assert_eq!(tab.sup.fingerprint(), state, "{between}");
+            }
+            assert_eq!(plain, before(tab));
+            for state in [centered, middle, branch] {
+                tab.edit(redo());
+                assert_eq!(tab.sup.fingerprint(), state, "{between}");
+            }
+            // What is typed before the setting, after it was taken back, is as it always was.
+            for _ in 0..3 {
+                tab.edit(undo());
+            }
+            tab.edit(letter(0, "de", false));
+            assert_eq!(tab.sup.fingerprint(), before(tab), "{between}");
+            tab.edit(undo());
+            assert_eq!(tab.sup.fingerprint(), before(tab), "{between}");
+        }
+    }
+}
+
 /// The look from before Enter waits for text in the new paragraph, also past a refused edit.
 /// It is not taken to another paragraph, and is gone once anything else was done.
 #[test]

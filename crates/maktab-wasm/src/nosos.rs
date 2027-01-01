@@ -1770,14 +1770,19 @@ impl Open {
         self.reached.retain(|revision, _| kept.contains(revision));
     }
 
-    /// An edit led here from `before`. It set paragraphs, or goes on where some were set.
+    /// An edit led here from `before`. It set paragraphs, or goes on where some were set. Undo
+    /// can also stop between the two, where an edit is several steps to the engine, such as
+    /// letters that came together where changes are tracked. Only as many revisions are kept
+    /// as there are steps to undo or to do again.
     fn keep_set(&mut self, before: u64, command: &Command) {
         let now = self.session.revision();
         if now == before {
             return;
         }
         if sets_paragraphs(command) || self.set.contains(&before) {
-            self.set.insert(now);
+            // Every new revision has a higher number than the ones there were.
+            let steps = self.session.checkpoint_revisions().chain([now]);
+            self.set.extend(steps.filter(|revision| *revision > before));
         }
         if !self.set.is_empty() {
             let kept: HashSet<u64> = self.session.checkpoint_revisions().chain([now]).collect();
