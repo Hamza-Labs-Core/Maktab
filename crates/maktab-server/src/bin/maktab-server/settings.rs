@@ -147,7 +147,10 @@ impl Reader<'_> {
         let id = |s: String| uuid::Uuid::parse_str(&s).ok().filter(|id| !id.is_nil());
         let bytes = |s: String| <[u8; 32]>::try_from(STANDARD.decode(s).ok()?).ok();
         let origin = self.parsed("MAKTAB_LIVE_ORIGIN", |s| (s == site.origin()).then_some(()));
-        let client = self.parsed("MAKTAB_OIDC_CLIENT_ID", |s| ClientId::configured(&s).ok());
+        let client = self.parsed("MAKTAB_OIDC_CLIENT_ID", |s| {
+            ClientId::registered(site.environment(), site.region())
+                .filter(|client| client.as_str() == s)
+        });
         let secret = self.parsed("MAKTAB_OIDC_CLIENT_SECRET", |s| {
             (!s.trim().is_empty()).then(|| SecretString::new(s))
         });
@@ -474,7 +477,10 @@ mod tests {
                 "MAKTAB_LIVE_ORIGIN",
                 "https://eu.maktab.qa.hamzalabs.dev".into(),
             ),
-            ("MAKTAB_OIDC_CLIENT_ID", "live-qa".into()),
+            (
+                "MAKTAB_OIDC_CLIENT_ID",
+                "f1f371d7-6894-41f8-b7b9-5e37d1eaa26a".into(),
+            ),
             ("MAKTAB_OIDC_CLIENT_SECRET", SECRET.into()),
             ("MAKTAB_CHECKPOINT_DIR", dir.path().display().to_string()),
             ("MAKTAB_LIVE_TENANT", uuid::Uuid::from_u128(1).to_string()),
@@ -492,6 +498,15 @@ mod tests {
             .live
             .unwrap();
         assert!(live.operators.is_empty() && live.organization_secret.is_none());
+        for wrong in [
+            "81e568ad-d675-4afd-8a12-6662e0eab529", // US QA
+            "1251401b-717a-4bd3-82fb-20552e874fa3", // EU production
+            "d5f3e0f8-96bf-5421-8aa3-dfea26d18df1", // retired shared QA client
+        ] {
+            let mut other = all.clone();
+            other.insert("MAKTAB_OIDC_CLIENT_ID", wrong.into());
+            assert_eq!(problems(&other), ["MAKTAB_OIDC_CLIENT_ID is invalid"]);
+        }
         all.insert("MAKTAB_LIVE_OPERATORS", r#"["user-1"]"#.into());
         all.insert("MAKTAB_ORGANIZATION_SECRET", SECRET.into());
         let live = serve(&|name| all.get(name).cloned())
