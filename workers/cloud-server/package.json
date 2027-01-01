@@ -1,6 +1,7 @@
 {
   "name": "@maktab/cloud-server",
   "private": true,
+  "license": "MPL-2.0",
   "type": "module",
   "dependencies": {
     "@neondatabase/serverless": "1.0.2",

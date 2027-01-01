@@ -3,6 +3,7 @@ name = "maktab-agent"
 description = "Agent tools for local documents: five engines, MCP over stdio and a command line"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lints]
