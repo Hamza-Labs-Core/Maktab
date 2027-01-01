@@ -14,7 +14,12 @@
 //! Where the two readers could understand a file differently, this one refuses it: document
 //! types, encodings other than UTF-8, Strict Open XML, a WordprocessingML prefix other than
 //! `w`, line breaks that an XML parser would normalize, a `gridSpan` that is not a whole
-//! number, and a comment at the end of the archive. Only DOCX is supported.
+//! number, relationships of a part that is not there, and a comment at the end of the archive.
+//!
+//! Text that Word hides (`vanish`, `specVanish` and hidden rows, also through a style) and
+//! tracked deletions of rows and cells are refused too. The browser's reader would show them,
+//! and a document without them would have other digests. Other ways to make text hard to see,
+//! such as white or tiny letters, are not looked for. Only DOCX is supported.
 
 use super::template_sanitize::xml::{parse_any, NS_CT, NS_REL, NS_W};
 use maktab_collab::preservation::{
@@ -33,6 +38,12 @@ pub const MAX_BYTES: usize = 25_000_000;
 /// The most paragraphs, tables and cells of a shared document.
 pub const MAX_NODES: usize = 50_000;
 const MAX_ENTRIES: usize = 20_000;
+/// The last row or column that the shared document has a place for: five digits.
+const MAX_PLACE: u64 = 99_999;
+/// The longest name of a style, in UTF-16 units.
+const MAX_STYLE: usize = 1_000;
+/// Styles based on each other. Word itself stops long before this.
+const MAX_STYLE_CHAIN: usize = 64;
 
 const TYPES: &str = "[Content_Types].xml";
 const MAIN_TYPE: &str =
@@ -46,10 +57,13 @@ pub enum NativeReviewError {
     Unreadable,
     /// The browser could read this file differently.
     Ambiguous,
+    /// The file has hidden or deleted content that a shared document would show, or something
+    /// else that one cannot hold.
+    Unsupported,
     /// The file is not the one that the digests name.
     Mismatch,
 }
-use NativeReviewError::{Ambiguous, Mismatch, TooLarge, Unreadable};
+use NativeReviewError::{Ambiguous, Mismatch, TooLarge, Unreadable, Unsupported};
 type Result<T> = std::result::Result<T, NativeReviewError>;
 
 impl fmt::Display for NativeReviewError {
@@ -58,6 +72,7 @@ impl fmt::Display for NativeReviewError {
             TooLarge => "the original is too large",
             Unreadable => "the original is not a readable DOCX",
             Ambiguous => "the original has markup that readers understand differently",
+            Unsupported => "the original has content that cannot be shared as it is",
             Mismatch => "the original does not match its digests",
         })
     }
@@ -103,7 +118,7 @@ pub fn verify_docx(bytes: &[u8], source: Digest, manifest: Digest) -> Result<Nat
 pub fn inspect_docx(bytes: &[u8]) -> Result<NativeReview> {
     let package = Package::open(bytes)?;
     let main = package.check()?;
-    let document = visible(package.part(&main)?)?;
+    let document = visible(package.part(&main)?, &Styles::read(&package, &main)?)?;
     let document = serde_json::to_vec(&document).map_err(|_| Unreadable)?;
 
     let mut parts: Vec<String> = package.0.into_keys().collect();
@@ -241,6 +256,14 @@ impl Package {
         self.0.get(name).map(Vec::as_slice).ok_or(Unreadable)
     }
 
+    /// The part that a relationship names, as it is written or with its escapes decoded.
+    fn target(&self, link: &Link) -> Result<&[u8]> {
+        match self.0.get(&link.path) {
+            Some(part) => Ok(part),
+            None => self.part(&decode_uri(&link.path)?),
+        }
+    }
+
     /// Every part has a type and every internal relationship a target. Returns the name of the
     /// main part.
     fn check(&self) -> Result<String> {
@@ -273,13 +296,18 @@ impl Package {
                 return Err(Unreadable);
             }
         }
-        for name in self.0.keys().filter(|name| name.ends_with(".rels")) {
-            for link in self.relations(&owner(name))? {
-                if !self.0.contains_key(&link.path)
-                    && !self.0.contains_key(&decode_uri(&link.path)?)
-                {
-                    return Err(Unreadable);
-                }
+        for name in self.0.keys() {
+            if !name.to_lowercase().ends_with(".rels") {
+                continue;
+            }
+            // Word does not tell capitals from small letters in these names. It would follow
+            // relationships that the browser and this reader never see.
+            let owner = owner(name);
+            if !name.ends_with(".rels") || !owner.is_empty() && !self.0.contains_key(&owner) {
+                return Err(Ambiguous);
+            }
+            for link in self.relations(&owner)? {
+                self.target(&link)?;
             }
         }
         let main = self
@@ -460,22 +488,274 @@ fn on(node: Option<Node<'_, '_>>) -> Result<bool> {
     Ok(node.is_some() && !matches!(val(node)?, Some("0" | "false" | "off" | "none")))
 }
 
-fn visible(bytes: &[u8]) -> Result<Document> {
+/// What Word hides, as in the template cleaner. `webHidden` text is on the page.
+const HIDING: [&str; 2] = ["vanish", "specVanish"];
+
+/// Refuse these elements where only some readers find them. The browser skips alternative
+/// content.
+fn no_alternative(node: Node<'_, '_>, names: &[&str]) -> Result<()> {
+    let hidden = node
+        .children()
+        .filter(|kid| kid.tag_name().name() == "AlternateContent")
+        .flat_map(|kid| kid.children())
+        .flat_map(|choice| choice.children())
+        .map(|kid| kid.tag_name().name())
+        .any(|name| name == "AlternateContent" || names.contains(&name));
+    if hidden {
+        return Err(Unsupported);
+    }
+    Ok(())
+}
+
+/// A switch that decides whether something is hidden. An unknown value is not guessed.
+fn switch(node: Node<'_, '_>) -> Result<bool> {
+    match val(Some(node))? {
+        None | Some("1" | "true" | "on") => Ok(true),
+        Some("0" | "false" | "off") => Ok(false),
+        Some(_) => Err(Ambiguous),
+    }
+}
+
+/// What these properties themselves say. If they say it twice, hiding wins.
+fn says(look: Option<Node<'_, '_>>, name: &str) -> Result<Option<bool>> {
+    let Some(look) = look else {
+        return Ok(None);
+    };
+    no_alternative(look, &[name])?;
+    let mut out = None;
+    for node in all(look, NS_W, name)? {
+        out = Some(switch(node)? || out == Some(true));
+    }
+    Ok(out)
+}
+
+fn hides(look: Option<Node<'_, '_>>) -> Result<[Option<bool>; 2]> {
+    let [vanish, spec] = HIDING.map(|name| says(look, name));
+    Ok([vanish?, spec?])
+}
+
+struct Style {
+    kind: String,
+    based_on: Option<String>,
+    own: [Option<bool>; 2],
+    /// Anywhere in a table style, its conditions such as the first row included.
+    table: [bool; 2],
+    row: bool,
+}
+
+/// What one part with styles hides.
+#[derive(Default)]
+struct Sheet {
+    base: [bool; 2],
+    styles: BTreeMap<String, Style>,
+    defaults: BTreeMap<String, String>,
+}
+
+impl Sheet {
+    fn read(bytes: &[u8]) -> Result<Self> {
+        let doc = parse_any(bytes).map_err(|_| Unreadable)?;
+        let root = doc.root_element();
+        if !named(root, NS_W, "styles")? {
+            return Err(Unreadable);
+        }
+        if root
+            .descendants()
+            .any(|node| node.tag_name().name() == "AlternateContent")
+        {
+            return Err(Unsupported);
+        }
+        let base = path(Some(root), &["docDefaults", "rPrDefault", "rPr"])?;
+        let mut out = Self {
+            base: hides(base)?.map(|hide| hide == Some(true)),
+            ..Self::default()
+        };
+        for node in all(root, NS_W, "style")? {
+            let Some(id) = node.attribute((NS_W, "styleId")) else {
+                continue;
+            };
+            let kind = node.attribute((NS_W, "type")).unwrap_or("paragraph");
+            let own = hides(one(node, "rPr")?)?;
+            let mut style = Style {
+                kind: kind.to_owned(),
+                based_on: val(one(node, "basedOn")?)?.map(str::to_owned),
+                own,
+                table: own.map(|hide| hide == Some(true)),
+                row: says(one(node, "trPr")?, "hidden")? == Some(true),
+            };
+            for part in all(node, NS_W, "tblStylePr")? {
+                for (slot, hide) in style.table.iter_mut().zip(hides(one(part, "rPr")?)?) {
+                    *slot |= hide == Some(true);
+                }
+                style.row |= says(one(part, "trPr")?, "hidden")? == Some(true);
+            }
+            if matches!(node.attribute((NS_W, "default")), Some("1" | "true" | "on")) {
+                out.defaults.insert(kind.to_owned(), id.to_owned());
+            }
+            if out.styles.insert(id.to_owned(), style).is_some() {
+                return Err(Ambiguous);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether a style, or the default one in its place, hides text and rows.
+    fn hides(&self, kind: &str, id: Option<&str>) -> Result<([bool; 2], bool)> {
+        let mut at = id
+            .filter(|id| self.styles.get(*id).is_some_and(|style| style.kind == kind))
+            .or_else(|| self.defaults.get(kind).map(String::as_str));
+        let (mut own, mut table, mut row) = ([None; 2], [false; 2], false);
+        for _ in 0..MAX_STYLE_CHAIN {
+            let Some(style) = at.and_then(|id| self.styles.get(id)) else {
+                let own = own.map(|hide| hide == Some(true));
+                return Ok((if kind == "table" { table } else { own }, row));
+            };
+            for (slot, hide) in own.iter_mut().zip(style.own) {
+                *slot = slot.or(hide);
+            }
+            for (slot, hide) in table.iter_mut().zip(style.table) {
+                *slot |= hide;
+            }
+            row |= style.row;
+            at = style.based_on.as_deref();
+        }
+        Err(Ambiguous)
+    }
+}
+
+/// The styles that Word reads, and the copy of them for Word 2007.
+struct Styles(Vec<Sheet>);
+
+impl Styles {
+    fn read(package: &Package, main: &str) -> Result<Self> {
+        let mut seen = BTreeSet::new();
+        let mut sheets = Vec::new();
+        for link in package.relations(main)? {
+            if !matches!(link.kind.as_str(), "styles" | "stylesWithEffects") {
+                continue;
+            }
+            sheets.push(Sheet::read(package.target(&link)?)?);
+            if !seen.insert(link.kind) {
+                return Err(Ambiguous);
+            }
+        }
+        Ok(Self(sheets))
+    }
+}
+
+/// What the styles around a run hide. If any of them hides it, only the run itself can say
+/// otherwise. Word can show a little more than this: two such styles may cancel each other.
+#[derive(Clone, Copy)]
+struct Scope<'s> {
+    styles: &'s Styles,
+    hides: [bool; 2],
+}
+
+impl<'s> Scope<'s> {
+    fn new(styles: &'s Styles) -> Self {
+        let mut hides = [false; 2];
+        for sheet in &styles.0 {
+            hides = [hides[0] || sheet.base[0], hides[1] || sheet.base[1]];
+        }
+        Self { styles, hides }
+    }
+
+    /// Inside something with this style, and whether the style hides rows.
+    fn with(mut self, kind: &str, id: Option<&str>) -> Result<(Self, bool)> {
+        let mut rows = false;
+        for sheet in &self.styles.0 {
+            let (hides, row) = sheet.hides(kind, id)?;
+            self.hides = [self.hides[0] || hides[0], self.hides[1] || hides[1]];
+            rows |= row;
+        }
+        Ok((self, rows))
+    }
+
+    fn paragraph(self, block: Node<'_, '_>) -> Result<Self> {
+        no_alternative(block, &["pPr"])?;
+        let look = one(block, "pPr")?;
+        if let Some(look) = look {
+            no_alternative(look, &["pStyle"])?;
+        }
+        Ok(self.with("paragraph", val(path(look, &["pStyle"])?)?)?.0)
+    }
+
+    /// Refuse a run with words that Word does not show.
+    fn shows(self, run: Node<'_, '_>) -> Result<()> {
+        no_alternative(run, &["rPr"])?;
+        let look = one(run, "rPr")?;
+        if let Some(look) = look {
+            no_alternative(look, &["rStyle"])?;
+        }
+        let style = val(path(look, &["rStyle"])?)?;
+        let inherited = self.with("character", style)?.0.hides;
+        for (own, inherited) in hides(look)?.into_iter().zip(inherited) {
+            if own.unwrap_or(inherited) {
+                return Err(Unsupported);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The rows of a table and what its style hides. A hidden or deleted row is refused, whatever
+/// is in it.
+fn rows<'a, 'i, 's>(
+    table: Node<'a, 'i>,
+    scope: Scope<'s>,
+) -> Result<(Vec<Node<'a, 'i>>, Scope<'s>)> {
+    no_alternative(table, &["tblPr", "tr"])?;
+    let look = one(table, "tblPr")?;
+    if let Some(look) = look {
+        no_alternative(look, &["tblStyle"])?;
+    }
+    let (scope, hidden) = scope.with("table", val(path(look, &["tblStyle"])?)?)?;
+    let rows = all(table, NS_W, "tr")?;
+    for row in &rows {
+        no_alternative(*row, &["trPr"])?;
+        let mut own = None;
+        for look in all(*row, NS_W, "trPr")? {
+            no_alternative(look, &["del"])?;
+            if one(look, "del")?.is_some() {
+                return Err(Unsupported);
+            }
+            own = says(Some(look), "hidden")?.or(own);
+        }
+        if own.unwrap_or(hidden) {
+            return Err(Unsupported);
+        }
+    }
+    Ok((rows, scope))
+}
+
+/// Refuse a cell whose deletion was tracked.
+fn kept(tc: Node<'_, '_>) -> Result<()> {
+    no_alternative(tc, &["tcPr"])?;
+    if let Some(look) = one(tc, "tcPr")? {
+        no_alternative(look, &["cellDel"])?;
+        if one(look, "cellDel")?.is_some() {
+            return Err(Unsupported);
+        }
+    }
+    Ok(())
+}
+
+fn visible(bytes: &[u8], styles: &Styles) -> Result<Document> {
     let doc = parse_any(bytes).map_err(|_| Unreadable)?;
     let root = doc.root_element();
     if !named(root, NS_W, "document")? {
         return Err(Unreadable);
     }
     let body = one(root, "body")?.ok_or(Unreadable)?;
+    let scope = Scope::new(styles);
     let mut found = Vec::new();
     blocks(body, &mut found)?;
     let mut nodes = Vec::new();
     for (count, block) in found.into_iter().enumerate() {
         let reference = count.to_string();
         if block.tag_name().name() == "p" {
-            push(&mut nodes, paragraph(block, reference)?)?;
+            push(&mut nodes, paragraph(block, reference, scope)?)?;
         } else {
-            table(block, reference, &mut nodes)?;
+            table(block, reference, scope, &mut nodes)?;
         }
     }
     // The browser starts no shared document from nothing.
@@ -511,7 +791,7 @@ fn blocks<'a, 'i>(node: Node<'a, 'i>, out: &mut Vec<Node<'a, 'i>>) -> Result<()>
     Ok(())
 }
 
-fn paragraph(block: Node<'_, '_>, reference: String) -> Result<Block> {
+fn paragraph(block: Node<'_, '_>, reference: String, scope: Scope<'_>) -> Result<Block> {
     let look = one(block, "pPr")?;
     let align = match val(path(look, &["jc"])?)? {
         Some("center") => Some("center"),
@@ -527,21 +807,36 @@ fn paragraph(block: Node<'_, '_>, reference: String) -> Result<Block> {
     } else {
         None
     };
+    let style = val(path(look, &["pStyle"])?)?.filter(|style| !style.is_empty());
+    if style.is_some_and(|style| style.encode_utf16().count() > MAX_STYLE) {
+        return Err(TooLarge);
+    }
     let attrs = Attrs {
         dir: on(path(look, &["bidi"])?)?.then_some("rtl"),
         align,
-        style: val(path(look, &["pStyle"])?)?
-            .filter(|style| !style.is_empty())
-            .map(str::to_owned),
+        style: style.map(str::to_owned),
         list,
         ..Attrs::default()
     };
     let mut parts = Vec::new();
-    runs(block, &mut parts)?;
-    Ok(formatted(reference, None, "paragraph", attrs, parts))
+    runs(block, scope.paragraph(block)?, &mut parts)?;
+    formatted(reference, None, "paragraph", attrs, parts)
 }
 
-fn table(block: Node<'_, '_>, reference: String, nodes: &mut Vec<Block>) -> Result<()> {
+/// A row or column of a cell.
+fn place(at: u64) -> Result<String> {
+    if at > MAX_PLACE {
+        return Err(TooLarge);
+    }
+    Ok(at.to_string())
+}
+
+fn table(
+    block: Node<'_, '_>,
+    reference: String,
+    scope: Scope<'_>,
+    nodes: &mut Vec<Block>,
+) -> Result<()> {
     push(
         nodes,
         Block {
@@ -553,7 +848,8 @@ fn table(block: Node<'_, '_>, reference: String, nodes: &mut Vec<Block>) -> Resu
             runs: None,
         },
     )?;
-    for (row, tr) in all(block, NS_W, "tr")?.into_iter().enumerate() {
+    let (rows, scope) = rows(block, scope)?;
+    for (row, tr) in rows.into_iter().enumerate() {
         let mut cells = Vec::new();
         for kid in tr.children() {
             if named(kid, NS_W, "tc")? {
@@ -570,8 +866,8 @@ fn table(block: Node<'_, '_>, reference: String, nodes: &mut Vec<Block>) -> Resu
             blocks(tc, &mut inside)?;
             let first = path(inside.first().copied(), &["pPr", "bidi"])?;
             let attrs = Attrs {
-                row: Some(row.to_string()),
-                col: Some(col.to_string()),
+                row: Some(place(row as u64)?),
+                col: Some(place(col)?),
                 dir: on(first)?.then_some("rtl"),
                 ..Attrs::default()
             };
@@ -582,8 +878,8 @@ fn table(block: Node<'_, '_>, reference: String, nodes: &mut Vec<Block>) -> Resu
                     Some(reference.clone()),
                     "cell",
                     attrs,
-                    cell(tc)?,
-                ),
+                    cell(tc, scope)?,
+                )?,
             )?;
             col += span(tc)?;
         }
@@ -604,7 +900,8 @@ fn span(tc: Node<'_, '_>) -> Result<u64> {
 }
 
 /// The runs of a cell. Runs of different paragraphs stay apart, even if they look the same.
-fn cell(tc: Node<'_, '_>) -> Result<Vec<Run>> {
+fn cell(tc: Node<'_, '_>, scope: Scope<'_>) -> Result<Vec<Run>> {
+    kept(tc)?;
     let plain = |text| Run {
         text,
         marks: Marks::default(),
@@ -618,30 +915,31 @@ fn cell(tc: Node<'_, '_>) -> Result<Vec<Run>> {
         }
         if part.tag_name().name() == "p" {
             let mut own = Vec::new();
-            runs(part, &mut own)?;
+            runs(part, scope.paragraph(part)?, &mut own)?;
             out.append(&mut own);
             continue;
         }
-        let mut rows = Vec::new();
-        for tr in all(part, NS_W, "tr")? {
+        let mut lines = Vec::new();
+        let (rows, scope) = rows(part, scope)?;
+        for tr in rows {
             let mut columns = Vec::new();
             for tc in all(tr, NS_W, "tc")? {
                 columns.push(
-                    cell(tc)?
+                    cell(tc, scope)?
                         .into_iter()
                         .map(|run| run.text)
                         .collect::<String>(),
                 );
             }
-            rows.push(columns.join("\t"));
+            lines.push(columns.join("\t"));
         }
-        out.push(plain(rows.join("\n")));
+        out.push(plain(lines.join("\n")));
     }
     Ok(out)
 }
 
 /// The words that are on the page. What was deleted or moved away is not.
-fn runs(node: Node<'_, '_>, out: &mut Vec<Run>) -> Result<()> {
+fn runs(node: Node<'_, '_>, scope: Scope<'_>, out: &mut Vec<Run>) -> Result<()> {
     for kid in node.children().filter(Node::is_element) {
         let name = kid.tag_name().name();
         match name {
@@ -649,7 +947,7 @@ fn runs(node: Node<'_, '_>, out: &mut Vec<Run>) -> Result<()> {
             "ins" | "moveTo" | "hyperlink" | "smartTag" | "sdt" | "sdtContent" | "fldSimple"
                 if named(kid, NS_W, name)? =>
             {
-                runs(kid, out)?;
+                runs(kid, scope, out)?;
                 continue;
             }
             _ => continue,
@@ -677,6 +975,7 @@ fn runs(node: Node<'_, '_>, out: &mut Vec<Run>) -> Result<()> {
         if text.is_empty() {
             continue;
         }
+        scope.shows(kid)?;
         match out.last_mut() {
             Some(last) if last.marks == marks => last.text.push_str(&text),
             _ => out.push(Run { text, marks }),
@@ -702,16 +1001,18 @@ fn formatted(
     kind: &'static str,
     attrs: Attrs,
     parts: Vec<Run>,
-) -> Block {
-    Block {
+) -> Result<Block> {
+    let marked = parts.iter().any(|run| run.marks != Marks::default());
+    // An empty table between formatted words. The shared document has no run without words.
+    if marked && parts.iter().any(|run| run.text.is_empty()) {
+        return Err(Unsupported);
+    }
+    Ok(Block {
         reference,
         parent,
         kind,
         attrs: Some(attrs),
         text: Some(parts.iter().map(|run| run.text.as_str()).collect()),
-        runs: parts
-            .iter()
-            .any(|run| run.marks != Marks::default())
-            .then_some(parts),
-    }
+        runs: marked.then_some(parts),
+    })
 }

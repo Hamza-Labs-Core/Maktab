@@ -54,7 +54,11 @@ fn text(bytes: &[u8]) -> Result<&str, DriveError> {
                 .strip_prefix('=')
                 .ok_or_else(invalid)?
                 .trim_start();
-            let quote = value.chars().next().ok_or_else(invalid)?;
+            let quote = value
+                .chars()
+                .next()
+                .filter(|quote| matches!(quote, '"' | '\''))
+                .ok_or_else(invalid)?;
             let value = value[1..].split(quote).next().unwrap_or_default();
             if !value.eq_ignore_ascii_case("utf-8") && !value.eq_ignore_ascii_case("utf8") {
                 return Err(refuse(TemplateRefusal::TextEncoding));

@@ -357,6 +357,7 @@ fn word_cases() -> Vec<Case> {
         gone("w_zip_comment", n, with_comment(doc(&text("", "ok"), ""), s)),
         refused("w_utf16", n, lone_document(utf16), TemplateRefusal::TextEncoding),
         refused("w_utf7_decl", n, lone_document(format!(r#"<?xml version="1.0" encoding="UTF-7"?>{vanished}"#).into_bytes()), TemplateRefusal::TextEncoding),
+        refused("w_decl_quote", n, lone_document(format!(r#"<?xml version="1.0" encoding=“UTF-8”?>{vanished}"#).into_bytes()), TemplateRefusal::Damaged),
         refused("w_strict", n, lone_document(strict.into_bytes()), TemplateRefusal::StrictFormat),
         gone("w_case_rels", n, with_styles("word/_rels/document.xml.rels", "word/Styles.xml", "styles.xml")),
         gone("w_rels_case", n, with_styles("word/_rels/Document.xml.rels", "word/styles.xml", "styles.xml")),

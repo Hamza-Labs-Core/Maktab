@@ -3,7 +3,10 @@
 //! Node 22 is needed; without it these tests fail, they are not skipped.
 #![cfg(not(target_arch = "wasm32"))]
 
-use maktab_collab::preservation::zip_sandbox::build_zip_archive;
+use maktab_collab::preservation::{
+    inventory::SandboxBudgets,
+    zip_sandbox::{build_zip_archive, read_zip_entries},
+};
 use maktab_protocol::collab::Digest;
 use maktab_server::drive::native_review::{
     inspect_docx, verify_docx, NativeReviewError, MAX_BYTES, MAX_NODES,
@@ -151,7 +154,7 @@ fn formatting_revisions_tables_and_part_order_read_as_in_the_browser() {
     );
     let tables = word(
         r#"<w:tbl><w:tblPr/><w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>أ</w:t></w:r></w:p><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>ب</w:t></w:r></w:p></w:tc><w:sdt><w:sdtContent><w:tc><w:p/></w:tc></w:sdtContent></w:sdt></w:tr>
-          <w:tr><w:trPr><w:del w:id="1"/></w:trPr><w:tc><w:p><w:del w:id="2"><w:r><w:t>SECRET</w:t></w:r></w:del></w:p></w:tc><w:tc><w:tcPr><w:gridSpan w:val="0"/></w:tcPr>
+          <w:tr><w:trPr><w:ins w:id="1"/></w:trPr><w:tc><w:p><w:del w:id="2"><w:r><w:t>SECRET</w:t></w:r></w:del></w:p></w:tc><w:tc><w:tcPr><w:gridSpan w:val="0"/></w:tcPr>
             <w:tbl><w:tr><w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p><w:p><w:r><w:t>2</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:i/><w:t>3</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:t>4</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:r><w:t>5</w:t></w:r></w:p></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl><w:tbl/>"#,
     );
     // A byte order mark and Word's line break after the declaration, and names that sort
@@ -393,6 +396,18 @@ fn damaged_and_ambiguous_files_are_refused() {
         ),
         ("archive comment", comment, Ambiguous, false),
         (
+            "relationships of no part",
+            package(&p, &[("word/_rels/Document.xml.rels", links("").as_str())]),
+            Ambiguous,
+            false,
+        ),
+        (
+            "declaration without real quotes",
+            package(&format!("<?xml version=\"1.0\" encoding=“UTF-8”?>{p}"), &[]),
+            Unreadable,
+            false,
+        ),
+        (
             "too many paragraphs",
             word(&"<w:p/>".repeat(MAX_NODES + 1)),
             TooLarge,
@@ -435,5 +450,249 @@ fn only_the_announced_file_passes_and_nothing_shows_its_words() {
     assert_eq!(
         verify_docx(&other, other_source, manifest).unwrap_err(),
         NativeReviewError::Mismatch
+    );
+}
+
+/// A document with its styles.
+fn styled(body: &str, styles: &str) -> Vec<u8> {
+    package(
+        &document(body),
+        &[
+            (
+                "word/styles.xml",
+                format!(r#"<w:styles xmlns:w="{W}">{styles}</w:styles>"#).as_str(),
+            ),
+            (
+                "word/_rels/document.xml.rels",
+                links(r#"<Relationship Id="s" Type="x/styles" Target="%73tyles.xml"/>"#).as_str(),
+            ),
+        ],
+    )
+}
+
+const STYLES: &str = r#"<w:style w:type="paragraph" w:styleId="Hidden"><w:rPr><w:vanish/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="Child"><w:basedOn w:val="Hidden"/></w:style>
+  <w:style w:type="paragraph" w:styleId="Shown"><w:basedOn w:val="Hidden"/><w:rPr><w:vanish w:val="0"/></w:rPr></w:style>
+  <w:style w:type="character" w:styleId="Word"><w:rPr><w:specVanish w:val="true"/></w:rPr></w:style>
+  <w:style w:type="table" w:styleId="Table"><w:tblStylePr w:type="firstRow"><w:rPr><w:vanish/></w:rPr></w:tblStylePr></w:style>
+  <w:style w:type="table" w:styleId="Row"><w:trPr><w:hidden/></w:trPr></w:style>"#;
+
+#[test]
+fn hidden_text_and_deleted_rows_are_refused() {
+    let mut cases: Vec<(String, Vec<u8>)> = Vec::new();
+    // Left to right and right to left, and between, before and after what is shown.
+    for (bidi, shown, secret) in [("", "shown", "SECRET"), ("<w:bidi/>", "ظاهر", "سر")] {
+        let run = |look: &str| format!("<w:r><w:rPr>{look}</w:rPr><w:t>{secret}</w:t></w:r>");
+        let p = |style: &str, runs: &str| format!("<w:p><w:pPr>{style}{bidi}</w:pPr>{runs}</w:p>");
+        let style = |id: &str| format!(r#"<w:pStyle w:val="{id}"/>"#);
+        let ok = p("", &format!("<w:r><w:t>{shown}</w:t></w:r>"));
+        let cell = |content: &str| format!("<w:tc>{content}</w:tc>");
+        let table = |look: &str, row: &str, cells: &str| {
+            format!("<w:tbl><w:tblPr>{look}</w:tblPr><w:tr>{row}{cells}</w:tr></w:tbl>")
+        };
+        let deleted = r#"<w:trPr><w:del w:id="1"/></w:trPr>"#;
+        let hidden = p("", &run("<w:vanish/>"));
+        let mut add = |name: &str, body: String| {
+            cases.push((format!("{name} {bidi}"), styled(&body, STYLES)));
+        };
+        add("first", format!("{hidden}{ok}"));
+        add("middle", format!("{ok}{hidden}{ok}"));
+        add("last", format!("{ok}{hidden}"));
+        add("only", hidden.clone());
+        add("spec", p("", &run("<w:specVanish/>")));
+        add("twice", p("", &run(r#"<w:vanish w:val="0"/><w:vanish/>"#)));
+        add(
+            "inserted",
+            p("", &format!("<w:ins>{}</w:ins>", run("<w:vanish/>"))),
+        );
+        add("paragraph style", p(&style("Hidden"), &run("")));
+        add("inherited style", p(&style("Child"), &run("")));
+        add(
+            "character style",
+            p("", &run(r#"<w:rStyle w:val="Word"/>"#)),
+        );
+        add("cell", table("", "", &cell(&hidden)));
+        add(
+            "table style",
+            table(r#"<w:tblStyle w:val="Table"/>"#, "", &cell(&ok)),
+        );
+        add(
+            "row style",
+            table(r#"<w:tblStyle w:val="Row"/>"#, "", &cell(&ok)),
+        );
+        add(
+            "hidden row",
+            table("", "<w:trPr><w:hidden/></w:trPr>", &cell(&ok)),
+        );
+        add("deleted row", table("", deleted, &cell(&ok)));
+        add("deleted empty row", table("", deleted, &cell("<w:p/>")));
+        add(
+            "deleted nested row",
+            table(
+                "",
+                "",
+                &cell(&format!("{}<w:p/>", table("", deleted, &cell(&ok)))),
+            ),
+        );
+        add(
+            "deleted cell",
+            table(
+                "",
+                "",
+                &cell(&format!(r#"<w:tcPr><w:cellDel w:id="1"/></w:tcPr>{ok}"#)),
+            ),
+        );
+        add(
+            "alternative",
+            p(
+                "",
+                &format!(
+                    r#"<w:r><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="w"><w:rPr><w:vanish/></w:rPr></mc:Choice></mc:AlternateContent><w:t>{secret}</w:t></w:r>"#
+                ),
+            ),
+        );
+        let defaults = "<w:docDefaults><w:rPrDefault><w:rPr><w:vanish/></w:rPr></w:rPrDefault></w:docDefaults>";
+        cases.push((format!("defaults {bidi}"), styled(&ok, defaults)));
+        let default = r#"<w:style w:type="paragraph" w:default="1" w:styleId="N"><w:rPr><w:vanish/></w:rPr></w:style>"#;
+        cases.push((format!("default style {bidi}"), styled(&ok, default)));
+    }
+
+    // The real files, changed at the start and at the end.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/web/fixtures/desktop");
+    for name in ["Loom Yard.docx", "دار الخزف.docx"] {
+        let bytes = std::fs::read(root.join(name)).unwrap();
+        let entries = read_zip_entries(&bytes, SandboxBudgets::default()).unwrap();
+        let main = entries
+            .iter()
+            .find(|entry| entry.name == "word/document.xml")
+            .unwrap();
+        let text = std::str::from_utf8(&main.bytes).unwrap();
+        let look = |words: usize| text[..words].rfind("<w:rPr>").unwrap() + "<w:rPr>".len();
+        let row = |at: usize| at + "<w:tr>".len();
+        for (change, at, added) in [
+            (
+                "first words",
+                look(text.find("<w:t>").unwrap()),
+                "<w:vanish/>",
+            ),
+            (
+                "last words",
+                look(text.rfind("<w:t>").unwrap()),
+                "<w:vanish/>",
+            ),
+            (
+                "first row",
+                row(text.find("<w:tr>").unwrap()),
+                r#"<w:trPr><w:del w:id="9"/></w:trPr>"#,
+            ),
+            (
+                "last row",
+                row(text.rfind("<w:tr>").unwrap()),
+                r#"<w:trPr><w:del w:id="9"/></w:trPr>"#,
+            ),
+        ] {
+            let changed = format!("{}{added}{}", &text[..at], &text[at..]);
+            let parts: Vec<_> = entries
+                .iter()
+                .map(|entry| {
+                    let same = entry.name != main.name;
+                    let bytes = if same {
+                        &entry.bytes[..]
+                    } else {
+                        changed.as_bytes()
+                    };
+                    (entry.name.as_str(), bytes)
+                })
+                .collect();
+            cases.push((
+                format!("{name}: {change}"),
+                build_zip_archive(&parts).unwrap(),
+            ));
+        }
+    }
+
+    // The browser's reader shows all of these, so there is no digest to agree on.
+    let files: Vec<_> = cases.iter().map(|case| case.1.clone()).collect();
+    for ((name, bytes), browser) in cases.iter().zip(browser(&files)) {
+        assert!(browser["document"].is_string(), "{name}: {browser}");
+        assert_eq!(
+            inspect_docx(bytes).unwrap_err(),
+            NativeReviewError::Unsupported,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn hiding_that_changes_no_visible_word_is_accepted() {
+    let body = r#"<w:p><w:pPr><w:pStyle w:val="Shown"/><w:rPr><w:vanish/></w:rPr></w:pPr><w:r><w:t>one</w:t></w:r><w:del><w:r><w:rPr><w:vanish/></w:rPr><w:t>SECRET</w:t></w:r></w:del><w:r><w:rPr><w:vanish/></w:rPr><w:instrText>SECRET</w:instrText></w:r></w:p>
+      <w:p><w:pPr><w:pStyle w:val="Hidden"/></w:pPr><w:r><w:rPr><w:vanish w:val="off"/><w:webHidden/></w:rPr><w:t>two</w:t></w:r></w:p>
+      <w:p><w:pPr><w:pStyle w:val="Hidden"/></w:pPr></w:p>"#;
+    let header = format!(
+        r#"<w:hdr xmlns:w="{W}"><w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>SECRET</w:t></w:r></w:p></w:hdr>"#
+    );
+    // What is outside the body is in the file, but never in the shared document.
+    let files = [
+        styled(body, STYLES),
+        package(
+            &document("<w:p/>"),
+            &[("word/header1.xml", header.as_str())],
+        ),
+    ];
+    for (bytes, browser) in files.iter().zip(browser(&files)) {
+        let doc = agree("accepted", bytes, &browser);
+        assert!(!doc.to_string().contains("SECRET"));
+    }
+}
+
+/// `workers/cloud-server/tests/files.test.ts` holds the same limits against the real model.
+#[test]
+fn places_and_style_names_stop_where_the_shared_document_does() {
+    let wide = |span: &str| {
+        word(&format!(
+            r#"<w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="{span}"/></w:tcPr><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>"#
+        ))
+    };
+    let named = |name: String| {
+        word(&format!(
+            r#"<w:p><w:pPr><w:pStyle w:val="{name}"/></w:pPr></w:p>"#
+        ))
+    };
+    let rows = |empty: usize| {
+        word(&format!(
+            "<w:tbl>{}<w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>",
+            "<w:tr/>".repeat(empty)
+        ))
+    };
+    let accepted = [
+        wide("99999"),
+        rows(99_999),
+        named("س".repeat(1000)),
+        named("\u{1f600}".repeat(500)),
+    ];
+    for (i, (bytes, browser)) in accepted.iter().zip(browser(&accepted)).enumerate() {
+        agree(&format!("accepted {i}"), bytes, &browser);
+    }
+    for (i, bytes) in [
+        wide("100000"),
+        rows(100_000),
+        named("س".repeat(1001)),
+        named(format!("{}a", "\u{1f600}".repeat(500))),
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(
+            inspect_docx(bytes).unwrap_err(),
+            NativeReviewError::TooLarge,
+            "refused {i}"
+        );
+    }
+    let empty_run = word(
+        "<w:tbl><w:tr><w:tc><w:tbl/><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>a</w:t></w:r></w:p></w:tc></w:tr></w:tbl>",
+    );
+    assert_eq!(
+        inspect_docx(&empty_run).unwrap_err(),
+        NativeReviewError::Unsupported
     );
 }
