@@ -87,6 +87,8 @@ pub struct Config {
     pub operators: Vec<String>,
     /// For the sign-in of the organization, if it has a provider of its own.
     pub organization_secret: Option<SecretString>,
+    /// Tells when the lease of a room has to be renewed and when a room was left alone.
+    pub now: fn() -> Instant,
 }
 pub type Connections = Arc<dyn Fn(&str) -> Option<Client> + Send + Sync>;
 
@@ -326,12 +328,12 @@ struct Room {
     actor: Actor,
     peers: BTreeMap<Uuid, Peer>,
     review: history::Review,
+    now: fn() -> Instant,
     renewed: Instant,
     last: Instant,
 }
 impl Room {
-    fn refresh(&mut self) -> Result<()> {
-        self.last = Instant::now();
+    fn prune(&mut self) {
         self.peers.retain(|id, p| {
             let live = p.alive.strong_count() != 0;
             if !live {
@@ -339,10 +341,20 @@ impl Room {
             }
             live
         });
-        if self.renewed.elapsed() >= Duration::from_secs(5) {
+    }
+    fn renew(&mut self) -> std::result::Result<(), WireErrorCode> {
+        if (self.now)().saturating_duration_since(self.renewed) >= Duration::from_secs(5) {
             self.actor.renew_lease()?;
-            self.renewed = Instant::now();
+            self.renewed = (self.now)();
         }
+        Ok(())
+    }
+    fn refresh(&mut self) -> Result<()> {
+        self.prune();
+        self.renew()?;
+        // Not before the answer about the lease. Otherwise the room is let go while the
+        // database still has the lease, and the next owner has to wait for its end.
+        self.last = (self.now)();
         self.actor.sync_access_from_store()?;
         if self.actor.room().restore_fenced
             || self.actor.room().trashed
@@ -362,6 +374,30 @@ struct Runtime {
     start: Instant,
 }
 impl Runtime {
+    /// Before a request or a new connection does anything in a room. One that was left alone is
+    /// kept for longer than its lease lasts, as only its use renews that. It is opened again
+    /// from the log then, once, under a lease of its own. Whether the document may be open, and
+    /// whether somebody else writes to it by now, is for the database to say. With somebody
+    /// connected nothing is opened here: they end with the lease they came in under.
+    /// Tells if that took place, for what was read about the caller is from before.
+    fn reopen(&mut self, id: Uuid) -> Result<bool> {
+        let Some(room) = self.rooms.get_mut(&id) else {
+            return Ok(false);
+        };
+        room.prune();
+        if !room.peers.is_empty() {
+            return Ok(false);
+        }
+        let Err(e) = room.renew() else {
+            return Ok(false);
+        };
+        self.rooms.remove(&id);
+        if e != WireErrorCode::LeaseLost {
+            return Err(e.into());
+        }
+        self.room(id)?;
+        Ok(true)
+    }
     fn room(&mut self, id: Uuid) -> Result<&mut Room> {
         if let Some(room) = self.rooms.get_mut(&id) {
             if let Err(e) = room.refresh() {
@@ -380,12 +416,14 @@ impl Runtime {
                 self.store.cfg.key.clone(),
                 CAPS,
             )?;
+            let now = self.store.cfg.now;
             slot.insert(Room {
                 actor,
                 peers: BTreeMap::new(),
                 review: history::Review::default(),
-                renewed: Instant::now(),
-                last: Instant::now(),
+                now,
+                renewed: now(),
+                last: now(),
             });
         }
         self.rooms.get_mut(&id).ok_or(BUSY)
@@ -567,8 +605,10 @@ impl RoomRegistry {
                         start: Instant::now(),
                     };
                     while let Some(job) = rx.blocking_recv() {
-                        rt.rooms
-                            .retain(|_, r| r.last.elapsed() < Duration::from_secs(15));
+                        let now = (rt.store.cfg.now)();
+                        rt.rooms.retain(|_, r| {
+                            now.saturating_duration_since(r.last) < Duration::from_secs(15)
+                        });
                         job(&mut rt);
                     }
                 });
@@ -730,6 +770,9 @@ impl Runtime {
             return Ok(done);
         }
         let store = store.clone();
+        if self.reopen(id)? {
+            visitor = store.visitor(id, &head)?;
+        }
         let room = self.room(id)?;
         let actor = &room.actor;
         let rev = actor.room().head_lsn;
@@ -816,7 +859,10 @@ impl Runtime {
 
     fn join(&mut self, id: Uuid, head: RequestHead, editor: bool, alive: Weak<()>) -> Result<Uuid> {
         let store = self.store.clone();
-        let who = store.visitor(id, &head)?;
+        let mut who = store.visitor(id, &head)?;
+        if self.reopen(id)? {
+            who = store.visitor(id, &head)?;
+        }
         let room = self.room(id)?;
         let waiting = room.waiting(who.role);
         if editor && (waiting || !edits(who.role)) {
