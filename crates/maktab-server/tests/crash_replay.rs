@@ -323,6 +323,109 @@ fn default_compaction_preserves_unarchived_history() {
     assert!(!CompactionConfig::default().prune_covered_hot_rows);
 }
 
+/// A browser numbers its changes by the clock that they start at, and the first one is 0. One
+/// letter takes the clock to 1, which is the number of the next change.
+#[test]
+fn a_writer_that_counts_from_zero_can_make_changes_of_one_operation() {
+    let (sc, _, _, _, mut room) = create_room_world(52);
+    let session = make_session(sc, 1, 11);
+    let _ = room.handle_hello(
+        session.clone(),
+        0,
+        &HelloPayload {
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            peer: session.bound_peer,
+            vector: Vec::new(),
+            frontier: Vec::new(),
+            last_lsn: 0,
+            generation: 1,
+            capabilities: 1,
+        },
+    );
+    let mut client = open_engine(
+        EngineConfig {
+            doc_id: sc.doc_id,
+            codec: Codec::LoroV1,
+            schema: COLLAB_SCHEMA_VERSION,
+            epoch: 1,
+            peer: session.bound_peer,
+            manifest: Digest([0x77; 32]),
+        },
+        EngineCapabilities {
+            loro_enabled: true,
+            yrs_enabled: false,
+        },
+    )
+    .unwrap();
+    let mut offers = Vec::new();
+    for (number, key) in ["title", "subtitle", "author"].into_iter().enumerate() {
+        let counter = maktab_collab::verify::stamp_clocks(&client.stamp())
+            .unwrap()
+            .get(&session.bound_peer.0)
+            .copied()
+            .unwrap_or(0);
+        assert_eq!(counter, number as u64, "each change is one operation");
+        let batch = client
+            .transact(
+                LocalOrigin {
+                    doc_id: sc.doc_id,
+                    account_id: session.actor_id,
+                    peer: session.bound_peer,
+                    action_group: Uuid::from_u128(1),
+                    source: ActionSource::UserEdit,
+                    role: DocumentRole::Editor,
+                },
+                Intent::SetMetadata {
+                    key: String::from(key),
+                    value: Some(String::from("x")),
+                },
+            )
+            .unwrap();
+        let offer = OfferMetadata::from_parts(
+            batch.op_id,
+            batch.peer,
+            batch.base.clone(),
+            serde_json::to_vec(&batch.intent).unwrap(),
+            batch.raw.len(),
+            Digest(maktab_crypto::sha256(&batch.raw)),
+            1,
+        )
+        .unwrap()
+        .with_peer_counter(counter);
+        let answer =
+            room.handle_client_offer(session.session_id, &offer, &batch.raw, counter, &OsRandom);
+        assert!(
+            matches!(
+                answer.first(),
+                Some(RoomOutbound::Control(FrameBody::Ack(ack))) if ack.lsn == counter + 1
+            ),
+            "change {counter}"
+        );
+        offers.push((offer, batch.raw));
+    }
+
+    // The same change is answered with its receipt. Under another id it is refused, also the
+    // one that has the number 0.
+    for (offer, raw) in &offers {
+        let counter = offer.peer_counter.unwrap();
+        let answer = room.handle_client_offer(session.session_id, offer, raw, counter, &OsRandom);
+        assert!(matches!(
+            answer.first(),
+            Some(RoomOutbound::Control(FrameBody::Ack(ack))) if ack.lsn == counter + 1
+        ));
+        let mut forged = offer.clone();
+        forged.op_id = maktab_protocol::OperationId(Uuid::from_u128(0xF0 + u128::from(counter)));
+        let answer = room.handle_client_offer(session.session_id, &forged, raw, counter, &OsRandom);
+        assert!(matches!(
+            answer.first(),
+            Some(RoomOutbound::Control(FrameBody::Error(error)))
+                if error.code == WireErrorCode::DuplicateConflict
+        ));
+    }
+    assert_eq!(room.room().head_lsn, 3);
+}
+
 #[test]
 fn chaos_crashes_before_commit_after_commit_before_ack_and_lease_fencing() {
     let (sc, key, wal, blobs, mut room) = create_room_world(1);

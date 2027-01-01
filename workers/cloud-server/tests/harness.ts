@@ -4,6 +4,7 @@ import { Room } from "../src/room.ts";
 import { authorize, edits } from "../src/live.ts";
 import { Model } from "../../../crates/maktab-web/js/live-document.mjs";
 import { Session } from "../../../crates/maktab-web/js/live-session.mjs";
+import { decodeFrame } from "../../../crates/maktab-web/js/live-wire.mjs";
 import { createRequire } from "node:module";
 
 export const loro=createRequire(import.meta.url)("loro-crdt");
@@ -107,11 +108,12 @@ class ServerEnd {
 }
 class ClientEnd {
   readyState=0; binaryType=""; onopen:any; onmessage:any; onclose:any;
-  net:Net; server:ServerEnd|undefined; who:string;
+  net:Net; server:ServerEnd|undefined; who:string; line:any;
   constructor(net:Net,who:string){ this.net=net; this.who=who; }
   send(data:Uint8Array){
     if(this.readyState!==1) return;
     const copy=data.slice().buffer, server=this.server!;
+    if(!this.net.admits(this,new Uint8Array(copy))) return server.close(4002);
     this.net.pending(this.net.room.message(server,copy));
   }
   end(code:number){ if(this.readyState===3) return; this.readyState=3; this.onclose?.({code}); }
@@ -137,6 +139,8 @@ export class Net {
   id=crypto.randomUUID(); store=new MemoryStore(); storage=new Map<string,any>();
   /** What the room asked the policy of the server, as role, method and path. */
   asked:string[][]=[];
+  /** Each connection of an editor: the writer its HELLO named, and the edits it offered. */
+  wire:{who:string,bound:number,offers:string[]}[]=[];
   sockets:ServerEnd[]=[]; room!:Room; busy=new Set<Promise<any>>(); down=new Set<string>(); sessions:any[]=[];
   static async create(app:string,nodes:any[],revision?:string) {
     const net=new Net();
@@ -161,6 +165,17 @@ export class Net {
         this.sockets.push(server);
         return {status:101,ok:false,end:server} as any;
       }});
+  }
+  /** A regional server binds a connection to the writer of its HELLO and refuses the edits of any
+      other one, even of the same person (`prepare_offer_pair` of collab/admission.rs). The room
+      here takes them, so the tests ask for the stricter of the two. */
+  admits(client:ClientEnd,bytes:Uint8Array) {
+    let frame:any;
+    try { frame=decodeFrame(bytes,this.id); } catch { return true; } // The room judges it.
+    if(frame.kind==="hello") this.wire.push(client.line={who:client.who,bound:frame.body.peer,offers:[]});
+    if(frame.kind!=="offer") return true;
+    client.line?.offers.push(frame.body.op_id);
+    return frame.body.peer===client.line?.bound;
   }
   pending(work:Promise<any>){ this.busy.add(work); work.finally(()=>this.busy.delete(work)).catch(()=>{}); return work; }
   grant(sub:string,role:string|null){ if(role) this.store.row.policy.grants[sub]={role,expires:Date.now()+3600000}; else delete this.store.row.policy.grants[sub]; }

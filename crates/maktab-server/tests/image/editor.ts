@@ -179,6 +179,11 @@ test("chromium: the editor of a region, its API and its sockets are one origin",
   await shows(bob, ["canary kept", "canary from alice"]);
   await shows(alice, ["canary kept", "canary from alice"]);
   await keeps(bob, id, 0);
+  // The new tab writes as itself after that. Each key is an edit of a single operation.
+  await fields(bob).first().press("End");
+  await fields(bob).first().pressSequentially(" ok");
+  await shows(alice, ["canary kept ok", "canary from alice"]);
+  await saved(bob);
 
   // A share link leads back to the editor with its secret in the fragment, and only to read.
   const link = await post(alice, `/v1/live/${id}/link`, { expires });

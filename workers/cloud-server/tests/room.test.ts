@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Net, MemoryJournal, loro, origin } from "./harness.ts";
+import { Room } from "../src/room.ts";
 import { LIMITS, Model } from "../../../crates/maktab-web/js/live-document.mjs";
 import { Outbound, PROTOCOL, opId, sha256 } from "../../../crates/maktab-web/js/live-wire.mjs";
 
@@ -162,6 +163,7 @@ test("an update in another name, with another id or of another shape is refused"
     return {...op,counter:0,update:m.doc.export({mode:"update",from:new loro.VersionVector(null)})}; }),4002,"comments");
   assert.equal(await forge(m=>({...typed(m),update:new Uint8Array([1,2,3])})),4002,"rubbish");
   assert.equal(await forge(typed,{hello:{codec:"other"}}),4002,"another codec");
+  assert.equal(await forge(typed,{hello:{peer:a.model.peer+2}}),4002,"a writer that the connection is not bound to");
   assert.equal(net.store.row.rev,before);
   await net.settle();
   assert.equal(at(a,"p1").text,"mine");
@@ -195,6 +197,126 @@ test("an acknowledgment that was lost, a reload and a second tab never write twi
   await converged(net,again,twin);
   assert.equal(at(again,"p1").text,"First paragraph once, offline");
   assert.equal(net.store.row.rev,2);
+  assert.equal(journal.entries.size,0);
+});
+
+/** Two tabs of one person, which share a journal and write in turns without a connection. Gives
+    what they left behind, in its order, after both are gone. */
+async function twoWriters(net:Net,who:string,journal:MemoryJournal) {
+  const tabs=[net.join(who,{journal}),net.join(who,{journal})], [one,two]=tabs;
+  await net.settle();
+  for(const tab of tabs) net.offline(tab);
+  await net.settle(()=>tabs.every(tab=>tab.status==="offline"));
+  const write=(tab:any,ref:string,text:string)=>{ tab.edit((m:any)=>m.edit(at(tab,ref).id,text)); return tab.writing; };
+  await write(one,"p1","First paragraph, one");
+  await write(two,"p2","Second paragraph, two");
+  await one.note({kind:"comment",anchor:{target:at(one,"p0").id,start:0,end:3},text:"between"});
+  await write(one,"p1","First paragraph, one, three");
+  const left=(await journal.list()).map(({value})=>value), writers=tabs.map(tab=>tab.model.peer);
+  assert.deepEqual(left.map(({op})=>op?.peer),[writers[0],writers[1],undefined,writers[0]]);
+  for(const tab of tabs) tab.stop();
+  net.sessions=net.sessions.filter(s=>!tabs.includes(s));
+  net.online(one);
+  net.wire.length=0;
+  return {left,writers};
+}
+
+test("a fresh tab sends the edits of earlier tabs as their writers, in order, and then writes as itself",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const a=net.join("alice"), journal=new MemoryJournal(), {left,writers}=await twoWriters(net,"bob",journal);
+  const fresh=net.join("bob",{journal});
+  await converged(net,a,fresh);
+  const own=fresh.model.peer, ops=left.flatMap(({op})=>op?[op]:[]);
+  assert.ok(!writers.includes(own));
+  const edits=()=>net.store.entries.filter(e=>e.kind==="edit");
+  assert.deepEqual(net.store.entries.map(e=>e.kind),["edit","edit","comment","edit"]);
+  assert.deepEqual(edits().map(e=>[e.id,e.peer,e.counter]),ops.map(op=>[op.op_id,op.peer,op.counter]));
+  const lines=()=>net.wire.filter(({who})=>who==="bob").map(({bound,offers})=>[bound,offers]);
+  const replayed=[...ops.map(op=>[op.peer,[op.op_id]]),[own,[]]];
+  assert.deepEqual(lines(),replayed);
+  assert.deepEqual([at(a,"p1").text,at(a,"p2").text],["First paragraph, one, three","Second paragraph, two"]);
+  assert.equal(journal.entries.size,0);
+  // Its own edits need no other connection.
+  fresh.edit((m:any)=>m.edit(at(fresh,"p1").id,"By the fresh tab"));
+  await converged(net,a,fresh);
+  const last=edits().at(-1);
+  assert.equal(last.peer,own);
+  replayed.at(-1)![1]=[last.id];
+  assert.deepEqual(lines(),replayed);
+});
+
+test("an edit of a checkpoint whose acknowledgment was lost is offered once more by its writer, and not written",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  const journal=new MemoryJournal(), first=net.join("alice",{journal});
+  await net.settle();
+  first.socketEnd.onmessage=()=>{};
+  first.edit((m:any)=>m.edit(at(first,"p1").id,"Written once"));
+  await net.settle(()=>net.store.row.rev===1);
+  const writer=first.model.peer, [{value:{op}}]=await journal.list();
+  first.stop();
+  net.sessions.length=0;
+  // The edit is part of the checkpoint by now, so no offer of the room tells that it arrived.
+  const model=new Model(loro,{id:net.id,peer:7,bytes:net.store.blobs.get(0)!});
+  model.take(net.store.entries[0].update);
+  const bytes=model.snapshot();
+  net.store.blobs.set(1,bytes);
+  net.store.row.checkpoint=await Room.mark(model,1,bytes);
+  net.wake();
+  net.wire.length=0;
+  const again=net.join("alice",{journal});
+  await converged(net,again);
+  assert.equal(net.store.row.rev,1);
+  assert.equal(at(again,"p1").text,"Written once");
+  assert.deepEqual(net.wire.map(({bound,offers})=>[bound,offers]),[[writer,[op.op_id]],[again.model.peer,[]]]);
+  assert.notEqual(again.model.peer,writer);
+  assert.equal(journal.entries.size,0);
+});
+
+test("what is typed while earlier edits are still on their way is written by the tab itself",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  const journal=new MemoryJournal(), first=net.join("alice",{journal});
+  await net.settle();
+  net.offline(first);
+  await net.settle(()=>first.status==="offline");
+  first.edit((m:any)=>m.edit(at(first,"p1").id,"From the earlier tab"));
+  await first.writing;
+  const writer=first.model.peer, [{value:{op}}]=await journal.list();
+  first.stop();
+  net.sessions.length=0;
+  net.online(first);
+  net.wire.length=0;
+  let typed=false;
+  // The page is there, and nothing was sent yet.
+  const fresh:any=net.join("alice",{journal,emit:(e:any)=>{
+    if(e.kind!=="view" || typed) return;
+    typed=true;
+    fresh.edit((m:any)=>m.edit(at(fresh,"p2").id,"Typed at once"));
+  }});
+  await converged(net,fresh);
+  const own=fresh.model.peer, entries=net.store.entries;
+  assert.notEqual(own,writer);
+  assert.deepEqual(entries.map(e=>e.peer),[writer,own]);
+  assert.equal(entries[0].id,op.op_id);
+  assert.deepEqual(net.wire.map(({bound,offers})=>[bound,offers]),[[writer,[op.op_id]],[own,[entries[1].id]]]);
+  assert.deepEqual([at(fresh,"p1").text,at(fresh,"p2").text],["From the earlier tab","Typed at once"]);
+  assert.equal(journal.entries.size,0);
+});
+
+test("the right to edit is asked for again before the edits of the next writer go out",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const journal=new MemoryJournal(), {left}=await twoWriters(net,"bob",journal);
+  const commit=net.store.commit.bind(net.store);
+  net.store.commit=async(entry:any)=>{ const done=await commit(entry); net.grant("bob",null); return done; };
+  const fresh=net.join("bob",{journal});
+  await net.settle(()=>fresh.status==="revoked");
+  assert.deepEqual(net.store.entries.map(e=>e.id),[left[0].op.op_id]);
+  assert.equal(fresh.view,null);
   assert.equal(journal.entries.size,0);
 });
 
