@@ -562,6 +562,9 @@ pub struct WorkerSupervisor {
     caps: Option<Caps>,
     /// The worker was asked whether it sets paragraphs.
     nosos_paragraphs_offered: bool,
+    /// The last worker that was asked does not set paragraphs. Until another one says that it
+    /// does, no edit that does is taken, also while a new worker starts.
+    nosos_paragraphs_missing: bool,
     meta: Option<Meta>,
     rev: u32,
     fingerprint: [u8; 32],
@@ -714,6 +717,7 @@ impl WorkerSupervisor {
             ledger: FrameLedger::default(),
             caps: None,
             nosos_paragraphs_offered: false,
+            nosos_paragraphs_missing: false,
             meta: None,
             rev: 0,
             fingerprint: [0; 32],
@@ -1034,10 +1038,10 @@ impl WorkerSupervisor {
         }
     }
 
-    /// Whether the worker sets paragraphs. Until it has said so that is supposed.
+    /// Whether the worker sets paragraphs. Before the first one has answered that is supposed,
+    /// and after one that does not it is not, until another one says that it does.
     pub fn sets_paragraphs(&self) -> bool {
-        let tag = paragraphs_tag(release_tag(WEB_RELEASE));
-        self.engine == WebEngine::Nosos && self.caps.is_none_or(|caps| caps.release == tag)
+        self.engine == WebEngine::Nosos && !self.nosos_paragraphs_missing
     }
 
     /// Paragraphs were set in this document, or wait to be. A worker that does not know of it
@@ -2961,7 +2965,8 @@ impl WorkerSupervisor {
                 },
             ) if self.nosos_paragraphs_offered && !self.has_set_paragraphs() => {
                 // The same release from before paragraphs were set, or another one. The plain
-                // greeting tells them apart.
+                // greeting tells them apart. From here on nothing that it cannot do is queued.
+                self.nosos_paragraphs_missing = true;
                 self.hello(&mut out, false);
             }
             (Pending::Hello, Reply::Failed { code, .. }) => {
@@ -3560,6 +3565,13 @@ impl WorkerSupervisor {
         };
         if caps.engine != self.engine || caps.release != asked {
             // A skewed release never receives the document.
+            return self.stop(out, EngineStatus::Stopped(WebErrorCode::BadVersion));
+        }
+        self.nosos_paragraphs_missing =
+            self.engine == WebEngine::Nosos && !self.nosos_paragraphs_offered;
+        if self.nosos_paragraphs_missing && self.has_set_paragraphs() {
+            // It could not bring the document back, so it does not receive it. All edits are
+            // kept for a worker that can.
             return self.stop(out, EngineStatus::Stopped(WebErrorCode::BadVersion));
         }
         self.caps = Some(caps);

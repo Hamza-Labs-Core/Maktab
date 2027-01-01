@@ -772,7 +772,7 @@ fn bullets() -> Command {
 /// documents. It is only never asked to set one.
 #[test]
 fn a_worker_from_before_paragraphs_were_set_is_used_without_it() {
-    let mut rig = Rig::ready();
+    let rig = Rig::ready();
     assert!(rig.sup.sets_paragraphs());
     assert_eq!(
         rig.posts
@@ -847,6 +847,112 @@ fn set_paragraphs_are_kept_from_a_worker_that_does_not_know_them() {
     assert_eq!(rig.sup.stage(), Stage::Ready);
     assert_eq!(rig.sup.rev(), 1);
     assert_eq!(rig.sup.drafts().len(), 1);
+}
+
+/// Deliver only the oldest of the posts that are held back. What follows from it is held too.
+fn deliver_one(rig: &mut Rig) {
+    let Some(HostAction::Post {
+        generation,
+        header,
+        attachment,
+    }) = rig.held.pop_front()
+    else {
+        panic!("a post is held back");
+    };
+    rig.deliver(generation, &header, attachment.as_deref());
+}
+
+/// The edits that were posted to workers, in order.
+fn applied(rig: &Rig) -> Vec<Command> {
+    let edits = rig.posts.iter().filter_map(|(post, _)| match post {
+        Request::Apply(op) => Some(op.command.clone()),
+        _ => None,
+    });
+    edits.collect()
+}
+
+/// After a crash the next worker turns out not to set paragraphs. From the moment it is greeted
+/// plainly, before it has answered, no such edit is taken, and what is typed then still goes in.
+/// That stays so while yet another worker starts, until one says that it sets them.
+#[test]
+fn no_paragraph_is_set_between_the_plain_greeting_and_its_answer() {
+    let mut rig = Rig::ready();
+    rig.edit(insert(0, "text"));
+    rig.no_paragraphs = true;
+    rig.hold = true;
+    rig.fault(Fault::WorkerError);
+    deliver_one(&mut rig);
+    assert_eq!(rig.sup.stage(), Stage::Handshaking);
+    assert_eq!(rig.held.len(), 1, "the plain greeting is on its way");
+    assert!(rig.sup.caps().is_none());
+    assert!(!rig.sup.sets_paragraphs(), "the toolbar says so already");
+    assert_eq!(rig.sup.edit(bullets()), Err(WebErrorCode::Unsupported));
+    rig.edit(insert(4, "s"));
+    rig.release();
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    assert!(rig.sup.drafts().is_empty() && rig.sup.is_idle());
+    let (first, second) = (insert(0, "text"), insert(4, "s"));
+    assert_eq!(
+        applied(&rig),
+        [first.clone(), first.clone(), second.clone()],
+        "the first again after the crash, then what was typed"
+    );
+
+    // The one after it can, which is known only once it has answered.
+    rig.no_paragraphs = false;
+    rig.hold = true;
+    rig.fault(Fault::WorkerError);
+    assert!(!rig.sup.sets_paragraphs());
+    assert_eq!(rig.sup.edit(bullets()), Err(WebErrorCode::Unsupported));
+    rig.release();
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    assert!(rig.sup.sets_paragraphs());
+    rig.edit(bullets());
+    let sent = applied(&rig);
+    assert_eq!(sent[3..], [first, second, bullets()]);
+}
+
+/// A paragraph set before the next worker has said anything, and a letter typed behind it, wait
+/// for a worker that can do both. The one that cannot gets neither them nor the document.
+#[test]
+fn paragraphs_set_while_a_worker_starts_wait_for_one_that_sets_them() {
+    let mut rig = Rig::ready();
+    rig.edit(insert(0, "text"));
+    rig.no_paragraphs = true;
+    rig.hold = true;
+    rig.fault(Fault::WorkerError);
+    rig.edit(bullets());
+    rig.edit(insert(4, "s"));
+    let before = rig.posts.len();
+    rig.release();
+    assert_eq!(
+        rig.sup.status(),
+        EngineStatus::Stopped(WebErrorCode::BadVersion)
+    );
+    let sent = rig.posts[before..].iter().map(|(post, _)| post.name());
+    assert_eq!(sent.collect::<Vec<_>>(), ["hello"]);
+    let kept = |rig: &Rig| -> Vec<Command> {
+        let drafts = rig.sup.drafts().iter();
+        drafts.map(|op| op.command.clone()).collect()
+    };
+    assert_eq!(kept(&rig), [bullets(), insert(4, "s")]);
+
+    rig.no_paragraphs = false;
+    let actions = rig.sup.retry();
+    rig.run(actions);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    assert!(rig.sup.sets_paragraphs());
+    assert_eq!(
+        kept(&rig),
+        [bullets(), insert(4, "s")],
+        "they are asked about"
+    );
+    let actions = rig.sup.retry_drafts();
+    rig.run(actions);
+    assert_eq!(
+        applied(&rig)[..3],
+        [insert(0, "text"), insert(0, "text"), bullets()]
+    );
 }
 
 #[test]

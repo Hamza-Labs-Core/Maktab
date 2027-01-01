@@ -37,6 +37,7 @@ use nosos_core::edit::{
 use nosos_core::{Block, Cell as TableCell, Document, DocumentLayout, Format, Paragraph};
 use std::cell::{Cell, OnceCell, Ref, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::AtomicBool;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -105,6 +106,8 @@ struct Open {
     session: EditSession,
     /// The file as it was opened, returned by an export until something changes.
     original: Vec<u8>,
+    /// The [`shape`] of an OpenDocument text then.
+    shape: u64,
     editable: bool,
     /// Why the document is only read, when its author or a signature is the reason.
     held: Option<PatchStatus>,
@@ -270,15 +273,22 @@ fn typing_format(
     format
 }
 
-/// Whether a paragraph runs from right to left: what it says itself, or else its letters.
-fn paragraph_rtl(paragraph: &Paragraph, text: &str) -> bool {
-    paragraph.format.bidi.unwrap_or_else(|| {
-        paragraph.format.rtl
-            || text
-                .chars()
-                .find(|ch| ch.is_alphabetic())
-                .is_some_and(is_rtl)
-    })
+/// The direction the letters of a paragraph give it, and nothing when none of them has one. It
+/// is found as the engine finds it for the lines: in the text it lays out, without what is
+/// hidden or floats beside it, and by the first strong character of Unicode, so that a mark
+/// such as LRM counts like a letter.
+fn letters_rtl(paragraph: &Paragraph) -> Option<bool> {
+    let laid = |run: &&nosos_core::Run| {
+        let floats = |picture: &nosos_core::Picture| picture.anchor.is_some();
+        !run.format.hidden && !run.picture.as_ref().is_some_and(floats)
+    };
+    let runs = paragraph.runs.iter().filter(laid);
+    let text: String = runs.map(|run| run.text.as_str()).collect();
+    match unicode_bidi::get_base_direction(text.as_str()) {
+        unicode_bidi::Direction::Ltr => Some(false),
+        unicode_bidi::Direction::Rtl => Some(true),
+        unicode_bidi::Direction::Mixed => None,
+    }
 }
 
 /// The direction the pages of a block have: what a paragraph that says none is laid out by.
@@ -305,10 +315,11 @@ impl Pages {
     }
 }
 
-/// The same as it is laid out in a section that has a direction.
+/// Whether a paragraph runs from right to left: what it says itself, or else its pages, or
+/// else its letters. The engine lays it out the same way.
 fn runs_rtl(paragraph: &Paragraph, section: Option<bool>) -> bool {
     let declared = paragraph.format.bidi.or(section);
-    declared.unwrap_or_else(|| paragraph_rtl(paragraph, &paragraph_text(paragraph)))
+    declared.unwrap_or_else(|| letters_rtl(paragraph) == Some(true))
 }
 
 /// Where the lines of a paragraph are drawn, by the way its text runs. In a file `left` is
@@ -392,7 +403,7 @@ fn error_code(message: &str) -> WebErrorCode {
 fn document_rtl(doc: &Document) -> bool {
     doc.section.rtl.unwrap_or_else(|| {
         doc.blocks.iter().any(|block| match block {
-            Block::Paragraph(paragraph) => paragraph_rtl(paragraph, &paragraph_text(paragraph)),
+            Block::Paragraph(paragraph) => runs_rtl(paragraph, None),
             _ => false,
         })
     })
@@ -556,8 +567,14 @@ fn paragraph_node(
         text.push_str(&paragraph_text(paragraph));
     }
     let rtl = paragraphs.first().is_some_and(|paragraph| {
+        // Of several that say nothing, the first with letters speaks for the cell.
+        let letters = || {
+            paragraphs
+                .iter()
+                .find_map(|paragraph| letters_rtl(paragraph))
+        };
         let declared = paragraph.format.bidi.or(section);
-        declared.unwrap_or_else(|| paragraph_rtl(paragraph, &text))
+        declared.or_else(letters).unwrap_or(false)
     });
     let (text, cut) = clip(text);
     *clipped |= cut;
@@ -1479,35 +1496,49 @@ fn restructure(session: &mut EditSession, edit: DocEdit) -> Result<Did, WebError
     })
 }
 
-/// A paragraph that says no direction of its own, by its block and its place in a table, and
-/// whether it is shown from right to left.
-type Undeclared = (usize, Option<caret::InCell>, bool);
+/// Where a paragraph that is written into a file stands.
+#[derive(Clone, Copy)]
+enum Spot {
+    /// A block of the pages, and the place in it when it is a table.
+    Page(usize, Option<caret::InCell>),
+    Footnote(usize),
+    Endnote(usize),
+    Comment(usize),
+}
 
-/// The paragraphs of the pages and their tables that say no direction, and would be shown
-/// differently by an OpenDocument text in which they have the one of its first page.
-fn undeclared(doc: &Document) -> Vec<Undeclared> {
-    let usual = doc.section.rtl == Some(true);
+impl Spot {
+    fn find(self, doc: &mut Document) -> Option<&mut Paragraph> {
+        match self {
+            Self::Page(block, cell) => match (doc.blocks.get_mut(block)?, cell) {
+                (Block::Paragraph(paragraph), None) => Some(paragraph),
+                (Block::Table(rows), Some((row, col, at))) => {
+                    let cell = rows.get_mut(row)?.get_mut(col)?;
+                    cell.paragraphs.get_mut(at)
+                }
+                _ => None,
+            },
+            Self::Footnote(at) => doc.footnotes.get_mut(at),
+            Self::Endnote(at) => doc.endnotes.get_mut(at),
+            Self::Comment(at) => doc.comments.get_mut(at),
+        }
+    }
+}
+
+/// The paragraphs of the pages and their tables, with the direction of their pages.
+fn on_pages(doc: &Document) -> Vec<(Spot, &Paragraph, Option<bool>)> {
     let mut found = Vec::new();
     for (block, what) in doc.blocks.iter().enumerate() {
         let section = section_rtl(doc, block);
-        let mut look = |cell: Option<caret::InCell>, paragraph: &Paragraph| {
-            if paragraph.format.bidi.is_some() {
-                return;
-            }
-            let rtl = runs_rtl(paragraph, section);
-            // A side of the page here, and the start or the end of a line there.
-            let sided = rtl && matches!(&*paragraph.format.align, "left" | "right");
-            if rtl != usual || sided {
-                found.push((block, cell, rtl));
-            }
-        };
         match what {
-            Block::Paragraph(paragraph) => look(None, paragraph),
+            Block::Paragraph(paragraph) => {
+                found.push((Spot::Page(block, None), &**paragraph, section));
+            }
             Block::Table(rows) => {
                 for (row, cells) in rows.iter().enumerate() {
                     for (col, cell) in cells.iter().enumerate() {
                         for (at, paragraph) in cell.paragraphs.iter().enumerate() {
-                            look(Some((row, col, at)), paragraph);
+                            let spot = Spot::Page(block, Some((row, col, at)));
+                            found.push((spot, paragraph, section));
                         }
                     }
                 }
@@ -1518,36 +1549,107 @@ fn undeclared(doc: &Document) -> Vec<Undeclared> {
     found
 }
 
+/// What is written besides the text of the pages: notes and comments. A footnote is laid out
+/// on the page that refers to it, and the others behind the last one.
+fn beside_pages<'a>(
+    doc: &'a Document,
+    pages: &[(Spot, &'a Paragraph, Option<bool>)],
+) -> Vec<(Spot, &'a Paragraph, Option<bool>)> {
+    let last = doc.section.rtl;
+    let mut cited = HashMap::new();
+    if !doc.footnotes.is_empty() {
+        for (_, paragraph, section) in pages {
+            let notes = paragraph.runs.iter();
+            for id in notes.filter_map(|run| run.format.note.as_deref()) {
+                cited.entry(id).or_insert(*section);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for (at, note) in doc.footnotes.iter().enumerate() {
+        let id = note.format.note.as_deref();
+        let section = id.and_then(|id| cited.get(id).copied()).unwrap_or(last);
+        found.push((Spot::Footnote(at), note, section));
+    }
+    for (at, note) in doc.endnotes.iter().enumerate() {
+        found.push((Spot::Endnote(at), note, last));
+    }
+    for (at, comment) in doc.comments.iter().enumerate() {
+        found.push((Spot::Comment(at), comment, last));
+    }
+    found
+}
+
+/// What the engine compares before it changes only the words in the file an OpenDocument text
+/// came in. Once one of these is another, it writes the whole text anew. Alignments it writes
+/// alike are one here.
+fn shape(doc: &Document) -> u64 {
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    doc.blocks.len().hash(&mut hash);
+    for (_, paragraph, _) in on_pages(doc) {
+        let format = &paragraph.format;
+        let align = match &*format.align {
+            "physical-left" => 1,
+            "physical-right" => 2,
+            "left" | "start" => 3,
+            "right" | "end" => 4,
+            "center" => 5,
+            "both" | "justify" => 6,
+            _ => 0,
+        };
+        (&*format.list, format.level, format.heading).hash(&mut hash);
+        (format.bidi, align).hash(&mut hash);
+    }
+    hash.finish()
+}
+
 /// Write an OpenDocument text that reads the way it is shown. A paragraph that says no
 /// direction is laid out by its letters, but the engine writes one for every paragraph of a
 /// text it writes anew: the one of the page. So it is said here, in a copy. The document stays
 /// as its author left it, and so does a text whose file the engine keeps and only changes the
 /// words of: it says nothing there either.
-fn write_odt(doc: &Document) -> nosos_core::Result<Vec<u8>> {
-    let bytes = nosos_core::write::write_odt(doc)?;
-    let found = undeclared(doc);
-    if found.is_empty() {
-        return Ok(bytes);
+///
+/// `opened` is the [`shape`] the text had in its file. With another one it is written anew for
+/// certain, and only once. Otherwise only the file that was written tells, so a text with such
+/// paragraphs is read once more, and written again if it has to be.
+fn write_odt(doc: &Document, opened: u64) -> nosos_core::Result<Vec<u8>> {
+    let usual = doc.section.rtl == Some(true);
+    let pages = on_pages(doc);
+    let beside = beside_pages(doc, &pages);
+    let silent =
+        |(_, paragraph, _): &&(Spot, &Paragraph, Option<bool>)| paragraph.format.bidi.is_none();
+    // Those that would be shown differently with the direction of the first page.
+    let told: Vec<(Spot, bool)> = pages
+        .iter()
+        .chain(&beside)
+        .filter(silent)
+        .filter_map(|(spot, paragraph, section)| {
+            let rtl = runs_rtl(paragraph, *section);
+            // A side of the page here, and the start or the end of a line there.
+            let sided = rtl && matches!(&*paragraph.format.align, "left" | "right");
+            (rtl != usual || sided).then_some((*spot, rtl))
+        })
+        .collect();
+    if told.is_empty() {
+        return nosos_core::write::write_odt(doc);
     }
-    let written = nosos_core::parse(&bytes)?;
-    let kept = found.iter().all(|(block, cell, _)| {
-        caret::paragraph_at(&written, *block, *cell)
-            .is_some_and(|paragraph| paragraph.format.bidi.is_none())
-    });
-    if kept {
-        return Ok(bytes);
-    }
-    let mut told = doc.clone();
-    for (block, cell, rtl) in found {
-        let paragraph = match (told.blocks.get_mut(block), cell) {
-            (Some(Block::Paragraph(paragraph)), None) => Some(&mut **paragraph),
-            (Some(Block::Table(rows)), Some((row, col, at))) => rows
-                .get_mut(row)
-                .and_then(|row| row.get_mut(col))
-                .and_then(|cell| cell.paragraphs.get_mut(at)),
-            _ => None,
+    if doc.odt_origin.is_some() && shape(doc) == opened {
+        let bytes = nosos_core::write::write_odt(doc)?;
+        let mut written = nosos_core::parse(&bytes)?;
+        // Written anew, every paragraph says a direction.
+        let kept = match pages.iter().find(silent) {
+            Some((spot, ..)) => spot
+                .find(&mut written)
+                .is_some_and(|paragraph| paragraph.format.bidi.is_none()),
+            None => beside_pages(&written, &[]).iter().any(|one| silent(&one)),
         };
-        let Some(Paragraph { format, .. }) = paragraph else {
+        if kept {
+            return Ok(bytes);
+        }
+    }
+    let mut copy = doc.clone();
+    for (spot, rtl) in told {
+        let Some(Paragraph { format, .. }) = spot.find(&mut copy) else {
             continue;
         };
         format.bidi = Some(rtl);
@@ -1560,7 +1662,7 @@ fn write_odt(doc: &Document) -> nosos_core::Result<Vec<u8>> {
             format.align = side.into();
         }
     }
-    nosos_core::write::write_odt(&told)
+    nosos_core::write::write_odt(&copy)
 }
 
 impl Open {
@@ -1580,7 +1682,7 @@ impl Open {
     fn saved(&self) -> nosos_core::Result<Vec<u8>> {
         let write = |doc: &Document| {
             if self.format == LocalFormat::Odt {
-                write_odt(doc)
+                write_odt(doc, self.shape)
             } else {
                 nosos_core::write::write_docx(doc)
             }
@@ -2194,10 +2296,15 @@ impl NososAdapter {
             && held.is_none()
             && session.ensure_editable().is_ok()
             && nosos_core::write::write_docx(session.document()).is_ok();
+        let shape = match format {
+            LocalFormat::Odt => shape(session.document()),
+            _ => 0,
+        };
         let open = Open {
             format,
             session,
             original: bytes.to_vec(),
+            shape,
             editable,
             held,
             typing: None,
@@ -2276,6 +2383,7 @@ impl EngineSession for NososAdapter {
             format,
             session,
             original: Vec::new(),
+            shape: 0,
             editable,
             held: None,
             typing: None,

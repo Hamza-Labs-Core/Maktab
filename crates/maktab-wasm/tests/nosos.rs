@@ -4968,6 +4968,148 @@ fn words_typed_into_an_odt_add_no_direction_to_its_file() {
     assert_eq!(again.has(ParagraphFormat::Rtl), Some(true));
 }
 
+/// Paragraphs that say no direction, and whether each runs from right to left. The first strong
+/// character decides, which is not always a letter and not always the first one of the text.
+fn by_letters() -> Vec<(String, bool)> {
+    let word = ARABIC_WORD;
+    vec![
+        (format!("\u{200E}{word}"), false),
+        (format!("\u{200F}River"), true),
+        (format!("12 (3) {word} River"), true),
+        (format!("12 (3) River {word}"), false),
+        ("12 (3)".to_owned(), false),
+        // What is isolated does not decide for the text around it.
+        (format!("\u{2067}{word}\u{2069} River"), false),
+        (format!("\u{2066}River\u{2069} {word}"), true),
+        ("\u{5D0}\u{5D1} River".to_owned(), true),
+    ]
+}
+
+/// The direction the engine lays the first lines out in, one line for each paragraph.
+fn laid_out(bytes: &[u8]) -> Vec<bool> {
+    let doc = nosos_core::parse(bytes).unwrap();
+    let mut layout = nosos_core::DocumentLayout::new(&doc, true).unwrap();
+    layout.ensure_all(&doc).unwrap();
+    let lines = layout.pages()[0].lines.iter();
+    lines.map(|line| line.line.rtl).collect()
+}
+
+/// The caret, the toolbar and what is read aloud say the direction the lines are drawn in, also
+/// where a mark and not a letter gives it, and where the first letters are hidden.
+#[test]
+fn a_paragraph_that_says_no_direction_has_the_one_its_lines_are_drawn_in() {
+    use ParagraphFormat::{Ltr, Rtl};
+    let mut cases = by_letters();
+    let mut body: String = cases
+        .iter()
+        .map(|(text, _)| paragraph(text, false))
+        .collect();
+    let hidden = "<w:r><w:rPr><w:vanish/></w:rPr><w:t>River</w:t></w:r>";
+    body += &format!("<w:p>{hidden}<w:r><w:t>{ARABIC_WORD}</w:t></w:r></w:p>");
+    cases.push((format!("River{ARABIC_WORD}"), true));
+    let bytes = docx(&body);
+    let mut page = Page::new(&body);
+    let laid = laid_out(&bytes);
+    let nodes = page.adapter.describe(all(256), &page.fonts).unwrap();
+    for (block, (text, rtl)) in (0..).zip(&cases) {
+        let at = block as usize;
+        assert_eq!(laid[at], *rtl, "the engine: {text:?}");
+        assert_eq!(nodes.upserts[at].rtl, *rtl, "read aloud: {text:?}");
+        page.show(None, (block, 0), (block, 0));
+        assert_eq!(page.at.caret.rtl, *rtl, "the caret: {text:?}");
+        assert_eq!(page.has(Rtl), Some(*rtl), "{text:?}");
+        assert_eq!(page.has(Ltr), Some(!*rtl), "{text:?}");
+    }
+}
+
+/// An OpenDocument text that is written anew still reads the way it was laid out.
+#[test]
+fn an_odt_written_anew_keeps_the_direction_its_marks_give() {
+    let cases = by_letters();
+    let mut content = "<text:p>Title</text:p>".to_owned();
+    for (text, _) in &cases {
+        content += &format!("<text:p>{text}</text:p>");
+    }
+    let mut page = opened_odt(&content);
+    page.set(ParagraphFormat::Heading1).unwrap();
+    let bytes = page.adapter.export(LocalFormat::Odt).unwrap();
+    for (bytes, which) in [(odt(&content), "before"), (bytes, "after")] {
+        let laid = laid_out(&bytes);
+        for (at, (text, rtl)) in (1..).zip(&cases) {
+            assert_eq!(laid[at], *rtl, "{which}: {text:?}");
+        }
+    }
+    let mut again = page.reopened(LocalFormat::Odt);
+    for (block, (text, rtl)) in (1..).zip(&cases) {
+        again.show(None, (block, 0), (block, 0));
+        assert_eq!(again.at.caret.rtl, *rtl, "{text:?}");
+    }
+}
+
+/// Notes and comments are written with the text. Those that say no direction keep the one of
+/// their letters when the file is written anew, and go on saying none when it is not.
+#[test]
+fn notes_and_comments_in_an_odt_keep_their_direction_when_it_is_saved() {
+    let note = |class: &str, number: u32, text: &str| {
+        format!(
+            "<text:note text:note-class=\"{class}\"><text:note-citation>{number}\
+             </text:note-citation><text:note-body><text:p>{text}</text:p></text:note-body>\
+             </text:note>"
+        )
+    };
+    let content = [
+        "<text:p>Title</text:p><text:p>River",
+        &note("footnote", 1, ARABIC_WORD),
+        &note("footnote", 2, "Bank"),
+        &note("endnote", 1, ARABIC_WORD),
+        &format!("<office:annotation><text:p>{ARABIC_WORD}</text:p></office:annotation>"),
+        "</text:p>",
+    ]
+    .concat();
+    let said = |bytes: &[u8]| {
+        let doc = nosos_core::parse(bytes).unwrap();
+        let of = |notes: &[nosos_core::Paragraph]| -> Vec<(bool, Option<bool>)> {
+            let text = |note: &nosos_core::Paragraph| -> String {
+                note.runs.iter().map(|run| run.text.as_str()).collect()
+            };
+            let notes = notes.iter();
+            notes
+                .map(|note| (text(note).contains(ARABIC_WORD), note.format.bidi))
+                .collect()
+        };
+        [of(&doc.footnotes), of(&doc.endnotes), of(&doc.comments)]
+    };
+    let (arabic, english) = ((true, Some(true)), (false, Some(false)));
+
+    let mut page = opened_odt(&content);
+    let state = page.adapter.fingerprint();
+    page.set(ParagraphFormat::Heading1).unwrap();
+    let bytes = page.adapter.export(LocalFormat::Odt).unwrap();
+    assert_eq!(
+        said(&bytes),
+        [vec![arabic, english], vec![arabic], vec![arabic]]
+    );
+    page.apply(Command::Doc(DocEdit::Undo)).unwrap();
+    assert_eq!(page.adapter.fingerprint(), state, "saving changes nothing");
+
+    // Only words change: so does only that in the file.
+    page.apply(replace(1, 0, 0, 0, "A ").command).unwrap();
+    let bytes = page.adapter.export(LocalFormat::Odt).unwrap();
+    assert_eq!(
+        said(&bytes),
+        [
+            vec![(true, None), (false, None)],
+            vec![(true, None)],
+            vec![(true, None)]
+        ]
+    );
+    let xml = String::from_utf8(unzip(&bytes)["content.xml"].clone()).unwrap();
+    assert!(
+        xml.contains("A Title") && !xml.contains("writing-mode"),
+        "{xml}"
+    );
+}
+
 /// A shell from before paragraphs could be set says only its release. It gets every view byte
 /// for byte as it always was, which is all it can read. One that asks gets the rest as well.
 #[test]
