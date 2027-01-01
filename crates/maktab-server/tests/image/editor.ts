@@ -10,9 +10,9 @@ import { join } from "node:path";
 import { chromium } from "playwright";
 import type { BrowserContext, Page } from "playwright";
 import { STRICT_CSP } from "../../../../workers/edge-gateway/src/shell.ts";
-import { session, type Name } from "./editor-seed.ts";
+import { region, session, type Name } from "./editor-seed.ts";
 
-const HOST = "eu.maktab.qa.hamzalabs.dev", ORIGIN = "https://" + HOST;
+const HOST = `${region}.maktab.qa.hamzalabs.dev`, ORIGIN = "https://" + HOST;
 const SAVED = ["Saved", "تم الحفظ"];
 
 /** The proxy that a region has in front: TLS ends here, and nothing else is changed. */

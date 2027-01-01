@@ -119,7 +119,7 @@ The Worker is independently disabled by default. From `workers/cloud-server`, us
 
 ### Image verification
 
-CI starts the image against a database with a managed provider's limits: [`tests/image/run.sh`](tests/image/run.sh). [`tests/image/editor.sh`](tests/image/editor.sh) then opens the hosted editor in a browser, where two people edit a document and a guest reads it. To try it on Neon, see [`docs/runbooks/neon-trial-branch.md`](../../docs/runbooks/neon-trial-branch.md).
+CI starts the image against a database with a managed provider's limits in [`tests/image/run.sh`](tests/image/run.sh). [`tests/image/editor.sh`](tests/image/editor.sh) then opens the hosted editor in a browser, where two people edit a document and a guest reads it. CI runs this separately for EU and US QA hosts with fresh databases, regional packages and synthetic sessions. To run it locally, pass the image, the staged directory and its region (`eu` or `us`). To try it on Neon, see [`docs/runbooks/neon-trial-branch.md`](../../docs/runbooks/neon-trial-branch.md).
 
 The image is built from locked versions, [`image/Cargo.lock`](image/Cargo.lock), with only the crates the server needs. The rest of the repository has no lock file on purpose. After a dependency change in one of those crates, or a new workspace version, renew it as [`image/workspace.sh`](image/workspace.sh) says; until then the CI job `server-image` fails. The locked versions do not move by themselves, so renew them for security fixes too: that job also checks them for known problems and licences.
 

@@ -1,17 +1,23 @@
 #!/usr/bin/env bash
 # Opens the web editor that a regional server hosts, in a real browser: the released image, a
 # staged pack for its host, the database in compose.yaml and a proxy with TLS in front.
-# Usage: editor.sh <image> <pack>. Needs docker, curl, openssl, node and Playwright's Chromium.
+# Usage: editor.sh <image> <pack> [eu|us]. Needs docker, curl, openssl, node and Playwright's Chromium.
 # Runs in CI, and never against a real region.
 set -euo pipefail
 
 image="$1"
 pack="$(cd "$2" && pwd)"
+export MAKTAB_TEST_REGION="${3-eu}"
+case "$MAKTAB_TEST_REGION" in
+  eu) client=f1f371d7-6894-41f8-b7b9-5e37d1eaa26a; other=us ;;
+  us) client=81e568ad-d675-4afd-8a12-6662e0eab529; other=eu ;;
+  *) echo "Expected eu or us" >&2; exit 2 ;;
+esac
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d)"
 export CERTS="$work/certs"
 compose=(docker compose -p maktab-editor -f "$here/compose.yaml")
-host=eu.maktab.qa.hamzalabs.dev
+host="$MAKTAB_TEST_REGION.maktab.qa.hamzalabs.dev"
 base="http://127.0.0.1:8080"
 
 fail() { echo "FAILED: $*" >&2; exit 1; }
@@ -69,10 +75,10 @@ mkdir -p "$work/checkpoints/revocations" "$work/checkpoints/identity-revocations
 chmod -R 777 "$work/checkpoints"
 
 # serve <more arguments>: the exit code and the output of a server that does not start.
-settings=("${run[@]}" -e MAKTAB_ENVIRONMENT=qa -e MAKTAB_REGION=eu -e MAKTAB_SHARING=on
+settings=("${run[@]}" -e MAKTAB_ENVIRONMENT=qa -e "MAKTAB_REGION=$MAKTAB_TEST_REGION" -e MAKTAB_SHARING=on
   -e "MAKTAB_LIVE_ORIGIN=https://$host" -e MAKTAB_CHECKPOINT_DIR=/checkpoints
   -v "$work/checkpoints:/checkpoints" -v "$pack:/web:ro" -e MAKTAB_WEB_DIR=/web
-  -e MAKTAB_OIDC_CLIENT_ID=f1f371d7-6894-41f8-b7b9-5e37d1eaa26a -e MAKTAB_OIDC_CLIENT_SECRET=test-oidc-secret
+  -e "MAKTAB_OIDC_CLIENT_ID=$client" -e MAKTAB_OIDC_CLIENT_SECRET=test-oidc-secret
   -e MAKTAB_LIVE_TENANT=10000000-0000-0000-0000-000000000001
   -e MAKTAB_LIVE_WORKSPACE=10000000-0000-0000-0000-000000000002
   -e MAKTAB_LIVE_KEY_ID=10000000-0000-0000-0000-000000000003
@@ -85,7 +91,7 @@ refused() {
   grep -qF -- "MAKTAB_WEB_DIR $why" "$work/out" || { cat "$work/out" >&2; fail "did not say: $why"; }
 }
 mkdir "$work/foreign"
-sed "s/$host/us.maktab.qa.hamzalabs.dev/" "$pack/manifest.json" > "$work/foreign/manifest.json"
+sed "s/$host/$other.maktab.qa.hamzalabs.dev/" "$pack/manifest.json" > "$work/foreign/manifest.json"
 refused "holds a web editor that was staged for another host" -v "$work/foreign:/foreign:ro" \
   -e MAKTAB_WEB_DIR=/foreign
 refused "has no readable manifest.json" -e MAKTAB_WEB_DIR=/checkpoints
