@@ -1172,13 +1172,16 @@ fn shift_arrow_grows_and_shrinks_by_whole_merges() {
 fn open_sheet(sheet: Sheet) -> Rig {
     let mut workbook = Workbook::new("W", SourceFormat::Xlsx);
     workbook.sheets.push(sheet);
-    let bytes = write_xlsx(&workbook).unwrap();
+    open_xlsx(&write_xlsx(&workbook).unwrap())
+}
+
+fn open_xlsx(bytes: &[u8]) -> Rig {
     let mut rig = Rig::new(JadawelSession::new());
     let open = Request::Open {
         format: LocalFormat::Xlsx,
         len: bytes.len() as u32,
     };
-    assert!(matches!(rig.send(open, Some(&bytes)).0, Reply::Opened(_)));
+    assert!(matches!(rig.send(open, Some(bytes)).0, Reply::Opened(_)));
     rig
 }
 
@@ -1357,6 +1360,157 @@ fn a_refused_destination_keeps_source_destination_and_history() {
         assert_eq!(sync(&mut rig, a1("A1"), a1("B1")), original);
         assert_eq!(rig.rev, 0);
     }
+}
+
+fn open_manual_spill() -> Rig {
+    use jadawel_core::{calculation::Mode, edit::EditSession, parser::parse_bytes};
+    use maktab_protocol::web::sheet::CellValueState;
+
+    // Let the engine generate the dynamic array, then save its cached results
+    // in manual mode. The stale total makes an actual F9 observable.
+    let mut edit = EditSession::new_blank(false);
+    edit.set_cell_input(0, 0, 0, "50").unwrap();
+    edit.set_cell_input(0, 0, 2, "=SEQUENCE(3)").unwrap();
+    let mut book = edit.workbook().clone();
+    book.calculation.mode = Mode::Manual;
+    book.sheets[0].set_cell(
+        0,
+        3,
+        Cell {
+            formula: Some("SUM(C1:C3)".into()),
+            value: CellValue::Number(99.0),
+            ..Default::default()
+        },
+    );
+    let bytes = write_xlsx(&book).unwrap();
+    // The wire view shows values but cannot distinguish spill followers from
+    // ordinary numbers. Check the metadata of the exact file the worker opens.
+    let saved = parse_bytes(&bytes, Some("manual.xlsx"), &SecurityLimits::default()).unwrap();
+    assert_eq!(saved.calculation.mode, Mode::Manual);
+    let anchor = saved.sheets[0].get_cell(0, 2).unwrap();
+    assert!(anchor.spill.is_some());
+    assert_eq!(anchor.array_range, Some(span("C1:C3")));
+
+    let mut rig = open_xlsx(&bytes);
+    let anchor = sync(&mut rig, a1("C1"), a1("C1"));
+    assert_eq!(anchor.active_raw, "=SEQUENCE(3)");
+    assert_eq!(anchor.active_state, CellValueState::Cached);
+    assert!(anchor.recalc.cache_only);
+    assert!(!anchor.can_undo && !anchor.can_redo);
+    assert_eq!(
+        clipboard(&mut rig, source("C1", "C3"), false),
+        Reply::Sheet(SheetReply::Clipboard("1\n2\n3".into()))
+    );
+    assert_eq!(sync(&mut rig, a1("D1"), a1("D1")).active_display, "99");
+    rig
+}
+
+fn cut_one(rig: &mut Rig, id: u8, from: &str, to: &str, expected: &str) -> Reply {
+    let area = source(from, from);
+    let before = sync(rig, a1(from), a1(from)).fingerprint;
+    assert_eq!(
+        clipboard(rig, area, true),
+        Reply::Sheet(SheetReply::Clipboard(expected.into()))
+    );
+    let (row, col) = a1(to);
+    assert_eq!(sync(rig, a1(to), a1(to)).fingerprint, before);
+    grid_edit(
+        rig,
+        id,
+        GridEdit::MoveRange {
+            source: area,
+            at: CellRef::new(1, row, col),
+            before,
+            date: CivilDate::new(2026, 6, 15).unwrap(),
+        },
+    )
+}
+
+fn recalculate_spill(rig: &mut Rig, id: u8) {
+    let date = CivilDate::new(2026, 6, 15).unwrap();
+    assert!(matches!(
+        grid_edit(rig, id, GridEdit::Recalculate { date }),
+        Reply::Applied { .. }
+    ));
+    let anchor = sync(rig, a1("C1"), a1("C1"));
+    assert_eq!(anchor.active_raw, "=SEQUENCE(3)");
+    assert!(!anchor.recalc.cache_only && !anchor.recalc.incomplete);
+    assert_eq!(
+        clipboard(rig, source("C1", "C3"), false),
+        Reply::Sheet(SheetReply::Clipboard("1\n2\n3".into()))
+    );
+    assert_eq!(sync(rig, a1("D1"), a1("D1")).active_display, "6");
+}
+
+fn assert_partial_spill_cut_refused(from: &str, to: &str, expected: &str) {
+    let mut rig = open_manual_spill();
+    let before = sync(&mut rig, a1("C1"), a1("C1"));
+    let reply = cut_one(&mut rig, 1, from, to, expected);
+    assert!(
+        matches!(
+            reply,
+            Reply::Failed {
+                code: WebErrorCode::Unsupported,
+                ..
+            }
+        ),
+        "{reply:?}"
+    );
+    assert_eq!(rig.rev, 0);
+    // Includes the fingerprint, both history flags, cached results and formula.
+    assert_eq!(sync(&mut rig, a1("C1"), a1("C1")), before);
+    let unchanged = |rig: &mut Rig| {
+        assert_eq!(sync(rig, a1("A1"), a1("A1")).active_raw, "50");
+        assert_eq!(sync(rig, a1("B2"), a1("B2")).active_raw, "");
+    };
+    unchanged(&mut rig);
+    recalculate_spill(&mut rig, 2);
+    assert_eq!(rig.rev, 1);
+    unchanged(&mut rig);
+
+    // Undo F9 and try the cut again with an actual redo entry to preserve.
+    assert!(matches!(
+        grid_edit(&mut rig, 3, GridEdit::Undo),
+        Reply::Applied { .. }
+    ));
+    let cached = sync(&mut rig, a1("D1"), a1("D1"));
+    assert_eq!(cached.active_display, "99");
+    assert!(!cached.can_undo && cached.can_redo);
+    assert_eq!(cut_one(&mut rig, 4, from, to, expected), reply);
+    assert_eq!(sync(&mut rig, a1("D1"), a1("D1")), cached);
+    assert!(matches!(
+        grid_edit(&mut rig, 5, GridEdit::Redo { date: None }),
+        Reply::Applied { next: 3, .. }
+    ));
+    assert_eq!(sync(&mut rig, a1("D1"), a1("D1")).active_display, "6");
+    unchanged(&mut rig);
+}
+
+#[test]
+fn a_cut_cannot_replace_a_cached_result_that_f9_would_reclaim() {
+    assert_partial_spill_cut_refused("A1", "C2", "50");
+}
+
+#[test]
+fn cutting_only_the_formula_cannot_strand_its_cached_results() {
+    assert_partial_spill_cut_refused("C1", "B2", "1");
+}
+
+#[test]
+fn a_cut_beside_the_same_manual_spill_survives_recalculation() {
+    let mut rig = open_manual_spill();
+    assert!(matches!(
+        cut_one(&mut rig, 1, "A1", "B2", "50"),
+        Reply::Applied { next: 1, .. }
+    ));
+    let moved = sync(&mut rig, a1("B2"), a1("B2"));
+    assert_eq!(moved.active_raw, "50");
+    assert!(moved.can_undo && !moved.can_redo);
+    assert_eq!(sync(&mut rig, a1("A1"), a1("A1")).active_raw, "");
+    assert_eq!(sync(&mut rig, a1("D1"), a1("D1")).active_display, "99");
+    recalculate_spill(&mut rig, 2);
+    assert_eq!(sync(&mut rig, a1("A1"), a1("A1")).active_raw, "");
+    assert_eq!(sync(&mut rig, a1("B2"), a1("B2")).active_raw, "50");
 }
 
 #[test]
