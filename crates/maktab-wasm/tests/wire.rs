@@ -4,11 +4,12 @@
 mod support;
 
 use maktab_protocol::web::frame::{
-    check_attachment, marks, release_tag, Attachment, Caps, Caret, CaretAsk, CaretRequest,
-    CaretView, CellAt, Command, DocEdit, Envelope, EnvelopeHead, FormatPatch, FrameMeta, MarkRun,
-    Meta, Motion, Op, ParagraphFormat, ParagraphLook, PdfEdit, PixelMode, Point, Reply, Request,
-    SceneEdit, SheetEdit, SpanChange, SpanEdit, TextEdit, Trail, Typed, Unit, Viewport, Window,
-    ENVELOPE_LEN, MAX_CARET_TEXT_BYTES, MAX_HEADER_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
+    check_attachment, marks, paragraphs_tag, release_tag, Attachment, Caps, Caret, CaretAsk,
+    CaretRequest, CaretView, CellAt, Command, DocEdit, Envelope, EnvelopeHead, FormatPatch,
+    FrameMeta, MarkRun, Meta, Motion, Op, ParagraphFormat, ParagraphLook, PdfEdit, PixelMode,
+    Point, Reply, Request, SceneEdit, SheetEdit, SpanChange, SpanEdit, TextEdit, Trail, Typed,
+    Unit, Viewport, Window, ENVELOPE_LEN, MAX_CARET_TEXT_BYTES, MAX_HEADER_BYTES, PROTOCOL_VERSION,
+    WEB_RELEASE,
 };
 use maktab_protocol::web::pack::{PackId, PackRef};
 use maktab_protocol::web::patch::{
@@ -1346,6 +1347,43 @@ fn nothing_is_accepted_before_a_valid_handshake() {
         failed(&worker.hello(WebEngine::Nosos, true)),
         (WebErrorCode::BadFrame, false)
     );
+}
+
+/// Only the worker of text knows the longer tag, and only for its own release. Refused, a shell
+/// may greet it again with the plain one: a worker from before answers that, too.
+#[test]
+fn a_shell_can_ask_for_paragraphs_and_be_refused_and_ask_again() {
+    let plain = release_tag(WEB_RELEASE);
+    let tag = paragraphs_tag(plain);
+    assert!(tag.starts_with(b"0.2.0-s01-02+paragraphs\0"));
+    let hello = |engine, release| Request::Hello {
+        engine,
+        release,
+        bitmap: false,
+    };
+    let mut worker = Harness::new(WebEngine::Nosos);
+    let Reply::Ready(caps) = worker.send(hello(WebEngine::Nosos, tag), None) else {
+        panic!("handshake failed");
+    };
+    assert_eq!(caps.release, tag);
+    for (engine, refused) in [
+        (WebEngine::Jadawel, tag),
+        (
+            WebEngine::Nosos,
+            paragraphs_tag(release_tag("0.1.0-s01-01")),
+        ),
+        (WebEngine::Nosos, paragraphs_tag(tag)),
+    ] {
+        let mut worker = Harness::new(engine);
+        assert_eq!(
+            failed(&worker.send(hello(engine, refused), None)),
+            (WebErrorCode::BadVersion, false)
+        );
+        let Reply::Ready(caps) = worker.send(hello(engine, plain), None) else {
+            panic!("the plain greeting is taken after that");
+        };
+        assert_eq!(caps.release, plain);
+    }
 }
 
 #[test]

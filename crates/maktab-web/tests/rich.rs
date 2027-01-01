@@ -3919,3 +3919,114 @@ fn paragraphs_that_cannot_be_set_say_so() {
         assert_eq!(said(Notice::Unset), None, "it is shown");
     }
 }
+
+/// A paragraph made a list item with the caret behind its second letter, and a letter typed
+/// behind that. The bullet takes four bytes, which only the engine knows.
+fn listed() -> RichDocument {
+    let mut doc = placed(3, 1, 2, "text");
+    let step = doc.key(Key::Paragraph(ParagraphFormat::Bullets), (2, 2));
+    assert_eq!(sent(&step).len(), 1);
+    assert!(doc.text("x", (2, 2)).intents.is_empty(), "it waits");
+    doc
+}
+
+fn item() -> Caret {
+    caret(1, 6, "\u{2022} text")
+}
+
+/// The worker stops after the edit is in and before it said where the caret is. The next one is
+/// asked the same, as often as it takes, and what waits goes in there.
+#[test]
+fn a_letter_behind_a_new_list_item_goes_in_there_also_after_a_restart() {
+    let mut doc = listed();
+    let asked = asks(&doc.advanced(true));
+    assert!(matches!(asked[..], [CaretAsk::Changed(at)] if (at.block, at.byte) == (1, 2)));
+    for _ in 0..2 {
+        doc.suspend();
+        assert_eq!(asks(&doc.resume()), asked);
+    }
+    assert_eq!(
+        edits(&located(&mut doc, item())),
+        [text(1, 6, 6, "x")],
+        "behind the letter it was typed behind"
+    );
+
+    // Joined to the paragraph before it, the caret is where the two meet.
+    let mut doc = placed(3, 1, 0, "text");
+    doc.key(Key::Backspace, (0, 0));
+    doc.advanced(true);
+    doc.suspend();
+    doc.resume();
+    let step = located(&mut doc, caret(0, 9, "Firsttext"));
+    assert_eq!(locates(&step), [point(0, 5)]);
+}
+
+/// The worker stops before the edit is in. What the engine says last is about another edit
+/// then, so it is asked only once this one was sent again, and never if it was dropped.
+#[test]
+fn a_letter_behind_an_edit_that_was_lost_waits_for_what_becomes_of_it() {
+    for sent_again in [true, false] {
+        let mut doc = listed();
+        doc.block(true, false);
+        doc.suspend();
+        let step = doc.resume();
+        assert!(matches!(asks(&step)[..], [CaretAsk::Show(_)]));
+        let step = located(&mut doc, caret(1, 2, "text"));
+        assert!(step.intents.is_empty(), "nothing goes in yet");
+        if sent_again {
+            doc.block(false, true);
+        }
+        let step = doc.block(false, false);
+        assert_eq!(locates(&step), [point(1, 2)]);
+        let changed = matches!(asks(&step)[..], [CaretAsk::Changed(_)]);
+        assert_eq!(changed, sent_again);
+        let (answer, at) = if sent_again {
+            let step = doc.advanced(true);
+            assert!(matches!(asks(&step)[..], [CaretAsk::Changed(_)]));
+            (item(), 6)
+        } else {
+            (caret(1, 2, "text"), 2)
+        };
+        assert_eq!(
+            edits(&located(&mut doc, answer)),
+            [text(1, at, at, "x")],
+            "sent again: {sent_again}"
+        );
+    }
+
+    // Sent again by itself, with nothing to decide. An answer from before it is in is late.
+    let mut doc = listed();
+    doc.suspend();
+    doc.resume();
+    let early = doc.asked();
+    let step = doc.advanced(true);
+    assert!(matches!(asks(&step)[..], [CaretAsk::Changed(_)]));
+    let step = doc.viewed(early, view(caret(1, 2, "\u{2022} text")));
+    assert!(step.intents.is_empty());
+    assert_eq!(edits(&located(&mut doc, item())), [text(1, 6, 6, "x")]);
+}
+
+/// What was selected still is after a restart, so what is typed takes its place.
+#[test]
+fn a_selection_is_still_there_after_a_restart() {
+    let mut doc = across();
+    let select = doc.surface().unwrap().select;
+    doc.suspend();
+    doc.text("x", select);
+    let step = doc.resume();
+    let [CaretAsk::Show(selection)] = &asks(&step)[..] else {
+        panic!("{step:?}");
+    };
+    let ends = [selection.anchor, selection.focus].map(|at| (at.block, at.byte));
+    assert_eq!(ends, [(1, 4), (3, 3)]);
+    let answer = chosen(point(1, 4), caret(3, 3, "Fourth"), 0);
+    let step = doc.viewed(doc.asked(), answer);
+    assert_eq!(
+        edits(&step),
+        [Command::Span(SpanEdit {
+            from: (1, 4),
+            to: (3, 3),
+            change: SpanChange::Replace("x".to_owned()),
+        })]
+    );
+}

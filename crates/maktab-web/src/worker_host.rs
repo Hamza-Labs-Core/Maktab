@@ -257,6 +257,8 @@ pub struct EngineView {
     /// The engine edits this document in place and writes it back itself. The shell
     /// then edits through the caret overlay, not through its own text surface.
     pub rich: bool,
+    /// The worker sets paragraphs: headings, alignment, direction and lists.
+    pub paragraphs: bool,
     /// The engine has not said yet whether it does. A Word document is taken for one that is
     /// edited, so that a press and what is typed meanwhile are not lost.
     pub opening: bool,
@@ -287,6 +289,7 @@ impl Default for EngineView {
             checkpoint: false,
             busy: false,
             rich: false,
+            paragraphs: false,
             opening: false,
             scroll: 0,
             fit: Fit::default(),
@@ -904,6 +907,7 @@ impl EngineHost {
                         unsynced,
                         busy: !supervisor.is_idle(),
                         rich: inner.rich || opening,
+                        paragraphs: supervisor.sets_paragraphs(),
                         opening,
                         blocks: inner.blocks,
                         scroll: inner.scroll,

@@ -6,8 +6,8 @@
 //! in the nearest row and never makes anything.
 
 use super::{
-    direction, is_stop, last_meant, list_level, mark_runs, paragraph_bits, paragraph_rtl,
-    paragraph_text, NososAdapter, Open, Trace, PAGE_GAP, PX_PER_PT,
+    direction, is_stop, last_meant, list_level, mark_runs, paragraph_bits, paragraph_text,
+    runs_rtl, section_rtl, NososAdapter, Open, Trace, PAGE_GAP, PX_PER_PT,
 };
 use crate::fonts::FontStore;
 use maktab_kit::caret::{self as rules, outer, step, step_word, toward, word_beside, Rows, Spot};
@@ -1037,7 +1037,7 @@ impl Drawn<'_> {
     /// the last one it finds only other text of the same cell, which tells that it is the last.
     fn leave(&self, from: &Place, motion: Motion) -> Option<Chosen> {
         let paragraph = paragraph_at(self.doc, from.block, from.cell)?;
-        let rtl = paragraph_rtl(paragraph, &paragraph_text(paragraph));
+        let rtl = runs_rtl(paragraph, section_rtl(self.doc, from.block));
         let on = match motion {
             Motion::Left | Motion::WordLeft | Motion::LineLeft => rtl,
             Motion::Right | Motion::WordRight | Motion::LineRight => !rtl,
@@ -1262,7 +1262,7 @@ impl Open {
             cell: focus.cell_at(),
             caret: Caret {
                 point: focus.point(),
-                rtl: paragraph_rtl(paragraph, &text),
+                rtl: runs_rtl(paragraph, section_rtl(self.doc(), focus.block)),
                 bounds: drawn.bounds(focus).unwrap_or(caret),
                 caret,
                 blocks: blocks.min(u32::MAX as usize) as u32,
@@ -1288,8 +1288,8 @@ impl Open {
         let doc = self.doc();
         let mark = paragraph_at(doc, to.block, to.cell).map_or(0, mark_len);
         let mut look: Option<ParagraphLook> = None;
-        let mut add = |paragraph: &Paragraph| {
-            let bits = paragraph_bits(doc, paragraph);
+        let mut add = |block: usize, paragraph: &Paragraph| {
+            let bits = paragraph_bits(doc, paragraph, section_rtl(doc, block));
             look = Some(look.map_or(
                 ParagraphLook {
                     any: bits,
@@ -1303,14 +1303,15 @@ impl Open {
         };
         if let (Some((row, col, first)), Some((_, _, last))) = (from.cell, to.cell) {
             for at in first..=last_meant(first, last, to.byte, mark) {
-                add(paragraph_at(doc, from.block, Some((row, col, at)))?);
+                let paragraph = paragraph_at(doc, from.block, Some((row, col, at)))?;
+                add(from.block, paragraph);
             }
             return look;
         }
         let last = last_meant(from.block, to.block, to.byte, mark);
-        for block in doc.blocks.get(from.block..=last)? {
+        for (at, block) in (from.block..).zip(doc.blocks.get(from.block..=last)?) {
             match block {
-                Block::Paragraph(paragraph) => add(paragraph),
+                Block::Paragraph(paragraph) => add(at, paragraph),
                 Block::Table(_) => return None,
                 Block::Break => {}
             }

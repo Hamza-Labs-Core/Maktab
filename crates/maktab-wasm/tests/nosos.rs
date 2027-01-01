@@ -10,20 +10,21 @@ mod package;
 mod support;
 
 use maktab_protocol::web::frame::{
-    marks, Caret, CaretAsk, CaretRequest, CaretView, CellAt, Command, DocEdit, FormatPatch,
-    MarkRun, Motion, Op, ParagraphFormat, Point, SpanChange, SpanEdit, TextEdit, Trail, Typed,
-    Unit, Viewport, Window, MAX_PARAGRAPH_BYTES,
+    marks, paragraphs_tag, release_tag, Caret, CaretAsk, CaretRequest, CaretView, CellAt, Command,
+    DocEdit, Envelope, FormatPatch, MarkRun, Motion, Op, ParagraphFormat, Point, Reply, Request,
+    SpanChange, SpanEdit, TextEdit, Trail, Typed, Unit, Viewport, Window, MAX_PARAGRAPH_BYTES,
+    PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::pack::{FaceFamily, PackId};
-use maktab_protocol::web::patch::{Affinity, PatchStatus, Role, Selection, TextPoint};
+use maktab_protocol::web::patch::{Affinity, Patch, PatchStatus, Role, Selection, TextPoint};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
-use maktab_wasm::dispatch::EngineSession;
+use maktab_wasm::dispatch::{Dispatcher, EngineSession, Inbound};
 use maktab_wasm::fonts::FontStore;
 use maktab_wasm::limits::Limits;
 use maktab_wasm::nosos::NososAdapter;
 use package::{crc32, docx_parts, zip_with, Related, W};
 use std::path::Path;
-use support::{face, pack, unzip};
+use support::{face, pack, unzip, BuiltPack};
 
 const SENTINEL: &str = "TOP_SECRET_DOCUMENT_BODY_VAULT_KEY_XYZ";
 /// "Muhammadun ABC 123" with Arabic-Indic digits and an emoji, as the story types it.
@@ -34,14 +35,14 @@ fn clock() -> u64 {
     0
 }
 
-/// The real Base pack faces, installed the way the worker installs a pack.
-fn fonts() -> FontStore {
+/// The real Base pack faces.
+fn base() -> BuiltPack {
     let dir = std::env::var_os("MAKTAB_BASE_FONTS_DIR")
         .expect("set MAKTAB_BASE_FONTS_DIR to the pinned nosos-text fonts");
     let read = |name: &str| {
         std::fs::read(Path::new(&dir).join(name)).unwrap_or_else(|_| panic!("missing {name}"))
     };
-    let built = pack(
+    pack(
         PackId::Base,
         1,
         &[
@@ -49,7 +50,12 @@ fn fonts() -> FontStore {
             face(FaceFamily::NotoNaskhArabic, read("NotoNaskhArabic.ttf")),
             face(FaceFamily::NososSymbols, read("NososSymbols.ttf")),
         ],
-    );
+    )
+}
+
+/// The same, installed the way the worker installs a pack.
+fn fonts() -> FontStore {
+    let built = base();
     let mut store = FontStore::new();
     store.install(&built.key, &built.compressed).unwrap();
     store
@@ -4676,4 +4682,352 @@ fn an_odt_keeps_headings_alignment_direction_and_lists() {
             .has(ParagraphFormat::Normal),
         Some(true)
     );
+}
+
+impl Page {
+    /// Do one edit, and give what the worker says about it.
+    fn patch(&mut self, command: Command) -> Patch {
+        self.ops += 1;
+        let op = Op {
+            id: u128::from(self.ops).to_le_bytes(),
+            command,
+        };
+        self.adapter.apply(&op, &self.fonts).unwrap()
+    }
+}
+
+/// Eight items of a list, then a table with `cell`, an item and another table with an item.
+fn list_through_tables(cell: &str) -> Page {
+    let table = |cell: &str| format!("<w:tbl><w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl>");
+    let mut body: String = (0..8).map(|_| list_item("Item", 0)).collect();
+    body += &table(cell);
+    body += &list_item("After", 0);
+    body += &table(&list_item("Other", 0));
+    body += &paragraph("End", false);
+    let numbering: Related = (
+        "numbering.xml",
+        "numbering",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml",
+        format!(
+            "<w:numbering xmlns:w=\"{W}\"><w:abstractNum w:abstractNumId=\"0\"><w:lvl w:ilvl=\"0\">\
+             <w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:lvlText w:val=\"%1.\"/></w:lvl>\
+             </w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num></w:numbering>"
+        )
+        .into_bytes(),
+    );
+    let (adapter, fonts) = opened(&docx_related(&body, Some(&numbering)));
+    Page::of(adapter, fonts)
+}
+
+/// A list goes on from the page into a cell and out of it again. The caret is beside the number
+/// the item has in the document, not the one it has in the cell by itself, and everything that
+/// is numbered again is described.
+#[test]
+fn a_list_set_in_a_cell_counts_on_from_the_page_and_all_its_numbers_are_described() {
+    let cell = CellAt {
+        block: 8,
+        row: 0,
+        col: 0,
+    };
+    let numbers = |from, to| {
+        Command::Span(SpanEdit {
+            from,
+            to,
+            change: SpanChange::Paragraph(ParagraphFormat::Numbers),
+        })
+    };
+    let content = [list_item("One", 0), paragraph("Two", false)].concat();
+    let mut page = list_through_tables(&content);
+    page.show(Some(cell), (1, 3), (1, 3));
+    let clean = page.adapter.fingerprint();
+    let patch = page.patch(Command::Within(cell, Box::new(numbers((1, 3), (1, 3)))));
+    assert_eq!(patch.status, PatchStatus::Complete);
+    let texts: Vec<&str> = patch
+        .upserts
+        .iter()
+        .map(|node| node.text.as_str())
+        .collect();
+    assert_eq!(
+        texts,
+        ["9.  One\n10.  Two", "11.  After", "12.  Other"],
+        "the cell, the page and the other table"
+    );
+    let caret = page.ask(CaretAsk::Changed(at(1, 3))).caret.clone();
+    assert_eq!((caret.text.as_str(), caret.point.byte), ("10.  Two", 8));
+    // Taken back, and done again.
+    page.apply(Command::Doc(DocEdit::Undo)).unwrap();
+    assert_eq!(page.adapter.fingerprint(), clean);
+    let caret = page.ask(CaretAsk::Changed(caret.point)).caret.clone();
+    assert_eq!((caret.text.as_str(), caret.point.byte), ("Two", 3));
+    page.apply(Command::Doc(DocEdit::Redo)).unwrap();
+    let caret = page.ask(CaretAsk::Changed(caret.point)).caret.clone();
+    assert_eq!((caret.text.as_str(), caret.point.byte), ("10.  Two", 8));
+
+    // What was selected still is, beside the numbers.
+    let mut page = list_through_tables(&content);
+    page.show(Some(cell), (1, 1), (1, 3));
+    page.set(ParagraphFormat::Numbers).unwrap();
+    assert_eq!((page.at.anchor.byte, page.at.caret.point.byte), (6, 8));
+
+    // Text that makes another item leaves the caret at its end.
+    let mut page = list_through_tables(&list_item("One", 0));
+    let end = "9.  One".len() as u32;
+    page.show(Some(cell), (0, end), (0, end));
+    let more = Command::Span(SpanEdit {
+        from: (0, end),
+        to: (0, end),
+        change: SpanChange::Replace("\nTwo".to_owned()),
+    });
+    let patch = page.patch(Command::Within(cell, Box::new(more)));
+    assert_eq!(patch.status, PatchStatus::Complete);
+    assert!(patch.upserts.iter().any(|node| node.text == "11.  After"));
+    assert!(patch.upserts.iter().any(|node| node.text == "12.  Other"));
+    let caret = &page.ask(CaretAsk::Changed(at(0, end))).caret;
+    assert_eq!((caret.text.as_str(), caret.point.byte), ("10.  Two", 8));
+
+    // Letters number nothing again: only the cell is described.
+    let letter = Command::Text(TextEdit {
+        block: 0,
+        start: end,
+        end,
+        text: "x".to_owned(),
+    });
+    let patch = page.patch(Command::Within(cell, Box::new(letter)));
+    assert_eq!(patch.upserts.len(), 1);
+    assert_eq!(patch.upserts[0].text, "9.  Onex\n10.  Two");
+}
+
+/// A paragraph that says no direction has the one of its pages. The caret, the toolbar and what
+/// is read aloud all say that one, on the page and in a cell.
+#[test]
+fn the_direction_of_the_pages_is_the_one_of_the_caret_and_of_the_toolbar() {
+    use ParagraphFormat::{AlignStart, Ltr, Rtl};
+    let pages = "<w:sectPr><w:bidi/></w:sectPr>";
+    let mut page = Page::new(&(paragraph("River", false) + &table() + pages));
+    let cell = CellAt {
+        block: 1,
+        row: 0,
+        col: 0,
+    };
+    for place in [None, Some(cell)] {
+        page.show(place, (0, 0), (0, 0));
+        assert!(page.at.caret.rtl, "{place:?}");
+        assert_eq!(
+            [Rtl, Ltr, AlignStart].map(|format| page.has(format)),
+            [Some(true), Some(false), Some(true)],
+            "{place:?}"
+        );
+        page.set(Ltr).unwrap();
+        assert!(!page.at.caret.rtl, "{place:?}");
+        assert_eq!(page.has(Ltr), Some(true), "{place:?}");
+        page.apply(Command::Doc(DocEdit::Undo)).unwrap();
+    }
+    let nodes = page.adapter.describe(all(256), &page.fonts).unwrap();
+    assert!(nodes.upserts.iter().all(|node| node.rtl));
+
+    // Each section has its own, and the last one none.
+    let body = [
+        "<w:p><w:pPr><w:sectPr><w:bidi/></w:sectPr></w:pPr><w:r><w:t>Inside</w:t></w:r></w:p>",
+        &paragraph("Outside", false),
+    ]
+    .concat();
+    let mut page = Page::new(&body);
+    let nodes = page.adapter.describe(all(256), &page.fonts).unwrap();
+    for (text, rtl) in [("Inside", true), ("Outside", false)] {
+        let node = nodes.upserts.iter().find(|node| node.text == text).unwrap();
+        assert_eq!(node.rtl, rtl, "{text}");
+        page.show(None, (node.id as u32, 0), (node.id as u32, 0));
+        assert_eq!(page.at.caret.rtl, rtl, "{text}");
+        assert_eq!(page.has(Rtl), Some(rtl), "{text}");
+    }
+}
+
+/// An OpenDocument text with this content, as another program writes it: no paragraph and no
+/// page says a direction.
+fn odt(content: &str) -> Vec<u8> {
+    const KIND: &str = "application/vnd.oasis.opendocument.text";
+    let ns =
+        |name: &str| format!("xmlns:{name}=\"urn:oasis:names:tc:opendocument:xmlns:{name}:1.0\"");
+    let spaces = ["office", "text", "style", "table"].map(ns).join(" ");
+    let entry = |path: &str, kind: &str| {
+        format!(
+            "<manifest:file-entry manifest:full-path=\"{path}\" manifest:media-type=\"{kind}\"/>"
+        )
+    };
+    let manifest = format!(
+        "<manifest:manifest {} manifest:version=\"1.3\">{}{}{}</manifest:manifest>",
+        ns("manifest"),
+        entry("/", KIND),
+        entry("content.xml", "text/xml"),
+        entry("styles.xml", "text/xml"),
+    );
+    let styles = format!("<office:document-styles {spaces} office:version=\"1.3\"/>");
+    let content = format!(
+        "<office:document-content {spaces} office:version=\"1.3\"><office:body><office:text>\
+         {content}</office:text></office:body></office:document-content>"
+    );
+    zip_with(
+        &[
+            ("mimetype", KIND.as_bytes()),
+            ("META-INF/manifest.xml", manifest.as_bytes()),
+            ("styles.xml", styles.as_bytes()),
+            ("content.xml", content.as_bytes()),
+        ],
+        None,
+    )
+}
+
+fn opened_odt(content: &str) -> Page {
+    let mut adapter = NososAdapter::new(clock);
+    let meta = adapter.open(LocalFormat::Odt, &odt(content)).unwrap();
+    assert!(meta.editable);
+    Page::of(adapter, fonts())
+}
+
+/// Arabic text that says no direction runs from right to left because of its letters. Once the
+/// file is written anew it says so: for the paragraphs that were set, for the ones nobody
+/// touched and for those in a table.
+#[test]
+fn arabic_text_in_an_odt_keeps_its_direction_and_its_side_when_it_is_saved() {
+    use ParagraphFormat::{
+        AlignCenter, AlignEnd, AlignStart, Bullets, Heading2, Justify, Ltr, Rtl,
+    };
+    let formats = [AlignEnd, AlignCenter, Justify, Heading2, Bullets];
+    let line = format!("<text:p>{ARABIC_WORD}</text:p>");
+    let table = format!(
+        "<table:table table:name=\"T\"><table:table-column/><table:table-row>\
+         <table:table-cell>{line}</table:table-cell></table:table-row></table:table>"
+    );
+    // One for each, one that is set to its end and back, one nobody touches, and an English one.
+    let back = formats.len() as u32;
+    let (untouched, english) = (back + 1, back + 2);
+    let cell = CellAt {
+        block: back + 3,
+        row: 0,
+        col: 0,
+    };
+    let content = [
+        line.repeat(formats.len() + 2),
+        "<text:p>River</text:p>".to_owned(),
+        table,
+        line.clone(),
+    ]
+    .concat();
+    let mut page = opened_odt(&content);
+    for (block, format) in (0..).zip(formats) {
+        page.show(None, (block, 0), (block, 0));
+        assert_eq!(page.has(Rtl), Some(true), "{format:?}");
+        page.set(format).unwrap();
+    }
+    page.show(None, (back, 0), (back, 0));
+    page.set(AlignEnd).unwrap();
+    page.set(AlignStart).unwrap();
+    page.show(Some(cell), (0, 0), (0, 0));
+    page.set(AlignEnd).unwrap();
+
+    let state = page.adapter.fingerprint();
+    let mut again = page.reopened(LocalFormat::Odt);
+    assert_eq!(page.adapter.fingerprint(), state, "saving changes nothing");
+    let mut same = |place: Option<CellAt>, block: u32, format: ParagraphFormat| {
+        page.show(place, (block, 0), (block, 0));
+        again.show(place, (block, 0), (block, 0));
+        for page in [&page, &again] {
+            assert!(page.at.caret.rtl, "{format:?}");
+            assert_eq!(page.has(Rtl), Some(true), "{format:?}");
+            assert_eq!(page.has(format), Some(true), "{format:?}");
+        }
+        let [was, is] = [&page, &again].map(|page| page.at.caret.caret[0]);
+        // How far a list is set in is not what this is about.
+        let moved = format != Bullets && (was - is).abs() > 2;
+        assert!(!moved, "{format:?} moved from {was} to {is}");
+    };
+    for (block, format) in (0..).zip(formats) {
+        same(None, block, format);
+    }
+    same(None, back, AlignStart);
+    same(None, untouched, AlignStart);
+    same(Some(cell), 0, AlignEnd);
+    again.show(None, (english, 0), (english, 0));
+    assert_eq!(again.has(Ltr), Some(true));
+}
+
+/// Words typed into an OpenDocument text change only the words in its file. It says no more
+/// about directions than before, and still reads the same.
+#[test]
+fn words_typed_into_an_odt_add_no_direction_to_its_file() {
+    let line = format!("<text:p>{ARABIC_WORD}</text:p>");
+    let mut page = opened_odt(&line.repeat(2));
+    page.apply(replace(1, 0, 0, 0, ARABIC_WORD).command)
+        .unwrap();
+    let bytes = page.adapter.export(LocalFormat::Odt).unwrap();
+    let xml = String::from_utf8(unzip(&bytes)["content.xml"].clone()).unwrap();
+    assert!(xml.contains(&ARABIC_WORD.repeat(2)), "{xml}");
+    assert!(!xml.contains("writing-mode"), "{xml}");
+    let again = page.reopened(LocalFormat::Odt);
+    assert!(again.at.caret.rtl);
+    assert_eq!(again.has(ParagraphFormat::Rtl), Some(true));
+}
+
+/// A shell from before paragraphs could be set says only its release. It gets every view byte
+/// for byte as it always was, which is all it can read. One that asks gets the rest as well.
+#[test]
+fn only_a_shell_that_asks_is_told_what_paragraphs_are_set_to() {
+    let plain = release_tag(WEB_RELEASE);
+    let built = base();
+    let file = docx(&paragraph("River", false));
+    let view_for = |release: [u8; 32]| {
+        let mut worker = Dispatcher::new(WebEngine::Nosos, plain, NososAdapter::new(clock));
+        let mut request = 0;
+        let mut send = |body: Request, bytes: Option<&[u8]>| {
+            request += 1;
+            let header = Envelope {
+                v: PROTOCOL_VERSION,
+                session: [7; 16],
+                generation: 1,
+                request,
+                rev: 0,
+                view: 0,
+                body,
+            }
+            .encode()
+            .unwrap();
+            let bytes = bytes.map_or(Inbound::None, Inbound::Bytes);
+            worker.handle(&header, bytes).unwrap().header
+        };
+        let hello = Request::Hello {
+            engine: WebEngine::Nosos,
+            release,
+            bitmap: false,
+        };
+        let ready = Envelope::<Reply>::decode(&send(hello, None)).unwrap();
+        let Reply::Ready(caps) = ready.body else {
+            panic!("{ready:?}");
+        };
+        assert_eq!(caps.release, release, "both sides say the same");
+        send(Request::Install(built.key), Some(&built.compressed));
+        let open = Request::Open {
+            format: LocalFormat::Docx,
+            len: file.len() as u32,
+        };
+        send(open, Some(&file));
+        send(
+            Request::Caret(CaretRequest {
+                cell: None,
+                band: [0, 1000],
+                ask: CaretAsk::Show(Selection {
+                    anchor: at(0, 0),
+                    focus: at(0, 0),
+                }),
+            }),
+            None,
+        )
+    };
+    let (old, new) = (view_for(plain), view_for(paragraphs_tag(plain)));
+    let mut told = Envelope::<Reply>::decode(&new).unwrap();
+    let Reply::View(view) = &mut told.body else {
+        panic!("{told:?}");
+    };
+    assert!(view.look.take().is_some());
+    assert_eq!(told.encode().unwrap(), old, "the same without it");
+    assert_eq!(new.len(), old.len() + 4);
 }

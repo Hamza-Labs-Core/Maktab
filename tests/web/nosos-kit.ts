@@ -205,6 +205,11 @@ export function trap(page: Page, channel: string) {
   return page.evaluate(name => new BroadcastChannel(name).postMessage(1), channel);
 }
 
+/** Make it trap once the next edit is in, before it says where the caret is then. */
+export function trapAfterEdit(page: Page, channel: string) {
+  return page.evaluate(name => new BroadcastChannel(name).postMessage("applied"), channel);
+}
+
 export async function open(browser: Browser, origin: string) {
   const context = await browser.newContext({
     locale: "en-US", viewport: { width: 1440, height: 1100 }, reducedMotion: "reduce", acceptDownloads: true,

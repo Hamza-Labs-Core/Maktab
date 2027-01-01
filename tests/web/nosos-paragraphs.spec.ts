@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { chromium, firefox, webkit, type Page } from "playwright";
 import {
   at, closeDocument, documentXml, docx, locales, odt, open, openFile, overlay, paragraph, rev, revIs, rich, save,
-  serve, setLang, table, trap, unzip,
+  serve, setLang, table, trap, trapAfterEdit, unzip,
 } from "./nosos-kit.ts";
 
 const buttons = [
@@ -112,7 +112,7 @@ for (const engine of [chromium, firefox, webkit]) {
       await rich(page, { generation: "2", rev: "5" });
       await overlay(page).focus();
       await ready(page);
-      await page.keyboard.press("Control+a");
+      // All of them are still selected.
       await says(page, "richHeading1", "mixed");
       await says(page, "richNumbers", "true");
       await says(page, "richAlignCenter", "true");
@@ -155,6 +155,48 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.ok(!log.join("\n").includes(word), "the log has no text of the document");
     });
 
+    test(`${name} ${lang} what is typed behind a button goes in there when the worker stops in between`, async t => {
+      const { origin, state } = await serve(t);
+      state.traps = ["maktab-trap-typed", "maktab-trap-selected"];
+      const browser = await engine.launch();
+      t.after(() => browser.close());
+      const { page } = await open(browser, origin);
+      await setLang(page, lang);
+      const lines = [1, 2].map(n => `${word} ${n}`);
+      await openFile(page, "stop.docx", docx(lines.map(line => paragraph(line, rtl)).join("")));
+      await rich(page, { rev: "0", generation: "1" });
+      await overlay(page).focus();
+      await at(page, 0, lines[0]);
+      await page.keyboard.press("End");
+      await ready(page);
+
+      // The edit is in, and the worker stops before it says how long the bullet is.
+      await trapAfterEdit(page, "maktab-trap-typed");
+      await page.locator("#richBullets").click();
+      await page.locator("#caretOverlay:focus").waitFor();
+      await page.keyboard.type("xy");
+      await rich(page, { generation: "2" });
+      await listed(page, 0, lines[0] + "xy", true);
+      await ready(page);
+      await says(page, "richBullets", "true");
+
+      // The same with everything selected, which is set again with nothing selected anew.
+      await page.keyboard.press("Control+a");
+      await says(page, "richBullets", "mixed");
+      await trapAfterEdit(page, "maktab-trap-selected");
+      await page.locator("#richNumbers").click();
+      await rich(page, { generation: "3" });
+      await ready(page);
+      await says(page, "richNumbers", "true");
+      await page.locator("#richAlignCenter").click();
+      await says(page, "richAlignCenter", "true");
+      await ready(page);
+      for (const [block, text] of [lines[0] + "xy", lines[1]].entries()) await listed(page, block, text, true);
+      const xml = documentXml((await save(page)).bytes);
+      assert.equal(count(xml, /<w:jc w:val="center"\/>/g), 2, xml);
+      assert.equal(count(xml, /<w:numPr>/g), 2, xml);
+    });
+
     test(`${name} ${lang} a whole table is not set, which is said, and the text of a cell is`, async t => {
       const { origin } = await serve(t);
       const browser = await engine.launch();
@@ -190,12 +232,16 @@ for (const engine of [chromium, firefox, webkit]) {
     });
   }
 
-  test(`${name} an OpenDocument text keeps headings, alignment and lists`, async t => {
+  for (const lang of ["en", "ar"] as const) test(`${name} ${lang} an OpenDocument text keeps headings, alignment, lists and direction`, async t => {
     const { origin } = await serve(t);
     const browser = await engine.launch();
     t.after(() => browser.close());
     const { page } = await open(browser, origin);
-    const lines = ["Title", "Side", "Item"];
+    await setLang(page, lang);
+    // The file says no direction. Arabic text runs from right to left because of its letters.
+    const rtl = lang === "ar";
+    const own = rtl ? "richRtl" : "richLtr";
+    const lines = rtl ? ["عنوان", "جانب", "بند", "نص"] : ["Title", "Side", "Item", "Text"];
     const set = ["richHeading2", "richAlignEnd", "richBullets"];
     await openFile(page, "text.odt", odt(lines));
     await rich(page, { rev: "0", use: "editing" });
@@ -205,6 +251,7 @@ for (const engine of [chromium, firefox, webkit]) {
       if (block > 0) await page.keyboard.press("ArrowDown");
       await at(page, block, lines[block]);
       await says(page, id, "false");
+      await says(page, own, "true");
       await page.locator("#" + id).click();
       await revIs(page, block + 1);
       await says(page, id, "true");
@@ -214,7 +261,8 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.match(saved.name, /\.odt$/);
     const xml = unzip(saved.bytes).get("content.xml")!.toString("utf8");
     assert.match(xml, /<text:h [^>]*text:outline-level="2"/);
-    assert.match(xml, /fo:text-align="end"/);
+    // The end of a line: on the left, where no direction was declared for it.
+    assert.match(xml, rtl ? /style:writing-mode="rl-tb"[^>]* fo:text-align="left"/ : /fo:text-align="end"/);
     assert.match(xml, /<text:list[ >]/);
     await closeDocument(page);
     await openFile(page, "again.odt", saved.bytes);
@@ -222,8 +270,15 @@ for (const engine of [chromium, firefox, webkit]) {
     await overlay(page).focus();
     for (const [block, id] of set.entries()) {
       if (block > 0) await page.keyboard.press("ArrowDown");
-      await page.locator(`#caretOverlay[data-block="${block}"][aria-busy="false"]`).waitFor();
+      await page.locator(`#caretOverlay[data-block="${block}"][dir="${rtl ? "rtl" : "ltr"}"][aria-busy="false"]`).waitFor();
       await says(page, id, "true");
+      await says(page, own, "true");
     }
+    // Nobody touched the last one.
+    await page.keyboard.press("ArrowDown");
+    await at(page, 3, lines[3]);
+    assert.equal(await overlay(page).getAttribute("dir"), rtl ? "rtl" : "ltr");
+    await says(page, own, "true");
+    await says(page, "richAlignStart", "true");
   });
 }

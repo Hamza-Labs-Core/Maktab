@@ -3,7 +3,7 @@
 // here is visible to the including crate.
 pub(crate) use crate::support::{base_pack, BuiltPack};
 pub(crate) use maktab_protocol::web::frame::{
-    release_tag, Command, Envelope, FrameMeta, PixelMode, Reply, Request, TextEdit, Viewport,
+    paragraphs_tag, release_tag, Command, Envelope, FrameMeta, PixelMode, Reply, Request, TextEdit, Viewport,
     MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
 };
 pub(crate) use maktab_protocol::web::pack::{hex, FaceFamily, PackId, PackRef};
@@ -59,6 +59,8 @@ pub(crate) struct Rig {
     pub(crate) base: BuiltPack,
     pub(crate) worker: Option<(u32, Dispatcher<TestAdapter>)>,
     pub(crate) worker_release: &'static str,
+    /// The worker is of this release, from before paragraphs could be set.
+    pub(crate) no_paragraphs: bool,
     pub(crate) bitmap: bool,
     /// Posts are queued instead of delivered, to keep requests in flight.
     pub(crate) hold: bool,
@@ -132,6 +134,7 @@ impl Rig {
             base,
             worker: None,
             worker_release: WEB_RELEASE,
+            no_paragraphs: false,
             bitmap: false,
             hold: false,
             held: VecDeque::new(),
@@ -373,7 +376,8 @@ impl Rig {
         }
         let bold = matches!(request.body, Request::Install(key) if key.id == PackId::Weights);
         let attachment = attachment.filter(|_| !(bold && self.refuse_weights));
-        self.posts.push((request.body, attachment.is_some()));
+        self.posts
+            .push((request.body.clone(), attachment.is_some()));
         if paint {
             self.paints += 1;
             if self.trap_on_paint == Some(self.paints) {
@@ -392,6 +396,16 @@ impl Rig {
             None if bold => Inbound::Bytes(b"not a font"),
             None => Inbound::None,
         };
+        let mut older = request.head().with(request.body.clone());
+        let asked = paragraphs_tag(release_tag(WEB_RELEASE));
+        match &mut older.body {
+            // It is a release like any other to that worker.
+            Request::Hello { release, .. } if self.no_paragraphs && *release == asked => {
+                *release = release_tag("0.0.0");
+            }
+            _ => {}
+        }
+        let header = &older.encode().unwrap();
         let Some(mut out) = dispatcher.handle(header, inbound) else {
             return;
         };

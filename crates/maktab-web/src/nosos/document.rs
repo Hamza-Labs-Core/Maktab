@@ -368,6 +368,9 @@ pub struct RichDocument {
     /// An edit was taken back or done again, or made where only the engine knows what
     /// comes of it. The engine says where that was.
     undone: bool,
+    /// What the engine was to say about an edit that a worker stopped on. It is asked once the
+    /// edit was sent again and is in.
+    lost: Option<Lost>,
     /// What is selected as the next edit is made. Taking that back selects it again.
     picked: Option<Selection>,
     /// Edits of a stopped worker wait for a decision. Until then no other can go.
@@ -395,6 +398,15 @@ pub struct RichDocument {
     late: Option<(String, String)>,
     /// Answers since the caret was asked for, while many edits are on their way.
     unshown: u32,
+}
+
+/// An edit that was on its way when the worker stopped, and where the caret goes after it.
+#[derive(Clone, Copy, Debug)]
+struct Lost {
+    undone: bool,
+    join_tail: Option<u32>,
+    /// It is on its way again.
+    sent: bool,
 }
 
 /// A format patch with one of bold, italic or underline set, or left alone.
@@ -689,6 +701,7 @@ impl RichDocument {
         self.anchor = None;
         self.beside = false;
         self.undone = false;
+        self.lost = None;
         self.seek = 0;
         self.join_tail = None;
         self.break_run();
@@ -1460,10 +1473,16 @@ impl RichDocument {
     /// engine has edits to do. What is typed meanwhile goes in after them.
     pub fn block(&mut self, drafts: bool, busy: bool) -> Step {
         let blocked = drafts || (self.blocked && busy);
+        if let Some(lost) = self.lost.as_mut().filter(|_| self.blocked && !drafts) {
+            lost.sent |= busy;
+        }
         if blocked == self.blocked {
             return Step::default();
         }
         self.blocked = blocked;
+        if !blocked {
+            self.found();
+        }
         if blocked || self.suspended || self.window.is_none() {
             return Step::render();
         }
@@ -2753,6 +2772,11 @@ impl RichDocument {
             });
         }
         self.unacked = 0;
+        if let Some(lost) = self.lost.as_mut() {
+            // No other edit is made before that one is in, so it is the one.
+            lost.sent = true;
+            self.found();
+        }
         self.unshown = 0;
         self.again = false;
         self.typing.clear();
@@ -2905,6 +2929,16 @@ impl RichDocument {
             })
     }
 
+    /// An edit that a worker stopped on is in now, or will never be: then the caret is where
+    /// it was before.
+    fn found(&mut self) {
+        if let Some(lost) = self.lost.take().filter(|lost| lost.sent) {
+            self.undone = lost.undone;
+            self.join_tail = lost.join_tail;
+            self.settling = self.window.is_some();
+        }
+    }
+
     /// What was on its way counts no more.
     fn void(&mut self) {
         self.unacked = 0;
@@ -2917,6 +2951,7 @@ impl RichDocument {
         self.moving = None;
         self.tabbed = false;
         self.undone = false;
+        self.lost = None;
         self.epoch = self.epoch.wrapping_add(1);
     }
 
@@ -2933,7 +2968,28 @@ impl RichDocument {
             self.uncopied();
         }
         let (seek, anchor, moving) = (self.seek, self.anchor, self.moving.take());
+        let (undone, join_tail, before) = (self.undone, self.join_tail, self.lost);
+        let all_in = self.unacked == 0;
         self.void();
+        if all_in {
+            // The next worker does every edit again and has the same to say about the last one.
+            // What was selected still is.
+            (self.undone, self.join_tail) = (undone, join_tail);
+            self.anchor = anchor;
+            self.lost = before;
+        } else if undone || join_tail.is_some() {
+            // The engine has no such edit. What it would say is about the one before it.
+            self.lost = Some(Lost {
+                undone,
+                join_tail,
+                sent: false,
+            });
+        } else {
+            self.lost = before;
+        }
+        if let Some(lost) = self.lost.as_mut() {
+            lost.sent = false;
+        }
         if let Some(what) = moving {
             // Never answered: it is done again before what was typed after it.
             self.anchor = anchor;

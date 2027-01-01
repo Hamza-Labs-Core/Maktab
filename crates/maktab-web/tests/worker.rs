@@ -13,7 +13,7 @@ mod support;
 mod shared {
     include!("shared/worker.rs");
 }
-use maktab_protocol::web::frame::Op;
+use maktab_protocol::web::frame::{Op, ParagraphFormat, SpanChange, SpanEdit};
 use maktab_protocol::web::line::LineAsk;
 use maktab_protocol::web::scene::{
     text_sum, SceneOp, SceneRequest, SceneTarget, TextPlace, TypeJoin, TypedText,
@@ -758,6 +758,95 @@ fn a_text_document_exports_its_bytes_as_one_transferred_buffer() {
     let actions = rig.sup.export(LocalFormat::PlainText).unwrap();
     rig.run(actions);
     assert_eq!(rig.exported, [b"one two".to_vec()]);
+}
+
+fn bullets() -> Command {
+    Command::Span(SpanEdit {
+        from: (0, 0),
+        to: (0, 0),
+        change: SpanChange::Paragraph(ParagraphFormat::Bullets),
+    })
+}
+
+/// A worker of this release that was built before paragraphs could be set still opens and edits
+/// documents. It is only never asked to set one.
+#[test]
+fn a_worker_from_before_paragraphs_were_set_is_used_without_it() {
+    let mut rig = Rig::ready();
+    assert!(rig.sup.sets_paragraphs());
+    assert_eq!(
+        rig.posts
+            .iter()
+            .filter(|(post, _)| post.name() == "hello")
+            .count(),
+        1
+    );
+
+    let mut rig = Rig::new(WebEngine::Nosos);
+    rig.no_paragraphs = true;
+    let actions = rig.sup.start(DocSource::Blank { rtl: true });
+    rig.run(actions);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    assert_eq!(rig.spawned, [1], "the same worker is asked again");
+    let plain = release_tag(WEB_RELEASE);
+    let greeted: Vec<[u8; 32]> = rig
+        .posts
+        .iter()
+        .filter_map(|(post, _)| match post {
+            Request::Hello { release, .. } => Some(*release),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(greeted, [paragraphs_tag(plain), plain]);
+    assert!(!rig.sup.sets_paragraphs());
+    assert_eq!(rig.sup.edit(bullets()), Err(WebErrorCode::Unsupported));
+    rig.edit(insert(0, "text"));
+    assert_eq!(rig.sup.rev(), 1);
+    // Without such an edit it can also bring the document back.
+    rig.fault(Fault::WorkerError);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    assert_eq!(rig.sup.rev(), 1);
+
+    // The other engines are greeted as ever.
+    let mut rig = Rig::new(WebEngine::Jadawel);
+    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.run(actions);
+    assert!(matches!(rig.posts[0].0, Request::Hello { release, .. } if release == plain));
+    assert!(!rig.sup.sets_paragraphs());
+}
+
+/// A document in which paragraphs were set is not given to such a worker, which could not do
+/// that again. Nothing is lost: it goes on with a worker that can.
+#[test]
+fn set_paragraphs_are_kept_from_a_worker_that_does_not_know_them() {
+    let mut rig = Rig::ready();
+    rig.edit(insert(0, "text"));
+    rig.hold = true;
+    rig.edit(bullets());
+    rig.hold = false;
+    rig.held.clear();
+    rig.no_paragraphs = true;
+    let before = rig.posts.len();
+    rig.fault(Fault::WorkerError);
+    assert_eq!(
+        rig.sup.status(),
+        EngineStatus::Stopped(WebErrorCode::BadVersion)
+    );
+    let sent: Vec<&str> = rig.posts[before..]
+        .iter()
+        .map(|(post, _)| post.name())
+        .collect();
+    assert_eq!(sent, ["hello"], "the document stays here");
+    assert_eq!(rig.sup.journal().len(), 1);
+    assert_eq!(rig.sup.drafts().len(), 1);
+    assert!(rig.sup.recovery_copy().is_some());
+
+    rig.no_paragraphs = false;
+    let actions = rig.sup.retry();
+    rig.run(actions);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    assert_eq!(rig.sup.rev(), 1);
+    assert_eq!(rig.sup.drafts().len(), 1);
 }
 
 #[test]

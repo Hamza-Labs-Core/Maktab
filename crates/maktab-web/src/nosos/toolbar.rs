@@ -199,6 +199,8 @@ pub fn RichToolbar(
 ) -> impl IntoView {
     let wrap = NodeRef::<Div>::new();
     let listeners = StoredValue::new_local(Listeners::default());
+    // The view changes with every picture, and this hardly ever.
+    let paragraphs = Memo::new(move |_| view.with(|view| view.paragraphs));
 
     on_cleanup(move || {
         listeners.update_value(Listeners::clear);
@@ -398,9 +400,10 @@ pub fn RichToolbar(
                 attr(b, "aria-pressed", pressed(Some(p & mark != 0)));
             }
             let look = editor.look.get();
+            let sets_them = paragraphs.get();
             for (b, (format, _, glyph)) in sets.iter().zip(SETS) {
                 crate::scene_views::dress(b, glyph, paragraph_name(format, &s));
-                set_flag(b, "disabled", idle);
+                set_flag(b, "disabled", idle || !sets_them);
                 attr(b, "aria-pressed", pressed(look.has(format)));
             }
             set_text(&announce, &editor.said.get());
