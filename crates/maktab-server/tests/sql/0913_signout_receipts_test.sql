@@ -102,23 +102,84 @@ DECLARE
     tenant constant uuid := '00000000-0000-0000-0000-0000000913a1';
     entry constant uuid := '00000000-0000-0000-0000-0000000913e1';
     other constant uuid := '00000000-0000-0000-0000-0000000913e2';
+    kinds constant text[] := ARRAY['families_for_sid', 'family', 'session', 'sessions_for_sid'];
+    changed boolean;
+    ids uuid[];
+    found_kinds text[];
 BEGIN
-    IF EXISTS (SELECT FROM public.auth_ledger_applied_ids(ARRAY[entry]))
-       OR (SELECT count(*) FROM public.auth_signout_applied_ids(ARRAY[entry, entry, entry, entry],
-               ARRAY['session', 'sessions_for_sid', 'family', 'families_for_sid'])) <> 4
-       OR EXISTS (SELECT FROM public.auth_signout_applied_ids(ARRAY[entry, other, entry],
-               ARRAY['binding', 'session']))
-       OR EXISTS (SELECT FROM public.auth_signout_applied_ids(NULL, NULL)) THEN
-        RAISE EXCEPTION 'sign-out receipts do not match by ID and kind';
+    SELECT array_agg(a.id) INTO ids
+      FROM public.auth_ledger_applied_ids(ARRAY[entry, other]) AS a(id);
+    IF ids IS NOT NULL THEN
+        RAISE EXCEPTION 'a sign-out left the receipt of a lasting change: %', ids;
     END IF;
-    -- The same ID still has to make its lasting change, which adds no sign-out.
-    IF public.auth_lower_binding(tenant, 2, false, entry) IS NOT TRUE
-       OR public.auth_lower_binding(tenant, 3, false, other) IS NOT TRUE
-       OR (SELECT count(*) FROM public.auth_ledger_applied_ids(ARRAY[entry, other])) <> 2
-       OR EXISTS (SELECT FROM public.auth_signout_applied_ids(ARRAY[other, other, other, other],
-               ARRAY['session', 'sessions_for_sid', 'family', 'families_for_sid'])) THEN
-        RAISE EXCEPTION 'a sign-out stood in for a lasting change';
+    SELECT array_agg(s.entry_kind ORDER BY s.entry_kind COLLATE "C") INTO found_kinds
+      FROM public.auth_signout_applied_ids(ARRAY[entry, entry, entry, entry], kinds) AS s;
+    IF found_kinds IS DISTINCT FROM kinds THEN
+        RAISE EXCEPTION 'expected one sign-out receipt of each kind, found %', found_kinds;
+    END IF;
+    IF EXISTS (SELECT FROM public.auth_signout_applied_ids(ARRAY[entry, other, entry],
+                   ARRAY['binding', 'session'])) THEN
+        RAISE EXCEPTION 'a sign-out receipt matched another ID, another kind or no kind';
+    END IF;
+    IF EXISTS (SELECT FROM public.auth_signout_applied_ids(NULL, NULL)) THEN
+        RAISE EXCEPTION 'a sign-out receipt matched nothing at all';
+    END IF;
+
+    -- The same ID still has to make its lasting change. Each change is a statement of its
+    -- own: the lookups are STABLE and read the snapshot their statement started with, so
+    -- in one expression with a change they would not see its receipt.
+    changed := public.auth_lower_binding(tenant, 2, false, entry);
+    IF changed IS NOT TRUE THEN
+        RAISE EXCEPTION 'the change that shares an ID with sign-outs returned %', changed;
+    END IF;
+    SELECT array_agg(a.id) INTO ids
+      FROM public.auth_ledger_applied_ids(ARRAY[entry, other]) AS a(id);
+    IF ids IS DISTINCT FROM ARRAY[entry] THEN
+        RAISE EXCEPTION 'expected the receipt of the first change only, found %', ids;
+    END IF;
+    changed := public.auth_lower_binding(tenant, 3, false, other);
+    IF changed IS NOT TRUE THEN
+        RAISE EXCEPTION 'the change with an ID of its own returned %', changed;
+    END IF;
+    SELECT array_agg(a.id ORDER BY a.id) INTO ids
+      FROM public.auth_ledger_applied_ids(ARRAY[entry, other]) AS a(id);
+    IF ids IS DISTINCT FROM ARRAY[entry, other] THEN
+        RAISE EXCEPTION 'expected the receipts of both changes, found %', ids;
+    END IF;
+    SELECT array_agg(s.entry_kind) INTO found_kinds
+      FROM public.auth_signout_applied_ids(ARRAY[other, other, other, other], kinds) AS s;
+    IF found_kinds IS NOT NULL THEN
+        RAISE EXCEPTION 'a lasting change left sign-out receipts: %', found_kinds;
     END IF;
 END $$;
 RESET ROLE;
+
+-- What the tables hold, without the lookups.
+DO $$
+DECLARE
+    entry constant uuid := '00000000-0000-0000-0000-0000000913e1';
+    other constant uuid := '00000000-0000-0000-0000-0000000913e2';
+    lasting uuid[];
+    signouts text[];
+    version bigint;
+    open_binding boolean;
+BEGIN
+    SELECT array_agg(entry_id ORDER BY entry_id) INTO lasting
+      FROM public.auth_ledger_applied WHERE entry_id IN (entry, other);
+    SELECT array_agg(entry_id || ' ' || entry_kind ORDER BY entry_kind COLLATE "C") INTO signouts
+      FROM public.auth_signout_applied;
+    SELECT binding_ver, enabled INTO STRICT version, open_binding
+      FROM public.org_identity_bindings
+     WHERE tenant_id = '00000000-0000-0000-0000-0000000913a1';
+    IF lasting IS DISTINCT FROM ARRAY[entry, other] THEN
+        RAISE EXCEPTION 'unexpected receipts of lasting changes: %', lasting;
+    END IF;
+    IF signouts IS DISTINCT FROM ARRAY[entry || ' families_for_sid', entry || ' family',
+                                       entry || ' session', entry || ' sessions_for_sid'] THEN
+        RAISE EXCEPTION 'unexpected receipts of sign-outs: %', signouts;
+    END IF;
+    IF version <> 3 OR open_binding THEN
+        RAISE EXCEPTION 'unexpected binding: version %, enabled %', version, open_binding;
+    END IF;
+END $$;
 ROLLBACK;
