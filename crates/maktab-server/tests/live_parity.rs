@@ -822,6 +822,114 @@ fn drafts_end_when_a_grant_runs_out(addr: &Server, root: &Path, owner: &mut Clie
     http(addr, OWNER, &path("stop"), Some(json!({"savedRev":0})), 200);
 }
 
+/// A sixth document: what was kept needs the right to edit without a break. Nobody asks for
+/// anything during the breaks here, so nothing else can have cleared it.
+fn drafts_need_an_unbroken_right(addr: &Server, root: &Path, owner: &mut Client) {
+    let create = json!({"app":"nosos","nodes":[{"ref":"p","kind":"paragraph","text":"canary"}]});
+    let created = http(addr, OWNER, "/v1/live", Some(create), 201);
+    let id = response_uuid(&created, r#""id":""#);
+    let path = |leaf: &str| format!("/v1/live/{id}/{leaf}");
+    let site = format!("https://{HOST}");
+    let invite = |expires: i64| {
+        let body = json!({"subject":format!("user{EDITOR}"),"role":"editor","expires":expires});
+        http(addr, OWNER, &path("invite"), Some(body), 200);
+    };
+    let key = |actor: u8| {
+        let path = path("recovery/key");
+        let (status, body) = keep(addr, actor, ("POST", &path), (&site, ""), b"");
+        assert_eq!(status, 200);
+        serde_json::from_slice::<Value>(&body).unwrap()
+    };
+    let name = |key: &Value| key["generation"].as_str().unwrap().to_owned();
+    let copy = operation(920);
+    let sealed = [&[1_u8][..], &[7; 100]].concat();
+    let call = |actor: u8, method: &str, key: &Value| {
+        let path = path(&format!("recovery/{copy}"));
+        let data: &[u8] = if method == "PUT" { &sealed } else { b"" };
+        keep(addr, actor, (method, &path), (&site, &name(key)), data)
+    };
+    let listed = |actor: u8| ask(addr, actor, &path("recovery"), None, 200)["branches"].take();
+    let folder = |actor: u8, key: &Value| {
+        root.join("recovery")
+            .join(id.to_string())
+            .join(Uuid::from_u128(u128::from(actor)).to_string())
+            .join(name(key))
+    };
+    let holds = |actor: u8, known: &Value, why: &str| {
+        assert_eq!(&key(actor), known, "{why}");
+        assert_eq!(call(actor, "GET", known), (200, sealed.clone()), "{why}");
+    };
+
+    invite(EXPIRES);
+    let (mut mine, owners) = (key(EDITOR), key(OWNER));
+    assert_eq!(call(EDITOR, "PUT", &mine).0, 200);
+    assert_eq!(call(OWNER, "PUT", &owners).0, 200);
+
+    // An invitation that is really longer, before the first one is over.
+    let later = EXPIRES + 86_400_000;
+    invite(later);
+    let sql = "SELECT (policy->'expires'->>$2::text)::bigint FROM live_documents WHERE doc_id=$1";
+    let editor = Uuid::from_u128(u128::from(EDITOR));
+    let ends: i64 = owner
+        .query_one(sql, &[&id, &editor.to_string()])
+        .unwrap()
+        .get(0);
+    assert_eq!(ends, later);
+    holds(EDITOR, &mine, "a longer invitation");
+
+    // The owner takes back what they have themselves. They own the document all the same.
+    let body = json!({"subject":format!("user{OWNER}")});
+    http(addr, OWNER, &path("revoke"), Some(body), 200);
+    holds(OWNER, &owners, "the owner revoked themselves");
+    holds(EDITOR, &mine, "the owner revoked themselves");
+
+    // The membership has an end now, and then a later one. That is no break.
+    let mut member = |set: &str| {
+        let sql = format!("UPDATE workspace_members SET {set} WHERE principal_id=$1");
+        assert_eq!(owner.execute(&sql, &[&editor]).unwrap(), 1);
+    };
+    member("expires_at=clock_timestamp()+interval '1 hour'");
+    member("expires_at=clock_timestamp()+interval '2 hours'");
+    holds(EDITOR, &mine, "a longer membership");
+
+    let mut ended = |why: &str| {
+        // Also for a page that does not ask for a new key first.
+        assert_eq!(listed(EDITOR), json!([]), "{why}");
+        assert_eq!(call(EDITOR, "GET", &mine).0, 404, "{why}");
+        assert_eq!(call(EDITOR, "PUT", &mine).0, 403, "{why}");
+        assert_eq!(call(EDITOR, "DELETE", &mine).0, 403, "{why}");
+        let next = key(EDITOR);
+        assert_ne!(next["generation"], mine["generation"], "{why}");
+        assert_ne!(next["material"], mine["material"], "{why}");
+        assert!(!folder(EDITOR, &mine).exists(), "{why}");
+        assert_eq!(call(EDITOR, "GET", &next).0, 404, "{why}");
+        assert_eq!(call(EDITOR, "PUT", &next).0, 200, "{why}");
+        mine = next;
+        holds(OWNER, &owners, why);
+    };
+    member("active=false");
+    member("active=true");
+    ended("suspended and active again");
+    member("expires_at=clock_timestamp()+interval '200 milliseconds'");
+    std::thread::sleep(Duration::from_millis(400));
+    member("expires_at=NULL");
+    ended("the membership ran out and was renewed");
+    for status in ["suspended", "active"] {
+        let sql = "UPDATE org_members SET status=$2 WHERE actor_id=$1";
+        assert_eq!(owner.execute(sql, &[&editor, &status]).unwrap(), 1);
+    }
+    ended("the account was suspended and is active again");
+    let run_out = format!(
+        "UPDATE live_documents SET policy=jsonb_set(jsonb_set(policy,
+             '{{direct,{editor},expires}}','1',false),'{{expires,{editor}}}','1',false)
+         WHERE doc_id='{id}'"
+    );
+    assert_eq!(owner.execute(&run_out, &[]).unwrap(), 1);
+    invite(later);
+    ended("the invitation ran out and was renewed");
+    http(addr, OWNER, &path("stop"), Some(json!({"savedRev":0})), 200);
+}
+
 /// A third document: grants by name next to those by link, versions and mentions.
 fn grants_versions_and_mentions(addr: &Server) {
     let create = json!({"app":"nosos","nodes":[{"ref":"p","kind":"paragraph","text":"canary"}]});
@@ -2016,6 +2124,7 @@ fn share_edit_restart_replay_export_and_stop() {
     cells_written_at_once(addr);
     drafts_belong_to_one_grant(addr, dir.path());
     drafts_end_when_a_grant_runs_out(addr, dir.path(), &mut owner);
+    drafts_need_an_unbroken_right(addr, dir.path(), &mut owner);
     restores_whole_or_not_at_all(addr, &mut owner);
     organization_and_audit(addr, &mut owner, &entries);
 
