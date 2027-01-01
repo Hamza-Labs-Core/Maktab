@@ -1019,6 +1019,7 @@ fn every_identity_revocation_survives_a_restore() {
     // Private removal and replay are covered separately.
     let mut app_kinds: BTreeSet<&str> = IDENTITY_KINDS.into_iter().collect();
     assert!(app_kinds.remove(regional_removal(fresh()).kind()));
+    assert!(app_kinds.remove("regional_member"));
     assert_eq!(kinds, app_kinds, "every application revocation has a row");
 }
 
@@ -1042,7 +1043,8 @@ fn regional_operations_have_no_serving_caller() {
     for body in write_guard::rust_functions() {
         assert!(
             !write_guard::references(&body.code, "remove_regional_binding")
-                && !write_guard::references(&body.code, "check_regional_membership"),
+                && !write_guard::references(&body.code, "check_regional_membership")
+                && !write_guard::references(&body.code, "revoke_org_membership"),
             "unexpected regional caller in {}",
             body.at
         );
@@ -1186,6 +1188,24 @@ fn an_organization_ledger_cannot_clear_a_regional_restore() {
     assert_eq!(open().unwrap().1, Startup::Ready { redone: 0 });
 }
 
+// The private scope lock is required even for an empty composite. Grant it
+// only on disposable databases. Mutation needs a separate opt-in.
+#[cfg(unix)]
+fn enable_history_lock(owner: &mut Client) {
+    owner
+        .batch_execute(
+            "BEGIN;
+         GRANT maktab_preauth TO CURRENT_USER WITH INHERIT FALSE, SET TRUE;
+         SET LOCAL ROLE maktab_preauth;
+         GRANT EXECUTE ON FUNCTION public.auth_lock_org_history(
+            uuid,text,text,text,text,uuid[],uuid[],uuid[],uuid[],uuid[],bigint,bigint) TO maktab_identity_restore;
+         RESET ROLE;
+         REVOKE maktab_preauth FROM CURRENT_USER GRANTED BY CURRENT_USER;
+         COMMIT;",
+        )
+        .unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn single_tenant_history_cannot_replay_or_lift_outside_its_scope() {
@@ -1218,13 +1238,12 @@ fn single_tenant_history_cannot_replay_or_lift_outside_its_scope() {
         let client = Client::connect(&db.restore_url, NoTls).unwrap();
         PgIdentityRestore::open(HomeRegion::Eu, client, ledger.clone(), now())
     };
+    assert!(open().is_err());
+    enable_history_lock(&mut su);
     let (restore, started) = open().unwrap();
     assert_eq!(started, Startup::Ready { redone: 0 });
-    su.batch_execute(
-        "UPDATE seed_auth_restore_state SET ledger_checkpoint = to_timestamp(100);
-         INSERT INTO seed_auth_ledger_applied VALUES (gen_random_uuid(), now())",
-    )
-    .unwrap();
+    su.batch_execute("UPDATE seed_auth_restore_state SET ledger_checkpoint = to_timestamp(100)")
+        .unwrap();
 
     // Keep a valid handle open while replacing the snapshot underneath it.
     // Neither startup nor recovery can rely on a check done at construction.
@@ -1267,6 +1286,10 @@ fn single_tenant_history_cannot_replay_or_lift_outside_its_scope() {
         (tenant_id, org_handle, region, environment, identity_mode)
         VALUES (gen_random_uuid(), 'other', 'eu', 'qa', 'default_hamza_sso')";
     refused(&mut su, pooled);
+    refused(
+        &mut su,
+        "INSERT INTO auth_ledger_applied VALUES (gen_random_uuid(), now())",
+    );
     let recorder = IdentityRecorder::new(ledger.clone(), Arc::new(OsRandom));
     recorder
         .append(
@@ -1307,6 +1330,51 @@ fn single_tenant_history_cannot_replay_or_lift_outside_its_scope() {
 }
 
 #[cfg(unix)]
+fn regional_workspace(
+    owner: &mut Client,
+    region: HomeRegion,
+) -> maktab_protocol::drive::DriveScope {
+    use maktab_protocol::{drive::DriveScope, WorkspaceId};
+    let scope = DriveScope {
+        tenant_id: TenantId(T),
+        workspace_id: WorkspaceId(fresh()),
+        region,
+    };
+    let qa = AuthEnvironment::Qa;
+    owner
+        .execute(
+            "UPDATE org_identity_bindings SET region=$1",
+            &[&region.as_str()],
+        )
+        .unwrap();
+    owner
+        .execute(
+            "UPDATE regional_auth_bindings SET client_id=$1",
+            &[&qa.maktab_web_client_id(region).unwrap()],
+        )
+        .unwrap();
+    owner
+        .execute("INSERT INTO organizations(tenant_id) VALUES ($1)", &[&T])
+        .unwrap();
+    owner
+        .execute(
+            "INSERT INTO workspaces(tenant_id,workspace_id,home_region,quota_bytes)
+                       VALUES ($1,$2,$3,1000)",
+            &[&T, &scope.workspace_id.0, &region.as_str()],
+        )
+        .unwrap();
+    owner
+        .execute(
+            "INSERT INTO workspace_members(tenant_id,workspace_id,principal_id,kind)
+                       VALUES ($1,$2,$3,'member')",
+            &[&T, &scope.workspace_id.0, &A],
+        )
+        .unwrap();
+
+    scope
+}
+
+#[cfg(unix)]
 #[test]
 fn private_membership_checks_one_current_workspace_for_the_registered_account() {
     use maktab_protocol::{drive::DriveScope, WorkspaceId};
@@ -1331,42 +1399,8 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
             return;
         };
         let mut owner = db.superuser();
-        let scope = DriveScope {
-            tenant_id: TenantId(T),
-            workspace_id: WorkspaceId(fresh()),
-            region,
-        };
+        let scope = regional_workspace(&mut owner, region);
         let qa = AuthEnvironment::Qa;
-        owner
-            .execute(
-                "UPDATE org_identity_bindings SET region=$1",
-                &[&region.as_str()],
-            )
-            .unwrap();
-        owner
-            .execute(
-                "UPDATE regional_auth_bindings SET client_id=$1",
-                &[&qa.maktab_web_client_id(region).unwrap()],
-            )
-            .unwrap();
-        owner
-            .execute("INSERT INTO organizations(tenant_id) VALUES ($1)", &[&T])
-            .unwrap();
-        owner
-            .execute(
-                "INSERT INTO workspaces(tenant_id,workspace_id,home_region,quota_bytes)
-                       VALUES ($1,$2,$3,1000)",
-                &[&T, &scope.workspace_id.0, &region.as_str()],
-            )
-            .unwrap();
-        owner
-            .execute(
-                "INSERT INTO workspace_members(tenant_id,workspace_id,principal_id,kind)
-                       VALUES ($1,$2,$3,'member')",
-                &[&T, &scope.workspace_id.0, &A],
-            )
-            .unwrap();
-
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         for name in ["identity-revocations", "regional-binding-removals"] {
@@ -1379,6 +1413,7 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
         let at = UnixTime(support::START_TIME);
         let clock = ManualClock::new(at);
         let evidence = removal_evidence(region, "restore-user", "restore-subject");
+        enable_history_lock(&mut owner);
         let connection = Client::connect(&db.restore_url, NoTls).unwrap();
         let (restore, started) =
             PgIdentityRestore::open(region, connection, ledger.clone(), at).unwrap();
@@ -1604,6 +1639,268 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
 
 #[cfg(unix)]
 #[test]
+fn org_revocation_replays_only_missing_receipts_and_never_regrants_a_tenure() {
+    use maktab_server::auth::ledger_files::SingleTenantBindingLedger;
+    use maktab_server::auth::MemberStatus::{Active, Removed, Suspended};
+    use maktab_server::clock::ManualClock;
+    use std::fs;
+
+    fn tenure(owner: &mut Client) -> Uuid {
+        owner
+            .query_one("SELECT tenure FROM org_members", &[])
+            .unwrap()
+            .get(0)
+    }
+
+    for (region, suffix) in [
+        (HomeRegion::MeKsa, "org_ksa"),
+        (HomeRegion::Eu, "org_eu"),
+        (HomeRegion::Us, "org_us"),
+    ] {
+        let Some(db) = IdentityDb::with_fixture(suffix, |_| {}) else {
+            return;
+        };
+        let mut owner = db.superuser();
+        let scope = regional_workspace(&mut owner, region);
+        // Take a pre-revocation backup in this home, including the original tenure.
+        owner.batch_execute(
+            "UPDATE seed_org_identity_bindings SET region=(SELECT region FROM org_identity_bindings);
+             UPDATE seed_regional_auth_bindings SET client_id=(SELECT client_id FROM regional_auth_bindings);"
+        ).unwrap();
+        let initial = tenure(&mut owner);
+        let tenant = scope.tenant_id;
+        let actor = ActorId(A);
+        let qa = AuthEnvironment::Qa;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let receipts = root.join("regional-binding-removals");
+        fs::create_dir(&receipts).unwrap();
+        fs::create_dir(root.join("identity-revocations")).unwrap();
+        let pin = fresh();
+        let ledger =
+            Arc::new(SingleTenantBindingLedger::provision(&root, region, qa, tenant, pin).unwrap());
+        let at = UnixTime(support::START_TIME);
+        let clock = ManualClock::new(at);
+        let evidence = removal_evidence(region, "restore-user", "restore-subject");
+        let open = |sink: Arc<SingleTenantBindingLedger>| {
+            let connection = Client::connect(&db.restore_url, NoTls).unwrap();
+            PgIdentityRestore::open(region, connection, sink, at)
+        };
+        enable_history_lock(&mut owner);
+        let (restore, _) = open(ledger.clone()).unwrap();
+        let check = || restore.check_regional_membership(scope, 1, &evidence, &clock);
+        let revoke = |id, status| restore.revoke_org_membership(tenant, actor, id, status, at);
+        let denied = Err(StoreError::Unavailable);
+        assert_eq!(revoke(initial, Suspended), denied);
+        owner.batch_execute(
+            "BEGIN;
+             GRANT maktab_preauth TO CURRENT_USER WITH INHERIT FALSE, SET TRUE;
+             SET LOCAL ROLE maktab_preauth;
+             GRANT EXECUTE ON FUNCTION public.auth_org_transition(uuid,uuid,uuid,text,boolean),
+                public.auth_matches_regional_member(uuid,uuid,text,text,text,text,text,text,bigint,bigint,uuid[])
+                TO maktab_identity_restore;
+             RESET ROLE;
+             REVOKE maktab_preauth FROM CURRENT_USER GRANTED BY CURRENT_USER;
+             COMMIT;"
+        ).unwrap();
+        assert_eq!(check(), Ok(()));
+        assert_eq!(revoke(initial, Active), denied);
+        assert_eq!(revoke(fresh(), Removed), denied);
+        assert_eq!(
+            restore.revoke_org_membership(TenantId(fresh()), actor, initial, Removed, at),
+            denied
+        );
+        assert_eq!(
+            restore.revoke_org_membership(tenant, ActorId(fresh()), initial, Removed, at),
+            denied
+        );
+        for other in [HomeRegion::MeKsa, HomeRegion::Eu, HomeRegion::Us] {
+            if other == region {
+                continue;
+            }
+            owner
+                .execute(
+                    "UPDATE org_identity_bindings SET region=$1",
+                    &[&other.as_str()],
+                )
+                .unwrap();
+            assert_eq!(revoke(initial, Suspended), denied);
+            assert!(SingleTenantBindingLedger::open(&root, other, qa, tenant, pin).is_err());
+        }
+        db.restore_backup();
+        owner
+            .batch_execute("UPDATE org_identity_bindings SET identity_mode='ksa_local_only'")
+            .unwrap();
+        assert_eq!(revoke(initial, Suspended), denied);
+        db.restore_elsewhere();
+        assert_eq!(revoke(initial, Suspended), denied);
+        db.restore_backup();
+        let mut competing = db.superuser();
+        let mut lock = competing.transaction().unwrap();
+        lock.query_one("SELECT tenant_id FROM org_members FOR UPDATE", &[])
+            .unwrap();
+        assert_eq!(revoke(initial, Suspended), denied);
+        lock.rollback().unwrap();
+        assert!(ledger.read_all().unwrap().is_empty());
+
+        // PostgreSQL aborts after the fsynced append. No duplicate on retry,
+        // no observation or second mutation before startup repairs the gap.
+        owner
+            .batch_execute(
+                "CREATE FUNCTION fail_org() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN RAISE EXCEPTION 'synthetic failure'; END $$;
+             CREATE TRIGGER fail_org BEFORE UPDATE ON org_members
+               FOR EACH ROW EXECUTE FUNCTION fail_org();",
+            )
+            .unwrap();
+        assert_eq!(revoke(initial, Suspended), denied);
+        owner
+            .batch_execute("DROP TRIGGER fail_org ON org_members")
+            .unwrap();
+        assert_eq!(tenure(&mut owner), initial);
+        assert!(flag(
+            &mut owner,
+            "SELECT NOT EXISTS (SELECT FROM auth_ledger_applied)"
+        ));
+        assert_eq!(check(), denied);
+        assert_eq!(revoke(initial, Suspended), denied);
+        let first = ledger.read_all().unwrap();
+        assert_eq!(first.len(), 1);
+        let app = PgIdentityRevocations::new(
+            db.app(),
+            IdentityRecorder::new(ledger.clone(), Arc::new(OsRandom)),
+        )
+        .unwrap();
+        let forged = IdentityRevocation::RegionalMember {
+            tenant,
+            actor,
+            tenure: fresh(),
+            status: Removed,
+            sequence: 2,
+        };
+        assert_eq!(forged.durability(), Durability::Required);
+        assert_eq!(app.revoke(forged, at), denied);
+        assert_eq!(ledger.read_all().unwrap(), first);
+        let cold = || SingleTenantBindingLedger::open(&root, region, qa, tenant, pin).map(Arc::new);
+        assert_eq!(
+            open(cold().unwrap()).unwrap().1,
+            Startup::Ready { redone: 1 }
+        );
+        assert_eq!(
+            open(ledger.clone()).unwrap().1,
+            Startup::Ready { redone: 0 }
+        );
+        assert!(flag(
+            &mut owner,
+            "SELECT status='suspended' FROM org_members"
+        ));
+        let suspended = tenure(&mut owner);
+        assert_ne!(suspended, initial);
+        revoke(initial, Suspended).unwrap();
+        assert_eq!(revoke(initial, Removed), denied);
+        assert_eq!(revoke(suspended, Suspended), denied);
+        assert_eq!(check(), denied);
+        // Deliberately reverse wall-clock order. The trigger generates a
+        // different intermediate tenure on every restore.
+        restore
+            .revoke_org_membership(tenant, actor, suspended, Removed, UnixTime(1))
+            .unwrap();
+        revoke(suspended, Removed).unwrap();
+        assert_eq!(revoke(tenure(&mut owner), Suspended), denied);
+        let history = ledger.read_all().unwrap();
+        assert_eq!(history.len(), 2);
+        assert!(flag(&mut owner, "SELECT status='removed' FROM org_members"));
+        let second = history
+            .iter()
+            .find(|e| e.entry_id != first[0].entry_id)
+            .unwrap();
+        let path = receipts.join(second.entry_id.to_string());
+        let saved = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        // Even a fresh reader sees the applied ID with no corresponding file.
+        assert!(open(cold().unwrap()).is_err());
+        fs::write(&path, &saved).unwrap();
+
+        // Applied markers cannot skip an earlier membership receipt.
+        owner
+            .execute(
+                "DELETE FROM auth_ledger_applied WHERE entry_id=$1",
+                &[&first[0].entry_id],
+            )
+            .unwrap();
+        restore.mark_restored().unwrap();
+        assert!(restore.reconcile(at).is_err());
+        assert!(restore.fenced().unwrap());
+        db.restore_elsewhere();
+        assert!(restore.reconcile_identity(&first, at).is_err());
+        fs::write(&path, b"{").unwrap();
+        assert!(restore.reconcile(at).is_err());
+        assert!(restore.fenced().unwrap());
+        assert_eq!(tenure(&mut owner), initial);
+        fs::write(&path, &saved).unwrap();
+        owner
+            .batch_execute("UPDATE org_members SET tenure=gen_random_uuid()")
+            .unwrap();
+        assert!(restore.reconcile(at).is_err());
+        assert!(restore.fenced().unwrap());
+        db.restore_elsewhere();
+        let done = restore.reconcile(at).unwrap();
+        assert!(done.lifted && done.redone == 2);
+        assert!(flag(&mut owner, "SELECT status='removed' FROM org_members"));
+        assert_eq!(check(), denied);
+        assert_eq!(restore.reconcile(at).unwrap().redone, 0);
+
+        // A backup after removal keeps both receipts. A later re-enrollment
+        // must survive its own backup, including a second restore.
+        let snapshot = |owner: &mut Client| {
+            owner.batch_execute(
+            "DELETE FROM seed_org_members; INSERT INTO seed_org_members SELECT * FROM org_members;
+             DELETE FROM seed_auth_ledger_applied;
+             INSERT INTO seed_auth_ledger_applied SELECT * FROM auth_ledger_applied;"
+        ).unwrap()
+        };
+        snapshot(&mut owner);
+        owner
+            .batch_execute("UPDATE org_members SET status='active'")
+            .unwrap();
+        db.restore_elsewhere();
+        assert_eq!(restore.reconcile(at).unwrap().redone, 0);
+        assert!(flag(&mut owner, "SELECT status='removed' FROM org_members"));
+        owner
+            .batch_execute("UPDATE org_members SET status='active'")
+            .unwrap();
+        let later = tenure(&mut owner);
+        assert_ne!(later, initial);
+        snapshot(&mut owner);
+        db.restore_elsewhere();
+        assert_eq!(restore.reconcile(at).unwrap().redone, 0);
+        assert_eq!(tenure(&mut owner), later);
+        assert_eq!(check(), Ok(()));
+        assert_eq!(revoke(initial, Suspended), denied);
+        assert_eq!(ledger.read_all().unwrap(), history);
+
+        // A restored old tenure remains forbidden even with both IDs applied.
+        owner
+            .execute("UPDATE org_members SET tenure=$1", &[&initial])
+            .unwrap();
+        assert_eq!(check(), denied);
+        assert!(open(ledger.clone()).is_err());
+        restore.mark_restored().unwrap();
+        assert!(restore.reconcile(at).is_err());
+        assert!(restore.fenced().unwrap());
+        db.restore_backup();
+        assert_eq!(check(), Ok(()));
+        revoke(later, Removed).unwrap();
+        db.restore_elsewhere();
+        assert_eq!(restore.reconcile(at).unwrap().redone, 1);
+        assert!(flag(&mut owner, "SELECT status='removed' FROM org_members"));
+        assert_eq!(check(), denied);
+        assert_eq!(restore.checkpoint().unwrap(), None);
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn private_removal_checks_evidence_before_recording_and_survives_rollback() {
     use maktab_server::auth::ledger_files::SingleTenantBindingLedger;
     use std::fs;
@@ -1633,6 +1930,7 @@ fn private_removal_checks_evidence_before_recording_and_survives_rollback() {
         let client = Client::connect(&db.restore_url, NoTls).unwrap();
         PgIdentityRestore::open(eu, client, ledger.clone(), at).unwrap()
     };
+    enable_history_lock(&mut owner);
     let (restore, started) = open();
     assert_eq!(started, Startup::Ready { redone: 0 });
     let evidence = removal_evidence(eu, "restore-user", "restore-subject");
@@ -1843,7 +2141,7 @@ fn mixed_file_history_survives_restore_and_refuses_incomplete_snapshots() {
     // Retain the preexisting format and history. Warm both handles before
     // appending through a different one.
     let first = moved(2);
-    tenant.append_locked(&first).unwrap();
+    enable_history_lock(&mut su);
     let ledger = Arc::new(
         SingleTenantBindingLedger::provision(
             &root,
@@ -1858,6 +2156,7 @@ fn mixed_file_history_survives_restore_and_refuses_incomplete_snapshots() {
         let client = Client::connect(&db.restore_url, NoTls).unwrap();
         PgIdentityRestore::open(HomeRegion::Eu, client, ledger.clone(), now())
     };
+    tenant.append_locked(&first).unwrap();
     let recorder = IdentityRecorder::new(ledger.clone(), Arc::new(OsRandom));
     let revocations = PgIdentityRevocations::new(db.app(), recorder.clone()).unwrap();
     let removal = regional_removal(enrollment);
@@ -2894,6 +3193,7 @@ fn every_identity_revocation_in_the_stores_is_recorded() {
     let mut kinds: BTreeSet<&str> = IDENTITY_KINDS.into_iter().collect();
     // Neither memory store can apply this PostgreSQL-only kind.
     assert!(kinds.remove(regional_removal(fresh()).kind()));
+    assert!(kinds.remove("regional_member"));
     let mut used = BTreeSet::new();
     for (at, why) in MEMORY_WRITES {
         let Rows(names) = why else {

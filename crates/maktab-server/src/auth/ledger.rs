@@ -86,6 +86,15 @@ pub enum IdentityRevocation {
         actor: ActorId,
         status: MemberStatus,
     },
+    /// Offline, single-tenant PostgreSQL only. The sequence orders member
+    /// receipts independently of clocks and of the two binding histories.
+    RegionalMember {
+        tenant: TenantId,
+        actor: ActorId,
+        tenure: Uuid,
+        status: MemberStatus,
+        sequence: u64,
+    },
     /// The organization binding moved to `binding_ver` (ending every session of an older
     /// one), or was turned off (`enabled: false`).
     Binding {
@@ -112,7 +121,7 @@ pub enum IdentityTables {
     /// `devices`, `grant_families`, `refreshes`, `native_tx`
     /// ([`super::native::store::NativeStore`]).
     Native,
-    /// Only the PostgreSQL restore path has the regional enrollment table.
+    /// Only PostgreSQL can replay regional enrollment and tenure receipts.
     RegionalBindings,
 }
 
@@ -134,7 +143,9 @@ impl IdentityRevocation {
             | Self::SessionsForSid { .. }
             | Self::Member { .. }
             | Self::Binding { .. } => IdentityTables::Sessions,
-            Self::RegionalBinding(_) => IdentityTables::RegionalBindings,
+            Self::RegionalBinding(_) | Self::RegionalMember { .. } => {
+                IdentityTables::RegionalBindings
+            }
             Self::Family { .. } | Self::FamiliesForSid { .. } | Self::Device { .. } => {
                 IdentityTables::Native
             }
@@ -150,6 +161,7 @@ impl IdentityRevocation {
             Self::Member { .. }
             | Self::Binding { .. }
             | Self::RegionalBinding(_)
+            | Self::RegionalMember { .. }
             | Self::Device { .. } => Durability::Required,
         }
     }
@@ -162,6 +174,7 @@ impl IdentityRevocation {
             Self::Member { .. } => "member",
             Self::Binding { .. } => "binding",
             Self::RegionalBinding(_) => "regional_binding",
+            Self::RegionalMember { .. } => "regional_member",
             Self::Family { .. } => "family",
             Self::FamiliesForSid { .. } => "families_for_sid",
             Self::Device { .. } => "device",
@@ -170,12 +183,13 @@ impl IdentityRevocation {
 }
 
 /// Every kind of [`IdentityRevocation`], by [`IdentityRevocation::kind`].
-pub const IDENTITY_KINDS: [&str; 8] = [
+pub const IDENTITY_KINDS: [&str; 9] = [
     "session",
     "sessions_for_sid",
     "member",
     "binding",
     "regional_binding",
+    "regional_member",
     "family",
     "families_for_sid",
     "device",
@@ -190,6 +204,67 @@ pub struct IdentityLedgerEntry {
     pub region: HomeRegion,
     pub revoked_at: UnixTime,
     pub revocation: IdentityRevocation,
+}
+
+/// Validate the whole composite before filtering, sorting or deduplicating.
+/// A missing predecessor is a gap even when the restored database predates it.
+pub(super) fn validate_regional_history(
+    history: &[IdentityLedgerEntry],
+    tenant: TenantId,
+    client: RegisteredClient,
+) -> Result<(), StoreError> {
+    let mut ids = HashSet::new();
+    let mut tenures = HashSet::new();
+    let mut sequences = HashSet::new();
+    let mut enrollments = std::collections::HashMap::new();
+    for entry in history {
+        if entry.region != client.region
+            || entry.entry_id.is_nil()
+            || !ids.insert(entry.entry_id)
+            || entry.revoked_at.secs() > 253_402_300_799
+        {
+            return Err(StoreError::Unavailable);
+        }
+        match &entry.revocation {
+            IdentityRevocation::Binding {
+                tenant: org,
+                binding_ver,
+                ..
+            } if *org == tenant && (1..=i64::MAX as u64).contains(binding_ver) => {}
+            IdentityRevocation::RegionalBinding(b)
+                if b.issuer.as_str() == client.issuer
+                    && b.client_id.as_str() == client.client_id
+                    && !b.actor.0.is_nil()
+                    && !b.enrollment_id.is_nil() =>
+            {
+                if enrollments
+                    .insert(b.enrollment_id, b)
+                    .is_some_and(|old| old != b)
+                {
+                    return Err(StoreError::Unavailable);
+                }
+            }
+            IdentityRevocation::RegionalMember {
+                tenant: org,
+                actor,
+                tenure,
+                status,
+                sequence,
+            } if *org == tenant
+                && !actor.0.is_nil()
+                && !tenure.is_nil()
+                && *status != MemberStatus::Active
+                && tenures.insert(*tenure)
+                && *sequence > 0
+                && sequences.insert(*sequence) => {}
+            _ => return Err(StoreError::Unavailable),
+        }
+    }
+    let count = sequences.len() as u64;
+    if sequences.iter().any(|&n| n > count) {
+        return Err(StoreError::Unavailable);
+    }
+    Ok(())
 }
 
 /// Which regional removals a ledger can account for, even when it is empty.
@@ -365,6 +440,11 @@ impl IdentityRecorder {
     ) -> Result<(), StoreError> {
         let durability = revocation.durability();
         let kind = revocation.kind();
+        if matches!(revocation, IdentityRevocation::RegionalMember { .. })
+            && !self.ledger.requires_full_replay()
+        {
+            return Err(StoreError::Unavailable);
+        }
         if matches!(revocation, IdentityRevocation::RegionalBinding(_))
             && !self.ledger.supports_regional_bindings()
         {
