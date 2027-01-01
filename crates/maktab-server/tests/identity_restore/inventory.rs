@@ -1,5 +1,4 @@
-//! A disposable writer fixture. Capture manifests at provisioning and each
-//! specific durable append at write time. Reads have no access to any path.
+//! Static reader fixtures for independent corruption and legacy ledger tests.
 use super::*;
 use maktab_crypto::sha256;
 use maktab_protocol::drive::DriveScope;
@@ -20,6 +19,13 @@ pub(super) struct FixtureInventories {
 }
 
 impl FixtureInventories {
+    pub(super) fn snapshot(identity: CurrentInventory, drive: CurrentInventory) -> Self {
+        Self {
+            identity: RefCell::new(identity),
+            drive: RefCell::new(drive),
+        }
+    }
+
     pub(super) fn provisioned(scope: DriveScope, identity: &Path, drive: &Path) -> Self {
         let capture = |root: &Path, kind, key: &str| {
             let manifest = fs::read(root.join("manifest")).unwrap();

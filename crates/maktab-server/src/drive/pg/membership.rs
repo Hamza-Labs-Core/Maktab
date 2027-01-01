@@ -347,7 +347,8 @@ impl MembershipLedger {
         restriction: Restriction,
     ) -> Result<[u8; 32], DriveError> {
         let _lock = self.lock()?;
-        let history = self.scan()?;
+        let current = self.current()?;
+        let history = self.scan_inventory(current.as_ref())?;
         let login = verify_runtime_login_role(admin, DriveDbRole::Admin)?;
         let mut tx = PgDriveTx::begin(admin, &login, self.scope, true)?;
         let before = snapshot(&mut tx, &history)?;
@@ -379,7 +380,7 @@ impl MembershipLedger {
         if !entry.valid_transition() {
             return Err(UNAVAILABLE);
         }
-        self.append(history.len() + 1, &entry)?;
+        self.append(history.len() + 1, &entry, current.as_ref())?;
         let verified = self.scan()?;
         let after = snapshot(&mut tx, &verified)?;
         if after.pending

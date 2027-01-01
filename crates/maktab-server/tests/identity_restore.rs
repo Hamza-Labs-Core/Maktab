@@ -25,6 +25,9 @@ mod share_db;
 mod support;
 #[path = "support/write_guard.rs"]
 mod write_guard;
+#[cfg(unix)]
+#[path = "identity_restore/writer.rs"]
+mod writer;
 
 #[cfg(unix)]
 use inventory::FixtureInventories;
@@ -58,6 +61,8 @@ use std::time::SystemTime;
 use support::native::{Installation, Native};
 use support::Harness;
 use uuid::Uuid;
+#[cfg(unix)]
+use writer::DisposableStore;
 
 const LOGOUT_PATH: &str = "/auth/logout";
 
@@ -1431,7 +1436,6 @@ fn regional_workspace(
 #[test]
 fn private_membership_checks_one_current_workspace_for_the_registered_account() {
     use maktab_protocol::{drive::DriveScope, WorkspaceId};
-    use maktab_server::auth::ledger_files::SingleTenantBindingLedger;
     use maktab_server::clock::{Clock, ManualClock};
 
     struct Expiring(ManualClock);
@@ -1453,17 +1457,14 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
         };
         let mut owner = db.superuser();
         let scope = regional_workspace(&mut owner, region);
-        let (drive_dir, drive) = workspace_ledger(scope);
-        let qa = AuthEnvironment::Qa;
+        let inventories = DisposableStore::new(scope);
+        let (_drive_dir, drive) = inventories.workspace();
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         for name in ["identity-revocations", "regional-binding-removals"] {
             std::fs::create_dir(root.join(name)).unwrap();
         }
-        let ledger = Arc::new(
-            SingleTenantBindingLedger::provision(&root, region, qa, scope.tenant_id, fresh())
-                .unwrap(),
-        );
+        let ledger = inventories.identity(&root);
         let at = UnixTime(support::START_TIME);
         let clock = ManualClock::new(at);
         let evidence = removal_evidence(region, "restore-user", "restore-subject");
@@ -1472,7 +1473,6 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
         let (restore, started) =
             PgIdentityRestore::open(region, connection, ledger.clone(), at).unwrap();
         assert_eq!(started, Startup::Ready { redone: 0 });
-        let inventories = FixtureInventories::provisioned(scope, &root, drive_dir.path());
         let check =
             || restore.check_regional_membership(scope, &drive, &inventories, 1, &evidence, &clock);
         let denied = Err(StoreError::Unavailable);
@@ -1668,7 +1668,12 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
         recorder
             .append(removal, regional_removal(enrollment), at)
             .unwrap();
-        inventories.record(&root, InventoryFile::Regional(removal));
+        inventories.assert_file(
+            InventoryFile::Regional(removal),
+            &root
+                .join("regional-binding-removals")
+                .join(removal.to_string()),
+        );
         assert_eq!(check(), denied);
         assert!(flag(
             &mut owner,
@@ -1706,7 +1711,10 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
                 at,
             )
             .unwrap();
-        inventories.record(&root, InventoryFile::Binding(binding));
+        inventories.assert_file(
+            InventoryFile::Binding(binding),
+            &root.join("identity-revocations").join(binding.to_string()),
+        );
         assert_eq!(check(), denied);
         assert_eq!(
             restore
@@ -1722,7 +1730,7 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
             "INSERT INTO organization_logins (tenant_id,issuer,client_id,enabled,binding_ver)
              SELECT tenant_id,issuer,client_id,false,2 FROM org_members CROSS JOIN regional_auth_bindings",
         ).unwrap();
-        inventories.require_every_file(|source| {
+        inventories.snapshot().require_every_file(|source| {
             restore.check_regional_membership(scope, &drive, source, 2, &evidence, &clock)
         });
         assert_eq!(check(), denied);
@@ -1992,10 +2000,10 @@ fn failed_drive_commit_and_replayed_predecessor_affect_the_whole_observation() {
     let mut owner = db.superuser();
     let scope = regional_workspace(&mut owner, HomeRegion::MeKsa);
     let identity = tempfile::tempdir().unwrap();
-    let (restore, _) = open_offline_org(&db, scope.region, &mut owner, identity.path());
+    let inventories = DisposableStore::new(scope);
+    let (restore, _) = inventories.restore(&db, &mut owner, identity.path());
     enable_drive_observation(&mut owner);
-    let (dir, mut drive) = workspace_ledger(scope);
-    let inventories = FixtureInventories::provisioned(scope, identity.path(), dir.path());
+    let (dir, mut drive) = inventories.workspace();
     let clock = ManualClock::new(UnixTime(support::START_TIME));
     let evidence = removal_evidence(scope.region, "restore-user", "restore-subject");
     let check = |ledger: &MembershipLedger| {
@@ -2035,7 +2043,27 @@ fn failed_drive_commit_and_replayed_predecessor_affect_the_whole_observation() {
         )
         .is_err());
     assert_ne!(drive.head(), head);
-    inventories.record(dir.path(), InventoryFile::DriveMembership(1));
+    let root = dir.path().canonicalize().unwrap();
+    let first = root.join("00000000000000000001");
+    inventories.assert_file(InventoryFile::DriveMembership(1), &first);
+    let updated = drive.head();
+    drop(drive);
+    let reopen = |pin| {
+        MembershipLedger::open_with_inventory(
+            &root,
+            scope,
+            inventories.drive_id,
+            pin,
+            inventories.writer(),
+        )
+    };
+    // The failed transaction left no SQL marker. Losing both the file and
+    // the local head still cannot make the old state current.
+    let bytes = std::fs::read(&first).unwrap();
+    std::fs::remove_file(&first).unwrap();
+    assert!(reopen(head).is_err());
+    std::fs::write(&first, bytes).unwrap();
+    let mut drive = reopen(updated).unwrap();
     owner
         .batch_execute("DROP TRIGGER stop_write ON drive_ledger_applied")
         .unwrap();
@@ -2049,7 +2077,10 @@ fn failed_drive_commit_and_replayed_predecessor_affect_the_whole_observation() {
     drive
         .revoke_membership(&mut admin, other, guest, Restriction::Remove)
         .unwrap();
-    inventories.record(dir.path(), InventoryFile::DriveMembership(2));
+    inventories.assert_file(
+        InventoryFile::DriveMembership(2),
+        &dir.path().join("00000000000000000002"),
+    );
     assert_eq!(check(&drive), Ok(()));
 
     // A second replay rotates the intermediate UUID. Only the receipt link
@@ -2788,7 +2819,8 @@ fn org_revocation_replays_only_missing_receipts_and_never_regrants_a_tenure() {
         };
         let mut owner = db.superuser();
         let scope = regional_workspace(&mut owner, region);
-        let (drive_dir, drive) = workspace_ledger(scope);
+        let inventories = DisposableStore::new(scope);
+        let (_drive_dir, drive) = inventories.workspace();
         // Take a pre-revocation backup in this home, including the original tenure.
         owner.batch_execute(
             "UPDATE seed_org_identity_bindings SET region=(SELECT region FROM org_identity_bindings);
@@ -2797,15 +2829,13 @@ fn org_revocation_replays_only_missing_receipts_and_never_regrants_a_tenure() {
         let initial = tenure(&mut owner);
         let tenant = scope.tenant_id;
         let actor = ActorId(A);
-        let qa = AuthEnvironment::Qa;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let receipts = root.join("regional-binding-removals");
         fs::create_dir(&receipts).unwrap();
         fs::create_dir(root.join("identity-revocations")).unwrap();
-        let pin = fresh();
-        let ledger =
-            Arc::new(SingleTenantBindingLedger::provision(&root, region, qa, tenant, pin).unwrap());
+        let pin = inventories.identity_id;
+        let ledger = inventories.identity(&root);
         let at = UnixTime(support::START_TIME);
         let clock = ManualClock::new(at);
         let evidence = removal_evidence(region, "restore-user", "restore-subject");
@@ -2815,7 +2845,6 @@ fn org_revocation_replays_only_missing_receipts_and_never_regrants_a_tenure() {
         };
         enable_history_lock(&mut owner);
         let (restore, _) = open(ledger.clone()).unwrap();
-        let inventories = FixtureInventories::provisioned(scope, &root, drive_dir.path());
         let check =
             || restore.check_regional_membership(scope, &drive, &inventories, 1, &evidence, &clock);
         let revoke = |id, status| restore.revoke_org_membership(tenant, actor, id, status, at);
@@ -2845,7 +2874,14 @@ fn org_revocation_replays_only_missing_receipts_and_never_regrants_a_tenure() {
                 )
                 .unwrap();
             assert_eq!(revoke(initial, Suspended), denied);
-            assert!(SingleTenantBindingLedger::open(&root, other, qa, tenant, pin).is_err());
+            assert!(SingleTenantBindingLedger::open_with_inventory(
+                &root,
+                other,
+                tenant,
+                pin,
+                inventories.writer()
+            )
+            .is_err());
         }
         db.restore_backup();
         owner
@@ -2884,7 +2920,10 @@ fn org_revocation_replays_only_missing_receipts_and_never_regrants_a_tenure() {
         ));
         let first = ledger.read_all().unwrap();
         assert_eq!(first.len(), 1);
-        inventories.record(&root, InventoryFile::Regional(first[0].entry_id));
+        inventories.assert_file(
+            InventoryFile::Regional(first[0].entry_id),
+            &receipts.join(first[0].entry_id.to_string()),
+        );
         assert_eq!(check(), denied);
         assert_eq!(revoke(initial, Suspended), denied);
         let app = PgIdentityRevocations::new(
@@ -2902,7 +2941,16 @@ fn org_revocation_replays_only_missing_receipts_and_never_regrants_a_tenure() {
         assert_eq!(forged.durability(), Durability::Required);
         assert_eq!(app.revoke(forged, at), denied);
         assert_eq!(ledger.read_all().unwrap(), first);
-        let cold = || SingleTenantBindingLedger::open(&root, region, qa, tenant, pin).map(Arc::new);
+        let cold = || {
+            SingleTenantBindingLedger::open_with_inventory(
+                &root,
+                region,
+                tenant,
+                pin,
+                inventories.writer(),
+            )
+            .map(Arc::new)
+        };
         assert_eq!(
             open(cold().unwrap()).unwrap().1,
             Startup::Ready { redone: 1 }
@@ -2936,11 +2984,11 @@ fn org_revocation_replays_only_missing_receipts_and_never_regrants_a_tenure() {
             .find(|e| e.entry_id != first[0].entry_id)
             .unwrap();
         let path = receipts.join(second.entry_id.to_string());
-        inventories.record(&root, InventoryFile::Regional(second.entry_id));
+        inventories.assert_file(InventoryFile::Regional(second.entry_id), &path);
         let saved = fs::read(&path).unwrap();
         fs::remove_file(&path).unwrap();
-        // Even a fresh reader sees the applied ID with no corresponding file.
-        assert!(open(cold().unwrap()).is_err());
+        // Independent publication catches the loss even before reading SQL.
+        assert!(cold().is_err());
         fs::write(&path, &saved).unwrap();
 
         // Applied markers cannot skip an earlier membership receipt.
@@ -2997,7 +3045,7 @@ fn org_revocation_replays_only_missing_receipts_and_never_regrants_a_tenure() {
         db.restore_elsewhere();
         assert_eq!(restore.reconcile(at).unwrap().redone, 0);
         assert_eq!(tenure(&mut owner), later);
-        inventories.require_every_file(|source| {
+        inventories.snapshot().require_every_file(|source| {
             restore.check_regional_membership(scope, &drive, source, 1, &evidence, &clock)
         });
         assert_eq!(revoke(initial, Suspended), denied);
@@ -3021,7 +3069,10 @@ fn org_revocation_replays_only_missing_receipts_and_never_regrants_a_tenure() {
             .into_iter()
             .find(|entry| !history.contains(entry))
             .unwrap();
-        inventories.record(&root, InventoryFile::Regional(last.entry_id));
+        inventories.assert_file(
+            InventoryFile::Regional(last.entry_id),
+            &receipts.join(last.entry_id.to_string()),
+        );
         db.restore_elsewhere();
         assert_eq!(restore.reconcile(at).unwrap().redone, 1);
         assert!(flag(&mut owner, "SELECT status='removed' FROM org_members"));

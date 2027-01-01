@@ -51,6 +51,13 @@ impl MembershipLedger {
             .map_err(unavailable)?
             .get::<_, Option<i64>>(0)
             .ok_or(UNAVAILABLE)?;
+        if self
+            .current()?
+            .as_ref()
+            .is_some_and(|active| active != expected)
+        {
+            return Err(UNAVAILABLE);
+        }
         let history = self.scan_inventory(Some(expected))?;
         let applied = tx
             .query("SELECT * FROM public.auth_drive_receipts($1,$2,$3)", params)
