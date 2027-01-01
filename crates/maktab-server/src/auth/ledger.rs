@@ -43,11 +43,30 @@
 use super::store::StoreError;
 use super::MemberStatus;
 use maktab_crypto::{random_array, Mac32, SecureRandom};
-use maktab_protocol::auth::{Issuer, UnixTime};
+use maktab_protocol::auth::{ClientId, Issuer, Subject, UnixTime};
 use maktab_protocol::{ActorId, DeviceId, HomeRegion, TenantId};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
+
+/// A single enrollment in the region of the entry. Never scoped to a tenant.
+/// A later enrollment of even the same pair has a different enrollment ID.
+#[derive(Clone, Eq, PartialEq)]
+pub struct RegionalBindingRemoval {
+    pub enrollment_id: Uuid,
+    pub issuer: Issuer,
+    pub client_id: ClientId,
+    pub auth_user_id: String,
+    pub actor: ActorId,
+    pub oidc_sub: Subject,
+}
+
+impl std::fmt::Debug for RegionalBindingRemoval {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegionalBindingRemoval")
+            .finish_non_exhaustive()
+    }
+}
 
 /// One identity change that took something away. Each names exactly what to do again.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -72,6 +91,8 @@ pub enum IdentityRevocation {
         binding_ver: u64,
         enabled: bool,
     },
+    /// Restore only. Neither an organization binding nor a membership change.
+    RegionalBinding(RegionalBindingRemoval),
     /// One native sign-in (grant family) ended: native sign-out, a reused refresh secret,
     /// or a failed live recheck.
     Family { tenant: TenantId, family: Uuid },
@@ -89,6 +110,8 @@ pub enum IdentityTables {
     /// `devices`, `grant_families`, `refreshes`, `native_tx`
     /// ([`super::native::store::NativeStore`]).
     Native,
+    /// Only the PostgreSQL restore path has the regional enrollment table.
+    RegionalBindings,
 }
 
 /// Whether a failed ledger write refuses the change.
@@ -109,6 +132,7 @@ impl IdentityRevocation {
             | Self::SessionsForSid { .. }
             | Self::Member { .. }
             | Self::Binding { .. } => IdentityTables::Sessions,
+            Self::RegionalBinding(_) => IdentityTables::RegionalBindings,
             Self::Family { .. } | Self::FamiliesForSid { .. } | Self::Device { .. } => {
                 IdentityTables::Native
             }
@@ -121,9 +145,10 @@ impl IdentityRevocation {
             | Self::SessionsForSid { .. }
             | Self::Family { .. }
             | Self::FamiliesForSid { .. } => Durability::SignOut,
-            Self::Member { .. } | Self::Binding { .. } | Self::Device { .. } => {
-                Durability::Required
-            }
+            Self::Member { .. }
+            | Self::Binding { .. }
+            | Self::RegionalBinding(_)
+            | Self::Device { .. } => Durability::Required,
         }
     }
 
@@ -134,6 +159,7 @@ impl IdentityRevocation {
             Self::SessionsForSid { .. } => "sessions_for_sid",
             Self::Member { .. } => "member",
             Self::Binding { .. } => "binding",
+            Self::RegionalBinding(_) => "regional_binding",
             Self::Family { .. } => "family",
             Self::FamiliesForSid { .. } => "families_for_sid",
             Self::Device { .. } => "device",
@@ -142,11 +168,12 @@ impl IdentityRevocation {
 }
 
 /// Every kind of [`IdentityRevocation`], by [`IdentityRevocation::kind`].
-pub const IDENTITY_KINDS: [&str; 7] = [
+pub const IDENTITY_KINDS: [&str; 8] = [
     "session",
     "sessions_for_sid",
     "member",
     "binding",
+    "regional_binding",
     "family",
     "families_for_sid",
     "device",
@@ -167,6 +194,11 @@ pub struct IdentityLedgerEntry {
 /// bucket in the same region). A restore never rolls it back.
 pub trait IdentityLedgerSink: Send + Sync {
     fn region(&self) -> HomeRegion;
+    /// Only a region-wide ledger that retains and returns regional removals
+    /// can establish whether bindings in a backup are still valid.
+    fn supports_regional_bindings(&self) -> bool {
+        false
+    }
     fn append_locked(&self, entry: &IdentityLedgerEntry) -> Result<(), StoreError>;
     fn read_all(&self) -> Result<Vec<IdentityLedgerEntry>, StoreError>;
     /// The entries at or after `since` (all of them for `None`). A bucket keyed by time
@@ -223,6 +255,10 @@ impl ObjectLockedIdentityLedger {
 impl IdentityLedgerSink for ObjectLockedIdentityLedger {
     fn region(&self) -> HomeRegion {
         self.region
+    }
+
+    fn supports_regional_bindings(&self) -> bool {
+        true
     }
 
     fn append_locked(&self, entry: &IdentityLedgerEntry) -> Result<(), StoreError> {
@@ -305,6 +341,11 @@ impl IdentityRecorder {
     ) -> Result<(), StoreError> {
         let durability = revocation.durability();
         let kind = revocation.kind();
+        if matches!(revocation, IdentityRevocation::RegionalBinding(_))
+            && !self.ledger.supports_regional_bindings()
+        {
+            return Err(StoreError::Unavailable);
+        }
         let written = self.ledger.append_locked(&IdentityLedgerEntry {
             entry_id,
             region: self.ledger.region(),
@@ -375,6 +416,18 @@ pub trait IdentityRestore: Send + Sync {
         ledger: &[IdentityLedgerEntry],
         now: UnixTime,
     ) -> Result<IdentityReconcile, StoreError>;
+}
+
+/// The memory stores cannot replay regional removals. Never move their
+/// checkpoints or lift their fences past an unsupported entry.
+pub(super) fn check_memory_ledger(ledger: &[IdentityLedgerEntry]) -> Result<(), StoreError> {
+    if ledger
+        .iter()
+        .any(|entry| entry.revocation.tables() == IdentityTables::RegionalBindings)
+    {
+        return Err(StoreError::Unavailable);
+    }
+    Ok(())
 }
 
 /// The entries of `ledger` for `region` and `tables`, oldest first, each id once.

@@ -131,6 +131,18 @@ fn apply(
                 &[&tenant.0, &version, enabled, &id],
             )
         }
+        IdentityRevocation::RegionalBinding(binding) => tx.execute(
+            "SELECT public.auth_replay_regional_binding($1, $2, $3, $4, $5, $6, $7)",
+            &[
+                &id,
+                &binding.enrollment_id,
+                &binding.issuer.as_str(),
+                &binding.client_id.as_str(),
+                &binding.auth_user_id,
+                &binding.actor.0,
+                &binding.oidc_sub.as_str(),
+            ],
+        ),
         IdentityRevocation::Family { tenant, family } => {
             bind(tx, *tenant)?;
             tx.execute(
@@ -220,9 +232,25 @@ impl PgIdentityRestore {
 
     /// Make every entry the database lacks again. How many.
     fn redo_missing(
+        &self,
         tx: &mut Transaction<'_>,
         entries: &[&IdentityLedgerEntry],
     ) -> Result<usize, StoreError> {
+        // A readable tenant-only ledger can look empty after a restore even
+        // though a regional removal is missing. Fail before advancing or lifting.
+        if !self.ledger.supports_regional_bindings() {
+            let present: bool = tx
+                .query_one("SELECT public.auth_has_regional_bindings()", &[])
+                .map_err(unavailable)?
+                .get(0);
+            if present
+                || entries
+                    .iter()
+                    .any(|entry| matches!(entry.revocation, IdentityRevocation::RegionalBinding(_)))
+            {
+                return Err(StoreError::Unavailable);
+            }
+        }
         let ids: Vec<Uuid> = entries.iter().map(|entry| entry.entry_id).collect();
         let applied = Self::applied(tx, &ids)?;
         let mut redone = 0;
@@ -284,7 +312,7 @@ impl IdentityRestore for PgIdentityRestore {
         if Self::pending(&mut tx)? {
             return Ok(None);
         }
-        let redone = Self::redo_missing(&mut tx, &entries)?;
+        let redone = self.redo_missing(&mut tx, &entries)?;
         let advanced: bool = tx
             .query_one("SELECT auth_restore_advance($1)", &[&checkpoint])
             .map_err(unavailable)?
@@ -308,7 +336,7 @@ impl IdentityRestore for PgIdentityRestore {
         let newest = newest.map(timestamp);
         let mut client = self.client();
         let mut tx = begin(&mut client, BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL)?;
-        let redone = Self::redo_missing(&mut tx, &entries)?;
+        let redone = self.redo_missing(&mut tx, &entries)?;
         let advanced: bool = tx
             .query_one("SELECT auth_restore_advance($1)", &[&checkpoint])
             .map_err(unavailable)?
@@ -378,6 +406,11 @@ impl PgIdentityRevocations {
     /// records the entry as applied in the same transaction. A sign-out goes ahead when
     /// the ledger is down; anything else is refused until the ledger takes it.
     pub fn revoke(&self, revocation: IdentityRevocation, now: UnixTime) -> Result<(), StoreError> {
+        // A failed SQL call would still leave a durable instruction for startup.
+        // Never let the application writer append a restore-only removal.
+        if matches!(revocation, IdentityRevocation::RegionalBinding(_)) {
+            return Err(StoreError::Unavailable);
+        }
         let mut client = self.client();
         let mut tx = begin(&mut client, BEGIN_APP_TRANSACTION_SQL)?;
         let entry = self
