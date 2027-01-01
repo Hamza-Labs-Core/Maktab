@@ -7,10 +7,11 @@ import { join } from "node:path";
 import { WebSocketServer } from "ws";
 import { STRICT_CSP } from "../../workers/edge-gateway/src/shell.ts";
 import { stageRelease } from "../../workers/edge-gateway/scripts/stage-release.ts";
-import { Room, payload, roomOf } from "../../workers/cloud-server/src/room.ts";
+import { Room, denied, fault, respond, roomOf } from "../../workers/cloud-server/src/room.ts";
+import { genesis } from "../../workers/cloud-server/src/genesis.ts";
 import { MemoryStore, allows, loro } from "../../workers/cloud-server/tests/harness.ts";
 import { Model } from "../../crates/maktab-web/js/live-document.mjs";
-import { inspectSource, nativeFormats } from "../../crates/maktab-web/js/live-files.mjs";
+import { nativeFormats } from "../../crates/maktab-web/js/live-files.mjs";
 
 /** The release as it is published, but with a stand-in for the launcher's own WASM. */
 export function release() {
@@ -70,17 +71,22 @@ export async function host(out:string) {
     let reply:Response;
     if(url.pathname==="/v1/live") {
       const owner=await account(request);
-      if(!owner) reply=Response.json({},{status:401});
-      else if(req.method==="GET") reply=Response.json({subject:owner.sub,originalUploadFormats:Object.values(nativeFormats)});
-      else {
-        const doc=request.headers.get("content-type")==="application/octet-stream"?
-          (await inspectSource(new Uint8Array(await request.arrayBuffer()),request.headers)).doc:await payload(request,50000000);
-        const id=crypto.randomUUID(), store=new MemoryStore(), model=await Model.create(loro,id,doc), bytes=model.snapshot();
-        store.blobs.set(0,bytes);
-        store.row={rev:0,bytes:model.bytes,policy:{owner:owner.sub,grants:{},links:{}},checkpoint:await Room.mark(model,0,bytes)};
+      if(req.method!=="GET" && request.headers.get("origin")!==origin) reply=denied();
+      else if(!["GET","POST"].includes(req.method)) reply=respond({error:"missing"},404);
+      else if(!owner) reply=respond({error:"login"},401);
+      else if(req.method==="GET") reply=respond({subject:owner.sub,originalUploadFormats:Object.values(nativeFormats)});
+      else try {
+        const {id,model,copy,source}=await genesis(request,loro), store=new MemoryStore();
+        store.blobs.set(0,copy);
+        store.row={rev:0,bytes:model.bytes,policy:{owner:owner.sub,grants:{},links:{}},checkpoint:await Room.mark(model,0,copy)};
+        if(source) {
+          const {bytes,...metadata}=source;
+          store.original=bytes.slice();
+          store.row.source=metadata;
+        }
         open(id,store);
-        reply=Response.json({id},{status:201});
-      }
+        reply=respond({id},201);
+      } catch(error) { reply=fault(error); }
     } else if(url.pathname==="/v1/live/organization") {
       const company=name?companies.get(name):undefined, handle=url.searchParams.get("handle"), asked=req.method==="POST" || handle!==null;
       const [status,body]=asked?company?.ask?.(handle,req.method==="POST"?await request.json():undefined)??[403,{error:"denied"}]:[200,company?.about??{handle:null}];

@@ -185,7 +185,14 @@ test("native review seals a separate source, unavailable to readers and link tic
   const {readFileSync}=await import("node:fs");
   const original=new Uint8Array(readFileSync("tests/web/fixtures/desktop/Loom Yard.docx"));
   const f=await fixture(), legacy=await f.open();
+  const room=async(id:string,who="alice")=>{
+    const info=await host.fetch(request("/v1/live/"+id+"/room",undefined,who),f.env);
+    assert.equal(info.status,200);
+    assert.equal(info.headers.get("cache-control"),"no-store");
+    return info.json();
+  };
   assert.equal(f.blobs.has("source/"+legacy),false);
+  assert.equal((await room(legacy)).sourceFormat,undefined);
   assert.equal((await host.fetch(request("/v1/live/"+legacy+"/source"),f.env)).status,404);
   const upload=await nativeSource(original,"docx");
   const send=(body:Uint8Array,headers:any)=>host.fetch(new Request(origin+"/v1/live",{method:"POST",body,
@@ -196,6 +203,7 @@ test("native review seals a separate source, unavailable to readers and link tic
   assert.equal((await send(new Uint8Array(25000001),upload.headers)).status,413);
   const res=await send(original,upload.headers);
   assert.equal(res.status,201);
+  assert.equal(res.headers.get("cache-control"),"no-store");
   const {id}=await res.json(), path="/v1/live/"+id+"/", key="source/"+id;
   assert.deepEqual(f.blobs.get(key),original);
   assert.equal(f.row.import_profile,"native-review");
@@ -205,6 +213,7 @@ test("native review seals a separate source, unavailable to readers and link tic
   const expires=Date.now()+60000;
   for(const role of ["viewer","commenter","editor"]) f.row.policy.grants[role]={role,expires};
   for(const who of ["alice","editor"]) {
+    assert.equal((await room(id,who)).sourceFormat,"docx");
     const reply=await host.fetch(request(path+"source",undefined,who),f.env);
     assert.equal(reply.headers.get("cache-control"),"no-store");
     assert.equal(reply.headers.get("source-sha256"),f.row.source_sha256);
@@ -212,6 +221,7 @@ test("native review seals a separate source, unavailable to readers and link tic
   }
   f.row.policy.grants.editor.role="viewer";
   for(const who of ["viewer","commenter","editor",""]) {
+    if(who) assert.equal((await room(id,who)).sourceFormat,undefined);
     assert.equal((await host.fetch(request(path+"source",undefined,who),f.env)).status,403);
     assert.ok(!(await (await host.fetch(request(path+"projection",undefined,who),f.env)).text()).includes(f.row.manifest_digest));
   }
