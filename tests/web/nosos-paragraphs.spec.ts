@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { chromium, firefox, webkit, type Page } from "playwright";
 import {
-  at, closeDocument, documentXml, docx, locales, odt, open, openFile, overlay, paragraph, rev, revIs, rich, save,
+  at, discardDocument, documentXml, docx, locales, odt, open, openFile, overlay, paragraph, rev, revIs, rich, save,
   serve, setLang, table, trap, trapAfterEdit, unzip,
 } from "./nosos-kit.ts";
 
@@ -142,7 +142,7 @@ for (const engine of [chromium, firefox, webkit]) {
       assert.equal(count(xml, /<w:jc w:val="center"\/>/g), 3, xml);
       assert.equal(count(xml, /<w:pStyle w:val="Heading1"\/>/g), 1, xml);
       assert.equal(count(xml, /<w:numPr>/g), 3, xml);
-      await closeDocument(page);
+      await discardDocument(page);
       await openFile(page, "again.docx", saved.bytes);
       await rich(page, { rev: "0" });
       await overlay(page).focus();
@@ -264,7 +264,7 @@ for (const engine of [chromium, firefox, webkit]) {
     // The end of a line: on the left, where no direction was declared for it.
     assert.match(xml, rtl ? /style:writing-mode="rl-tb"[^>]* fo:text-align="left"/ : /fo:text-align="end"/);
     assert.match(xml, /<text:list[ >]/);
-    await closeDocument(page);
+    await discardDocument(page);
     await openFile(page, "again.odt", saved.bytes);
     await rich(page, { rev: "0", use: "editing" });
     await overlay(page).focus();

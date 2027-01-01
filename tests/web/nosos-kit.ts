@@ -235,6 +235,20 @@ export async function closeDocument(page: Page) {
   await page.locator("#btnOpenTop:focus").waitFor();
 }
 
+/**
+ * Close a document that was edited and saved as a download. The browser may not have kept that,
+ * so the page asks first, with the keyboard on the way back. Then the keyboard goes to Open.
+ */
+export async function discardDocument(page: Page) {
+  const asks = page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"]');
+  await page.locator("#btnCloseDoc").click();
+  await asks.waitFor();
+  await asks.locator("#btnStay:focus").waitFor();
+  await asks.locator(".btn-primary").click();
+  await asks.waitFor({ state: "detached" });
+  await page.locator("#btnOpenTop:focus").waitFor();
+}
+
 export async function setLang(page: Page, lang: string) {
   if (await page.evaluate(() => document.documentElement.lang) !== lang) {
     await page.locator('#langToggle[data-lang="' + lang + '"]').click();
