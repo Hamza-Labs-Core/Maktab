@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { Net, MemoryJournal, loro, origin } from "./harness.ts";
 import { Room } from "../src/room.ts";
 import { LIMITS, Model } from "../../../crates/maktab-web/js/live-document.mjs";
-import { Outbound, PROTOCOL, opId, sha256 } from "../../../crates/maktab-web/js/live-wire.mjs";
+import { Outbound, PROTOCOL, decodeFrame, opId, sha256 } from "../../../crates/maktab-web/js/live-wire.mjs";
 
 const docs:Record<string,any[]>={
   nosos:[{ref:"p0",kind:"paragraph",text:"العنوان",attrs:{align:"center"}},{ref:"p1",kind:"paragraph",text:"First paragraph"},
@@ -198,6 +198,40 @@ test("an acknowledgment that was lost, a reload and a second tab never write twi
   assert.equal(at(again,"p1").text,"First paragraph once, offline");
   assert.equal(net.store.row.rev,2);
   assert.equal(journal.entries.size,0);
+});
+
+for(const reconnect of [false,true]) test("an early acknowledgment leaves earlier edits to receive "+
+  (reconnect?"after reconnecting":"on the same connection"),async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const a=net.join("alice"), b=net.join("bob");
+  await net.settle();
+  // Start at a nonzero cursor so a reconnect requests the tail, not a new snapshot.
+  a.edit((m:any)=>m.edit(at(a,"p1").id,"Before"));
+  await net.settle(()=>a.rev===1 && b.rev===1);
+  const pending:any[]=[];
+  b.socketEnd.onmessage=({data}:any)=>pending.push(decodeFrame(new Uint8Array(data),net.id));
+  a.edit((m:any)=>m.edit(at(a,"p1").id,"Another writer"));
+  await net.settle(()=>a.rev===2);
+  b.edit((m:any)=>m.edit(at(b,"p2").id,"My edit"));
+  await net.settle(()=>a.rev===3 && pending.some(frame=>frame.kind==="ack"));
+  const ack=pending.find(frame=>frame.kind==="ack");
+  assert.equal(ack.body.lsn,3);
+  // The regional server replies immediately and broadcasts committed pairs, including
+  // the writer's own, on a later tick. The frames themselves are numbered in send order.
+  const wire=new Outbound(net.id,ack.epoch,b.inbound.seq);
+  await b.receive(wire.frame("ack",ack.body));
+  assert.equal(b.journal.entries.size,0);
+  assert.equal(b.rev,1,"revision 2 is still in the server queue");
+  if(reconnect) b.rebind();
+  else for(const {offer,update} of net.store.entries.slice(1)) {
+    await b.receive(wire.frame("offer",decodeFrame(offer,net.id).body));
+    await b.receive(wire.frame("update",update));
+  }
+  await converged(net,a,b);
+  assert.equal(net.store.row.rev,3);
+  assert.deepEqual([at(b,"p1").text,at(b,"p2").text],["Another writer","My edit"]);
 });
 
 /** Two tabs of one person, which share a journal and write in turns without a connection. Gives
