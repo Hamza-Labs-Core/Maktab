@@ -90,7 +90,7 @@ pub struct Config {
 }
 pub type Connections = Arc<dyn Fn(&str) -> Option<Client> + Send + Sync>;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Failure(u16, &'static str);
 const BUSY: Failure = Failure(503, "unavailable");
 const DENIED: Failure = Failure(403, "denied");
