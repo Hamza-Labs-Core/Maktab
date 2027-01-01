@@ -3,7 +3,7 @@ use super::{
     unavailable, FileIdentityLedger, IdentityLedgerEntry, IdentityLedgerSink, IdentityRevocation,
     Record, StoreError, MAX_BYTES,
 };
-use crate::auth::ledger::RegionalBindingRemoval;
+use crate::auth::ledger::{RegionalBindingRemoval, RegionalBindingScope};
 use maktab_crypto::sha256;
 use maktab_protocol::auth::{
     registered_client, AuthEnvironment, ClientId, Issuer, RegisteredClient, Subject, UnixTime,
@@ -160,8 +160,8 @@ fn write_once(root: &Path, name: &str, bytes: &[u8]) -> Result<(), StoreError> {
     directory(root)?.sync_all().map_err(unavailable)
 }
 
-/// Restore history for a primary independently verified to have exactly one
-/// organization. No database discovery or multi-tenant coverage is implied.
+/// Restore history for one organization and its registered web client.
+/// PostgreSQL checks the snapshot. Historical coverage still needs independent verification.
 pub struct SingleTenantBindingLedger {
     organization: FileIdentityLedger,
     regional: RegionalFiles,
@@ -344,12 +344,11 @@ impl IdentityLedgerSink for SingleTenantBindingLedger {
         self.organization.region()
     }
 
-    fn supports_regional_bindings(&self) -> bool {
-        true
-    }
-
-    fn requires_full_replay(&self) -> bool {
-        true
+    fn regional_binding_scope(&self) -> RegionalBindingScope {
+        RegionalBindingScope::SingleTenant {
+            tenant: self.organization.tenant,
+            client: self.regional.client,
+        }
     }
 
     fn append_locked(&self, entry: &IdentityLedgerEntry) -> Result<(), StoreError> {

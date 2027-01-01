@@ -22,6 +22,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -198,7 +199,7 @@ fun ViewerScreen(model: ViewerModel, activity: FragmentActivity, onBack: () -> U
                 }
             }
         },
-        snackbarHost = { SnackbarHost(notes) },
+        snackbarHost = { SnackbarHost(notes) { Snackbar(it, Modifier.testTag("note")) } },
     ) { inner ->
         Column(Modifier.padding(inner).fillMaxSize()) {
             if (info.partial) Notice(R.string.partial)

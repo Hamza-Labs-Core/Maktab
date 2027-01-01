@@ -117,8 +117,10 @@ class AppTest {
     fun arabicTextIsEditedAndKept() {
         speak(Language.ARABIC, Appearance.LIGHT)
         open(EngineKind.NOSOS)
-        rule.onNodeWithTag("edit").performClick()
-        rule.waitUntil(60_000) { rule.onAllNodesWithTag("block").fetchSemanticsNodes().isNotEmpty() }
+        EditWatch(rule) { model.viewer }.apply {
+            tap()
+            awaitBlock()
+        }
         // The sheet is a window of its own and still speaks the language of the app.
         rule.onNodeWithText("اختر فقرة أو خلية").assertIsDisplayed()
         picture("edit-blocks-ar")

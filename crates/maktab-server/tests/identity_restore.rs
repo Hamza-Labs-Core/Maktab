@@ -447,6 +447,10 @@ struct IdentityDb {
 
 impl IdentityDb {
     fn create(suffix: &str) -> Option<Self> {
+        Self::with_fixture(suffix, Self::seed_provider_and_native)
+    }
+
+    fn with_fixture(suffix: &str, extra: fn(&mut Client)) -> Option<Self> {
         let db = share_db::TestDb::create(suffix)?;
         let login = "maktab_test_identity_restore_login";
         let restorer = "maktab_test_identity_reconcile_login";
@@ -491,7 +495,7 @@ impl IdentityDb {
             app_url,
             restore_url,
         };
-        this.seed();
+        this.seed(extra);
         Some(this)
     }
 
@@ -519,20 +523,14 @@ impl IdentityDb {
         .expect("app login")
     }
 
-    /// One organization, one member with a browser session, a device and a native sign-in
-    /// whose first refresh secret is spent. Kept as `seed_*` copies: the backup.
-    fn seed(&self) {
+    /// One organization, one bound member and a browser session. Take the
+    /// backup after adding any other identity surfaces for this test.
+    fn seed(&self, extra: fn(&mut Client)) {
         let mut su = self.superuser();
         su.execute(
             "INSERT INTO org_identity_bindings \
                  (tenant_id, org_handle, region, environment, identity_mode, binding_ver, enabled) \
              VALUES ($1, 'restore-test', 'eu', 'qa', 'default_hamza_sso', 1, true)",
-            &[&T],
-        )
-        .unwrap();
-        su.execute(
-            "INSERT INTO organization_logins (tenant_id, issuer, client_id, enabled, binding_ver) \
-             VALUES ($1, 'https://old.example', 'app', true, 1)",
             &[&T],
         )
         .unwrap();
@@ -555,6 +553,23 @@ impl IdentityDb {
         )
         .unwrap();
         insert_session(&mut su, &HANDLE, "1 hour").unwrap();
+        extra(&mut su);
+        let mut copies = String::new();
+        for table in RESTORED {
+            copies += &format!("CREATE TABLE seed_{table} AS SELECT * FROM {table}; ");
+        }
+        su.batch_execute(&copies).unwrap();
+    }
+
+    /// The region-wide fixture also has a custom provider, a device and a native
+    /// sign-in whose first refresh secret is spent.
+    fn seed_provider_and_native(su: &mut Client) {
+        su.execute(
+            "INSERT INTO organization_logins (tenant_id, issuer, client_id, enabled, binding_ver) \
+             VALUES ($1, 'https://old.example', 'app', true, 1)",
+            &[&T],
+        )
+        .unwrap();
         su.execute(
             "INSERT INTO devices (tenant_id, actor_id, device_id, jkt, client, status, created_at) \
              VALUES ($1, $2, $3, $4, 1, 'active', now() - interval '1 hour')",
@@ -578,11 +593,6 @@ impl IdentityDb {
             &[&SPENT.as_slice(), &LIVE.as_slice(), &F],
         )
         .unwrap();
-        let mut copies = String::new();
-        for table in RESTORED {
-            copies += &format!("CREATE TABLE seed_{table} AS SELECT * FROM {table}; ");
-        }
-        su.batch_execute(&copies).unwrap();
     }
 
     /// Take every identity table back to the seed, as a restore of the backup does.
@@ -1114,11 +1124,131 @@ fn an_organization_ledger_cannot_clear_a_regional_restore() {
 
 #[cfg(unix)]
 #[test]
+fn single_tenant_history_cannot_replay_or_lift_outside_its_scope() {
+    use maktab_server::auth::ledger_files::SingleTenantBindingLedger;
+
+    let Some(db) = IdentityDb::with_fixture("regional_scope", |_| {}) else {
+        return;
+    };
+    let mut su = db.superuser();
+    let enrollment = su
+        .query_one("SELECT enrollment_id FROM regional_auth_bindings", &[])
+        .unwrap()
+        .get(0);
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    for name in ["identity-revocations", "regional-binding-removals"] {
+        std::fs::create_dir(root.join(name)).unwrap();
+    }
+    let ledger = Arc::new(
+        SingleTenantBindingLedger::provision(
+            &root,
+            HomeRegion::Eu,
+            AuthEnvironment::Qa,
+            TenantId(T),
+            fresh(),
+        )
+        .unwrap(),
+    );
+    let open = || {
+        let client = Client::connect(&db.restore_url, NoTls).unwrap();
+        PgIdentityRestore::open(HomeRegion::Eu, client, ledger.clone(), now())
+    };
+    let (restore, started) = open().unwrap();
+    assert_eq!(started, Startup::Ready { redone: 0 });
+    su.batch_execute(
+        "UPDATE seed_auth_restore_state SET ledger_checkpoint = to_timestamp(100);
+         INSERT INTO seed_auth_ledger_applied VALUES (gen_random_uuid(), now())",
+    )
+    .unwrap();
+
+    // Keep a valid handle open while replacing the snapshot underneath it.
+    // Neither startup nor recovery can rely on a check done at construction.
+    let refused = |su: &mut Client, change: &str| {
+        db.restore_backup();
+        su.batch_execute(change).unwrap();
+        let snapshot = |su: &mut Client| -> String {
+            su.query_one(
+                "SELECT jsonb_build_array(
+                    (SELECT jsonb_agg(a ORDER BY entry_id) FROM auth_ledger_applied a),
+                    (SELECT jsonb_agg(b ORDER BY tenant_id) FROM org_identity_bindings b),
+                    (SELECT jsonb_agg(r) FROM regional_auth_bindings r),
+                    (SELECT jsonb_agg(s) FROM web_sessions s))::text",
+                &[],
+            )
+            .unwrap()
+            .get(0)
+        };
+        let before = snapshot(su);
+        let unchanged = |su: &mut Client| {
+            assert_eq!(restore.checkpoint().unwrap(), Some(UnixTime(100)));
+            assert!(snapshot(su) == before, "partial replay after {change}");
+        };
+        assert!(matches!(open(), Err(StoreError::Unavailable)), "{change}");
+        assert!(!restore.fenced().unwrap());
+        unchanged(su);
+        restore.mark_restored().unwrap();
+        assert_eq!(open().unwrap().1, Startup::Fenced);
+        assert_eq!(
+            restore.reconcile(now()),
+            Err(StoreError::Unavailable),
+            "{change}"
+        );
+        assert!(restore.fenced().unwrap());
+        unchanged(su);
+    };
+
+    // Even an empty history and a disabled second tenant must fail closed.
+    let pooled = "INSERT INTO org_identity_bindings
+        (tenant_id, org_handle, region, environment, identity_mode)
+        VALUES (gen_random_uuid(), 'other', 'eu', 'qa', 'default_hamza_sso')";
+    refused(&mut su, pooled);
+    let recorder = IdentityRecorder::new(ledger.clone(), Arc::new(OsRandom));
+    recorder
+        .append(
+            fresh(),
+            IdentityRevocation::Binding {
+                tenant: TenantId(T),
+                binding_ver: 2,
+                enabled: false,
+            },
+            UnixTime(101),
+        )
+        .unwrap();
+    recorder
+        .append(fresh(), regional_removal(enrollment), UnixTime(102))
+        .unwrap();
+    for change in [
+        pooled,
+        "DELETE FROM org_members; DELETE FROM org_identity_bindings",
+        "DELETE FROM org_members; UPDATE org_identity_bindings SET tenant_id = gen_random_uuid()",
+        "UPDATE org_identity_bindings SET region = 'us'",
+        "UPDATE org_identity_bindings SET environment = 'stage'",
+        "UPDATE org_identity_bindings SET identity_mode = 'ksa_local_only'",
+        "UPDATE regional_auth_bindings SET client_id = 'other'",
+        "INSERT INTO identities (id, iss, sub) VALUES (gen_random_uuid(), 'https://other.example', 'other')",
+        "UPDATE web_sessions SET issuer = 'https://other.example'",
+        "INSERT INTO devices (tenant_id, actor_id, device_id, jkt, client, status)
+         SELECT tenant_id, actor_id, gen_random_uuid(), decode(repeat('ab', 32), 'hex'), 1, 'active'
+         FROM org_members",
+        "INSERT INTO dpop_replay VALUES (decode(repeat('aa', 32), 'hex'),
+             decode(repeat('bb', 32), 'hex'), now())",
+    ] {
+        refused(&mut su, change);
+    }
+    db.restore_elsewhere();
+    let done = restore.reconcile(now()).unwrap();
+    assert!(done.lifted && done.redone == 2 && done.signed_out == 1);
+    assert_eq!(restore.checkpoint().unwrap(), Some(UnixTime(100)));
+}
+
+#[cfg(unix)]
+#[test]
 fn mixed_file_history_survives_restore_and_refuses_incomplete_snapshots() {
     use maktab_server::auth::ledger_files::SingleTenantBindingLedger;
     use std::fs;
 
-    let Some(db) = IdentityDb::create("regional_files") else {
+    let Some(db) = IdentityDb::with_fixture("regional_files", |_| {}) else {
         return;
     };
     let mut su = db.superuser();
