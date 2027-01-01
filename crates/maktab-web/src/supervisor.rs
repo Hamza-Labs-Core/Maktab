@@ -561,7 +561,7 @@ pub struct WorkerSupervisor {
     ledger: FrameLedger,
     caps: Option<Caps>,
     /// The worker was asked whether it sets paragraphs.
-    offered: bool,
+    nosos_paragraphs_offered: bool,
     meta: Option<Meta>,
     rev: u32,
     fingerprint: [u8; 32],
@@ -713,7 +713,7 @@ impl WorkerSupervisor {
             journal: Journal::default(),
             ledger: FrameLedger::default(),
             caps: None,
-            offered: false,
+            nosos_paragraphs_offered: false,
             meta: None,
             rev: 0,
             fingerprint: [0; 32],
@@ -1017,7 +1017,7 @@ impl WorkerSupervisor {
     /// Greet the worker. `paragraphs` asks whether it sets paragraphs, which a worker of the
     /// same release may not know.
     fn hello(&mut self, out: &mut Vec<HostAction>, paragraphs: bool) {
-        self.offered = paragraphs;
+        self.nosos_paragraphs_offered = paragraphs;
         let plain = release_tag(WEB_RELEASE);
         let hello = Request::Hello {
             engine: self.engine,
@@ -2959,7 +2959,7 @@ impl WorkerSupervisor {
                     code: WebErrorCode::BadVersion,
                     ..
                 },
-            ) if self.offered && !self.has_set_paragraphs() => {
+            ) if self.nosos_paragraphs_offered && !self.has_set_paragraphs() => {
                 // The same release from before paragraphs were set, or another one. The plain
                 // greeting tells them apart.
                 self.hello(&mut out, false);
@@ -3553,7 +3553,7 @@ impl WorkerSupervisor {
 
     fn on_ready(&mut self, out: &mut Vec<HostAction>, request: u32, caps: Caps) {
         let plain = release_tag(WEB_RELEASE);
-        let asked = if self.offered {
+        let asked = if self.nosos_paragraphs_offered {
             paragraphs_tag(plain)
         } else {
             plain
