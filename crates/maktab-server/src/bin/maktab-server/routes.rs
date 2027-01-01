@@ -40,6 +40,7 @@ struct App {
     readiness: Readiness,
     live: Option<crate::live::RoomRegistry>,
     mobile_port: Option<u16>,
+    web: Option<crate::web::Pages>,
 }
 
 pub fn router(
@@ -47,6 +48,7 @@ pub fn router(
     readiness: Readiness,
     live: Option<crate::live::RoomRegistry>,
     mobile_port: Option<u16>,
+    web: Option<crate::web::Pages>,
 ) -> Router {
     Router::new()
         .route("/livez", get(|| async { "ok\n" }))
@@ -57,6 +59,7 @@ pub fn router(
             readiness,
             live,
             mobile_port,
+            web,
         }))
 }
 
@@ -83,6 +86,14 @@ async fn closed(State(app): State<Arc<App>>, request: axum::extract::Request) ->
         .map(|host| host.to_str().unwrap_or_default())
         .collect();
     let code = refusal(&app.site, uri.path(), &hosts);
+    // The editor itself: the right host, and no path of the service. It needs no database, so a
+    // page that is only opened wakes none.
+    if let (DriveErrorCode::NotFound, Some(web)) = (code, &app.web) {
+        let query = uri.query().is_some();
+        if let Some(page) = web.answer(request.method(), uri.path(), query, request.headers()) {
+            return page;
+        }
+    }
     if let Some(live) = &app.live {
         let native = app.mobile_port.is_some()
             && mobile_path(uri.path())
@@ -331,7 +342,13 @@ mod tests {
                 assert_eq!(refusal(&site, path, hosts), DriveErrorCode::WrongRegion);
             }
         }
-        assert_eq!(refusal(&site, "/", &own), DriveErrorCode::NotFound);
+        // The paths of the web editor are open only when there is one, and on this host only.
+        for path in ["/", "/manifest.json", "/assets/a.js"] {
+            assert_eq!(refusal(&site, path, &own), DriveErrorCode::NotFound);
+            for hosts in wrong {
+                assert_eq!(refusal(&site, path, hosts), DriveErrorCode::WrongRegion);
+            }
+        }
         assert_eq!(refusal(&site, "/mcpx", &own), DriveErrorCode::NotFound);
     }
 }

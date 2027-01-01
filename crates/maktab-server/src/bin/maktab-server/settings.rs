@@ -13,6 +13,7 @@ use tokio_postgres::config::{Config, Host, SslMode};
 
 pub const OWNER_URL: &str = "MAKTAB_OWNER_DATABASE_URL";
 const SHARING: &str = "MAKTAB_SHARING";
+const WEB_DIR: &str = "MAKTAB_WEB_DIR";
 const DEFAULT_PORT: u16 = 8080;
 /// Per address, for the TCP connection only.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -79,6 +80,7 @@ impl fmt::Display for Problem {
 
 pub struct Serve {
     pub live: Option<crate::live::Config>,
+    pub web: Option<crate::web::Pages>,
     pub site: RegionalSite,
     pub mobile_port: Option<u16>,
     pub port: u16,
@@ -212,6 +214,22 @@ impl Reader<'_> {
             operators,
             organization_secret,
         })
+    }
+
+    /// The web editor of this host. Without the setting there is none.
+    fn web(&mut self, site: RegionalSite) -> Option<crate::web::Pages> {
+        let dir = std::path::PathBuf::from(self.optional(WEB_DIR)?);
+        if !dir.is_absolute() {
+            self.problem(WEB_DIR, "must be an absolute path");
+            return None;
+        }
+        match crate::web::Pages::load(&dir, site.host()) {
+            Ok(pages) => Some(pages),
+            Err(why) => {
+                self.problem(WEB_DIR, why);
+                None
+            }
+        }
     }
 
     fn logins(&mut self) -> Vec<(Login, Config)> {
@@ -350,10 +368,13 @@ pub fn serve(get: Get<'_>) -> Result<Serve, Vec<Problem>> {
         .zip(region)
         .and_then(|(environment, region)| RegionalSite::new(environment, region));
     let live = site.filter(|_| sharing).and_then(|site| read.live(site));
+    // Its Share button needs the live routes, so it opens and closes with them.
+    let web = site.filter(|_| sharing).and_then(|site| read.web(site));
     match site {
         Some(site) if read.problems.is_empty() => Ok(Serve {
             site,
             live,
+            web,
             port,
             logins,
             mobile_port,
@@ -501,6 +522,30 @@ mod tests {
             .unwrap();
         assert_eq!(live.operators, ["user-1"]);
         assert!(live.organization_secret.is_some());
+
+        // The web editor: only when asked for, only a whole one for this host.
+        let run = |all: &HashMap<&'static str, String>| serve(&|name| all.get(name).cloned());
+        assert!(run(&all).ok().unwrap().web.is_none());
+        let pack = tempfile::tempdir().unwrap();
+        all.insert(WEB_DIR, pack.path().display().to_string());
+        assert_eq!(
+            problems(&all),
+            ["MAKTAB_WEB_DIR has no readable manifest.json"]
+        );
+        crate::web::tests::pack(pack.path(), |_| {});
+        assert!(run(&all).ok().unwrap().web.is_some());
+        let region = all.insert("MAKTAB_REGION", "us".into());
+        assert!(problems(&all).contains(
+            &"MAKTAB_WEB_DIR holds a web editor that was staged for another host".into()
+        ));
+        all.extend(region.map(|region| ("MAKTAB_REGION", region)));
+        all.insert(SHARING, "off".into());
+        let closed = run(&all).ok().unwrap();
+        assert!(closed.web.is_none() && closed.live.is_none());
+        all.insert(SHARING, "on".into());
+        all.insert(WEB_DIR, "canary".into());
+        assert_eq!(problems(&all), ["MAKTAB_WEB_DIR must be an absolute path"]);
+        all.remove(WEB_DIR);
         all.insert("MAKTAB_LIVE_OPERATORS", SECRET.into());
         assert_eq!(
             problems(&all),

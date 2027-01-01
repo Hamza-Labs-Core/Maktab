@@ -33,6 +33,8 @@ export interface ReleaseManifest {
   readonly release: string;
   readonly protocolVersion: number;
   readonly host: string;
+  /** Only on a release with sharing. The regional server takes no other one. */
+  readonly live?: boolean;
   readonly assets: Readonly<Record<string, AssetEntry>>;
   /** Eager cold-launcher assets, in load order. */
   readonly launcher?: readonly string[];

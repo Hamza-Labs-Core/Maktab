@@ -256,6 +256,16 @@ impl PgDriveTx<'_> {
             }
         }
         let before = granted(policy, actor, now);
+        // The row bounds what the policy says, and a restore may have taken it back.
+        let edited = self
+            .tx
+            .query_opt(
+                "SELECT 1 FROM acl_entries
+                 WHERE item_id=$1 AND subject_kind='user' AND subject_id=$2 AND role=3",
+                &[&doc, &actor.0],
+            )
+            .map_err(map_pg_err)?
+            .is_some();
         change(policy);
         let left = if self.live_member(actor)? {
             granted(policy, actor, now)
@@ -269,6 +279,15 @@ impl PgDriveTx<'_> {
                 if let Some(map) = policy[part].as_object_mut() {
                     map.remove(&key);
                 }
+            }
+        }
+        // What somebody kept as an editor belongs to that grant. It ends with the grant, and
+        // one that is given later starts with nothing.
+        let editor =
+            |grant: &Option<(ShareRole, u64)>| matches!(grant, Some((ShareRole::Editor, _)));
+        if !(edited && editor(&before) && editor(&left)) {
+            if let Some(kept) = policy.get_mut("recovery").and_then(Value::as_object_mut) {
+                kept.remove(&key);
             }
         }
         // Every new grant ends the open sockets, so one that changes nothing is not written.

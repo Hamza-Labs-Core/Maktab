@@ -19,6 +19,8 @@ mod settings;
 #[cfg(not(target_arch = "wasm32"))]
 mod stop;
 #[cfg(not(target_arch = "wasm32"))]
+mod web;
+#[cfg(not(target_arch = "wasm32"))]
 mod ws;
 
 /// The library also builds for wasm32; the program does not run there.
@@ -101,6 +103,7 @@ mod program {
     async fn run(settings: settings::Serve) -> Result<(), String> {
         let stop = stop::signal().map_err(|error| format!("could not start: {error}"))?;
         let sharing = settings.live.is_some();
+        let editor = settings.web.is_some();
         let live = if let Some(config) = settings.live {
             let logins = settings.logins.clone();
             let tls = database::tls()?;
@@ -121,14 +124,16 @@ mod program {
             database::Readiness::new(settings.logins, sharing)?,
             live,
             settings.mobile_port,
+            settings.web,
         );
         let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, settings.port))
             .await
             .map_err(|error| format!("could not listen on port {}: {error}", settings.port))?;
         println!(
-            "listening on port {}; sharing is {}",
+            "listening on port {}; sharing is {}; the web editor is {}",
             settings.port,
-            if sharing { "on" } else { "off" }
+            if sharing { "on" } else { "off" },
+            if editor { "on" } else { "off" }
         );
 
         let stopping = Arc::new(Notify::new());
