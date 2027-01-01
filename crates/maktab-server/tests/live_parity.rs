@@ -762,7 +762,8 @@ fn drafts_end_when_a_grant_runs_out(addr: &Server, root: &Path, owner: &mut Clie
         .join(editor.to_string());
     let files = |generation: &str| std::fs::read_dir(person.join(generation)).unwrap().count();
     let generations = |owner: &mut Client| -> Value {
-        let sql = "SELECT (policy->'recovery')::text FROM live_documents WHERE doc_id=$1";
+        let sql = "SELECT (SELECT jsonb_object_agg(key,value->'generation')
+                 FROM jsonb_each(policy->'recovery'))::text FROM live_documents WHERE doc_id=$1";
         let text: String = owner.query_one(sql, &[&id]).unwrap().get(0);
         serde_json::from_str(&text).unwrap()
     };

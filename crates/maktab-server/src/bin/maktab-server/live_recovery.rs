@@ -5,7 +5,9 @@
 //! it. The other is the `material` of this module, and goes only to somebody who may edit now.
 //! So the files here cannot be read with what the server has, and the rows in the browser
 //! cannot be read without signing in. The `generation` belongs to one grant: once somebody has
-//! lost the right to edit, getting it again does not bring back what was kept before.
+//! lost the right to edit, getting it again does not bring back what was kept before. So the
+//! policy has with it the memberships of the workspace and of the organization that it was made
+//! in. Each has another name after a break, also when nobody asked for anything meanwhile.
 //!
 //! The ciphertext lies in the checkpoint volume, under the document, the account and the
 //! generation. One worker answers for a document, so its files have one writer.
@@ -50,6 +52,15 @@ impl From<io::Error> for Failure {
     fn from(_: io::Error) -> Self {
         BUSY
     }
+}
+/// The generation of somebody, if it is of the memberships that they have now.
+fn kept(policy: &Value, who: &auth::Account, member: Option<Uuid>) -> Option<Uuid> {
+    let entry = &policy["recovery"][who.actor.0.to_string()];
+    let same = entry["member"] == json!(member?) && entry["account"] == json!(who.tenure);
+    entry["generation"]
+        .as_str()
+        .filter(|_| same)
+        .and_then(branch)
 }
 /// What is in a folder. One that is not there is empty.
 fn inside(dir: &Path) -> Result<Vec<PathBuf>> {
@@ -127,7 +138,7 @@ impl Shelf {
     fn sweep(&self, policy: &Value) -> Result<()> {
         for person in inside(&self.0)? {
             let name = person.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            let current = policy["recovery"][name].as_str();
+            let current = policy["recovery"][name]["generation"].as_str();
             for dir in inside(&person)? {
                 if dir.file_name().and_then(|n| n.to_str()) != current {
                     gone(fs::remove_dir_all(&dir))?;
@@ -147,9 +158,9 @@ impl Store {
     }
 
     /// End the generations of all who may not edit any more, also of those whose grant ran out
-    /// without anybody taking it back, and remove what was kept under them. Otherwise it would
-    /// count against the people who are left. Answers the policy as it is then, for somebody
-    /// who may edit now.
+    /// without anybody taking it back or whose membership had a break, and remove what was kept
+    /// under them. Otherwise it would count against the people who are left. Answers the policy
+    /// as it is then, for somebody who may edit now.
     ///
     /// Everything happens under the lock of the policy. Nobody can be given a new generation
     /// between the reading and the removal, so no copy of a grant that holds is taken for an
@@ -157,13 +168,16 @@ impl Store {
     fn prune(&self, tx: &mut PgDriveTx<'_>, id: Uuid, actor: ActorId) -> Result<(Access, Value)> {
         let row = tx.live_access(id, actor, true)?;
         let editors = tx.live_editors(id)?;
-        if !editors.contains(&actor.0) {
+        if !editors.contains_key(&actor.0) {
             return Err(DENIED);
         }
         let mut policy: Value = serde_json::from_str(&row.policy).map_err(|_| BUSY)?;
         if let Some(all) = policy.get_mut("recovery").and_then(Value::as_object_mut) {
             let before = all.len();
-            all.retain(|person, _| branch(person).is_some_and(|who| editors.contains(&who)));
+            all.retain(|person, entry| {
+                let member = branch(person).and_then(|who| editors.get(&who));
+                member.is_some_and(|member| entry["member"] == json!(member))
+            });
             if all.len() != before {
                 tx.live_save(id, &policy.to_string(), row.notes.as_deref())?;
             }
@@ -173,22 +187,26 @@ impl Store {
     }
 
     /// The generation of somebody who may edit, and a new one if they have none.
-    fn generation(&self, id: Uuid, actor: ActorId) -> Result<Uuid> {
+    fn generation(&self, id: Uuid, who: &auth::Account) -> Result<Uuid> {
+        let actor = who.actor;
         self.drive(actor, |tx| {
             let (row, mut meta) = self.prune(tx, id, actor)?;
             let key = actor.0.to_string();
-            if let Some(known) = meta["recovery"][&key].as_str().and_then(branch) {
+            if let Some(known) = kept(&meta, who, row.tenure) {
                 return Ok(known);
             }
             if meta["recovery"]
                 .as_object()
-                .is_some_and(|all| all.len() >= PEOPLE)
+                .is_some_and(|all| all.len() >= PEOPLE && !all.contains_key(&key))
             {
                 return Err(MANY);
             }
             let made = uuid()?;
-            meta["recovery"][&key] = json!(made);
+            meta["recovery"][&key] =
+                json!({"generation":made,"member":row.tenure,"account":who.tenure});
             tx.live_save(id, &meta.to_string(), row.notes.as_deref())?;
+            // What they kept before their account had a break.
+            self.shelf(id).sweep(&meta)?;
             Ok(made)
         })
     }
@@ -204,13 +222,14 @@ impl Store {
             return Err(Failure(401, "login"));
         }
         let who = self.visitor(id, head)?;
-        let actor = who.account.as_ref().ok_or(DENIED)?.actor;
+        let account = who.account.as_ref().ok_or(DENIED)?;
+        let actor = account.actor;
         if !edits(who.role) {
             return Err(DENIED);
         }
         let shelf = self.shelf(id);
         if rest == "/key" {
-            let generation = self.generation(id, actor)?;
+            let generation = self.generation(id, account)?;
             let parts = [id, actor.0, generation].map(Uuid::into_bytes);
             let material = self
                 .cfg
@@ -223,9 +242,7 @@ impl Store {
             ));
         }
         let policy: Value = serde_json::from_str(&who.access.policy).map_err(|_| BUSY)?;
-        let current = policy["recovery"][actor.0.to_string()]
-            .as_str()
-            .and_then(branch);
+        let current = kept(&policy, account, who.access.tenure);
         let Some(copy) = rest.strip_prefix('/').and_then(branch) else {
             let kept = match current {
                 Some(generation) => copies(&shelf.of(actor, generation))?,
@@ -259,7 +276,7 @@ impl Store {
             }
             // Only what belongs to people who may edit now counts against the limits.
             let (row, policy) = self.drive(actor, |tx| self.prune(tx, id, actor))?;
-            if policy["recovery"][actor.0.to_string()] != json!(generation) {
+            if kept(&policy, account, row.tenure) != Some(generation) {
                 return Err(DENIED);
             }
             shelf.put(&dir, copy, data, row.limit as u64)?;
@@ -321,7 +338,7 @@ mod tests {
         fs::create_dir_all(&earlier).unwrap();
         fs::write(earlier.join(id(0).to_string()), "old").unwrap();
         let mut policy = json!({"recovery":{}});
-        policy["recovery"][person(1).0.to_string()] = json!(new);
+        policy["recovery"][person(1).0.to_string()] = json!({"generation":new});
         assert_eq!(code(shelf.sweep(&policy)), None);
         assert!(!earlier.exists() && mine.exists());
         assert_eq!(inside(&shelf.0).unwrap().len(), 1);
