@@ -32,6 +32,7 @@ use maktab_protocol::web::scene::{
 use maktab_protocol::web::studio::{StudioAsk, StudioView};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use name::name_of;
+use shara2e7_core::diagram::SmartArt;
 use shara2e7_core::edit::{
     Anchor, DeckSession, ElementKind, Fit, KeptKind, ShapeKind, SlideAspect, SlideElement,
     SlideLayoutKind, TextAlign, TextFrame, TextParagraph, TextRun, Turn,
@@ -365,6 +366,24 @@ fn hash_frame(buf: &mut Vec<u8>, frame: &TextFrame) {
     buf.extend_from_slice(&less.to_le_bytes());
 }
 
+/// The outline of a diagram and how it is laid out.
+fn hash_diagram(buf: &mut Vec<u8>, art: &SmartArt) {
+    buf.push(art.family() as u8);
+    buf.push(u8::from(art.rtl));
+    buf.extend_from_slice(&(art.nodes().len() as u32).to_le_bytes());
+    for node in art.nodes() {
+        buf.extend_from_slice(&(node.level as u32).to_le_bytes());
+        buf.extend_from_slice(&(node.text.len() as u32).to_le_bytes());
+        buf.extend_from_slice(node.text.as_bytes());
+    }
+}
+
+/// The labels of a diagram, one after the other.
+fn labels_of(art: &SmartArt) -> String {
+    let labels: Vec<&str> = art.nodes().iter().map(|node| node.text.as_str()).collect();
+    labels.join("\n")
+}
+
 /// `now` with its text typed into `text`. Every letter that stays keeps its style, and
 /// every paragraph its alignment. A new direction turns the alignment with it.
 fn retype(
@@ -556,6 +575,10 @@ impl Shara2e7Session {
                                 for c in &chart.slices {
                                     buf.extend_from_slice(c);
                                 }
+                            }
+                            ElementKind::SmartArt(art) => {
+                                buf.push(6);
+                                hash_diagram(&mut buf, art);
                             }
                             ElementKind::Shape { paragraphs, .. } => {
                                 buf.push(1);
@@ -1252,6 +1275,11 @@ impl Shara2e7Session {
                         ElementKind::Chart(chart) => (
                             clip_utf8(&chart.title, MAX_SCENE_NAME_BYTES),
                             chart.rtl,
+                            false,
+                        ),
+                        ElementKind::SmartArt(art) => (
+                            clip_utf8(&labels_of(art), MAX_SCENE_NAME_BYTES),
+                            art.rtl,
                             false,
                         ),
                         ElementKind::Image { alt: name, .. } | ElementKind::Kept { name, .. } => {

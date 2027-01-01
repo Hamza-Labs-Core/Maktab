@@ -59,8 +59,8 @@ nosos-text = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "0b97419c
 jadawel-core = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "a33d6888f216f4cddaad000a50a06bbd07a29de3", default-features = false }
 jadawel-render = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "a33d6888f216f4cddaad000a50a06bbd07a29de3", default-features = false }
 # Presentations.
-shara2e7-core = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "e98403a63b2c67e60bdc32f1003936e95fb17c70", default-features = false }
-shara2e7-render = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "e98403a63b2c67e60bdc32f1003936e95fb17c70", default-features = false }
+shara2e7-core = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "395622ac4d551681c5c5db113232f59ab7d93337", default-features = false }
+shara2e7-render = { git = "https://github.com/Hamza-Labs-Core/Shara2e7", rev = "395622ac4d551681c5c5db113232f59ab7d93337", default-features = false }
 # Diagrams.
 rosoom-core = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "f622bd8184829e4439bc2b983794b6ef001b3744", default-features = false }
 rosoom-render = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "f622bd8184829e4439bc2b983794b6ef001b3744", default-features = false }

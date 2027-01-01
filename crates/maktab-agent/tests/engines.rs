@@ -10,6 +10,12 @@ use maktab_protocol::{
     AppType,
 };
 use serde_json::{from_value, json, to_value, Value};
+use shara2e7_core::{
+    diagram::{Family, Node, SmartArt},
+    edit::{Background, DeckSession, ElementKind, Radial},
+    write::write_pptx_bytes,
+    Box2,
+};
 use support::{id_of, main_part, read, sample, small_change, small_style, APPS};
 
 fn change(app: AppType, bytes: &[u8], change: &Value) -> EngineEdit {
@@ -301,6 +307,108 @@ fn every_edit_can_be_undone() {
             assert!(same_places(app, &bytes, &undo(app, &done)), "{edit}");
         }
     }
+}
+
+/// The sample presentation after `change`, which no tool of an agent can make.
+fn deck_with(change: impl FnOnce(&mut DeckSession)) -> Vec<u8> {
+    let deck = shara2e7_core::open(&sample(AppType::Shara2e7)).unwrap();
+    let (mut session, _) =
+        DeckSession::import(&deck, |_| unreachable!("no slide becomes a picture")).unwrap();
+    change(&mut session);
+    write_pptx_bytes(&session).unwrap()
+}
+
+/// The sample with SmartArt as the last object of its second slide.
+fn deck_with_diagram(family: Family, labels: [(&str, usize); 3], rtl: bool) -> Vec<u8> {
+    let nodes = labels.map(|(text, level)| Node::new(text, level)).to_vec();
+    let art = SmartArt::new(family, nodes, rtl).unwrap();
+    deck_with(|session| {
+        let place = Box2::new(500.0, 250.0, 400.0, 240.0);
+        session
+            .add_element(1, place, ElementKind::SmartArt(art))
+            .unwrap();
+    })
+}
+
+const TEAM: [(&str, usize); 3] = [("Director", 0), ("Sales", 1), ("الدعم", 1)];
+
+#[test]
+fn the_labels_of_smartart_are_read_and_found_and_stay() {
+    let app = AppType::Shara2e7;
+    let bytes = deck_with_diagram(Family::Hierarchy, TEAM, false);
+    let diagram = |bytes: &[u8]| {
+        let items = read(app, bytes, main_part(app));
+        let found = items.into_iter().find(|item| item.kind == "diagram");
+        found.expect("the diagram")
+    };
+    let words = "Director\nSales\nالدعم";
+    assert_eq!(diagram(&bytes).text, words);
+    for label in ["sales", "الدعم"] {
+        let hits = EngineDispatcher.search(app, &bytes, label, 10).unwrap();
+        assert_eq!(hits.len(), 1, "{label}");
+    }
+
+    // It has no text that can be replaced, and another change leaves it alone.
+    let id = diagram(&bytes).id.unwrap();
+    let typed = json!({
+        "engine": "shara2e7", "op": "update_shape_text",
+        "slide_index": 1, "shape_id": id, "text": "Gone"
+    });
+    let typed: ContentMutation = from_value(typed).unwrap();
+    let refused = EngineDispatcher.change(app, &bytes, &typed).err();
+    assert_eq!(
+        refused.map(|error| error.code),
+        Some(AgentErrorCode::Unsupported)
+    );
+    let (edit, _) = small_change(app, &bytes);
+    let edited = change(app, &bytes, &edit);
+    assert_eq!(diagram(&edited.bytes).text, words);
+    assert!(same_places(app, &bytes, &undo(app, &edited)));
+
+    let delete = json!({
+        "engine": "shara2e7", "op": "delete_shape", "slide_index": 1, "shape_id": id
+    });
+    let deleted = change(app, &bytes, &delete);
+    assert!(!texts(app, &deleted.bytes).iter().any(|text| text == words));
+    let back = undo(app, &deleted);
+    assert_eq!(diagram(&back).text, words);
+    assert!(same_places(app, &bytes, &back));
+}
+
+#[test]
+fn every_change_of_smartart_is_a_change_of_its_place() {
+    let app = AppType::Shara2e7;
+    let bytes = deck_with_diagram(Family::Hierarchy, TEAM, false);
+    let same = deck_with_diagram(Family::Hierarchy, TEAM, false);
+    assert!(same_places(app, &bytes, &same));
+    let [first, second, third] = TEAM;
+    for (family, labels, rtl) in [
+        (Family::Hierarchy, [first, ("Support", 1), third], false),
+        (Family::Hierarchy, [first, second, (third.0, 2)], false),
+        (Family::List, TEAM, false),
+        (Family::Hierarchy, TEAM, true),
+    ] {
+        let other = deck_with_diagram(family, labels, rtl);
+        assert!(
+            !same_places(app, &bytes, &other),
+            "{family:?} {labels:?} {rtl}"
+        );
+    }
+}
+
+#[test]
+fn another_radial_background_is_a_change_of_the_slide() {
+    let deck = |last: [u8; 4]| {
+        deck_with(|session| {
+            let fill = Background::Radial {
+                radial: Radial::default(),
+                stops: vec![(0, [255; 4]), (100_000, last)],
+            };
+            session.set_background(1, fill, false).unwrap();
+        })
+    };
+    let (blue, red) = (deck([20, 40, 90, 255]), deck([150, 20, 30, 255]));
+    assert!(!same_places(AppType::Shara2e7, &blue, &red));
 }
 
 #[test]
