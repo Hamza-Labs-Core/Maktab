@@ -167,7 +167,8 @@ async function docx(zip) {
       const out=[];
       for(const [i,part] of blocks(cell).entries()) {
         if(i) out.push({text:"\n",marks:{}});
-        if(part.name==="p") out.push(...runs(part)); else out.push({text:part.all("tr").map(tr=>tr.all("tc").map(tc=>text(tc).map(r=>r.text).join("")).join("\t")).join("\n"),marks:{}});
+        // One by one: a cell can hold more runs than a call can take arguments.
+        if(part.name==="p") for(const run of runs(part)) out.push(run); else out.push({text:part.all("tr").map(tr=>tr.all("tc").map(tc=>text(tc).map(r=>r.text).join("")).join("\t")).join("\n"),marks:{}});
       }
       return out;
     };

@@ -91,6 +91,12 @@ pub fn read_zip_entries(
                 code: CorruptInputCode::InvalidArchive,
             });
         }
+        // The bytes of an encrypted entry are not its content.
+        if read_u16(archive, cursor + 8)? & 1 != 0 {
+            return Err(CollabError::CorruptInput {
+                code: CorruptInputCode::InvalidArchive,
+            });
+        }
         let method = read_u16(archive, cursor + 10)?;
         let expected_crc = read_u32(archive, cursor + 16)?;
         let comp_size = read_u32(archive, cursor + 20)? as usize;

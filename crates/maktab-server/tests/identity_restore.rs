@@ -7,7 +7,7 @@
 //! restore nothing serves until the reconcile has made every entry the database lacks
 //! again and signed out every session issued before the restore point.
 //!
-//! [`IDENTITY_OPS`] runs every kind of revocation against PostgreSQL across a restore.
+//! [`IDENTITY_OPS`] covers application revocations. Regional replay has its own restore test.
 //! [`IDENTITY_SQL_WRITES`], [`APP_PRIVILEGES`] and [`MEMORY_WRITES`] keep the list complete:
 //! a new function, grant or store method that ends one of these without a ledger entry fails
 //! the guards here until it has a row or a reason.
@@ -24,19 +24,21 @@ mod support;
 mod write_guard;
 
 use maktab_crypto::{Mac32, OsRandom, SecureRandom};
-use maktab_protocol::auth::{Issuer, ReturnRoute, UnixTime, UpstreamSid};
+use maktab_protocol::auth::{
+    AuthEnvironment, ClientId, Issuer, ReturnRoute, Subject, UnixTime, UpstreamSid,
+};
 use maktab_protocol::native::NativeError;
 use maktab_protocol::{ActorId, DeviceId, HomeRegion, TenantId};
 use maktab_server::auth::ledger::{
-    reconcile_region, IdentityLedgerEntry, IdentityLedgerSink, IdentityRestore, IdentityRevocation,
-    ObjectLockedIdentityLedger, IDENTITY_KINDS,
+    reconcile_region, Durability, IdentityLedgerEntry, IdentityLedgerSink, IdentityRestore,
+    IdentityRevocation, ObjectLockedIdentityLedger, RegionalBindingRemoval, IDENTITY_KINDS,
 };
 use maktab_server::auth::ledger::{IdentityRecorder, Startup, CHECKPOINT_MARGIN_SECS};
 use maktab_server::auth::ledger_files::FileIdentityLedger;
 use maktab_server::auth::native::revocation::DEVICES_PATH_PREFIX;
 use maktab_server::auth::pg_restore::{PgIdentityRestore, PgIdentityRevocations, RefreshRotation};
 use maktab_server::auth::session::SessionError;
-use maktab_server::auth::store::AuthStore;
+use maktab_server::auth::store::{AuthStore, StoreError};
 use maktab_server::auth::MemberStatus;
 use maktab_server::db::BEGIN_APP_TRANSACTION_SQL;
 use maktab_server::http::{Method, RequestHead};
@@ -417,10 +419,11 @@ const SPENT: [u8; 32] = [0x44; 32];
 const LIVE: [u8; 32] = [0x45; 32];
 
 /// The identity tables a restore takes back, and the restore state with them.
-const RESTORED: [&str; 14] = [
+const RESTORED: [&str; 15] = [
     "org_identity_bindings",
     "organization_logins",
     "identities",
+    "regional_auth_bindings",
     "org_members",
     "login_tx",
     "web_sessions",
@@ -536,6 +539,13 @@ impl IdentityDb {
         su.execute(
             "INSERT INTO identities (id, iss, sub) VALUES ($1, $2, 'restore-subject')",
             &[&A, &ISS],
+        )
+        .unwrap();
+        su.execute(
+            "INSERT INTO regional_auth_bindings \
+                 (issuer, client_id, auth_user_id, actor_id, oidc_sub) \
+             VALUES ($1, $3, 'restore-user', $2, 'restore-subject')",
+            &[&ISS, &A, &regional_client().as_str()],
         )
         .unwrap();
         su.execute(
@@ -996,8 +1006,412 @@ fn every_identity_revocation_survives_a_restore() {
         ));
         assert!(!restore.fenced().unwrap());
     }
-    let all: BTreeSet<&str> = IDENTITY_KINDS.into_iter().collect();
-    assert_eq!(kinds, all, "every kind of identity revocation has a row");
+    // Restore-only, covered separately by regional_removal_replays_only_the_original_enrollment.
+    let mut app_kinds: BTreeSet<&str> = IDENTITY_KINDS.into_iter().collect();
+    assert!(app_kinds.remove(regional_removal(fresh()).kind()));
+    assert_eq!(kinds, app_kinds, "every application revocation has a row");
+}
+
+fn regional_client() -> ClientId {
+    ClientId::registered(AuthEnvironment::Qa, HomeRegion::Eu).unwrap()
+}
+
+fn regional_removal(enrollment_id: Uuid) -> IdentityRevocation {
+    IdentityRevocation::RegionalBinding(RegionalBindingRemoval {
+        enrollment_id,
+        issuer: Issuer::parse(ISS).unwrap(),
+        client_id: regional_client(),
+        auth_user_id: "restore-user".into(),
+        actor: ActorId(A),
+        oidc_sub: Subject::new("restore-subject").unwrap(),
+    })
+}
+
+#[test]
+fn regional_removal_requires_a_supported_ledger() {
+    let enrollment = fresh();
+    let removal = regional_removal(enrollment);
+    assert_eq!(removal.durability(), Durability::Required);
+    let debug = format!("{removal:?}");
+    for value in [
+        ISS,
+        regional_client().as_str(),
+        "restore-user",
+        "restore-subject",
+        &A.to_string(),
+        &enrollment.to_string(),
+    ] {
+        assert!(!debug.contains(value));
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let files = Arc::new(FileIdentityLedger::new(
+        HomeRegion::Eu,
+        TenantId(T),
+        dir.path().into(),
+    ));
+    let recorder = IdentityRecorder::new(files.clone(), Arc::new(OsRandom));
+    assert!(recorder.append(fresh(), removal.clone(), now()).is_err());
+    assert!(files
+        .append_locked(&IdentityLedgerEntry {
+            entry_id: fresh(),
+            region: HomeRegion::Eu,
+            revoked_at: now(),
+            revocation: removal.clone(),
+        })
+        .is_err());
+    assert!(files.read_all().unwrap().is_empty());
+
+    let native = Native::new();
+    let ledger = &native.h.identity_ledger;
+    let recorder = IdentityRecorder::new(ledger.clone(), Arc::new(OsRandom));
+    ledger.set_failing(true);
+    assert!(recorder.append(fresh(), removal.clone(), now()).is_err());
+    ledger.set_failing(false);
+    assert!(ledger.read_all().unwrap().is_empty());
+    recorder.append(fresh(), removal, now()).unwrap();
+    let entries = ledger.read_all().unwrap();
+    for store in native_stores(&native) {
+        assert!(store.apply_missing(&entries, now()).is_err());
+        store.mark_restored().unwrap();
+        assert!(store.reconcile_identity(&entries, now()).is_err());
+        assert!(store.fenced().unwrap());
+        assert_eq!(store.checkpoint().unwrap(), None);
+    }
+}
+
+#[test]
+fn an_organization_ledger_cannot_clear_a_regional_restore() {
+    let Some(db) = IdentityDb::create("regional_unsupported") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Arc::new(FileIdentityLedger::new(
+        HomeRegion::Eu,
+        TenantId(T),
+        dir.path().into(),
+    ));
+    let open = || {
+        let client = Client::connect(&db.restore_url, NoTls).unwrap();
+        PgIdentityRestore::open(HomeRegion::Eu, client, ledger.clone(), now())
+    };
+    // Readable but unable to account for this enrollment, including on startup.
+    assert!(open().is_err());
+    db.restore_elsewhere();
+    let (restore, started) = open().unwrap();
+    assert_eq!(started, Startup::Fenced);
+    assert!(restore.reconcile(now()).is_err());
+    assert!(restore.fenced().unwrap());
+    assert_eq!(restore.checkpoint().unwrap(), None);
+
+    // The existing deployment has no enrollments. Its normal recovery still works.
+    db.superuser()
+        .batch_execute("DELETE FROM regional_auth_bindings")
+        .unwrap();
+    assert!(restore.reconcile(now()).unwrap().lifted);
+    assert_eq!(open().unwrap().1, Startup::Ready { redone: 0 });
+}
+
+#[cfg(unix)]
+#[test]
+fn mixed_file_history_survives_restore_and_refuses_incomplete_snapshots() {
+    use maktab_server::auth::ledger_files::SingleTenantBindingLedger;
+    use std::fs;
+
+    let Some(db) = IdentityDb::create("regional_files") else {
+        return;
+    };
+    let mut su = db.superuser();
+    let enrollment = su
+        .query_one("SELECT enrollment_id FROM regional_auth_bindings", &[])
+        .unwrap()
+        .get(0);
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let org = root.join("identity-revocations");
+    let regional = root.join("regional-binding-removals");
+    fs::create_dir(&org).unwrap();
+    fs::create_dir(&regional).unwrap();
+    let tenant = FileIdentityLedger::new(HomeRegion::Eu, TenantId(T), org.clone());
+    let moved = |binding_ver| IdentityLedgerEntry {
+        entry_id: fresh(),
+        region: HomeRegion::Eu,
+        revoked_at: UnixTime(10),
+        revocation: IdentityRevocation::Binding {
+            tenant: TenantId(T),
+            binding_ver,
+            enabled: false,
+        },
+    };
+    // Retain the preexisting format and history. Warm both handles before
+    // appending through a different one.
+    let first = moved(2);
+    tenant.append_locked(&first).unwrap();
+    let ledger = Arc::new(
+        SingleTenantBindingLedger::provision(
+            &root,
+            HomeRegion::Eu,
+            AuthEnvironment::Qa,
+            TenantId(T),
+            fresh(),
+        )
+        .unwrap(),
+    );
+    let open = || {
+        let client = Client::connect(&db.restore_url, NoTls).unwrap();
+        PgIdentityRestore::open(HomeRegion::Eu, client, ledger.clone(), now())
+    };
+    let recorder = IdentityRecorder::new(ledger.clone(), Arc::new(OsRandom));
+    let revocations = PgIdentityRevocations::new(db.app(), recorder.clone()).unwrap();
+    let removal = regional_removal(enrollment);
+    assert!(revocations.revoke(removal.clone(), now()).is_err());
+    let stale = ledger.read_all().unwrap();
+    assert_eq!(stale.as_slice(), std::slice::from_ref(&first));
+    let id = fresh();
+    recorder.append(id, removal.clone(), UnixTime(20)).unwrap();
+    tenant.append_locked(&moved(3)).unwrap();
+    su.batch_execute(
+        "UPDATE auth_restore_state SET ledger_checkpoint = to_timestamp(100);
+         UPDATE seed_auth_restore_state SET ledger_checkpoint = to_timestamp(100)",
+    )
+    .unwrap();
+    let (restore, started) = open().unwrap();
+    assert_eq!(started, Startup::Ready { redone: 3 });
+    assert_eq!(
+        restore.apply_missing(&stale, now()),
+        Err(StoreError::Unavailable)
+    );
+    assert_eq!(open().unwrap().1, Startup::Ready { redone: 0 });
+    let replayed = |su: &mut Client| {
+        flag(
+            su,
+            "SELECT NOT EXISTS (SELECT FROM regional_auth_bindings)
+            AND (SELECT binding_ver = 3 AND NOT enabled FROM org_identity_bindings)
+            AND (SELECT count(*) = 3 FROM auth_ledger_applied)",
+        )
+    };
+    assert!(replayed(&mut su));
+
+    db.restore_elsewhere();
+    assert!(restore.reconcile_identity(&stale, now()).is_err());
+    for (store, file) in [(&org, first.entry_id), (&regional, id)] {
+        let missing = root.join("missing");
+        fs::rename(store, &missing).unwrap();
+        assert!(restore.reconcile(now()).is_err());
+        fs::rename(&missing, store).unwrap();
+        let path = store.join(file.to_string());
+        let bytes = fs::read(&path).unwrap();
+        fs::write(&path, b"{").unwrap();
+        assert!(restore.reconcile(now()).is_err());
+        fs::write(&path, bytes).unwrap();
+        assert!(restore.fenced().unwrap());
+        assert_eq!(restore.checkpoint().unwrap(), Some(UnixTime(100)));
+        assert!(flag(
+            &mut su,
+            "SELECT EXISTS (SELECT FROM regional_auth_bindings)
+            AND (SELECT binding_ver = 1 AND enabled FROM org_identity_bindings)
+            AND NOT EXISTS (SELECT FROM auth_ledger_applied)"
+        ));
+    }
+    let done = restore.reconcile(now()).unwrap();
+    assert!(done.lifted && done.redone == 3 && replayed(&mut su));
+    assert_eq!(restore.reconcile(now()).unwrap().redone, 0);
+
+    // A second receipt for the old enrollment cannot end the new one or
+    // advance the organization's clock past a late tenant write.
+    su.batch_execute(
+        "INSERT INTO regional_auth_bindings (issuer, client_id, auth_user_id, actor_id, oidc_sub)
+         SELECT issuer, client_id, auth_user_id, actor_id, oidc_sub FROM seed_regional_auth_bindings",
+    )
+    .unwrap();
+    recorder
+        .append(fresh(), removal, UnixTime(100_000))
+        .unwrap();
+    assert_eq!(open().unwrap().1, Startup::Ready { redone: 1 });
+    assert_eq!(restore.checkpoint().unwrap(), Some(UnixTime(100)));
+    ledger.append_locked(&moved(4)).unwrap();
+    assert_eq!(open().unwrap().1, Startup::Ready { redone: 1 });
+    assert!(flag(
+        &mut su,
+        "SELECT EXISTS (SELECT FROM regional_auth_bindings)
+        AND (SELECT binding_ver = 4 FROM org_identity_bindings)"
+    ));
+    assert_eq!(tenant.read_all().unwrap().len(), 3);
+}
+
+#[test]
+fn a_conflicting_enrollment_rolls_back_replay_until_the_correct_snapshot_is_restored() {
+    let Some(db) = IdentityDb::create("regional_conflict") else {
+        return;
+    };
+    let mut su = db.superuser();
+    let enrollment: Uuid = su
+        .query_one("SELECT enrollment_id FROM regional_auth_bindings", &[])
+        .unwrap()
+        .get(0);
+    let ledger = Arc::new(ObjectLockedIdentityLedger::new(HomeRegion::Eu));
+    let recorder = IdentityRecorder::new(ledger.clone(), Arc::new(OsRandom));
+    // Replay something else first so a partial commit is observable.
+    recorder
+        .append(
+            fresh(),
+            IdentityRevocation::Session {
+                tenant: TenantId(T),
+                handle_mac: Mac32::from_bytes(HANDLE),
+            },
+            UnixTime(10_000),
+        )
+        .unwrap();
+    let entry = fresh();
+    recorder
+        .append(entry, regional_removal(enrollment), UnixTime(10_001))
+        .unwrap();
+
+    // Only the copy is inconsistent. The immutable ledger and backup stay intact.
+    su.batch_execute(
+        "UPDATE auth_restore_state SET ledger_checkpoint = to_timestamp(100); \
+         UPDATE regional_auth_bindings SET auth_user_id = 'Restore-user';",
+    )
+    .unwrap();
+    let client = Client::connect(&db.restore_url, NoTls).unwrap();
+    assert!(matches!(
+        PgIdentityRestore::open(HomeRegion::Eu, client, ledger.clone(), now()),
+        Err(StoreError::Unavailable)
+    ));
+    let unchanged = |su: &mut Client| {
+        assert!(!session_revoked(su));
+        assert!(flag(
+            su,
+            "SELECT NOT EXISTS (SELECT FROM auth_ledger_applied) \
+                AND (SELECT ledger_checkpoint = to_timestamp(100) FROM auth_restore_state) \
+                AND (SELECT auth_user_id = 'Restore-user' FROM regional_auth_bindings)"
+        ));
+    };
+    unchanged(&mut su);
+
+    su.batch_execute("UPDATE auth_restore_state SET reconcile_pending = true")
+        .unwrap();
+    let (restore, startup) = db.restore(&ledger);
+    assert_eq!(startup, Startup::Fenced);
+    assert_eq!(restore.reconcile(now()), Err(StoreError::Unavailable));
+    assert!(restore.fenced().unwrap());
+    unchanged(&mut su);
+
+    db.restore_elsewhere();
+    let done = restore.reconcile(now()).unwrap();
+    assert!(done.lifted && done.redone == 2);
+    assert!(!restore.fenced().unwrap());
+    assert_eq!(
+        restore.checkpoint().unwrap(),
+        Some(UnixTime(10_001 - CHECKPOINT_MARGIN_SECS))
+    );
+    assert!(flag(
+        &mut su,
+        "SELECT NOT EXISTS (SELECT FROM regional_auth_bindings) \
+            AND (SELECT count(*) = 2 FROM auth_ledger_applied)"
+    ));
+    assert_eq!(restore.reconcile(now()).unwrap().redone, 0);
+}
+
+#[test]
+fn regional_removal_replays_only_the_original_enrollment() {
+    let Some(db) = IdentityDb::create("regional_removal") else {
+        return;
+    };
+    let mut su = db.superuser();
+    // Include a second independent membership in both the database and the backup.
+    su.batch_execute(
+        "INSERT INTO org_identity_bindings \
+             (tenant_id, org_handle, region, environment, identity_mode, enabled) \
+         VALUES ('00000000-0000-0000-0000-0000000907a2', 'second', 'eu', 'qa', 'default_hamza_sso', true); \
+         INSERT INTO org_members (tenant_id, actor_id, role, status) \
+         SELECT '00000000-0000-0000-0000-0000000907a2', id, 'guest', 'suspended' FROM identities; \
+         INSERT INTO seed_org_identity_bindings SELECT * FROM org_identity_bindings WHERE org_handle = 'second'; \
+         INSERT INTO seed_org_members SELECT * FROM org_members WHERE role = 'guest';",
+    ).unwrap();
+    let unchanged = |su: &mut Client| {
+        flag(
+            su,
+            "SELECT (SELECT jsonb_agg(i) FROM identities i) = \
+                    (SELECT jsonb_agg(i) FROM seed_identities i) \
+                AND (SELECT jsonb_agg(m ORDER BY tenant_id) FROM org_members m) = \
+                    (SELECT jsonb_agg(m ORDER BY tenant_id) FROM seed_org_members m)",
+        )
+    };
+    let present =
+        |su: &mut Client| flag(su, "SELECT EXISTS (SELECT 1 FROM regional_auth_bindings)");
+    let enrollment: Uuid = su
+        .query_one("SELECT enrollment_id FROM regional_auth_bindings", &[])
+        .unwrap()
+        .get(0);
+    let removal = regional_removal(enrollment);
+    let ledger = Arc::new(ObjectLockedIdentityLedger::new(HomeRegion::Eu));
+    let recorder = IdentityRecorder::new(ledger.clone(), Arc::new(OsRandom));
+    assert!(db
+        .revocations(&ledger)
+        .revoke(removal.clone(), now())
+        .is_err());
+    assert!(ledger.read_all().unwrap().is_empty());
+    let (restore, started) = db.restore(&ledger);
+    assert_eq!(started, Startup::Ready { redone: 0 });
+    let elsewhere = IdentityLedgerEntry {
+        entry_id: fresh(),
+        region: HomeRegion::Us,
+        revoked_at: now(),
+        revocation: removal.clone(),
+    };
+    assert_eq!(restore.apply_missing(&[elsewhere], now()).unwrap(), Some(0));
+    assert!(present(&mut su));
+    drop(restore);
+
+    // A durable append followed by a crash before commit. Startup replays it once.
+    let entry = fresh();
+    recorder.append(entry, removal.clone(), now()).unwrap();
+    assert_eq!(db.restore(&ledger).1, Startup::Ready { redone: 1 });
+    assert!(!present(&mut su) && unchanged(&mut su));
+    assert!(!session_revoked(&mut su));
+    assert_eq!(db.restore(&ledger).1, Startup::Ready { redone: 0 });
+
+    db.restore_elsewhere();
+    let (restore, started) = db.restore(&ledger);
+    assert_eq!(started, Startup::Fenced);
+    ledger.set_failing(true);
+    assert!(restore.reconcile(now()).is_err());
+    assert!(restore.fenced().unwrap() && present(&mut su));
+    ledger.set_failing(false);
+
+    // Fail the lift after the delete. The applied marker and delete must roll back together.
+    su.batch_execute("DELETE FROM auth_restore_state").unwrap();
+    assert!(restore.reconcile(now()).is_err());
+    assert!(restore.fenced().unwrap() && present(&mut su));
+    assert!(!flag(
+        &mut su,
+        "SELECT EXISTS (SELECT 1 FROM auth_ledger_applied)"
+    ));
+    db.restore_elsewhere();
+    let done = restore.reconcile(now()).unwrap();
+    assert!(done.lifted && done.redone == 1);
+    assert!(!present(&mut su) && unchanged(&mut su));
+    assert_eq!(restore.reconcile(now()).unwrap().redone, 0);
+
+    // A newer backup has the original marker and a new enrollment of the same
+    // pair. A second ledger entry for the old enrollment must spare the new one.
+    su.batch_execute(
+        "INSERT INTO regional_auth_bindings (issuer, client_id, auth_user_id, actor_id, oidc_sub) \
+         SELECT issuer, client_id, auth_user_id, actor_id, oidc_sub FROM seed_regional_auth_bindings; \
+         DELETE FROM seed_regional_auth_bindings; \
+         INSERT INTO seed_regional_auth_bindings SELECT * FROM regional_auth_bindings; \
+         INSERT INTO seed_auth_ledger_applied SELECT * FROM auth_ledger_applied;",
+    ).unwrap();
+    recorder.append(fresh(), removal, now()).unwrap();
+    db.restore_elsewhere();
+    let done = restore.reconcile(now()).unwrap();
+    assert!(done.lifted && done.redone == 1);
+    assert!(present(&mut su) && unchanged(&mut su));
+    assert!(flag(
+        &mut su,
+        "SELECT count(*) = 2 FROM auth_ledger_applied"
+    ));
 }
 
 #[test]
@@ -1420,9 +1834,10 @@ fn in_memory_startup_makes_only_the_missing_entries() {
 // ---------------------------------------------------------------------------------------
 
 /// The tables sign-in and its revocations are decided from.
-const IDENTITY_TABLES: [&str; 11] = [
+const IDENTITY_TABLES: [&str; 12] = [
     "org_identity_bindings",
     "identities",
+    "regional_auth_bindings",
     "org_members",
     "login_tx",
     "web_sessions",
@@ -1535,6 +1950,8 @@ enum Why {
     /// It ends something, under a ledger entry: the [`IDENTITY_OPS`] rows (or, for the
     /// in-memory stores, the [`IDENTITY_KINDS`]) that cover it.
     Rows(&'static [&'static str]),
+    /// The restore-only function atomically claims its own entry before deleting.
+    RegionalReplay,
     /// It takes nothing away a restore could bring back, and why.
     No(&'static str),
 }
@@ -1647,6 +2064,10 @@ const IDENTITY_SQL_WRITES: &[(&str, Why)] = &[
         No("renews web_sessions.idle_until on active collab socket input without ending a session, capped at absolute_until and gated by auth_restore_pending()"),
     ),
     (
+        "0907_regional_binding_restore.sql::auth_replay_regional_binding",
+        Why::RegionalReplay,
+    ),
+    (
         "0904_live_history.sql::organization_login_set",
         Rows(&[
             "organization provider changed",
@@ -1690,6 +2111,14 @@ fn every_migration_that_writes_an_identity_table_is_accounted_for() {
                     assert!(rows.contains(name), "{at}: no row named {name}");
                     used.insert(*name);
                 }
+            }
+            Why::RegionalReplay => {
+                let sql = &found[*at];
+                assert!(sql.contains(
+                    "insert into public.auth_ledger_applied entry_id values p_entry \
+                     on conflict entry_id do nothing if not found then return"
+                ));
+                assert!(sql.contains("delete from public.regional_auth_bindings"));
             }
             No(reason) => assert!(!reason.is_empty(), "{at}"),
         }
@@ -1765,7 +2194,9 @@ fn every_identity_revocation_in_the_stores_is_recorded() {
         "the identity stores' revocations changed; record a new one in the identity ledger \
          and list it in MEMORY_WRITES"
     );
-    let kinds: BTreeSet<&str> = IDENTITY_KINDS.into_iter().collect();
+    let mut kinds: BTreeSet<&str> = IDENTITY_KINDS.into_iter().collect();
+    // Neither memory store can apply this PostgreSQL-only kind.
+    assert!(kinds.remove(regional_removal(fresh()).kind()));
     let mut used = BTreeSet::new();
     for (at, why) in MEMORY_WRITES {
         let Rows(names) = why else {
@@ -1816,5 +2247,5 @@ fn every_identity_revocation_in_the_stores_is_recorded() {
             );
         }
     }
-    assert_eq!(used, kinds, "every kind has a store write");
+    assert_eq!(used, kinds, "every in-memory kind has a store write");
 }

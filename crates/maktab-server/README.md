@@ -75,6 +75,8 @@ Restoring a version that takes several changes writes all of them in one transac
 
 The server can have the editor on its own address, so that pages, API and sockets are one origin. The browser asks only the address it was loaded from, so there is nothing else to configure, and no other origin is allowed in. The anonymous preview at `app.maktab.hamzalabs.dev` stays as it is, without sharing.
 
+For a signed-in account, `GET /v1/live` returns `subject` and `originalUploadFormats`. Regional servers return an empty list and accept only the visible document as JSON. The staging Worker lists the original formats it accepts. The editor shares visible content by default and offers the original only for a recognized list. An older server that omits the list still supports visible sharing. If support changes after someone chooses the original, the editor stops the upload.
+
 CI makes an archive for each host that it tests. The `regional-archives` job of [`web.yml`](../../.github/workflows/web.yml) keeps them for 30 days, for commits on `main` whose tests passed:
 
 | Host | Archive |
@@ -143,6 +145,12 @@ Sign-ins, refused sign-ins, changes of access, revocations, changes of the sign-
 
 The Worker is independently disabled by default. From `workers/cloud-server`, use `npm run dry-run` and `npm run dry-run -- --env live-staging` to inspect the two binding sets. Neither profile configures a public route.
 
+### Regional sign-in identity (verification library only)
+
+`auth::regional_identity::RegionalIdentityVerifier::registered` selects the environment and region from trusted deployment settings. Supply the callback request head, transaction nonce digest (SHA-256), original ID and access tokens, and current time. The verifier checks the exact host, both ES256 signatures against pinned discovery, issuer, single client, expiry, matching subjects and the ID token's mandatory `at_hash`. It requires a password sign-in and an ID token issued within the last five minutes. Both protected types must be exactly `JWT`, so each token also has its own required claims.
+
+The result contains the registration, OIDC subject and Auth user row ID from `properties.id`. This links one exchange only. Never log identifiers, email or tokens, or retain the bearer for matching. The verifier creates no mapping, establishes no membership and has no runtime caller. The contract comes from synthetic ME, EU and US QA exchanges in `hamza-labs-auth/scripts/fixtures/maktab-oidc.test.ts` at issuer `410eff9c` with OpenAuth 1.7.1. Recheck it on issuer upgrades and before live use.
+
 ### Regional account events (verification library only)
 
 `auth::account_events::AccountEventVerifier::registered` takes the deployment environment, region and pinned discovery cache. It verifies a compact ES256 `secevent+jwt` (up to 16 KiB) for exactly that issuer and single client. The signed payload must describe one disable, enable, purge, export request or verification event. The verifier allows five minutes of delivery age and 60 seconds of future clock skew on `iat`. Auth signs retries again, so the original `toe` may be older. The delivery `jti` is a canonical UUIDv4 and `seq` is a positive JavaScript safe integer.
@@ -150,6 +158,48 @@ The Worker is independently disabled by default. From `workers/cloud-server`, us
 For account events, `sub_id.sub` carries Auth's user row ID (`properties.id`). OIDC login uses a separate subject. Verification events identify only the client. Never log the token or identifiers.
 
 Delivery remains disabled. There is no receiver route or account or session change. Activation still requires issuer-side regional filtering, a durable verified identity mapping scoped to the issuer and client, replay and ordering checks, and end-to-end validation. A valid event alone cannot establish regional membership or revoke access.
+
+### Regional sign-in bindings (inactive)
+
+Migration `0906_regional_auth_bindings` adds an empty table that links a Hamza account to an existing regional actor. The key is issuer, client ID and the Auth user row ID. Each row also holds the actor (`identities.id`) and its exact OIDC subject, and the database refuses a pair that `identities` does not have. Row security is forced and no runtime role has table access. Nobody is enrolled. A binding gives no access: `org_members` still decides that for each tenant, and one actor can belong to several.
+
+**Before 0906**, plan for a lock on `identities` while PostgreSQL builds the new index. As the migration owner in each region, check only aggregate byte lengths. A long issuer and subject can approach the index entry limit once the actor UUID and index overhead are added.
+
+```sql
+SELECT count(*) FILTER (WHERE pair_bytes >= 2500) AS unusually_long_pairs,
+       max(pair_bytes) AS max_pair_bytes
+FROM (SELECT octet_length(iss) + octet_length(sub) AS pair_bytes
+      FROM public.identities) AS lengths;
+```
+
+The threshold is a conservative screen for 8 KiB pages. If any pairs are flagged, pause and validate index creation on an isolated copy before rollout. Keep identifiers out of logs and preserve their exact values.
+
+Migration `0907_regional_binding_restore` requires the 0906 table to be empty. It fences inserts during recovery and gives each new enrollment a fresh UUID. Only the identity restore role can invoke replay through the private definer. The database trusts that reader to supply durable entries. A UUID by itself proves nothing.
+
+Enrollment is not written. Before it may add rows, it has to meet these requirements:
+
+- **Evidence.** The schema checks shapes and pairs, not proof. Only a verified exchange for the client registered for this environment and region may create a row. Never match by email.
+- **Access.** Use a narrow `SECURITY DEFINER` function of a role without `BYPASSRLS`, with its own policy. Give the runtime roles no grant on the table.
+- **Locks.** An insert takes a key-share lock on the identity row. Deleting that identity, or changing its ID, issuer or subject, waits for it and is then refused. Lock the identity first and the binding second, for enrollment and removal alike.
+- **Deletion.** A purge removes the bindings before the identity, in one transaction. Ending a membership leaves the binding in place.
+- **A changed subject.** The subject cannot be updated while it is bound. Whether a new subject may keep its actor is still to be decided.
+- **Restore.** Before enabling writes, provide an immutable, region-wide `IdentityLedgerSink` outside the database and an authorized removal path that requires a durable `RegionalBinding` entry before commit. The current single-organization file ledger refuses these entries. Never reuse an enrollment ID. Replay removes only the original enrollment and cannot recreate later enrollments missing from a backup. Require new verified evidence for those.
+
+Before the first enrollment, verify both migration prerequisites in every region.
+
+1. Carry the complete organization `Binding` history from every existing organization ledger into the regional ledger. Preserve entry IDs, tenant and region, timestamps, versions and enabled flags. Account for writes during cutover and verify gap-free replay from the oldest supported backup through the final write. Startup and reconciliation share one checkpoint across entry kinds. A new ledger containing only regional removals could silently skip older organization changes.
+2. Retire every server and recovery build that lacks ledger completeness and enrollment conflict checks. Once enrollments exist, exclude those builds from normal operation, failover, restore and rollback. Verify that the replacement refuses incomplete history before allowing it to serve or lift a fence.
+
+#### File history for a single organization (inactive)
+
+The Unix library `auth::ledger_files::SingleTenantBindingLedger` combines the existing `identity-revocations` files with a separate `regional-binding-removals` directory under one absolute, physical root. Only the combination provides regional replay. The binary still uses `FileIdentityLedger` and refuses regional removals. There is no enrollment or live removal path.
+
+Before using this library, independently verify that the primary and every supported backup cover exactly the configured organization, region and environment. The restore role cannot establish that scope. A primary with multiple organizations still needs a complete inventory and replay path for **every** tenant. The regional removals themselves apply to enrollments across the region.
+
+- **Provision once before any enrollment.** Mount both directories on immutable, access-controlled storage in the same region, outside PostgreSQL backups and rollback. Retain all original tenant files. `provision` requires an empty regional directory and writes a versioned manifest for this scope. Keep the unique history UUID independently and supply it to `open`. Never provision to repair a missing mount. Preserve historical client registrations across any future rotation.
+- **Protect the files.** Require complete, consistent listings, exclusive file creation, working directory locks and durable file and directory sync. Protect ancestors and mounts from replacement. The storage service must enforce retention and prevent modification or deletion. Checksums detect accidental corruption of regional records. Keep identifiers, contents and paths out of logs. Treat a failed write as ambiguous and stop for investigation.
+- **Serialize recovery.** Stop all writers for cutover, startup replay and the entire fenced restore through commit. The directory lock covers individual composite operations only. Legacy writers do not share it, and live tenant lookups can cache moves. The composite rereads both directories in full, checks the supplied replay snapshot and leaves the time checkpoint unchanged. Plan for full scans and memory proportional to history.
+- **Verify both histories independently before serving.** A manifest alone cannot detect a stale snapshot, an empty replacement tenant mount or missing receipts after restart. Compare both stores against an independently retained, current inventory of IDs and digests through the last write. Keep the fence closed on any gap or uncertainty. Drill recovery from the oldest supported backup, including late writes, missing mounts, corruption, re-enrollment and repeated replay, before activation and after storage changes.
 
 ### Image verification
 

@@ -11,7 +11,8 @@ use maktab_protocol::drive::TemplateRefusal;
 use roxmltree::{Document, Node, ParsingOptions};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) const NS_W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+pub(in crate::drive) const NS_W: &str =
+    "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 pub(super) const NS_X: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 pub(super) const NS_P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
 pub(super) const NS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
@@ -20,8 +21,10 @@ pub(super) const NS_WP: &str =
     "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
 pub(super) const NS_R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 pub(super) const NS_MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
-pub(super) const NS_REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
-pub(super) const NS_CT: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
+pub(in crate::drive) const NS_REL: &str =
+    "http://schemas.openxmlformats.org/package/2006/relationships";
+pub(in crate::drive) const NS_CT: &str =
+    "http://schemas.openxmlformats.org/package/2006/content-types";
 pub(super) const NS_XML: &str = "http://www.w3.org/XML/1998/namespace";
 /// Word's shapes and groups of shapes, which hold text boxes.
 pub(super) const NS_WPS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
@@ -51,7 +54,11 @@ fn text(bytes: &[u8]) -> Result<&str, DriveError> {
                 .strip_prefix('=')
                 .ok_or_else(invalid)?
                 .trim_start();
-            let quote = value.chars().next().ok_or_else(invalid)?;
+            let quote = value
+                .chars()
+                .next()
+                .filter(|quote| matches!(quote, '"' | '\''))
+                .ok_or_else(invalid)?;
             let value = value[1..].split(quote).next().unwrap_or_default();
             if !value.eq_ignore_ascii_case("utf-8") && !value.eq_ignore_ascii_case("utf8") {
                 return Err(refuse(TemplateRefusal::TextEncoding));
@@ -71,7 +78,8 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Document<'_>, DriveError> {
     Ok(doc)
 }
 
-fn parse_any(bytes: &[u8]) -> Result<Document<'_>, DriveError> {
+/// Parse a UTF-8 XML part, alternative content included, within the limits of this module.
+pub(in crate::drive) fn parse_any(bytes: &[u8]) -> Result<Document<'_>, DriveError> {
     let text = text(bytes)?;
     let options = ParsingOptions {
         allow_dtd: false,

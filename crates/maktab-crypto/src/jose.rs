@@ -10,7 +10,7 @@ use p256::ecdsa::{Signature, VerifyingKey};
 use serde::Deserialize;
 use serde_json::Value;
 
-/// Upper bound for a compact ID token or Security Event Token.
+/// Upper bound for a compact signed token.
 pub const MAX_COMPACT_JWS_BYTES: usize = 16 * 1024;
 /// Upper bound for a `kid`.
 pub const MAX_KID_BYTES: usize = 256;
@@ -165,30 +165,38 @@ pub fn parse_compact(token: &str) -> Result<CompactJws<'_>, JoseError> {
 /// Parse the issuer's Security Event Token profile. Only its three protected
 /// header members are allowed. No key source can be supplied by the token.
 pub fn parse_compact_set(token: &str) -> Result<CompactJws<'_>, JoseError> {
+    parse_compact_with(token, |bytes| parse_typed_header(bytes, "secevent+jwt"))
+}
+
+/// The pinned regional issuer signs both ID and access tokens with exactly
+/// `typ=JWT`. Callers must still check the claims specific to each token.
+pub fn parse_compact_jwt(token: &str) -> Result<CompactJws<'_>, JoseError> {
+    parse_compact_with(token, |bytes| parse_typed_header(bytes, "JWT"))
+}
+
+fn parse_typed_header(bytes: &[u8], expected_type: &str) -> Result<JwsHeader, JoseError> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct SetHeader {
+    struct TypedHeader {
         alg: String,
         typ: String,
         kid: String,
     }
 
-    parse_compact_with(token, |bytes| {
-        let header: SetHeader = serde_json::from_slice(bytes).map_err(|_| JoseError::Malformed)?;
-        if header.alg != ES256 {
-            return Err(JoseError::UnsupportedAlgorithm);
-        }
-        if header.typ != "secevent+jwt" {
-            return Err(JoseError::UnsupportedType);
-        }
-        if header.kid.is_empty()
-            || header.kid.len() > MAX_KID_BYTES
-            || !header.kid.bytes().all(|byte| byte.is_ascii_graphic())
-        {
-            return Err(JoseError::MissingKid);
-        }
-        Ok(JwsHeader { kid: header.kid })
-    })
+    let header: TypedHeader = serde_json::from_slice(bytes).map_err(|_| JoseError::Malformed)?;
+    if header.alg != ES256 {
+        return Err(JoseError::UnsupportedAlgorithm);
+    }
+    if header.typ != expected_type {
+        return Err(JoseError::UnsupportedType);
+    }
+    if header.kid.is_empty()
+        || header.kid.len() > MAX_KID_BYTES
+        || !header.kid.bytes().all(|byte| byte.is_ascii_graphic())
+    {
+        return Err(JoseError::MissingKid);
+    }
+    Ok(JwsHeader { kid: header.kid })
 }
 
 fn parse_compact_with(
