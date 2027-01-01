@@ -208,6 +208,7 @@ pub struct IdentityLedgerEntry {
 
 /// Validate the whole composite before filtering, sorting or deduplicating.
 /// A missing predecessor is a gap even when the restored database predates it.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn validate_regional_history(
     history: &[IdentityLedgerEntry],
     tenant: TenantId,
