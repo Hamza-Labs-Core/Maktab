@@ -4,6 +4,8 @@
 //! `nosos.rs`. The letters and the people in them are made up here.
 #![cfg(all(feature = "nosos", not(target_arch = "wasm32")))]
 
+#[path = "support/package.rs"]
+mod package;
 #[path = "support/panel.rs"]
 mod panel;
 #[path = "support/real_fonts.rs"]
@@ -15,7 +17,9 @@ use maktab_protocol::web::studio::{StudioAsk, StudioView};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::Payload;
 use maktab_wasm::nosos::NososAdapter;
+use package::{docx_parts, W};
 use panel::Worker;
+use std::collections::BTreeMap;
 use support::unzip;
 
 type Letter = Worker<NososAdapter>;
@@ -75,7 +79,12 @@ fn person(worker: &mut Letter, index: u32) -> Result<Vec<String>, WebErrorCode> 
     })
 }
 
-fn letters(worker: &mut Letter, first: u32, count: u32) -> Result<String, WebErrorCode> {
+/// The parts of the file with the letters.
+fn letter_parts(
+    worker: &mut Letter,
+    first: u32,
+    count: u32,
+) -> Result<BTreeMap<String, String>, WebErrorCode> {
     let ask = StudioAsk::Letters {
         first,
         count,
@@ -84,11 +93,138 @@ fn letters(worker: &mut Letter, first: u32, count: u32) -> Result<String, WebErr
     match worker.send(Request::Studio(ask), None) {
         (Reply::Bytes { len }, Payload::Bytes(bytes)) => {
             assert_eq!(len as usize, bytes.len());
-            let parts = unzip(&bytes);
-            Ok(String::from_utf8(parts["word/document.xml"].clone()).expect("its text"))
+            let parts = unzip(&bytes).into_iter();
+            Ok(parts
+                .map(|(name, data)| (name, String::from_utf8(data).expect("its text")))
+                .collect())
         }
         (Reply::Failed { code, .. }, _) => Err(code),
         (other, _) => panic!("another answer: {other:?}"),
+    }
+}
+
+fn letters(worker: &mut Letter, first: u32, count: u32) -> Result<String, WebErrorCode> {
+    let mut parts = letter_parts(worker, first, count)?;
+    Ok(parts.remove("word/document.xml").expect("the text"))
+}
+
+/// A letter that Word made: its text has fields for the city and, in a table, for the area,
+/// and its headers and its footer have Word's own fields.
+fn letter_with_headers() -> Letter {
+    let simple = |name: &str| {
+        format!(
+            "<w:p><w:fldSimple w:instr=\" MERGEFIELD {name} \"><w:r><w:t>\u{ab}{name}\u{bb}</w:t>\
+             </w:r></w:fldSimple></w:p>"
+        )
+    };
+    let mark = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
+    let code =
+        |text: &str| format!("<w:r><w:instrText xml:space=\"preserve\">{text}</w:instrText></w:r>");
+    let number = format!(
+        "<w:p>{}{}{}{}<w:r><w:t>\u{ab}Number\u{bb}</w:t></w:r>{}</w:p>",
+        mark("begin"),
+        code(" MERGE"),
+        code("FIELD Number "),
+        mark("separate"),
+        mark("end")
+    );
+    let part = |path: &'static str, kind: &'static str, tag: &str, inner: String| {
+        let content = match kind {
+            "header" => "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml",
+            _ => "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml",
+        };
+        let xml = format!("<w:{tag} xmlns:w=\"{W}\">{inner}</w:{tag}>");
+        (path, kind, content, xml.into_bytes())
+    };
+    let parts = [
+        // The field for the city has the name of the same column, written in another way.
+        part(
+            "header1.xml",
+            "header",
+            "hdr",
+            simple("Name") + &simple("CITY"),
+        ),
+        part("header2.xml", "header", "hdr", simple("Branch")),
+        part("footer1.xml", "footer", "ftr", number),
+    ];
+    let text = |words: &str| format!("<w:p><w:r><w:t>{words}</w:t></w:r></w:p>");
+    let body = format!(
+        "{}<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid><w:tr><w:tc><w:tcPr>\
+         <w:tcW w:w=\"4000\" w:type=\"dxa\"/></w:tcPr>{}</w:tc></w:tr></w:tbl>{}<w:sectPr>\
+         <w:headerReference w:type=\"default\" r:id=\"rId7\"/>\
+         <w:headerReference w:type=\"first\" r:id=\"rId8\"/>\
+         <w:footerReference w:type=\"default\" r:id=\"rId9\"/>\
+         <w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:titlePg/></w:sectPr>",
+        text("To ⟦MERGEFIELD City⟧"),
+        text("In ⟦MERGEFIELD Area⟧"),
+        text("Yours"),
+    );
+    worker().open(LocalFormat::Docx, &docx_parts(&body, &parts))
+}
+
+fn used(worker: &mut Letter) -> Vec<String> {
+    match worker.ask(StudioAsk::Merge) {
+        Ok(StudioView::Merge { used, .. }) => used,
+        other => panic!("another answer: {other:?}"),
+    }
+}
+
+#[test]
+fn the_fields_of_headers_and_footers_come_after_those_of_the_text() {
+    let mut worker = letter_with_headers();
+    let found = ["City", "Area", "Branch", "Name", "Number"];
+    assert_eq!(used(&mut worker), found);
+
+    // They stay with the letter while its text changes, and are still there once each.
+    type_in(&mut worker, "⟦MERGEFIELD Number⟧ ⟦MERGEFIELD Title⟧ ");
+    assert_eq!(
+        used(&mut worker),
+        ["Number", "Title", "City", "Area", "Branch", "Name"]
+    );
+    worker
+        .apply(Command::Doc(DocEdit::Undo))
+        .expect("a step back");
+    assert_eq!(used(&mut worker), found);
+
+    let saved = worker.export(LocalFormat::Docx);
+    let mut again = self::worker().open(LocalFormat::Docx, &saved);
+    assert_eq!(used(&mut again), found);
+}
+
+#[test]
+fn a_list_needs_the_columns_of_headers_and_footers() {
+    let mut worker = letter_with_headers();
+    let list = "City,Area,Branch,Number\nCairo,Giza,West,17\n";
+    let view = give(&mut worker, list, false).expect("a list");
+    let StudioView::Merge { columns, used, .. } = view else {
+        panic!("another answer: {view:?}");
+    };
+    // The page does not offer to write letters while the list lacks one of these.
+    let missing: Vec<_> = used
+        .iter()
+        .filter(|key| !columns.iter().any(|name| name.eq_ignore_ascii_case(key)))
+        .collect();
+    assert_eq!(missing, ["Name"]);
+    assert_eq!(letters(&mut worker, 0, 1), Err(WebErrorCode::Conflict));
+
+    let list = "Name,City,Area,Branch,Number\nسارة,الرياض,العليا,North,17\n\
+                Ali,Cairo,Giza,West,23\n";
+    give(&mut worker, list, false).expect("a list");
+    let parts = letter_parts(&mut worker, 0, 2).expect("two letters");
+    assert!(parts.values().all(|xml| !xml.contains("MERGEFIELD")));
+    let aside = |words: &str| {
+        let parts = parts.iter();
+        parts
+            .filter(|(name, _)| name.starts_with("word/header") || name.starts_with("word/footer"))
+            .filter(|(_, xml)| xml.contains(words))
+            .count()
+    };
+    for words in ["سارة", "North", "17", "Ali", "West", "23"] {
+        assert_eq!(aside(words), 1, "{words}");
+    }
+    let text = &parts["word/document.xml"];
+    for words in ["الرياض", "العليا", "Cairo", "Giza"] {
+        assert!(text.contains(words), "{words}");
     }
 }
 
