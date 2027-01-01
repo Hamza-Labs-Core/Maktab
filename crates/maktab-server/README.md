@@ -87,6 +87,14 @@ Sign-ins, refused sign-ins, changes of access, revocations, changes of the sign-
 
 The Worker is independently disabled by default. From `workers/cloud-server`, use `npm run dry-run` and `npm run dry-run -- --env live-staging` to inspect the two binding sets. Neither profile configures a public route.
 
+### Regional account events (verification library only)
+
+`auth::account_events::AccountEventVerifier::registered` takes the deployment environment, region and pinned discovery cache. It verifies a compact ES256 `secevent+jwt` (up to 16 KiB) for exactly that issuer and single client. The signed payload must describe one disable, enable, purge, export request or verification event. The verifier allows five minutes of delivery age and 60 seconds of future clock skew on `iat`. Auth signs retries again, so the original `toe` may be older. The delivery `jti` is a canonical UUIDv4 and `seq` is a positive JavaScript safe integer.
+
+For account events, `sub_id.sub` carries Auth's user row ID (`properties.id`). OIDC login uses a separate subject. Verification events identify only the client. Never log the token or identifiers.
+
+Delivery remains disabled. There is no receiver route or account or session change. Activation still requires issuer-side regional filtering, a durable verified identity mapping scoped to the issuer and client, replay and ordering checks, and end-to-end validation. A valid event alone cannot establish regional membership or revoke access.
+
 ### Image verification
 
 CI starts the image against a database with a managed provider's limits: [`tests/image/run.sh`](tests/image/run.sh). To try it on Neon, see [`docs/runbooks/neon-trial-branch.md`](../../docs/runbooks/neon-trial-branch.md).

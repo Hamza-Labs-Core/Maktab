@@ -74,10 +74,15 @@ pub fn public_jwk(key: &SigningKey, kid: &str) -> Value {
 }
 
 pub fn sign_compact(key: &SigningKey, header: &Value, payload: &Value) -> String {
+    sign_raw_compact(key, &header.to_string(), &payload.to_string())
+}
+
+/// Preserve the exact JSON bytes for duplicate-member fixtures.
+pub fn sign_raw_compact(key: &SigningKey, header: &str, payload: &str) -> String {
     let input = format!(
         "{}.{}",
-        base64url_encode(header.to_string().as_bytes()),
-        base64url_encode(payload.to_string().as_bytes())
+        base64url_encode(header.as_bytes()),
+        base64url_encode(payload.as_bytes())
     );
     let signature: Signature = key.sign(input.as_bytes());
     format!("{input}.{}", base64url_encode(&signature.to_bytes()))
