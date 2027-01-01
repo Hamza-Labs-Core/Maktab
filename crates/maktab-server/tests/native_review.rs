@@ -473,6 +473,7 @@ fn styled(body: &str, styles: &str) -> Vec<u8> {
 const STYLES: &str = r#"<w:style w:type="paragraph" w:styleId="Hidden"><w:rPr><w:vanish/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="Child"><w:basedOn w:val="Hidden"/></w:style>
   <w:style w:type="paragraph" w:styleId="Shown"><w:basedOn w:val="Hidden"/><w:rPr><w:vanish w:val="0"/></w:rPr></w:style>
+  <w:style w:type="character" w:styleId="Back"><w:basedOn w:val="Word"/><w:rPr><w:specVanish w:val="0"/></w:rPr></w:style>
   <w:style w:type="character" w:styleId="Word"><w:rPr><w:specVanish w:val="true"/></w:rPr></w:style>
   <w:style w:type="table" w:styleId="Table"><w:tblStylePr w:type="firstRow"><w:rPr><w:vanish/></w:rPr></w:tblStylePr></w:style>
   <w:style w:type="table" w:styleId="Row"><w:trPr><w:hidden/></w:trPr></w:style>"#;
@@ -511,7 +512,38 @@ fn hidden_text_and_deleted_rows_are_refused() {
             "character style",
             p("", &run(r#"<w:rStyle w:val="Word"/>"#)),
         );
+        // The standard lets these two styles show the words again. Readers differ, so they
+        // are refused; only the run itself is believed.
+        add("cleared by a paragraph style", p(&style("Shown"), &run("")));
+        add(
+            "cleared by a character style",
+            p("", &run(r#"<w:rStyle w:val="Back"/>"#)),
+        );
         add("cell", table("", "", &cell(&hidden)));
+        let merge = |look: &str, content: &str| cell(&format!("<w:tcPr>{look}</w:tcPr>{content}"));
+        let start = merge(r#"<w:vMerge w:val="restart"/>"#, &ok);
+        for covered in [
+            "<w:vMerge/>",
+            r#"<w:vMerge w:val="continue"/>"#,
+            "<w:hMerge/>",
+            r#"<w:hMerge w:val="continue"/>"#,
+            r#"<w:cellMerge w:id="1" w:vMerge="cont"/>"#,
+        ] {
+            let inner = table("", "", &cell(&ok));
+            let words = merge(covered, &ok);
+            add(
+                covered,
+                format!("<w:tbl><w:tr>{start}</w:tr><w:tr>{words}</w:tr></w:tbl>"),
+            );
+            add(
+                &format!("table in {covered}"),
+                table("", "", &merge(covered, &format!("{inner}<w:p/>"))),
+            );
+            add(
+                &format!("{covered} in a table"),
+                table("", "", &cell(&format!("{}<w:p/>", table("", "", &words)))),
+            );
+        }
         add(
             "table style",
             table(r#"<w:tblStyle w:val="Table"/>"#, "", &cell(&ok)),
@@ -625,15 +657,20 @@ fn hidden_text_and_deleted_rows_are_refused() {
 
 #[test]
 fn hiding_that_changes_no_visible_word_is_accepted() {
-    let body = r#"<w:p><w:pPr><w:pStyle w:val="Shown"/><w:rPr><w:vanish/></w:rPr></w:pPr><w:r><w:t>one</w:t></w:r><w:del><w:r><w:rPr><w:vanish/></w:rPr><w:t>SECRET</w:t></w:r></w:del><w:r><w:rPr><w:vanish/></w:rPr><w:instrText>SECRET</w:instrText></w:r></w:p>
+    let body = r#"<w:p><w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr><w:r><w:t>one</w:t></w:r><w:del><w:r><w:rPr><w:vanish/></w:rPr><w:t>SECRET</w:t></w:r></w:del><w:r><w:rPr><w:vanish/></w:rPr><w:instrText>SECRET</w:instrText></w:r></w:p>
       <w:p><w:pPr><w:pStyle w:val="Hidden"/></w:pPr><w:r><w:rPr><w:vanish w:val="off"/><w:webHidden/></w:rPr><w:t>two</w:t></w:r></w:p>
+      <w:p><w:pPr><w:pStyle w:val="Child"/></w:pPr><w:r><w:rPr><w:vanish w:val="0"/></w:rPr><w:t>three</w:t></w:r><w:r><w:rPr><w:rStyle w:val="Word"/><w:vanish w:val="false"/><w:specVanish w:val="0"/></w:rPr><w:t>four</w:t></w:r></w:p>
       <w:p><w:pPr><w:pStyle w:val="Hidden"/></w:pPr></w:p>"#;
+    // Cells that a merged cell covers, as Word writes them, also in a table in a cell.
+    let merged = r#"<w:tbl><w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>أ</w:t></w:r></w:p></w:tc><w:tc><w:tcPr><w:hMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>b</w:t></w:r></w:p></w:tc><w:tc><w:tcPr><w:hMerge/></w:tcPr><w:p/></w:tc></w:tr>
+      <w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p><w:pPr><w:bidi/></w:pPr><w:del><w:r><w:t>SECRET</w:t></w:r></w:del></w:p><w:p/></w:tc><w:tc><w:tbl><w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>c</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge w:val="continue"/></w:tcPr><w:p/></w:tc></w:tr></w:tbl><w:p/></w:tc></w:tr></w:tbl>"#;
     let header = format!(
         r#"<w:hdr xmlns:w="{W}"><w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>SECRET</w:t></w:r></w:p></w:hdr>"#
     );
     // What is outside the body is in the file, but never in the shared document.
     let files = [
         styled(body, STYLES),
+        word(merged),
         package(
             &document("<w:p/>"),
             &[("word/header1.xml", header.as_str())],
@@ -643,6 +680,17 @@ fn hiding_that_changes_no_visible_word_is_accepted() {
         let doc = agree("accepted", bytes, &browser);
         assert!(!doc.to_string().contains("SECRET"));
     }
+}
+
+#[test]
+fn a_cell_with_very_many_runs_reads_as_in_the_browser() {
+    let pair = "<w:r><w:rPr><w:b/></w:rPr><w:t>a</w:t></w:r><w:r><w:t>b</w:t></w:r>";
+    let files = [word(&format!(
+        "<w:tbl><w:tr><w:tc><w:p>{}</w:p></w:tc></w:tr></w:tbl>",
+        pair.repeat(100_000)
+    ))];
+    let doc = agree("many runs", &files[0], &browser(&files)[0]);
+    assert_eq!(doc["nodes"][1]["runs"].as_array().unwrap().len(), 200_000);
 }
 
 /// `workers/cloud-server/tests/files.test.ts` holds the same limits against the real model.

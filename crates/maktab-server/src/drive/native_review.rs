@@ -17,7 +17,8 @@
 //! number, relationships of a part that is not there, and a comment at the end of the archive.
 //!
 //! Text that Word hides (`vanish`, `specVanish` and hidden rows, also through a style) and
-//! tracked deletions of rows and cells are refused too. The browser's reader would show them,
+//! tracked deletions of rows and cells are refused too, and so are words in a cell that a
+//! merged cell covers. The browser's reader would show them,
 //! and a document without them would have other digests. Other ways to make text hard to see,
 //! such as white or tiny letters, are not looked for. Only DOCX is supported.
 
@@ -537,9 +538,8 @@ fn hides(look: Option<Node<'_, '_>>) -> Result<[Option<bool>; 2]> {
 struct Style {
     kind: String,
     based_on: Option<String>,
-    own: [Option<bool>; 2],
-    /// Anywhere in a table style, its conditions such as the first row included.
-    table: [bool; 2],
+    /// Anywhere in the style, the conditions of a table style such as its first row included.
+    hides: [bool; 2],
     row: bool,
 }
 
@@ -574,16 +574,14 @@ impl Sheet {
                 continue;
             };
             let kind = node.attribute((NS_W, "type")).unwrap_or("paragraph");
-            let own = hides(one(node, "rPr")?)?;
             let mut style = Style {
                 kind: kind.to_owned(),
                 based_on: val(one(node, "basedOn")?)?.map(str::to_owned),
-                own,
-                table: own.map(|hide| hide == Some(true)),
+                hides: hides(one(node, "rPr")?)?.map(|hide| hide == Some(true)),
                 row: says(one(node, "trPr")?, "hidden")? == Some(true),
             };
             for part in all(node, NS_W, "tblStylePr")? {
-                for (slot, hide) in style.table.iter_mut().zip(hides(one(part, "rPr")?)?) {
+                for (slot, hide) in style.hides.iter_mut().zip(hides(one(part, "rPr")?)?) {
                     *slot |= hide == Some(true);
                 }
                 style.row |= says(one(part, "trPr")?, "hidden")? == Some(true);
@@ -598,21 +596,19 @@ impl Sheet {
         Ok(out)
     }
 
-    /// Whether a style, or the default one in its place, hides text and rows.
+    /// Whether a style, or the default one in its place, hides text and rows, or is based on
+    /// one that does. By ECMA-376 Part 1, 17.7.3, a style can show again what the style it is
+    /// based on hides. Readers differ in this, so such a style is not trusted to show it.
     fn hides(&self, kind: &str, id: Option<&str>) -> Result<([bool; 2], bool)> {
         let mut at = id
             .filter(|id| self.styles.get(*id).is_some_and(|style| style.kind == kind))
             .or_else(|| self.defaults.get(kind).map(String::as_str));
-        let (mut own, mut table, mut row) = ([None; 2], [false; 2], false);
+        let (mut hides, mut row) = ([false; 2], false);
         for _ in 0..MAX_STYLE_CHAIN {
             let Some(style) = at.and_then(|id| self.styles.get(id)) else {
-                let own = own.map(|hide| hide == Some(true));
-                return Ok((if kind == "table" { table } else { own }, row));
+                return Ok((hides, row));
             };
-            for (slot, hide) in own.iter_mut().zip(style.own) {
-                *slot = slot.or(hide);
-            }
-            for (slot, hide) in table.iter_mut().zip(style.table) {
+            for (slot, hide) in hides.iter_mut().zip(style.hides) {
                 *slot |= hide;
             }
             row |= style.row;
@@ -648,6 +644,8 @@ impl Styles {
 struct Scope<'s> {
     styles: &'s Styles,
     hides: [bool; 2],
+    /// In a cell that a merged cell covers, or in a table in there.
+    covered: bool,
 }
 
 impl<'s> Scope<'s> {
@@ -656,7 +654,11 @@ impl<'s> Scope<'s> {
         for sheet in &styles.0 {
             hides = [hides[0] || sheet.base[0], hides[1] || sheet.base[1]];
         }
-        Self { styles, hides }
+        Self {
+            styles,
+            hides,
+            covered: false,
+        }
     }
 
     /// Inside something with this style, and whether the style hides rows.
@@ -679,8 +681,32 @@ impl<'s> Scope<'s> {
         Ok(self.with("paragraph", val(path(look, &["pStyle"])?)?)?.0)
     }
 
+    /// Inside a cell. One whose deletion was tracked is refused.
+    fn cell(mut self, tc: Node<'_, '_>) -> Result<Self> {
+        no_alternative(tc, &["tcPr"])?;
+        let Some(look) = one(tc, "tcPr")? else {
+            return Ok(self);
+        };
+        no_alternative(look, &["cellDel", "cellMerge", "vMerge", "hMerge"])?;
+        if one(look, "cellDel")?.is_some() {
+            return Err(Unsupported);
+        }
+        // As in the template cleaner: what does not start a merge continues it. Word leaves
+        // an empty paragraph there. In a tracked merge it is not clear which cell is seen.
+        self.covered |= one(look, "cellMerge")?.is_some();
+        for name in ["vMerge", "hMerge"] {
+            for merge in all(look, NS_W, name)? {
+                self.covered |= val(Some(merge))? != Some("restart");
+            }
+        }
+        Ok(self)
+    }
+
     /// Refuse a run with words that Word does not show.
     fn shows(self, run: Node<'_, '_>) -> Result<()> {
+        if self.covered {
+            return Err(Unsupported);
+        }
         no_alternative(run, &["rPr"])?;
         let look = one(run, "rPr")?;
         if let Some(look) = look {
@@ -725,18 +751,6 @@ fn rows<'a, 'i, 's>(
         }
     }
     Ok((rows, scope))
-}
-
-/// Refuse a cell whose deletion was tracked.
-fn kept(tc: Node<'_, '_>) -> Result<()> {
-    no_alternative(tc, &["tcPr"])?;
-    if let Some(look) = one(tc, "tcPr")? {
-        no_alternative(look, &["cellDel"])?;
-        if one(look, "cellDel")?.is_some() {
-            return Err(Unsupported);
-        }
-    }
-    Ok(())
 }
 
 fn visible(bytes: &[u8], styles: &Styles) -> Result<Document> {
@@ -901,7 +915,7 @@ fn span(tc: Node<'_, '_>) -> Result<u64> {
 
 /// The runs of a cell. Runs of different paragraphs stay apart, even if they look the same.
 fn cell(tc: Node<'_, '_>, scope: Scope<'_>) -> Result<Vec<Run>> {
-    kept(tc)?;
+    let scope = scope.cell(tc)?;
     let plain = |text| Run {
         text,
         marks: Marks::default(),

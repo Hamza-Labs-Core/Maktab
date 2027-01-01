@@ -68,6 +68,14 @@ test("deleted text, comments, notes and properties of a file are never read",asy
 });
 
 // crates/maktab-server/tests/native_review.rs holds the regional server to the same limits.
+test("a cell keeps every run, however many there are",async()=>{
+  const pair="<w:r><w:rPr><w:b/></w:rPr><w:t>a</w:t></w:r><w:r><w:t>b</w:t></w:r>";
+  const {nodes}=await read(word("<w:tbl><w:tr><w:tc><w:p>"+pair.repeat(100000)+"</w:p></w:tc></w:tr></w:tbl>"),"docx");
+  assert.equal(nodes[1].runs.length,200000);
+  assert.equal(nodes[1].text,"ab".repeat(100000));
+  assert.deepEqual(nodes[1].runs.slice(-2),[{text:"a",marks:{bold:"true"}},{text:"b",marks:{}}]);
+});
+
 test("the model stops at five digits of columns and rows and at 1000 units of a style",async()=>{
   const wide=(span:number)=>`<w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="${span}"/></w:tcPr><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>`;
   const rows=(empty:number)=>`<w:tbl>${"<w:tr/>".repeat(empty)}<w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>`;
