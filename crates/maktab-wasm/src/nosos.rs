@@ -35,7 +35,7 @@ use nosos_core::edit::{
     ParaFormatPatch, RunFormatPatch, MAX_INSERT_BYTES,
 };
 use nosos_core::{Block, Cell as TableCell, Document, DocumentLayout, Format, Paragraph};
-use std::cell::{Cell, Ref, RefCell};
+use std::cell::{Cell, OnceCell, Ref, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 use unicode_segmentation::UnicodeSegmentation;
@@ -131,6 +131,8 @@ struct Open {
     shown: Cell<usize>,
     /// Rasters of the pages last in view, oldest first.
     rasters: RefCell<Vec<Raster>>,
+    /// The merge fields of the headers and footers, once somebody asked for them.
+    aside_fields: OnceCell<Vec<String>>,
 }
 
 /// One Nosos session: at most one open document.
@@ -1763,6 +1765,7 @@ impl NososAdapter {
             layouts: Cell::new(0),
             shown: Cell::new(0),
             rasters: RefCell::new(Vec::new()),
+            aside_fields: OnceCell::new(),
         };
         let meta = open.meta();
         self.rich = Some(open);
@@ -1840,6 +1843,7 @@ impl EngineSession for NososAdapter {
             layouts: Cell::new(0),
             shown: Cell::new(0),
             rasters: RefCell::new(Vec::new()),
+            aside_fields: OnceCell::new(),
         };
         let meta = open.meta();
         tracing::info!(

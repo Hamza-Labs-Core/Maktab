@@ -22,7 +22,7 @@ uuid.workspace = true
 # Spreadsheets.
 jadawel-core = { git = "https://github.com/Hamza-Labs-Core/Jadawel", rev = "a33d6888f216f4cddaad000a50a06bbd07a29de3", default-features = false }
 # Word documents.
-nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "0b97419cdbcf8df41076ca3da7eafad0b376e058", default-features = false }
+nosos-core = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "7191c6745d28d3faac33adc672f7011f07f57422", default-features = false }
 # Diagrams.
 rosoom-core = { git = "https://github.com/Hamza-Labs-Core/Rosoom", rev = "f622bd8184829e4439bc2b983794b6ef001b3744", default-features = false }
 # Presentations.

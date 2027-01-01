@@ -3,13 +3,13 @@
 //! A merge field is ordinary text to the page, in the notation of the desktop app, and the
 //! writer makes a Word field of it.
 
-use super::NososAdapter;
+use super::{NososAdapter, Open};
 use maktab_protocol::web::studio::{
     clipped, StudioAsk, StudioView, MAX_STUDIO_COLUMNS, MAX_STUDIO_NAME_BYTES,
 };
 use maktab_protocol::web::{LocalFormat, WebErrorCode};
-use nosos_core::merge::{letters, Recipients};
-use nosos_core::{Block, Document, Paragraph};
+use nosos_core::merge::{discover, letters, Place, Recipients};
+use nosos_core::{Block, Paragraph};
 
 const OPEN: &str = "⟦MERGEFIELD ";
 const CLOSE: char = '⟧';
@@ -29,6 +29,15 @@ fn merge_error(message: &str) -> WebErrorCode {
     }
 }
 
+/// Add a field that is not there yet. The writer finds a column whichever way its name is
+/// written.
+fn note_field(key: &str, used: &mut Vec<String>) {
+    let is_new = !used.iter().any(|known| known.eq_ignore_ascii_case(key));
+    if is_new && !key.is_empty() && key.len() <= MAX_STUDIO_NAME_BYTES {
+        used.push(key.to_owned());
+    }
+}
+
 fn note_fields(paragraph: &Paragraph, used: &mut Vec<String>) {
     let text = super::paragraph_text(paragraph);
     let mut rest = text.as_str();
@@ -37,18 +46,15 @@ fn note_fields(paragraph: &Paragraph, used: &mut Vec<String>) {
             break;
         };
         rest = after;
-        // The writer finds a column whichever way its name is written.
-        let is_new = !used.iter().any(|known| known.eq_ignore_ascii_case(key));
-        if is_new && !key.is_empty() && key.len() <= MAX_STUDIO_NAME_BYTES {
-            used.push(key.to_owned());
-        }
+        note_field(key, used);
     }
 }
 
-/// The merge fields of a letter, each once, in the order they come.
-fn fields_of(doc: &Document) -> Vec<String> {
+/// The merge fields of a letter, each once: those of the text in the order they come, then
+/// those that only the headers and footers have.
+fn fields_of(open: &Open) -> Vec<String> {
     let mut used = Vec::new();
-    for block in &doc.blocks {
+    for block in &open.doc().blocks {
         match block {
             Block::Paragraph(paragraph) => note_fields(paragraph, &mut used),
             Block::Table(rows) => {
@@ -61,8 +67,35 @@ fn fields_of(doc: &Document) -> Vec<String> {
             _ => {}
         }
     }
+    for key in open.aside_fields() {
+        note_field(key, &mut used);
+    }
     used.truncate(MAX_STUDIO_COLUMNS);
     used
+}
+
+impl Open {
+    /// The merge fields of the headers and footers, as the writer of the letters finds them.
+    /// Nothing here changes a header or a footer, and the panel asks after every letter that
+    /// is typed, so the file is made for this only once.
+    fn aside_fields(&self) -> &[String] {
+        if self.format != LocalFormat::Docx {
+            return &[];
+        }
+        if let Some(fields) = self.aside_fields.get() {
+            return fields;
+        }
+        let Ok(letter) = self.saved() else {
+            return &[];
+        };
+        self.aside_fields.get_or_init(|| {
+            let found = discover(&letter).unwrap_or_default().into_iter();
+            found
+                .filter(|(_, places)| places.iter().any(|place| *place != Place::Body))
+                .map(|(key, _)| key)
+                .collect()
+        })
+    }
 }
 
 impl NososAdapter {
@@ -103,7 +136,7 @@ impl NososAdapter {
                 headers.take(MAX_STUDIO_COLUMNS).cloned().collect()
             }),
             rows: list.map_or(0, |list| list.rows.len() as u32),
-            used: fields_of(open.doc()),
+            used: fields_of(open),
         })
     }
 
