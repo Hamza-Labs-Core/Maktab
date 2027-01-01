@@ -4974,7 +4974,7 @@ fn by_letters() -> Vec<(String, bool)> {
     let word = ARABIC_WORD;
     vec![
         (format!("\u{200E}{word}"), false),
-        (format!("\u{200F}River"), true),
+        ("\u{200F}River".to_owned(), true),
         (format!("12 (3) {word} River"), true),
         (format!("12 (3) River {word}"), false),
         ("12 (3)".to_owned(), false),
