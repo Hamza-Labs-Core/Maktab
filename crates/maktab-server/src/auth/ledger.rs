@@ -45,7 +45,7 @@
 use super::store::StoreError;
 use super::MemberStatus;
 use maktab_crypto::{random_array, Mac32, SecureRandom};
-use maktab_protocol::auth::{ClientId, Issuer, Subject, UnixTime};
+use maktab_protocol::auth::{ClientId, Issuer, RegisteredClient, Subject, UnixTime};
 use maktab_protocol::{ActorId, DeviceId, HomeRegion, TenantId};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -192,19 +192,36 @@ pub struct IdentityLedgerEntry {
     pub revocation: IdentityRevocation,
 }
 
+/// Which regional removals a ledger can account for, even when it is empty.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RegionalBindingScope {
+    Unsupported,
+    /// One organization's binding history alongside regional removals for
+    /// the configured web client. Verify the primary before replay.
+    SingleTenant {
+        tenant: TenantId,
+        client: RegisteredClient,
+    },
+    RegionWide,
+}
+
 /// The region's object-locked identity ledger, kept outside PostgreSQL (an object-locked
 /// bucket in the same region). A restore never rolls it back.
 pub trait IdentityLedgerSink: Send + Sync {
     fn region(&self) -> HomeRegion;
-    /// Only a region-wide ledger that retains and returns regional removals
-    /// can establish whether bindings in a backup are still valid.
+    fn regional_binding_scope(&self) -> RegionalBindingScope {
+        RegionalBindingScope::Unsupported
+    }
     fn supports_regional_bindings(&self) -> bool {
-        false
+        self.regional_binding_scope() != RegionalBindingScope::Unsupported
     }
     /// A composite with independently timed histories must replay both in full.
     /// PostgreSQL verifies the supplied snapshot and leaves the time cursor alone.
     fn requires_full_replay(&self) -> bool {
-        false
+        matches!(
+            self.regional_binding_scope(),
+            RegionalBindingScope::SingleTenant { .. }
+        )
     }
     fn append_locked(&self, entry: &IdentityLedgerEntry) -> Result<(), StoreError>;
     fn read_all(&self) -> Result<Vec<IdentityLedgerEntry>, StoreError>;
@@ -264,8 +281,8 @@ impl IdentityLedgerSink for ObjectLockedIdentityLedger {
         self.region
     }
 
-    fn supports_regional_bindings(&self) -> bool {
-        true
+    fn regional_binding_scope(&self) -> RegionalBindingScope {
+        RegionalBindingScope::RegionWide
     }
 
     fn append_locked(&self, entry: &IdentityLedgerEntry) -> Result<(), StoreError> {
