@@ -194,9 +194,29 @@ Press <kbd>Ctrl+Shift+M</kbd>, or run **Data from a sheet and reports** from <kb
 - **Status icon** places a check, warning, error or info badge on the corner of the shape.
 3. Choose **Choose sheet and link…** and pick a `.csv` or `.xlsx` file. Rosoom writes every matched column onto the shape as standard draw.io object data (and Visio shape properties when saved as `.vsdx`), applies your rules and updates the legend with match counts.
 
-Rosoom never stores your local spreadsheet path in the diagram file and never fetches files in the background. When the spreadsheet changes on disk, nothing changes in your diagram until you explicitly choose **Refresh from sheet** (or run **Refresh linked sheet data** from <kbd>Ctrl+K</kbd>).
+Rosoom never stores your local spreadsheet path in the diagram file and never reads the file in the background. When the spreadsheet changes on disk, nothing changes in your diagram until you explicitly choose **Refresh from sheet** (or run **Refresh linked sheet data** from <kbd>Ctrl+K</kbd>).
 
 Choose **Export CSV…** or **Export XLSX…** to save a Shape Data Report of the shapes on the page and all their properties, with UTF-8 or Excel columns in English or Arabic.
+
+## Live data from a web address
+
+A live data link fills shapes from a table at an `https://` address, such as a published sheet, an OData feed or a SharePoint list, and can read it again while the diagram is open.
+
+1. Press <kbd>Ctrl+K</kbd> and run **Live data link**, or choose it in the window of sheet data.
+2. Enter the address. If the server asks for a sign-in, write it in **Sign-in header** as `Name: value` or as a token alone.
+3. Leave **Format** on **Automatic**, or choose CSV, TSV, XLSX, JSON, OData or SharePoint list.
+4. Enter the **Key column** of the table and the **Shape property** that has the same values, such as `label`.
+5. Optional: enter a **Record path** such as `data.items` when the rows are deep inside a JSON answer, and name the **Columns** that you need.
+6. Choose **Refresh now** to see the first rows and which of them match a shape. Nothing changes in the diagram yet.
+7. Choose **Add to canvas** to write the values on the shapes. Data graphic rules of the page are used as well.
+
+After that, **Refresh now** reads the table again. The window counts the rows that were added or updated and those that match no shape. Each refresh that changes something is one step for <kbd>Ctrl+Z</kbd>.
+
+To refresh without asking, choose a time beside **Repeat refresh**. It is off at first and works only while the diagram is open. Each page has its own link, sign-in and time.
+
+When a refresh fails, the last good table stays on the shapes and the window says why. **Unlink** removes the link and keeps the values. **Replace source** lets you choose an XLSX, CSV, TSV or JSON file on this computer in the place of the address.
+
+The sign-in header is kept in memory for this session only. It is never written to a diagram, and it is sent only to the server that you entered. An address that may contain a key is not saved either, so enter it again after you open the diagram. Addresses on this computer or on a private network are refused. A table can have 4,096 rows, 64 columns and 8 MB.
 
 ## Check a diagram against rules
 
@@ -209,5 +229,14 @@ Rosoom checks for:
 - **Gateways and decisions** that have only one outgoing branch or have two or more conditional branches without labels.
 - **Start and end events** where a start shape has incoming connectors or an end shape has outgoing connectors.
 - **Unlabelled shapes** on process steps and decisions that have no text.
+
+In a BPMN diagram it also checks for:
+
+- **Sequence flows between pools**, also to a closed pool, which is drawn empty. Use a message flow, which is dashed, to go from one pool to another.
+- **Message flows inside one pool.** Use a sequence flow there.
+- **Event-based gateways** that lead to anything but a catching event or a receive task, or to a message event and a receive task together. No other sequence flow may lead to those shapes, and the task may have no boundary event.
+- **Boundary events** that a sequence flow leads to.
+- **Compensation events** with a sequence flow to their task. It needs an association, which is dotted.
+- **Empty pools and sub-processes.** A pool that only sends or receives messages may be empty, and so may a sub-process that is drawn closed.
 
 Use <kbd>↑</kbd> and <kbd>↓</kbd> or click any finding to select and pan to the offending shape or connector on the canvas. Press <kbd>Enter</kbd> or choose **Go to item** to close the checker with that item selected ready for editing. Choose **Ignore item** (<kbd>Delete</kbd>) to silence one finding on that cell, **Ignore rule** (<kbd>Shift+Delete</kbd>) to silence that rule on the page, or **Restore ignored** to re-enable ignored page rules. Ignored items are saved cleanly in `.drawio` attributes without affecting draw.io compatibility.

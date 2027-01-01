@@ -35,7 +35,7 @@ An empty window opens, and a line says **Could not open “name”.** Check thes
 
 - The file is still there, and it is a `.pptx`, `.ppt`, `.pptm`, `.ppsx`, `.potx`, `.odp` or `.otp` presentation.
 - For an encrypted `.pptx`, check the password and keyboard language. Encrypted binary `.ppt` files are unsupported.
-- It is not damaged, and it is under 32 MB.
+- It is not damaged, and it is under 32 MB without its video and sound.
 - It has no more than 2,048 slides.
 
 ## A presentation opens for reading only
@@ -87,4 +87,4 @@ See [Save and export](07-save-and-export.md).
 
 ## A clip will not play
 
-Check that ffprobe, ffmpeg and ffplay are available on the system path. Shara2e7 uses these local FFmpeg tools for timing, video and sound. It never downloads software or streams a clip. Check the file in a local player, confirm the end is after the start and try a shorter clip. If the picture moves silently, check mute, volume and the sound output device.
+Without other tools, Shara2e7 reads the length and size of MP4, WebM, WAV and GIF files, and plays WAV sound and GIF pictures. Other clips stay in the presentation with their poster, and the status line says what is missing. To play them, install FFmpeg and check that ffprobe, ffmpeg and ffplay are available on the system path. Shara2e7 never downloads software or streams a clip. Check the file in a local player, confirm the end is after the start and try a shorter clip. If the picture moves silently, check mute, volume and the sound output device.

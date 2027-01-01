@@ -13,6 +13,8 @@ These things do not work in this version of Nosos.
 - **Replace in notes and comments.** The search finds text there. Replace leaves it as it is.
 - **Moving every tracked change between Word and OpenDocument.** Changes to table rows and cells, numbering, page setup, headers and footers, and text that was moved, stay only in the file they came in. So does deleted text that runs over several paragraphs in an OpenDocument file, or that holds a picture, a note or a field. Accept or reject them in the original first.
 - **Other proofing languages.** Spelling, basic grammar and the small offline thesaurus cover English and Arabic. Other language tags are kept in the document.
+- **Equations in an OpenDocument file.** An equation written in Nosos needs a Word file. Save as `.docx`.
+- **Content controls in an OpenDocument file.** Their text stays and becomes ordinary text.
 - **Editing linked charts.** Keep their original workbook and use Word to change its data.
 
 ## Tables and objects

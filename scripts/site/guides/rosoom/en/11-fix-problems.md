@@ -25,7 +25,8 @@ On macOS, the system may warn before the first launch. The archive is not signed
 
 Rosoom says: “Could not open ‘name’. The current diagram is unchanged.”
 
-- Check that the file is a `.drawio`, `.dio`, `.xml`, `.svg`, `.png`, `.vsdx`, `.vsdm`, `.vsd`, `.vstx`, `.vstm`, `.vssx`, `.vssm`, `.odg`, `.fodg`, `.otg`, `.html`, `.excalidraw`, `.graphml`, `.gliffy`, `.gon`, `.lucid`, `.rtb`, `.mmd`, `.dot`, `.gv` or supported diagram `.json` file.
+- Check that the file is a `.drawio`, `.dio`, `.xml`, `.svg`, `.png`, `.pdf`, `.vsdx`, `.vsdm`, `.vsd`, `.vstx`, `.vstm`, `.vssx`, `.vssm`, `.odg`, `.fodg`, `.otg`, `.html`, `.excalidraw`, `.graphml`, `.gliffy`, `.gon`, `.lucid`, `.rtb`, `.mmd`, `.dot`, `.gv` or supported diagram `.json` file.
+- A PDF opens only when it has the diagram inside. See [Edit a PDF again](02-open-and-save.md#edit-a-pdf-again).
 - A file larger than 80 MB is not opened.
 - A damaged file is not opened.
 
@@ -49,7 +50,7 @@ The status bar says **Partial preview: this drawing is very complex.** Rosoom sh
 
 ## A part of a Visio or OpenDocument drawing is missing
 
-The status bar starts with **Not shown:** and lists what this page leaves out, such as unexecuted macros, pictures in EMF, WMF or SVM format, external pictures, 3D scenes, animations, form controls, custom shape formulas, skewed transforms, objects of other programs or unreadable legacy binary records in `.vsd` files. One or two parts are named, more are counted. The rest of the page remains editable. A page with more than 32 MB of data is left out and named too.
+The status bar starts with **Not shown:** and lists what this page leaves out, such as unexecuted macros, pictures in EMF, WMF or SVM format, external pictures, 3D scenes, animations, form controls, custom shapes calculated by formulas, slanted text or pictures, objects of other programs or unreadable legacy binary records in `.vsd` files. LibreOffice calculates many of its own shapes, such as arrows and hexagons. Rosoom shows these in their usual form and lists them too. One or two parts are named, more are counted. The rest of the page remains editable. A page with more than 32 MB of data is left out and named too.
 
 - To see every omitted part, open the original file in Visio or LibreOffice Draw. Rosoom never modifies your original file when you save under a new name, and an `.odg` or `.fodg` with parts that are not shown is always saved under a new name.
 - If **theme colors** are missing, the file names a theme that is not in it, and the shapes are white. Save the file again in Visio.

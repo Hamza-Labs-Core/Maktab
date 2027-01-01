@@ -110,13 +110,13 @@ The Arabic interface uses Arabic-Indic digits and the civil Hijri calendar for a
 
 Click an empty area of the slide to clear the selection. In the inspector, go to **Slide background**. Use <kbd>Tab</kbd> to move between controls and <kbd>Enter</kbd> or <kbd>Space</kbd> to activate a button.
 
-- Choose a solid colour or open **Background styles**. Enter two colours such as `#173B66` and `#FFFFFF`. For a gradient, enter the clockwise angle in degrees and choose **Gradient**. For a pattern, select a preset with the arrow keys and activate the check mark.
+- Choose a solid colour or open **Background styles**. Enter two colours such as `#173B66` and `#FFFFFF`. For a gradient, choose **Linear** and enter the clockwise angle in degrees, or choose **Radial** and where it begins, then choose **Gradient**. For a pattern, select a preset with the arrow keys and activate the check mark.
 - Set **Picture opacity** from 0% (transparent) to 100% (opaque). Choose **Stretch** to fit the slide, **Fill and crop** to preserve proportions and crop the edges, or **Tile** to repeat. Activate the check mark and choose a picture. Changing the writing direction never flips it.
 - **Fit current picture** changes the layout without reopening the image. **Change opacity only** updates its opacity. **Change angle only** keeps the gradient colours.
 - Changes affect this slide. **Apply background to all slides** copies the fill in one step. Undo restores each previous fill.
 - Toggle **Hide background graphics** to hide or show inherited artwork on this slide while keeping the fill.
 
-For the closest match, save as PowerPoint. OpenDocument uses the first and last gradient colours and supports basic hatches. Other patterns become a crosshatch. Fill and crop embeds a cropped picture in OpenDocument.
+For the closest match, save as PowerPoint. OpenDocument keeps all gradient colours, but some programs show only the first and the last. It supports basic hatches. Other patterns become a crosshatch. Fill and crop embeds a cropped picture in OpenDocument.
 
 ## Turn a presentation right to left or left to right
 
@@ -126,7 +126,7 @@ To change only the current slide or selected slides, select their thumbnails. Pr
 
 Objects exchange sides, arrows reverse, and pictures and logos move without flipping. Text and lists change direction, centered and justified text keep their alignment, and table columns read from the new side. Repeating the same direction keeps positions in place. Press <kbd>Ctrl+Z</kbd> once to undo the conversion or <kbd>Ctrl+Y</kbd> to redo it.
 
-Turning a slide reverses horizontal push, wipe, vortex and prism transitions and mirrors motion paths. Vertical transitions and the order and timing of object animations stay the same.
+Turning a slide reverses horizontal push, cover, uncover, wipe, vortex and prism transitions and mirrors motion paths. Vertical transitions and the order and timing of object animations stay the same.
 
 ## Add or edit a link
 
@@ -155,12 +155,13 @@ Press <kbd>Ctrl+Shift+H</kbd> and select **Date**, **Update date automatically**
 Open **Slide layout** and choose **Slide Master**, or press <kbd>Ctrl+Alt+7</kbd> from any editor view. Closing Master View returns you to Normal. Use <kbd>Tab</kbd> or <kbd>Shift+Tab</kbd> to move between controls, the arrow keys to select an entry and <kbd>Enter</kbd> to activate a button. The list groups layouts under their master. The status line announces the selected design and changes.
 
 - Select a master to change shared artwork or a layout to change only slides using that layout. Enter a name and choose **New master**, **New layout**, **Rename** or **Duplicate**. A master copy includes its layouts.
-- Choose **New object**, select a placeholder or shape, and enter its left edge, top edge, width and height in pixels. Set the six-digit colour and font size, then choose **Add object**. **Two content** divides the box into columns. **Comparison** adds headings too. Select an existing object and choose **Update** or **Remove** to change it.
+- Choose **New object**, select a placeholder or shape, and enter its left edge, top edge, width and height in pixels. Set the six-digit colour and font size, then choose **Add object**. **Two content** divides the box into columns. **Comparison** adds headings too. Select an existing object and choose **Update** or **Remove** to change it. Groups, tables and charts of a design are in the list too. You can rename, move, resize and remove them.
 - Enter a full picture path and choose **Add logo** to repeat an image. **Set background** uses the colour field. Individual slide formatting can override a design.
+- Choose **Edit on canvas** to work on the design itself. Insert text, shapes, tables and charts, drag objects to move them and pull a handle to resize them. Hold <kbd>Shift</kbd> to choose several, then **Group** them with <kbd>Ctrl+G</kbd>. The arrow keys move the selection by one pixel, or ten with <kbd>Shift</kbd>, and <kbd>Delete</kbd> removes it. With nothing selected you can set a plain, linear or radial background. Every change shows at once on the slides that use the design, in the colours of their layout, and each one can be undone.
 - Choose **Mirror for RTL** on a layout to create a copy with reflected placeholders and right-to-left paragraphs. **Apply to slide** links the current slide to the layout. To start with its placeholders, close Master View and choose **Add slide with this layout** in **Slide layout**.
 - Reassign slides before deleting their layout or master. Each master needs at least one layout. Use **Undo** or **Redo** to reverse or repeat a change, then **Close Master View** to return to the slide.
 
-PowerPoint saves masters and layouts separately. OpenDocument uses a master page for each layout. Other editors may discard the extra information that groups those pages under one master.
+PowerPoint saves masters and layouts separately. OpenDocument uses a master page for each layout. Groups, tables and charts of a design are saved for other editors to show, and whole for Shara2e7. Other editors may discard the extra information that groups those pages under one master.
 
 ## Arrange slides in Slide Sorter
 

@@ -22,6 +22,22 @@ With the keyboard, use <kbd>↑</kbd> and <kbd>↓</kbd> in the search field and
 
 Rosoom never runs VBA macros in `.vssm` or `.vstm` files and announces when unexecuted macros were skipped.
 
+A stencil can have up to 4,096 masters. The library shows the first 96 of a large stencil. Search to find the others.
+
+## Stencil packs
+
+A stencil pack is one or more Visio stencils that stay installed, so that their shapes are there for every diagram. Press <kbd>Ctrl+K</kbd> and run **Stencil packs**.
+
+1. Choose **Install pack**. Enter the `https://` address of a pack manifest and choose **Download**, or pick files or a folder on this computer. Several `.vssx` and `.vssm` files, or a folder of them, become one pack.
+2. Type in **Search all packs** in English or Arabic. The search covers names, tags and stencils of all packs that are in use.
+3. Choose a shape to place it on the page. Use the page numbers below the shapes to see more of them.
+4. Use the switch of a pack to turn it off without removing it. **Remove** asks first.
+5. Choose **Check update** when the publisher gives an address for updates, then **Update to** to install the new version. A failed update keeps the version that you have.
+
+A pack manifest is a file named `pack.json` with the name, version and publisher of the pack, and the SHA-256 of each stencil. Rosoom checks each file against it before the pack is installed and each time the pack is read. A file that does not match is not used. A pack can have 64 files and 4,096 shapes.
+
+**Macros removed** shows that a stencil has macros. They are never run, and they are not copied to a diagram or an export.
+
 ## Change shape
 
 Select one or more shapes and press <kbd>Shift+F7</kbd> or choose **Change shape** from the command palette. Search in English or Arabic, for example **Diamond** or **معين**. Use <kbd>↑</kbd> and <kbd>↓</kbd> to browse results or <kbd>Tab</kbd> to focus a tile. Press <kbd>Enter</kbd> to apply or <kbd>Esc</kbd> to cancel.

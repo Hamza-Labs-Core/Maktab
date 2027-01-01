@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>الجداول المحورية والاستعلامات والتحليل — دليل جداول</title>
+  <meta name="description" content="جداول: حدّد نطاقًا يشمل العناوين وصف بيانات واحدًا على الأقل. لنفترض أن الأعمدة هي التاريخ والمنطقة والمبيعات والتكلفة بهذا الترتيب. استخدم تواريخ فعلية…" />
+  <meta name="robots" content="max-image-preview:large" />
+  <link rel="canonical" href="https://jadawel.hamzalabs.dev/ar/guide/summaries-and-analysis" />
+  <link rel="alternate" hreflang="en" href="https://jadawel.hamzalabs.dev/guide/summaries-and-analysis" />
+  <link rel="alternate" hreflang="ar" href="https://jadawel.hamzalabs.dev/ar/guide/summaries-and-analysis" />
+  <link rel="alternate" hreflang="x-default" href="https://jadawel.hamzalabs.dev/guide/summaries-and-analysis" />
+  <meta property="og:url" content="https://jadawel.hamzalabs.dev/ar/guide/summaries-and-analysis" />
+  <meta property="og:locale" content="ar_AR" />
+  <meta property="og:locale:alternate" content="en_US" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="مكتب" />
+  <meta property="og:title" content="الجداول المحورية والاستعلامات والتحليل — دليل جداول" />
+  <meta property="og:description" content="جداول: حدّد نطاقًا يشمل العناوين وصف بيانات واحدًا على الأقل. لنفترض أن الأعمدة هي التاريخ والمنطقة والمبيعات والتكلفة بهذا الترتيب. استخدم تواريخ فعلية…" />
+  <meta property="og:image" content="https://jadawel.hamzalabs.dev/img/og-jadawel-ar.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="أيقونة جداول: أوراق عمل من اليمين مع تقويم أم القرى وشريط صيغ" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="الجداول المحورية والاستعلامات والتحليل — دليل جداول" />
+  <meta name="twitter:description" content="جداول: حدّد نطاقًا يشمل العناوين وصف بيانات واحدًا على الأقل. لنفترض أن الأعمدة هي التاريخ والمنطقة والمبيعات والتكلفة بهذا الترتيب. استخدم تواريخ فعلية…" />
+  <meta name="twitter:image" content="https://jadawel.hamzalabs.dev/img/og-jadawel-ar.png" />
+  <link rel="icon" type="image/svg+xml" href="../../img/jadawel.svg" />
+  <script>(function(){try{var p=new URLSearchParams(location.search);var q=p.get('theme');var s=localStorage.getItem('maktab_theme');var t=(q==='light'||q==='dark')?q:((s==='light'||s==='dark')?s:((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark'));document.documentElement.setAttribute('data-theme',t);if(t==='light')document.documentElement.classList.add('theme-init');}catch(e){}})();</script>
+  <link rel="stylesheet" href="../../site.css" />
+  <link rel="stylesheet" href="../../guide.css" />
+  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"جداول","item":"https://jadawel.hamzalabs.dev/ar/"},{"@type":"ListItem","position":2,"name":"دليل جداول","item":"https://jadawel.hamzalabs.dev/ar/guide/"},{"@type":"ListItem","position":3,"name":"الجداول المحورية والاستعلامات والتحليل","item":"https://jadawel.hamzalabs.dev/ar/guide/summaries-and-analysis"}]}]}</script>
+</head>
+<body class="app-jadawel guide" data-fixed-lang="ar" data-asset-prefix="../../" data-link-root="../../">
+
+  <a class="skip-link" href="#main">تخطّي إلى المحتوى</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand-cluster">
+        <a class="suite-back" href="https://maktab.hamzalabs.dev/">
+          <img src="../../img/maktab.svg" alt="" width="20" height="20" />
+          مكتب
+        </a>
+        <span class="brand-sep" aria-hidden="true">/</span>
+        <a class="brand" href="../">
+          <img src="../../img/jadawel.svg" alt="" width="32" height="32" />
+          جداول
+        </a>
+      </div>
+
+      <nav class="main-nav" aria-label="التنقل الرئيسي">
+        <div class="apps-menu-wrap">
+          <button type="button" class="nav-trigger" id="apps-menu-btn" aria-expanded="false" aria-controls="apps-dropdown">
+            <span>التطبيقات</span>
+            <svg class="nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          </button>
+          <div class="apps-dropdown" id="apps-dropdown" hidden>
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/ar/">
+              <img src="../../img/nosos.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>نصوص</strong>
+                <span class="drop-line">اكتب تقاريرك بالعربية والإنجليزية في صفحة واحدة</span>
+              </span>
+            </a><a class="dropdown-app" href="../">
+              <img src="../../img/jadawel.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>جداول</strong>
+                <span class="drop-line">أوراق عمل من اليمين مع تقويم أم القرى وشريط صيغ</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/ar/">
+              <img src="../../img/shara2e7.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>شرائح</strong>
+                <span class="drop-line">عروض عربية من اليمين وملاحظات متحدث في نافذة مستقلة</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/ar/">
+              <img src="../../img/rosoom.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>رسوم</strong>
+                <span class="drop-line">ارسم مسارات العمل والموافقات بأسهم وتسميات عربية</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/ar/">
+              <img src="../../img/wathaeq.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>وثائق</strong>
+                <span class="drop-line">اقرأ العقود وابحث فيها بالعربية وضع علامة مائية</span>
+              </span>
+            </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/bareed/">
+              <img src="../../img/bareed.svg" alt="" width="30" height="30" />
+              <span>
+                <strong>بريد</strong>
+                <span class="drop-line">بريدك وتقويمك وقواعدك محفوظة مشفّرة على جهازك</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <a class="nav-link" href="./" aria-current="page">الدليل</a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/web/">
+          <span>مكتب على الويب</span>
+          <span class="nav-dev-tag">نسخة تجريبية</span>
+        </a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/downloads/">التنزيل</a>
+        <a class="nav-link" href="https://maktab.hamzalabs.dev/help/">المساعدة</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="chip-btn" id="lang-toggle" href="../../guide/summaries-and-analysis" hreflang="en" lang="en" aria-label="Switch language to English">English</a>
+        <button type="button" class="chip-btn" id="theme-toggle" aria-pressed="false" aria-label="التبديل إلى المظهر الفاتح">
+          <svg id="theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <span id="theme-toggle-text">فاتح</span>
+        </button>
+        <button type="button" class="chip-btn mobile-menu-btn" id="mobile-menu-btn" aria-expanded="false" aria-controls="mobile-drawer" aria-label="فتح القائمة">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+          <span>القائمة</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-drawer" id="mobile-drawer" hidden>
+      <div class="container">
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">التطبيقات الستة</div>
+          <div class="mobile-apps-grid">
+            <a class="dropdown-app" href="https://nosos.hamzalabs.dev/ar/">
+              <img src="../../img/nosos.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>نصوص</strong>
+                <span class="drop-line">المستندات</span>
+              </span>
+            </a><a class="dropdown-app" href="../">
+              <img src="../../img/jadawel.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>جداول</strong>
+                <span class="drop-line">الجداول الحسابية</span>
+              </span>
+            </a><a class="dropdown-app" href="https://shara2e7.hamzalabs.dev/ar/">
+              <img src="../../img/shara2e7.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>شرائح</strong>
+                <span class="drop-line">العروض التقديمية</span>
+              </span>
+            </a><a class="dropdown-app" href="https://rosoom.hamzalabs.dev/ar/">
+              <img src="../../img/rosoom.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>رسوم</strong>
+                <span class="drop-line">المخططات</span>
+              </span>
+            </a><a class="dropdown-app" href="https://wathaeq.hamzalabs.dev/ar/">
+              <img src="../../img/wathaeq.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>وثائق</strong>
+                <span class="drop-line">ملفات PDF</span>
+              </span>
+            </a><a class="dropdown-app" href="https://maktab.hamzalabs.dev/bareed/">
+              <img src="../../img/bareed.svg" alt="" width="28" height="28" />
+              <span>
+                <strong>بريد</strong>
+                <span class="drop-line">البريد والتقويم</span>
+              </span>
+            </a>
+          </div>
+        </div>
+        <div class="mobile-drawer-group">
+          <div class="mobile-drawer-title">المزيد</div>
+          <div class="mobile-links">
+            <a href="./" aria-current="page"><span>دليل جداول</span></a>
+            <a href="https://maktab.hamzalabs.dev/"><span>الرئيسية</span></a>
+            <a href="https://maktab.hamzalabs.dev/web/">
+              <span>مكتب على الويب</span>
+              <span class="nav-dev-tag">نسخة تجريبية</span>
+            </a>
+            <a href="https://maktab.hamzalabs.dev/downloads/"><span>التنزيل</span></a>
+            <a href="https://maktab.hamzalabs.dev/help/"><span>المساعدة</span></a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+
+    <div class="container guide-layout has-toc">
+      <div class="guide-side">
+      <form class="guide-search" role="search" data-none="لا توجد نتائج" data-one="نتيجة واحدة" data-many="عدد النتائج: {}" hidden>
+        <input type="search" aria-label="ابحث في الدليل" placeholder="ابحث في الدليل" autocomplete="off" spellcheck="false" />
+        <p class="sr-only" role="status"></p>
+        <ol class="guide-results" hidden></ol>
+      </form>
+      <nav class="guide-nav" aria-label="المحتويات">
+        <a class="guide-nav-title" href="./">دليل جداول</a>
+        <ol><li><a href="start-here">ابدأ من هنا</a></li><li><a href="open-and-save">الفتح والحفظ</a></li><li><a href="enter-and-edit">إدخال البيانات وتحريرها</a></li><li><a href="formulas">الصيغ والدوال</a></li><li><a href="financial-and-auditing">الدوال المالية وتدقيق الصيغ</a></li><li><a href="format-cells">تنسيق الخلايا</a></li><li><a href="sheets-rows-and-columns">الأوراق والصفوف والأعمدة</a></li><li><a href="sort-filter-and-charts">الفرز والتصفية والجداول والمخططات</a></li><li><a href="charts-and-shapes">المخططات والصور والأشكال</a></li><li><a href="summaries-and-analysis" aria-current="page">الجداول المحورية والاستعلامات والتحليل</a></li><li><a href="find-and-copy">البحث والاستبدال والنسخ واللصق</a></li><li><a href="settings-and-themes">الإعدادات واللوحات والتكبير</a></li><li><a href="keyboard-shortcuts">اختصارات لوحة المفاتيح</a></li><li><a href="not-supported-yet">ما غير مدعوم بعد</a></li><li><a href="fix-problems">حل المشكلات</a></li></ol>
+      </nav>
+      </div>
+      <div class="guide-main">
+        <details class="guide-fold"><summary>المحتويات</summary><ol><li><a href="start-here">ابدأ من هنا</a></li><li><a href="open-and-save">الفتح والحفظ</a></li><li><a href="enter-and-edit">إدخال البيانات وتحريرها</a></li><li><a href="formulas">الصيغ والدوال</a></li><li><a href="financial-and-auditing">الدوال المالية وتدقيق الصيغ</a></li><li><a href="format-cells">تنسيق الخلايا</a></li><li><a href="sheets-rows-and-columns">الأوراق والصفوف والأعمدة</a></li><li><a href="sort-filter-and-charts">الفرز والتصفية والجداول والمخططات</a></li><li><a href="charts-and-shapes">المخططات والصور والأشكال</a></li><li><a href="summaries-and-analysis" aria-current="page">الجداول المحورية والاستعلامات والتحليل</a></li><li><a href="find-and-copy">البحث والاستبدال والنسخ واللصق</a></li><li><a href="settings-and-themes">الإعدادات واللوحات والتكبير</a></li><li><a href="keyboard-shortcuts">اختصارات لوحة المفاتيح</a></li><li><a href="not-supported-yet">ما غير مدعوم بعد</a></li><li><a href="fix-problems">حل المشكلات</a></li></ol></details>
+        <details class="guide-fold guide-fold-toc"><summary>في هذه الصفحة</summary><ul><li class="toc-2"><a href="#مبيعات-كل-شهر-كنسبة-من-الإجمالي">مبيعات كل شهر كنسبة من الإجمالي</a></li><li class="toc-2"><a href="#الحصول-على-بيانات-من-الملفات-والمجلدات">الحصول على بيانات من الملفات والمجلدات</a></li><li class="toc-3"><a href="#تكرار-تحويل-البيانات">تكرار تحويل البيانات</a></li><li class="toc-3"><a href="#محرر-الاستعلامات">محرر الاستعلامات</a></li><li class="toc-3"><a href="#التجميع-والتفكيك-في-الاستعلام">التجميع والتفكيك في الاستعلام</a></li><li class="toc-3"><a href="#تسجيل-إجراءات-الورقة-وتشغيلها">تسجيل إجراءات الورقة وتشغيلها</a></li><li class="toc-3"><a href="#مراجعة-المصادر-وتحديثها">مراجعة المصادر وتحديثها</a></li><li class="toc-2"><a href="#تلخيص-السجلات-حسب-الحقول">تلخيص السجلات حسب الحقول</a></li><li class="toc-3"><a href="#القيم-والحقول-المحسوبة">القيم والحقول المحسوبة</a></li><li class="toc-3"><a href="#مقسمات-طرق-العرض">مقسّمات طرق العرض</a></li><li class="toc-3"><a href="#المخططات-الزمنية">المخططات الزمنية</a></li><li class="toc-2"><a href="#تجميع-الصفوف-والأعمدة">تجميع الصفوف والأعمدة</a></li><li class="toc-2"><a href="#الإجماليات-الفرعية-ودمج-البيانات">الإجماليات الفرعية ودمج البيانات</a></li><li class="toc-2"><a href="#تحديد-السعر-بالبحث-عن-الهدف">تحديد السعر بالبحث عن الهدف</a></li><li class="toc-2"><a href="#مقارنة-الأسعار-بجدول-البيانات">مقارنة الأسعار بجدول البيانات</a></li><li class="toc-2"><a href="#حفظ-السيناريوهات-ومقارنتها">حفظ السيناريوهات ومقارنتها</a></li><li class="toc-2"><a href="#التنبؤ-بالقيم-المقبلة">التنبؤ بالقيم المقبلة</a></li></ul></details>
+        <article class="guide-article">
+          <p class="guide-crumb"><a href="./">دليل جداول</a></p>
+<h1 id="الجداول-المحورية-والاستعلامات-والتحليل">الجداول المحورية والاستعلامات والتحليل</h1>
+<h2 id="مبيعات-كل-شهر-كنسبة-من-الإجمالي">مبيعات كل شهر كنسبة من الإجمالي <a class="guide-anchor" href="#مبيعات-كل-شهر-كنسبة-من-الإجمالي" aria-label="رابط هذا القسم: مبيعات كل شهر كنسبة من الإجمالي">#</a></h2>
+<p>حدّد نطاقًا يشمل العناوين وصف بيانات واحدًا على الأقل. لنفترض أن الأعمدة هي التاريخ والمنطقة والمبيعات والتكلفة بهذا الترتيب. استخدم تواريخ فعلية في الخلايا. اضغط <kbd>Ctrl+Shift+K</kbd> واختر <strong>إنشاء جدول محوري</strong> واكتب <code dir="ltr">1 3 month grand slicer=2 timeline=1 chart</code> ثم اضغط <kbd>Enter</kbd>. تظهر حصة كل شهر من المبيعات بعد التصفية. إذا بلغت مبيعات يناير ٤٠ وفبراير ٦٠ فسترى ٤٠٪ و٦٠٪.</p>
+<ul><li>ابدأ ترقيم أعمدة التحديد من 1. الرقم الأول لحقل الصفوف والثاني لحقل الجمع. اكتب <code dir="ltr">3-4</code> لطرح التكلفة من المبيعات. يمكنك الجمع بين عمودين بإحدى العمليات <code dir="ltr">+</code> أو <code dir="ltr">-</code> أو <code dir="ltr">*</code> أو <code dir="ltr">/</code>. تُحسب أخطاء العملية بصفر.</li><li>اختر <code dir="ltr">year</code> للسنة أو <code dir="ltr">quarter</code> للربع أو <code dir="ltr">month</code> للشهر أو <code dir="ltr">day</code> لليوم أو <code dir="ltr">hijri</code> لأشهر أم القرى. في الواجهة العربية تبدأ الورقة من اليمين وتظهر أسماء الأشهر الهجرية بالعربية. تجمع <code dir="ltr">bin=20</code> الأعداد من صفر إلى أقل من ٢٠ ثم من ٢٠ إلى أقل من ٤٠ وهكذا. أضف <code dir="ltr">desc</code> للترتيب التنازلي.</li><li>أضف <code dir="ltr">columns=2</code> لعرض المناطق في أعمدة أو <code dir="ltr">then=2</code> لإضافة حقل صفوف ثانٍ. يدمج <code dir="ltr">compact</code> التسميتين ويعرض <code dir="ltr">outline</code> التسمية الرئيسية مرة واحدة ويكررها <code dir="ltr">tabular</code> في كل صف. أضف <code dir="ltr">accent</code> لتلوين العناوين.</li><li>اختر <code dir="ltr">sum</code> للمجموع أو <code dir="ltr">grand</code> للنسبة من الإجمالي العام أو <code dir="ltr">row</code> للنسبة من مجموع الصف أو <code dir="ltr">column</code> للنسبة من مجموع العمود. إذا كان المقام صفرًا فالنتيجة صفر. يعرض <code dir="ltr">difference</code> الفرق عن الصف السابق ويبدأ بصفر، ويعرض <code dir="ltr">running</code> المجموع التراكمي.</li><li>مع <code dir="ltr">slicer=2</code> حدّد <bdi dir="ltr">B1</bdi> وافتح قائمة الخلية لاختيار المنطقة. مع <code dir="ltr">timeline=1</code> اختر تاريخ البداية في <bdi dir="ltr">D1</bdi> والنهاية في <bdi dir="ltr">F1</bdi>. امسح الخلية لإلغاء القيد. تتغير الأرقام ومخطط الأعمدة معًا وتظهر المجموعات الخالية بصفر.</li><li>حدّد قيمة واضغط <kbd>Ctrl+Shift+K</kbd> واختر <strong>عرض تفاصيل الجدول المحوري</strong>. تظهر سجلات المجموعة المطابقة في ورقة جديدة قبل حساب النسب أو التراكم.</li></ul>
+<p>احفظ بصيغة <bdi dir="ltr">XLSX</bdi>. يكتب جداول صيغًا وقوائم ومخططًا مرتبطًا بالخلايا. يعيد <bdi dir="ltr">Excel</bdi> حساب الصيغ وليس في هذا النوع من التقارير تحديث للجدول المحوري ولا بطاقات مقسّمات، فاستخدم لهما <a href="#تلخيص-السجلات-حسب-الحقول">تلخيص السجلات حسب الحقول</a>. أنشئ تقريرًا جديدًا بعد تغيير مفاتيح التجميع أو إضافة سجلات. اترك صفوف الحساب المخفية في مكانها. الحد الأقصى ١٠ آلاف صف و٢٥٦ حقلًا و٥٠ ألف خلية بيانات و١٠ آلاف قيمة ناتجة. يدعم المخطط ١٢ سلسلة و٤٠٩٦ مجموعة.</p>
+<h2 id="الحصول-على-بيانات-من-الملفات-والمجلدات">الحصول على بيانات من الملفات والمجلدات <a class="guide-anchor" href="#الحصول-على-بيانات-من-الملفات-والمجلدات" aria-label="رابط هذا القسم: الحصول على بيانات من الملفات والمجلدات">#</a></h2>
+<p>اضغط <kbd>Ctrl+Shift+K</kbd> واختر <strong>الحصول على بيانات</strong> ثم اضغط <kbd>Enter</kbd>. اكتب المسار الكامل واضغط <kbd>Enter</kbd> لقراءته. يضع جداول القيم في ورقة جديدة بدءًا من الخلية <bdi dir="ltr">A1</bdi>. يجب أن يكون لكل عمود عنوان غير فارغ وغير مكرر في الصف الأول.</p>
+<ul><li>أدخل مسار ملف <bdi dir="ltr">CSV</bdi> أو <bdi dir="ltr">TSV</bdi> مثل <bdi dir="ltr">C:</bdi>\<bdi dir="ltr">Sales</bdi>\<bdi dir="ltr">April.csv</bdi>. يمكن أن يكون النص العربي بترميز <bdi dir="ltr">UTF-8</bdi> أو <bdi dir="ltr">UTF-16</bdi> أو <bdi dir="ltr">Windows-1256</bdi>.</li><li>لاختيار ورقة في مصنف <bdi dir="ltr">XLSX</bdi> أو <bdi dir="ltr">ODS</bdi>، أضف خطًا عموديًا ثم اسم الورقة مثل <bdi dir="ltr">C:</bdi>\<bdi dir="ltr">Sales</bdi>\<bdi dir="ltr">April.xlsx</bdi>|الطلبات. يمكنك أيضًا تحديد اسم جدول <bdi dir="ltr">Excel</bdi>. إذا تركت الاسم فارغًا يستخدم جداول أول ورقة ظاهرة.</li><li>أدخل مسار مجلد لدمج ما يصل إلى 256 ملفًا مدعومًا بترتيب أسماء الملفات. يطابق جداول الأعمدة حسب عناوينها حتى إذا اختلف ترتيبها. احفظ المصنف الناتج والملفات الأخرى خارج المجلد.</li></ul>
+<h3 id="تكرار-تحويل-البيانات">تكرار تحويل البيانات <a class="guide-anchor" href="#تكرار-تحويل-البيانات" aria-label="رابط هذا القسم: تكرار تحويل البيانات">#</a></h3>
+<p>لاستخدام جدول في المصنف نفسه، اكتب <code dir="ltr">table:Items</code> مع استبدال <bdi dir="ltr">Items</bdi> باسم الجدول. لاستيراد <bdi dir="ltr">JSON</bdi>، اختر ملفًا واحدًا بترميز <bdi dir="ltr">UTF-8</bdi> وحجم لا يتجاوز 8 ميبيبايت. ضع فيه مصفوفة من الكائنات لها المفاتيح نفسها وقيمها نصوص أو أرقام أو قيم منطقية أو <bdi dir="ltr">null</bdi>. يرتب جداول الأعمدة حسب المفاتيح.</p>
+<p>لتكرار الخطوات مع كل تحديث، أضف خطين عموديين بعد المسار أو اسم الجدول ثم اكتب مصفوفة <bdi dir="ltr">JSON</bdi>. إذا اخترت ورقة أو جدولًا من مصنف آخر، فاكتب اسمه بين الخطين. ينظف هذا المثال أسماء المدن ثم يفرز الصفوف حسب المبيعات.</p>
+<ul><li><code dir="ltr">table:Items||[{&quot;TrimClean&quot;:{&quot;column&quot;:&quot;City&quot;}},{&quot;SortRows&quot;:{&quot;column&quot;:&quot;Sales&quot;,&quot;descending&quot;:true}}]</code></li></ul>
+<p>يمكنك جمع 64 خطوة على الأكثر. استخدم أسماء الأعمدة كما صارت بعد الخطوة السابقة.</p>
+<ul><li><code dir="ltr">{&quot;FilterRows&quot;:{&quot;column&quot;:&quot;Sales&quot;,&quot;op&quot;:&quot;Greater&quot;,&quot;value&quot;:&quot;10&quot;}}</code> يُبقي المبيعات التي تزيد على 10. للمقارنة يمكنك أيضًا استخدام <code dir="ltr">Less</code> أو <code dir="ltr">Equal</code> أو <code dir="ltr">NotEqual</code> أو <code dir="ltr">Contains</code>.</li><li><code dir="ltr">{&quot;SelectColumns&quot;:{&quot;columns&quot;:[&quot;City&quot;,&quot;Sales&quot;]}}</code> يُبقي العمودين بهذا الترتيب.</li><li><code dir="ltr">{&quot;RenameColumn&quot;:{&quot;column&quot;:&quot;City&quot;,&quot;new&quot;:&quot;Town&quot;}}</code> يغيّر العنوان.</li><li><code dir="ltr">{&quot;SplitColumn&quot;:{&quot;column&quot;:&quot;Code&quot;,&quot;delimiter&quot;:&quot;-&quot;,&quot;new&quot;:&quot;Part&quot;}}</code> ينقل النص بعد الشرطة الأولى إلى عمود مجاور.</li><li><code dir="ltr">{&quot;ChangeType&quot;:{&quot;column&quot;:&quot;Sales&quot;,&quot;to&quot;:&quot;Number&quot;}}</code> يقرأ الأعداد التي تستخدم النقطة العشرية. يمكنك أيضًا اختيار <code dir="ltr">Text</code> للنص أو <code dir="ltr">Boolean</code> للقيم المنطقية.</li><li><code dir="ltr">{&quot;GroupByAggregate&quot;:{&quot;key&quot;:&quot;City&quot;,&quot;column&quot;:&quot;Sales&quot;,&quot;op&quot;:&quot;Sum&quot;,&quot;new&quot;:&quot;Total&quot;}}</code> يجمع المبيعات لكل مدينة. يمكنك أيضًا اختيار <code dir="ltr">Count</code> للعدد أو <code dir="ltr">Average</code> للمتوسط أو <code dir="ltr">Min</code> للأصغر أو <code dir="ltr">Max</code> للأكبر.</li><li><code dir="ltr">{&quot;RemoveDuplicates&quot;:{&quot;columns&quot;:[&quot;City&quot;,&quot;Sales&quot;]}}</code> يُبقي الصف الأول لكل زوج من القيم.</li></ul>
+<h3 id="محرر-الاستعلامات">محرر الاستعلامات <a class="guide-anchor" href="#محرر-الاستعلامات" aria-label="رابط هذا القسم: محرر الاستعلامات">#</a></h3>
+<p>اضغط <kbd>Ctrl+Shift+K</kbd> واختر <strong>محرر الاستعلامات</strong> لكتابة الخطوات نصًا ولضم الجداول بعضها إلى بعض.</p>
+<ol><li>اكتب في <strong>المصدر</strong> المسار الكامل لملف أو مجلد، أو <code dir="ltr">table:</code> ثم اسم جدول أو نطاق مسمى في هذا المصنف. لملف مصنف اكتب اسم الورقة في <strong>الورقة</strong>. ولتغيير استعلام موجود حدّده من القائمة.</li><li>اختر <strong>البدء من هذا المصدر</strong>. تظهر الأسطر الأولى.</li><li>عدّل الخطوات. تخبرك <strong>تجربة الخطوات</strong> بعدد الصفوف والأعمدة الناتجة دون تغيير المصنف.</li><li>اختر <strong>تحميل</strong> لإنشاء ورقة جديدة، أو <strong>تطبيق</strong> لتغيير الاستعلام المحدد.</li></ol>
+<p>تُكتب الخطوات بلغة <bdi dir="ltr">Power Query</bdi>. لكل خطوة اسم، وتعمل على نتيجة الخطوة السابقة. ضع فاصلة إنجليزية بعد كل خطوة عدا الأخيرة، واكتب اسم الخطوة الأخيرة تحت <code dir="ltr">in</code>. تُبقي هاتان الخطوتان الطلبات الكبيرة وتضيفان عمودًا للضريبة.</p>
+<ul><li><code dir="ltr">Large = Table.SelectRows(Source, each [Sales] &gt; 10 and [City] &lt;&gt; null),</code></li><li><code dir="ltr">Taxed = Table.AddColumn(Large, &quot;Tax&quot;, each if [Sales] &gt; 100 then [Sales] * 0.15 else 0)</code></li></ul>
+<p>يمكنك اختيار الأعمدة وحذفها وتسميتها وإضافتها وتغيير قيمها، وتصفية الصفوف وفرزها وتجميعها، وإبقاء الصفوف الأولى أو تخطيها، وإزالة التكرار. تعرف صيغ الصفوف العمليات الحسابية والمقارنات و<code dir="ltr">and</code> و<code dir="ltr">or</code> و<code dir="ltr">not</code> و<code dir="ltr">??</code> و<code dir="ltr">if … then … else …</code>، ودوال النص <code dir="ltr">Text.Trim</code> و<code dir="ltr">Text.Upper</code> و<code dir="ltr">Text.Lower</code> و<code dir="ltr">Text.Contains</code> و<code dir="ltr">Text.StartsWith</code> و<code dir="ltr">Text.Replace</code>. لا تعمل هنا دوال <bdi dir="ltr">Power Query</bdi> الأخرى. لا يتصل المحرر بالإنترنت، ولا يقرأ إلا المصدر الذي تكتبه وهذا المصنف.</p>
+<p>لإضافة أعمدة من جدول آخر اختر <strong>دمج</strong> بجانب الخطوات. حدّد الجدول الآخر والصفوف التي تبقى، ثم اكتب أعمدة المطابقة مثل <code dir="ltr">Customer</code>. افصل بين الأعمدة بفاصلة. وإذا اختلفت أسماؤها في الجدول الآخر فاكتبها أيضًا. ثم اختر <strong>إضافة خطوة الدمج</strong>. ولوضع صفوف جدول آخر تحت هذه الصفوف اختر <strong>إلحاق</strong> ثم <strong>إضافة خطوة الإلحاق</strong>.</p>
+<p>يقرأ الدمج قيم الجدول الآخر كما هي في تلك اللحظة. إذا تغيرت فحدّث الاستعلام.</p>
+<h3 id="التجميع-والتفكيك-في-الاستعلام">التجميع والتفكيك في الاستعلام <a class="guide-anchor" href="#التجميع-والتفكيك-في-الاستعلام" aria-label="رابط هذا القسم: التجميع والتفكيك في الاستعلام">#</a></h3>
+<p>تغيّر الأداتان الأخريان بجانب الخطوات شكل الجدول.</p>
+<ul><li>تُنشئ أداة <strong>تجميع</strong> صفًا واحدًا لكل مجموعة. اكتب أعمدة المجموعات، واختر دالة مثل <strong>المجموع</strong> وعمودًا، واكتب اسم العمود الجديد. ثم اختر <strong>إضافة خطوة التجميع</strong>. كرّر ذلك للمجموعات نفسها لإضافة عمود آخر.</li><li>تحوّل أداة <strong>تفكيك</strong> الأعمدة إلى صفوف، فتصبح أعمدة الأشهر الاثنا عشر مثلًا عمودًا للأشهر وعمودًا للقيم. اكتب الأعمدة واختر <strong>هذه الأعمدة</strong> لتحويلها، أو <strong>ما عداها</strong> لإبقائها وتحويل البقية. ثم اختر <strong>إضافة خطوة التفكيك</strong>. لا تضيف الخلايا الفارغة صفوفًا.</li></ul>
+<p>إذا كانت في الخطوات ملاحظات بعد <code dir="ltr">//</code> أو بين <code dir="ltr">/*</code> و<code dir="ltr">*/</code>، فإن الأداة تعيد كتابة الخطوات من دونها، ولذلك يسألك جداول أولًا. اختر <strong>حذف الملاحظات</strong> للمتابعة أو <strong>إبقاؤها</strong> لترك الخطوات كما هي.</p>
+<h3 id="تسجيل-إجراءات-الورقة-وتشغيلها">تسجيل إجراءات الورقة وتشغيلها <a class="guide-anchor" href="#تسجيل-إجراءات-الورقة-وتشغيلها" aria-label="رابط هذا القسم: تسجيل إجراءات الورقة وتشغيلها">#</a></h3>
+<p>اختر <strong>بدء تسجيل إجراءات الورقة</strong> من حقل الأوامر. أدخل قيمًا أو امسح خلايا أو استخدم الخط الغامق أو المائل أو افرز الصفوف من قائمة التصفية على الورقة نفسها. يتخطى جداول الصيغ والأوامر الأخرى. اختر <strong>حفظ التسجيل</strong> وراجع الخطوات ثم اكتب اسمًا جديدًا. يحذف <strong>إلغاء التسجيل</strong> التسجيل ويُبقي تعديلاتك.</p>
+<p>اختر <strong>مراجعة تسجيل وتشغيله</strong> لعرض الأسماء والقيم وعناوين الخلايا المحفوظة. اكتب اسمًا لتشغيل التسجيل على العناوين نفسها. ينقل الفرز الصفوف كاملة. اضغط <kbd>Ctrl+Z</kbd> مرة واحدة للتراجع عن التشغيل. يتسع التسجيل لما يصل إلى 128 إجراءً وتشترك تسجيلات الورقة في حد قدره 24 كيبيبايت. احفظ بصيغة <bdi dir="ltr">XLSX</bdi> للاحتفاظ بالتسجيلات وقيمها. لا تعمل التسجيلات عند فتح المصنف.</p>
+<h3 id="مراجعة-المصادر-وتحديثها">مراجعة المصادر وتحديثها <a class="guide-anchor" href="#مراجعة-المصادر-وتحديثها" aria-label="رابط هذا القسم: مراجعة المصادر وتحديثها">#</a></h3>
+<p>اضغط <kbd>Ctrl+Shift+K</kbd> واختر <strong>الاستعلامات والاتصالات</strong>. استخدم <kbd>Page Up</kbd> و<kbd>Page Down</kbd> لمراجعة المسار والوجهة وعدد الصفوف والحالة لكل مصدر. تعني حالة «محفوظ» أنك ترى البيانات المحفوظة. لا يقرأ جداول المصادر عند فتح المصنف أو القائمة. تظهر اتصالات <bdi dir="ltr">Excel</bdi> والمصنفات المرتبطة للاطلاع عليها.</p>
+<p>اكتب رقم المصدر واضغط <kbd>Enter</kbd> لاستبدال القيم المستوردة. لتحديث كل المصادر المرقمة معًا اختر <strong>تحديث الكل</strong> وراجع المسارات ثم اضغط <kbd>Enter</kbd>. للإلغاء اضغط <kbd>Esc</kbd>. حدّث المسارات التي تثق بها فقط. إذا فُقد ملف أو اختلفت العناوين تبقى البيانات كما هي. للتراجع عن تحديث ناجح اضغط <kbd>Ctrl+Z</kbd>.</p>
+<p>احفظ المصنف بصيغة <bdi dir="ltr">XLSX</bdi> للاحتفاظ بمسارات المصادر والخطوات. يتضمن استيراد <bdi dir="ltr">CSV</bdi> و<bdi dir="ltr">TSV</bdi> من دون تحويل اتصالًا نصيًا في <bdi dir="ltr">Excel</bdi> أيضًا. حدّث البيانات المحوّلة في جداول. استخدم جداول لتحديث المجلدات والمصنفات. راجع المسارات قبل مشاركة المصنف.</p>
+<h2 id="تلخيص-السجلات-حسب-الحقول">تلخيص السجلات حسب الحقول <a class="guide-anchor" href="#تلخيص-السجلات-حسب-الحقول" aria-label="رابط هذا القسم: تلخيص السجلات حسب الحقول">#</a></h2>
+<p>حدّد نطاقًا بعناوين فريدة أو خلية واحدة في جدول. اضغط <kbd>Ctrl+Shift+K</kbd> واختر <strong>إنشاء جدول محوري</strong>. اسحب العنوان إلى الصفوف أو الأعمدة أو القيم أو عوامل التصفية لإضافته في النهاية. يمكنك أيضًا تعديل أرقام الحقول مباشرة. يبدأ الترقيم من 1 من اليمين في الورقة التي تتجه من اليمين إلى اليسار.</p>
+<p>إذا كانت الأعمدة هي المنطقة والمنتج والمبيعات فاكتب <code dir="ltr">rows=1,2 values=3:sum,3:average</code>. اعكس رقمي الصفوف للتجميع حسب المنتج أولًا. لعرض منطقة واحدة في الورقة نفسها اكتب <code dir="ltr">rows=1 columns=2 values=3:sum filter=1:East at=F1</code>. احذف <code dir="ltr">at=F1</code> لإنشاء ورقة جديدة. افصل عناصر التصفية بخط عمودي. استخدم <code dir="ltr">count</code> لعدّ القيم غير الفارغة أو <code dir="ltr">numbers</code> لعدّ الأرقام أو <code dir="ltr">min</code> و<code dir="ltr">max</code> لأصغر قيمة وأكبرها.</p>
+<p>تتوفر أيضًا <code dir="ltr">product</code> و<code dir="ltr">stdDev</code> و<code dir="ltr">stdDevp</code> و<code dir="ltr">var</code> و<code dir="ltr">varp</code> للتلخيص. أضف جزءًا ثالثًا لعرض القيم بطريقة أخرى: <code dir="ltr">values=3:sum:percentOfTotal</code>، أو <code dir="ltr">percentOfRow</code> أو <code dir="ltr">percentOfCol</code> أو <code dir="ltr">percentOfParentRow</code> أو <code dir="ltr">percentOfParentCol</code> أو <code dir="ltr">index</code>. وللحساب على امتداد حقل أضف رقمه: <code dir="ltr">values=3:sum:runTotal:1</code>، أو <code dir="ltr">percentOfRunTotal</code> أو <code dir="ltr">rankAscending</code> أو <code dir="ltr">rankDescending</code>. يقارن <code dir="ltr">values=3:sum:diffFrom:1:East</code> كل منطقة بمنطقة <bdi dir="ltr">East</bdi>، ويعرض <code dir="ltr">percentDiffFrom</code> الفرق نسبةً مئوية. احذف اسم العنصر للمقارنة بالعنصر السابق. ليس قبل العنصر الأول شيء، فتبقى خليته فارغة.</p>
+<p>حدّد الخلية الأولى التي تبدأ بعلامة <bdi dir="ltr">Pivot/2</bdi> وافتح الأمر مجددًا. اكتب <code dir="ltr">refresh</code> بعد تعديل المصدر أو <code dir="ltr">edit rows=2 values=3:max</code> لتغيير التخطيط. حافظ على العلامة وترتيب الأوراق وموقع المصدر. يتراجع أمر التراجع عن تغيير واحد. اختر مساحة أخرى إذا كانت الوجهة مشغولة.
+استخدم <kbd>↑</kbd> و<kbd>↓</kbd> لاختيار العنوان. اضغط <kbd>Ctrl+1</kbd> للصفوف أو <kbd>Ctrl+2</kbd> للأعمدة أو <kbd>Ctrl+3</kbd> للقيم أو <kbd>Ctrl+4</kbd> للتصفية. أعد تعيين الحقل لنقله إلى النهاية. اكتب العناصر بعد النقطتين واستخدم <code dir="ltr">%20</code> للمسافات أو <code dir="ltr">*</code> لاختيار الكل.</p>
+<p>يحفظ تنسيق <bdi dir="ltr">Excel</bdi> عوامل التصفية والعناصر المحددة في تعريف الجدول المحوري للمصنفات الجديدة. حدد نتيجة في جدول محوري مستورد يعتمد على نطاق مدعوم وافتح <strong>إنشاء جدول محوري</strong> لتعديل التخطيط أو اكتب <code dir="ltr">refresh</code> للتحديث. تبقى المصادر الخارجية والحسابات غير المدعومة للقراءة فقط. يحتفظ تنسيق <bdi dir="ltr">ODS</bdi> بالخلايا المعروضة وتعليمات التحديث.</p>
+<h3 id="القيم-والحقول-المحسوبة">القيم والحقول المحسوبة <a class="guide-anchor" href="#القيم-والحقول-المحسوبة" aria-label="رابط هذا القسم: القيم والحقول المحسوبة">#</a></h3>
+<p>حدّد خلية في الجدول المحوري واضغط <kbd>Ctrl+Shift+K</kbd> واختر <strong>إعداد الجدول المحوري</strong>. فيه ثلاثة أقسام: <strong>التخطيط</strong> و<strong>القيم</strong> و<strong>الحقول المحسوبة</strong>.</p>
+<ul><li>في <strong>التخطيط</strong> اختر حقلًا وأضفه إلى <strong>الصفوف</strong> أو <strong>الأعمدة</strong> أو <strong>عوامل التصفية</strong>. ترتّب الأزرار تحت كل قائمة الحقول وتحذفها. وحدّد لعامل التصفية العناصر التي يبقيها.</li><li>في <strong>القيم</strong> حدّد قيمة من القائمة، ثم اختر حقلها و<strong>التلخيص بحسب</strong> و<strong>إظهار القيم كـ</strong>، كنسبة من الإجمالي العام أو مجموع تراكمي أو ترتيب.</li><li>تحتاج بعض الطرق إلى <strong>الحقل الأساسي</strong>، ويحتاج الفرق أيضًا إلى <strong>العنصر الأساسي</strong>. اختر <strong>(السابق)</strong> أو <strong>(التالي)</strong> أو عنصرًا بعينه، كشهر تقارن به بقية الأشهر. إذا تشابه رقم ونص في الشكل، بيّنت القائمة نوع كل منهما.</li><li>استخدم الأزرار تحت القائمة لإضافة القيم وترتيبها وحذفها.</li><li>لإنشاء حقل محسوب افتح <strong>الحقول المحسوبة</strong> واكتب اسمًا وصيغة فيها أسماء حقول أخرى مثل <code dir="ltr">=Sales-Cost</code> ثم اختر <strong>حفظ الحقل</strong>. تعمل الصيغة على مجموع كل حقل، فتعطي <code dir="ltr">=Profit/Sales</code> هامش المجموعة كلها لا مجموع الهوامش. ضع الاسم الذي فيه مسافات بين علامتي &#x27;: <code dir="ltr">=&#x27;Net sales&#x27;*2</code>.</li></ul>
+<p>اختر <strong>تطبيق</strong> لتغيير الجدول المحوري. يلغي <strong>تراجع</strong> واحد كل ما غيّرته في النافذة.</p>
+<h3 id="مقسمات-طرق-العرض">مقسّمات طرق العرض <a class="guide-anchor" href="#مقسمات-طرق-العرض" aria-label="رابط هذا القسم: مقسّمات طرق العرض">#</a></h3>
+<p>المقسّم بطاقة فيها عناصر أحد الحقول، ويمكنه تصفية عدة جداول محورية معًا.</p>
+<ol><li>حدّد خلية في الجدول المحوري واضغط <kbd>Ctrl+Shift+K</kbd> واختر <strong>المقسمات والمخططات الزمنية</strong>. تظهر اللوحة بجانب الورقة.</li><li>حدّد حقلًا واختر <strong>إضافة مقسم</strong>.</li><li>اختر عنصرًا لعرضه وحده. اضغط <kbd>Ctrl</kbd> لاختيار أكثر من عنصر. العنصر الباهت لا سجلات له مع عوامل التصفية الأخرى.</li><li>لتصفية جداول محورية أخرى أيضًا، اختر <strong>توصيل الجداول المحورية</strong> في البطاقة ثم حدّدها. يجب أن تلخّص الخلايا نفسها.</li></ol>
+<p>يزيل <strong>اختيار كل العناصر</strong> التصفية. كل اختيار خطوة واحدة عند <strong>التراجع</strong> في كل الجداول المتصلة. احفظ بصيغة <bdi dir="ltr">XLSX</bdi> للاحتفاظ بالمقسّمات واستخدامها في <bdi dir="ltr">Excel</bdi>. تحتفظ نسخة <bdi dir="ltr">ODS</bdi> بالأرقام بعد التصفية دون المقسّمات، ويخبرك جداول بذلك قبل الحفظ.</p>
+<h3 id="المخططات-الزمنية">المخططات الزمنية <a class="guide-anchor" href="#المخططات-الزمنية" aria-label="رابط هذا القسم: المخططات الزمنية">#</a></h3>
+<p>المخطط الزمني مقسّم للتواريخ. يعرض الفترات بالترتيب، وتختار منها فترة واحدة أو مدى.</p>
+<ol><li>في اللوحة نفسها حدّد حقلًا لا يحتوي إلا على تواريخ واختر <strong>مخطط زمني</strong>.</li><li>اختر <strong>سنوات</strong> أو <strong>أرباع</strong> أو <strong>أشهر</strong> أو <strong>أيام</strong> في البطاقة.</li><li>اختر فترة. اضغط <kbd>Shift</kbd> أو <kbd>Ctrl</kbd> واختر فترة أخرى لتشمل كل ما بينهما.</li></ol>
+<p>يزيل <strong>كل الفترات</strong> التصفية. ويمكن للمخطط الزمني أيضًا تصفية عدة جداول محورية، ويُحفظ كما يُحفظ المقسّم.</p>
+<h2 id="تجميع-الصفوف-والأعمدة">تجميع الصفوف والأعمدة <a class="guide-anchor" href="#تجميع-الصفوف-والأعمدة" aria-label="رابط هذا القسم: تجميع الصفوف والأعمدة">#</a></h2>
+<p>حدّد صفوف التفاصيل واترك صف الملخص خارج التحديد. اضغط <kbd>Alt+Shift+Right</kbd> للتجميع أو <kbd>Alt+Shift+Left</kbd> لفك التجميع. لتجميع الأعمدة حدّد الأعمدة كاملة. تظهر أدوات الصفوف على اليمين في الورقة من اليمين إلى اليسار.</p>
+<p>اختر <strong>إخفاء التفاصيل</strong> أو <strong>إظهار التفاصيل</strong> من <kbd>Ctrl+Shift+K</kbd> أو استخدم زرّي الناقص والزائد. يعرض المستوى ١ الملخصات وتكشف المستويات الأعلى مزيدًا من التفاصيل. يعيد <strong>مخطط تفصيلي تلقائي</strong> بناء المجموعات من نطاقات <bdi dir="ltr">SUM</bdi> و<bdi dir="ltr">SUBTOTAL</bdi> المجاورة. يفتح <strong>مسح المخطط التفصيلي</strong> المجموعات ويزيلها.</p>
+<h2 id="الإجماليات-الفرعية-ودمج-البيانات">الإجماليات الفرعية ودمج البيانات <a class="guide-anchor" href="#الإجماليات-الفرعية-ودمج-البيانات" aria-label="رابط هذا القسم: الإجماليات الفرعية ودمج البيانات">#</a></h2>
+<p>رتّب البيانات حسب عمود التجميع. حدّد العناوين والبيانات واضغط <kbd>Ctrl+Shift+K</kbd> واختر <strong>إجمالي فرعي</strong>. اكتب <code dir="ltr">1 2 SUM</code> للتجميع حسب العمود الأول وجمع قيم الثاني. يمكنك استخدام <bdi dir="ltr">COUNT</bdi> أو <bdi dir="ltr">AVERAGE</bdi> أو <bdi dir="ltr">MAX</bdi> أو <bdi dir="ltr">MIN</bdi>. يظهر إجمالي فرعي عند كل تغيّر وإجمالي عام في النهاية. حدّد خلية في التقرير واختر <strong>إزالة كل الإجماليات الفرعية</strong> لاستعادة صفوف التفاصيل. للتراجع عن أيّ من العمليتين اضغط <kbd>Ctrl+Z</kbd>.</p>
+<p>حدّد وجهة فارغة واختر <strong>دمج البيانات</strong>. اكتب <code dir="ltr">SUM position A1:B4; Sheet2!A1:B4</code> لجمع القيم حسب الموضع. استبدل <code dir="ltr">position</code> بكلمة <code dir="ltr">top</code> لمطابقة العناوين أو <code dir="ltr">left</code> لتسميات الصفوف أو <code dir="ltr">both</code> لكليهما. استخدم <bdi dir="ltr">SUM</bdi> أو <bdi dir="ltr">AVERAGE</bdi> أو <bdi dir="ltr">COUNT</bdi> أو <bdi dir="ltr">MAX</bdi> أو <bdi dir="ltr">MIN</bdi>. تبقى النتيجة ثابتة عند تغيّر المصادر.</p>
+<h2 id="تحديد-السعر-بالبحث-عن-الهدف">تحديد السعر بالبحث عن الهدف <a class="guide-anchor" href="#تحديد-السعر-بالبحث-عن-الهدف" aria-label="رابط هذا القسم: تحديد السعر بالبحث عن الهدف">#</a></h2>
+<p>لنفترض أن <bdi dir="ltr">A1</bdi> تحتوي على سعر البيع و<bdi dir="ltr">A2</bdi> على تكلفة الوحدة و<bdi dir="ltr">A3</bdi> على الكمية. اكتب <code dir="ltr">=(A1-A2)*A3</code> في <bdi dir="ltr">B1</bdi> لحساب الربح.</p>
+<p>اضغط <kbd>Ctrl+Shift+K</kbd> واختر <strong>البحث عن الهدف</strong>. أدخل <bdi dir="ltr">B1</bdi> في خلية الصيغة و٥٠٠ في القيمة المستهدفة و<bdi dir="ltr">A1</bdi> في الخلية التي تريد تغييرها. اختر <strong>بحث</strong>. راجع السعر المقترح والربح الناتج ثم اختر <strong>تطبيق</strong>. اضغط <kbd>Esc</kbd> للإبقاء على السعر الأصلي. إذا لم يتقارب البحث إلى حل فتحقق من الصيغة أو جرّب سعرًا ابتدائيًا آخر أو غيّر الهدف.</p>
+<p>تنقل بين الحقول والأزرار في هذه النوافذ باستخدام <kbd>Tab</kbd> و<kbd>Shift+Tab</kbd>. اضغط <kbd>Enter</kbd> لتفعيل الزر و<kbd>Ctrl+Z</kbd> للتراجع عن تغيير طبقته.</p>
+<h2 id="مقارنة-الأسعار-بجدول-البيانات">مقارنة الأسعار بجدول البيانات <a class="guide-anchor" href="#مقارنة-الأسعار-بجدول-البيانات" aria-label="رابط هذا القسم: مقارنة الأسعار بجدول البيانات">#</a></h2>
+<p>استخدم مثال الربح السابق واترك خلايا النتائج فارغة. حدّد النطاق كاملًا مع العناوين ثم اضغط <kbd>Ctrl+Shift+K</kbd> واختر <strong>جدول البيانات</strong>. اختر أحد الترتيبات التالية.</p>
+<ul><li>لتجربة الأسعار في عمود اكتب <code dir="ltr">=B1</code> في <bdi dir="ltr">E1</bdi> والأسعار في <bdi dir="ltr">D2:D5</bdi>. حدّد <bdi dir="ltr">D1:E5</bdi> وأدخل <bdi dir="ltr">A1</bdi> في خلية إدخال العمود واترك خلية إدخال الصف فارغة.</li><li>لتجربة الأسعار في صف اكتب <code dir="ltr">=B1</code> في <bdi dir="ltr">D2</bdi> والأسعار في <bdi dir="ltr">E1:H1</bdi>. حدّد <bdi dir="ltr">D1:H2</bdi> وأدخل <bdi dir="ltr">A1</bdi> في خلية إدخال الصف واترك خلية إدخال العمود فارغة.</li><li>لتغيير السعر والكمية معًا اكتب <code dir="ltr">=B1</code> في <bdi dir="ltr">D1</bdi> والأسعار في <bdi dir="ltr">E1:H1</bdi> والكميات في <bdi dir="ltr">D2:D5</bdi>. حدّد <bdi dir="ltr">D1:H5</bdi> وأدخل <bdi dir="ltr">A1</bdi> للصف و<bdi dir="ltr">A3</bdi> للعمود.</li></ul>
+<p>اختر <strong>إنشاء</strong>. تبقى قيم الإدخال الأصلية كما هي. غيّر أحد العناوين لتحديث النتائج في الوضع التلقائي. يتسع الجدول لما يصل إلى ٤٠٩٦ نتيجة ضمن حدود الحساب. لإزالته امسح نطاق النتائج كاملًا دفعة واحدة. احفظ بصيغة <bdi dir="ltr">XLSX</bdi> لجدول بيانات <bdi dir="ltr">Excel</bdi> أو بصيغة <bdi dir="ltr">ODS</bdi> للعمليات المتعددة.</p>
+<h2 id="حفظ-السيناريوهات-ومقارنتها">حفظ السيناريوهات ومقارنتها <a class="guide-anchor" href="#حفظ-السيناريوهات-ومقارنتها" aria-label="رابط هذا القسم: حفظ السيناريوهات ومقارنتها">#</a></h2>
+<p>اضغط <kbd>Ctrl+Shift+K</kbd> واختر <strong>إدارة السيناريوهات</strong>. اختر <strong>جديد</strong> وأدخل اسمًا مثل عطلة الأسبوع. اكتب <code dir="ltr">A1=12;A3=50</code> للخلايا المتغيرة أو اكتب المراجع وحدها مثل <code dir="ltr">A1;A3</code> لحفظ القيم الحالية. أضف تعليقًا واختر <strong>إضافة</strong>. يستوعب السيناريو حتى ٣٢ خلية إدخال في الورقة الحالية.</p>
+<p>استخدم <strong>السابق</strong> و<strong>التالي</strong> لمراجعة السيناريوهات. اختر <strong>حفظ التعديلات</strong> بعد التحرير أو <strong>إظهار</strong> لتطبيق القيم المحفوظة أو <strong>حذف</strong> ثم <strong>تأكيد الحذف</strong> لإزالة سيناريو. احفظ بصيغة <bdi dir="ltr">XLSX</bdi> للاحتفاظ بالسيناريوهات.</p>
+<p>أدخل <bdi dir="ltr">B1</bdi> في <strong>خلايا النتائج للملخص</strong> أو افصل عدة مراجع بفواصل. اختر <strong>ملخص السيناريوهات</strong> لإنشاء ورقة تقارن القيم الحالية بكل سيناريو محفوظ. يعرض الملخص القيم وقت إنشائه. أنشئه مجددًا بعد أي تعديل.</p>
+<h2 id="التنبؤ-بالقيم-المقبلة">التنبؤ بالقيم المقبلة <a class="guide-anchor" href="#التنبؤ-بالقيم-المقبلة" aria-label="رابط هذا القسم: التنبؤ بالقيم المقبلة">#</a></h2>
+<p>حدّد عمودين من الأرقام دون العناوين مثل <bdi dir="ltr">A2:B13</bdi>. استخدم ثلاث نقاط زمنية على الأقل بفواصل متساوية وترتيب تصاعدي. اضغط <kbd>Ctrl+Shift+K</kbd> واختر <strong>ورقة التنبؤ</strong>. راجع نطاق الزمن ونطاق القيم. أدخل رقمًا لاحقًا أو تاريخ نهاية مثل <code dir="ltr">2027-06-30</code> وحدد نسبة الثقة مثل ٩٥.</p>
+<p>للموسمية أدخل ١ للاكتشاف التلقائي أو ٠ للتمهيد بلا موسمية أو طول الدورة مثل ٤ لبيانات ربع سنوية تتكرر كل عام. استخدم دورتين كاملتين على الأقل. اكتب <code dir="ltr">خطي</code> للاتجاه المستقيم. اختر <strong>إنشاء</strong> لعرض ورقة مرتبطة بالمصدر تتضمن التنبؤات والحدود الدنيا والعليا ومخططًا خطيًا أسفل البيانات. ينتهي التنبؤ عند آخر فترة كاملة ضمن المدة التي اخترتها.</p>
+        </article>
+        <nav class="guide-steps" aria-label="السابق / التالي"><a class="guide-prev" rel="prev" href="charts-and-shapes"><span>السابق</span><strong>المخططات والصور والأشكال</strong></a><a class="guide-next" rel="next" href="find-and-copy"><span>التالي</span><strong>البحث والاستبدال والنسخ واللصق</strong></a></nav>
+      </div>
+      <nav class="guide-toc" aria-label="في هذه الصفحة"><p>في هذه الصفحة</p><ul><li class="toc-2"><a href="#مبيعات-كل-شهر-كنسبة-من-الإجمالي">مبيعات كل شهر كنسبة من الإجمالي</a></li><li class="toc-2"><a href="#الحصول-على-بيانات-من-الملفات-والمجلدات">الحصول على بيانات من الملفات والمجلدات</a></li><li class="toc-3"><a href="#تكرار-تحويل-البيانات">تكرار تحويل البيانات</a></li><li class="toc-3"><a href="#محرر-الاستعلامات">محرر الاستعلامات</a></li><li class="toc-3"><a href="#التجميع-والتفكيك-في-الاستعلام">التجميع والتفكيك في الاستعلام</a></li><li class="toc-3"><a href="#تسجيل-إجراءات-الورقة-وتشغيلها">تسجيل إجراءات الورقة وتشغيلها</a></li><li class="toc-3"><a href="#مراجعة-المصادر-وتحديثها">مراجعة المصادر وتحديثها</a></li><li class="toc-2"><a href="#تلخيص-السجلات-حسب-الحقول">تلخيص السجلات حسب الحقول</a></li><li class="toc-3"><a href="#القيم-والحقول-المحسوبة">القيم والحقول المحسوبة</a></li><li class="toc-3"><a href="#مقسمات-طرق-العرض">مقسّمات طرق العرض</a></li><li class="toc-3"><a href="#المخططات-الزمنية">المخططات الزمنية</a></li><li class="toc-2"><a href="#تجميع-الصفوف-والأعمدة">تجميع الصفوف والأعمدة</a></li><li class="toc-2"><a href="#الإجماليات-الفرعية-ودمج-البيانات">الإجماليات الفرعية ودمج البيانات</a></li><li class="toc-2"><a href="#تحديد-السعر-بالبحث-عن-الهدف">تحديد السعر بالبحث عن الهدف</a></li><li class="toc-2"><a href="#مقارنة-الأسعار-بجدول-البيانات">مقارنة الأسعار بجدول البيانات</a></li><li class="toc-2"><a href="#حفظ-السيناريوهات-ومقارنتها">حفظ السيناريوهات ومقارنتها</a></li><li class="toc-2"><a href="#التنبؤ-بالقيم-المقبلة">التنبؤ بالقيم المقبلة</a></li></ul></nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="https://maktab.hamzalabs.dev/">
+            <img src="../../img/maktab.svg" alt="" width="32" height="32" />
+            مكتب
+          </a>
+          <p>ستة تطبيقات مكتبية من مختبرات حمزة بالعربية والإنجليزية، تعمل على جهازك لملفاتك وبريدك.</p>
+        </div>
+
+        <div class="footer-col">
+          <h2>التطبيقات</h2>
+          <ul>
+            <li><a href="https://nosos.hamzalabs.dev/ar/">نصوص — المستندات</a></li>
+            <li><a href="../">جداول — الجداول الحسابية</a></li>
+            <li><a href="https://shara2e7.hamzalabs.dev/ar/">شرائح — العروض التقديمية</a></li>
+            <li><a href="https://rosoom.hamzalabs.dev/ar/">رسوم — المخططات</a></li>
+            <li><a href="https://wathaeq.hamzalabs.dev/ar/"><span>وثائق — ملفات <bdi dir="ltr">PDF</bdi></span></a></li>
+            <li><a href="https://maktab.hamzalabs.dev/bareed/">بريد — البريد والتقويم</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h2>الويب والتنزيل</h2>
+          <ul>
+            <li><a href="https://maktab.hamzalabs.dev/web/">مكتب على الويب — نسخة تجريبية</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/downloads/">التنزيل لكل الأنظمة</a></li>
+            <li><a href="https://bareed.hamzalabs.dev/ar/" rel="noopener noreferrer">موقع تطبيق «بريد»</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h2>المساعدة والمصدر</h2>
+          <ul>
+            <li><a href="./">دليل جداول</a></li>
+            <li><a href="https://maktab.hamzalabs.dev/help/">الأسئلة والاختصارات</a></li>
+            <li><a href="https://github.com/Hamza-Labs-Core" rel="noopener noreferrer"><span>الشفرة المصدرية على <bdi dir="ltr">GitHub</bdi></span></a></li>
+            <li><span><span>رخصة <bdi dir="ltr">MPL-2.0</bdi> مفتوحة المصدر</span></span></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>مختبرات حمزة — حزمة «مكتب». لا ملفات تتبّع ولا إعلانات.</span>
+        <span class="mono">jadawel.hamzalabs.dev</span>
+      </div>
+    </div>
+  </footer>
+  <script src="../../site.js"></script>
+  <script src="../../guide.js"></script>
+</body>
+</html>

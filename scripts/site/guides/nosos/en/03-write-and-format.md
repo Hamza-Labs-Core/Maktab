@@ -141,6 +141,22 @@ Press <kbd>Alt+Q</kbd> and choose **Line numbers and hyphenation**. Move with <k
 5. For paragraphs, choose the following style and an outline level. **Body text** removes the heading level. Enter spacing and indents in points. A negative first line gives a hanging indent. For line spacing, −1.5 means one and a half lines.
 6. Use <kbd>Tab</kbd> to move between fields. Choose **Save** or press <kbd>Esc</kbd> to cancel. Apply a new style from the list. Existing text and dependent styles update together, keeping local overrides. Use <kbd>Ctrl+Z</kbd> to undo the whole change or <kbd>Ctrl+Y</kbd> to redo it.
 
+## Bring in the styles of a template
+
+The style organizer shows the styles of your document beside those of a Word template or of another Word document. It works with `.dotx`, `.dotm`, `.docx` and `.docm` files.
+
+1. Press <kbd>Alt+Q</kbd> and choose **Style organizer…**.
+2. Choose **Browse…**, or type the path of the file and choose **Open**. The template that the document is attached to opens by itself when it is on this computer. After a change of the path, choose **Open** again.
+3. Choose a style in one of the two lists. The line below says what kind it is and whether the other file has it, with the same look or a different one.
+4. Choose **Copy** to put it in the other file, or **Copy all** for every custom style that is missing there.
+
+- A style brings along the styles that it is based on, goes on to or is linked with, and its numbering. A style whose list comes from a list style, or has pictures for bullets, cannot be copied. Nosos says so and changes neither file.
+- A style of the same name is left alone until you turn on **Replace a style of the same name**.
+- **Rename** and **Delete** work for custom styles, on either side. Text with a deleted style goes back to **Normal**.
+- **Attach as template** notes the file as the template of the document, as Word does. **Detach template** takes the note away. Attaching changes no text and copies no styles.
+
+Changes to your document can be undone with <kbd>Ctrl+Z</kbd>. Changes to the other file are saved in it at once. OpenDocument files cannot be used here.
+
 ## Borders and shading
 
 Select words or paragraphs. Press <kbd>Alt+Q</kbd>, open **Paragraph settings…** and choose **Borders and shading**. Use <kbd>Tab</kbd> to move and <kbd>Space</kbd> to choose.
@@ -421,7 +437,7 @@ Apply **Heading 1**, **Heading 2** or **Heading 3** to the headings you want to 
 
 Follow a linked entry to its heading. After changing a heading or moving text to another page, choose **Update Table of Contents**. The title and page numbers follow the direction of the paragraph where you insert the table.
 
-Press <kbd>Ctrl+Alt+F</kbd> or choose **Insert Footnote**. Type the note and press <kbd>Enter</kbd>. The raised number appears at the caret and the note appears at the foot of that page. To edit it, place the caret beside the number and press <kbd>Alt+F</kbd>. Press <kbd>Enter</kbd> to save and return or <kbd>Esc</kbd> to cancel. Deleting the reference renumbers the remaining notes. Press <kbd>Ctrl+Z</kbd> to undo the change.
+Press <kbd>Ctrl+Alt+F</kbd> or choose **Insert Footnote**. Type the note and press <kbd>Ctrl+Enter</kbd>. <kbd>Enter</kbd> begins a new paragraph of the note, and pasted text keeps its paragraphs. The raised number appears at the caret and the note appears at the foot of that page. To edit it, place the caret beside the number and press <kbd>Alt+F</kbd>. This works for endnotes and for notes in tables too. Press <kbd>Ctrl+Enter</kbd> to save and return or <kbd>Esc</kbd> to cancel. Deleting the reference renumbers the remaining notes. Press <kbd>Ctrl+Z</kbd> to undo the change.
 
 Deleting the last letter or word in a field selects it first. Press the key again to confirm. If you erase all the text inside a bookmark, links can still take you to that position.
 
@@ -454,7 +470,8 @@ Choose **Select next ink stroke**. Use the arrow keys to move it, <kbd>F2</kbd> 
 Press <kbd>Alt+Q</kbd>, type a command name and press <kbd>Enter</kbd>. Use <kbd>Tab</kbd> to move between fields, <kbd>Ctrl+Enter</kbd> to apply changes and <kbd>Esc</kbd> to cancel.
 
 - Select text and choose **Text language**. Enter en-GB or en-US for Latin text, ar-EG or ar-SA for Arabic and ja-JP for Japanese. Leave a field blank to keep the existing tags, including mixed languages. With no selection the tags apply to the next text you type. Save in DOCX or ODT to keep them.
-- Choose **Check grammar** to review repeated words, spacing, common English agreement errors and Arabic hamza and punctuation. Choose **Next** to skip or **Replace** to accept. Run the command again to continue.
+- Choose **Check grammar** to review repeated words, spacing and punctuation. In English it also looks at agreement, **a** and **an**, and words that are often confused, such as **its** and **it’s**. In Arabic it looks at hamza, ta marbuta, demonstratives and the letter waw. Choose **Next** to skip or **Replace** to accept. Run the command again to continue.
+- Choose **Ignore** to leave the same words alone, or **Ignore rule** to turn off that kind of suggestion. Both last until you close the window. The check only speaks up when it is sure, so it does not find every mistake.
 - Place the caret in a word such as quick or سريع and choose **Thesaurus and synonyms**. Select a suggestion with the arrow keys and choose **Replace**. Both tools use built-in English and Arabic rules and words offline. Press <kbd>Ctrl+Z</kbd> to undo a replacement.
 
 ## Clean up text and vowel marks
@@ -489,7 +506,7 @@ A quick macro keeps steps you use often under a name, and plays all of them at o
 2. Format text, choose a style, use **Replace all** or clean up text. Nosos records these steps. It tells you when a change is not recorded, such as typing. <kbd>Ctrl+Z</kbd> takes the last step out again.
 3. Choose **Stop recording** in the status bar. Read the steps, type a name and choose **Save macro**.
 
-To use it, select text or place the caret in a paragraph. Open **Quick macros…**, choose the macro and then **Play**. With nothing selected, it works on the paragraph with the caret. **Replace all** always works on the whole document. Press <kbd>Ctrl+Z</kbd> once to undo all of it. If one step cannot be done, the document stays as it was.
+To use it, select text or place the caret in a paragraph. Open **Quick macros…**, choose the macro and then **Play**. With nothing selected, it works on the paragraph with the caret. **Replace all** always works on the whole document. A replacement with a pattern or with formatting is not recorded. Press <kbd>Ctrl+Z</kbd> once to undo all of it. If one step cannot be done, the document stays as it was.
 
 You can rename or delete a macro in the same window. Quick macros stay on this computer and are not saved in the document. They cannot open files, use the internet or run programs.
 
@@ -556,13 +573,13 @@ In a Word document, put the cursor where the note belongs. Press <kbd>Alt+Q</kbd
 
 Choose the note type. Footnotes can go below the text or at the bottom of the page. Endnotes go at the end of the section or document. Choose digits, Roman numbers, letters, symbols, Arabic digits, Abjad or Hijai letters. Set the first number and choose continuous numbering or restart by section or page.
 
-Enter the note and choose **Insert note**. Use **Apply to document** to change existing numbering and placement. To move a note, choose it in the list and use **Convert to endnote** or **Convert to footnote**. **Convert all** moves every note of the chosen type.
+Enter the note and choose **Insert note**. A note can have several paragraphs. To change one, choose it in the list, then **Edit text** and **Save text**. The rest of its formatting stays. Use **Apply to document** to change existing numbering and placement. To move a note, choose it in the list and use **Convert to endnote** or **Convert to footnote**. **Convert all** moves every note of the chosen type. **Go to reference** puts the cursor after the mark of the chosen note in the text.
 
 ## Sources, citations and a bibliography
 
-Press <kbd>Alt+Q</kbd> and choose **Sources and citations…**. Choose **New source**, enter a short unique tag without spaces, the title, author and publication details, then choose **Save source**. For several authors, enter Last, First and Last, First. To import a UTF-8 BibTeX file, paste its path and choose **Import BibTeX**. Each entry needs a unique key and a title.
+Press <kbd>Alt+Q</kbd> and choose **Sources and citations…**. Choose **New source**, enter a short unique tag without spaces, the title, author and publication details, then choose **Save source**. The **Source type** decides which fields are shown: books, articles, reports, websites, book sections, conference papers, theses, patents, standards and others. For several authors, enter Last, First and Last, First. A preview shows the citation and the entry as you type. To import a UTF-8 BibTeX file, paste its path and choose **Import BibTeX**. Each entry needs a unique key and a title.
 
-Choose a saved source to edit or delete it. Choose APA, MLA, Chicago or IEEE and **Insert citation** at the cursor. **Build or update bibliography** adds the list at the end or refreshes the existing one. MLA uses the heading Works Cited. IEEE follows citation order. Other styles sort by author. Save as DOCX to keep the sources editable in Word.
+Choose a saved source to edit or delete it. Choose APA, MLA, Chicago, IEEE, Harvard, Vancouver, ISO 690 or Nature and **Insert citation** at the cursor. **Bibliography** adds the list at the end or refreshes the existing one. MLA uses the heading Works Cited. IEEE, Vancouver and Nature follow citation order. Other styles sort by author. Save as DOCX to keep the sources editable in Word. What Nosos does not show of a source from Word stays in the file.
 
 ## Index and table of authorities
 
@@ -574,4 +591,37 @@ For a legal citation, choose **Table of authorities…**, select a category such
 
 Press <kbd>Alt+Q</kbd> and choose **Insert or edit an equation…**. To edit a Word equation, first move to its edge. Type a/b or \frac{a}{b} for a fraction, \sqrt{x} for a root, x_i^2 for scripts or \sum_{i=1}^n x_i for a sum. Try ■(a&b@c&d) for a matrix. The preview and its spoken description change as you type.
 
+You can also type these forms:
+
+| Type | For |
+|---|---|
+| `\sqrt[3]{x}` | A root of any degree |
+| `\binom{n}{k}` | A binomial |
+| `\cases(x&x≥0@-x&x<0)` | Cases |
+| `\bmatrix(a&b@c&d)` | A matrix in brackets, also `\pmatrix` and `\vmatrix` |
+| `\lim_{x→0} x`, `\int_0^1 x`, `\prod_{i=1}^n x_i` | Limits, integrals and products |
+| `\hat{x}`, `\bar{x}`, `\vec{x}`, `\overline{AB}` | Marks above letters |
+| `\left(\frac{a}{b}\right)` | Brackets as tall as what is in them |
+| `\alpha`, `\le`, `\infty`, `\mathbb{R}` | Symbols by their LaTeX names |
+
+Tables of LaTeX, such as `\begin{pmatrix}…\end{pmatrix}`, work too.
+
 Press <kbd>Down</kbd> from the input to browse structures and symbols. Use the arrow keys and <kbd>Enter</kbd> to add one. Choose **Right to left** for Arabic math and try جا(س), جتا(س), ظا(س), لو(س) or نها_{س→0} س. Choose **Display equation** for a separate equation. Press <kbd>Enter</kbd> in the input to apply or <kbd>Esc</kbd> to cancel.
+
+## Content controls
+
+A content control is a place in a Word document that says what to write in it, such as the name of a client. Word and Nosos both show and fill them.
+
+1. Put the caret where the control belongs. Press <kbd>Alt+Q</kbd> and choose **Content controls…**.
+2. Choose the kind: **Rich text**, **Plain text**, **Picture** or **Repeating section**. A repeating section goes around the paragraphs you selected.
+3. Type a title and a tag. The tag is a short name for programs that read the file. Type the text, or leave it empty for the usual placeholder. Then choose **Insert**.
+
+To fill or change a control, put the caret in it and open the same dialog, or choose it in the list. Change its text or its settings and choose **Apply**. You can also type over the placeholder in the page.
+
+- **The control cannot be deleted** and **The contents cannot be edited** are locks. Take a lock off to change what it protects. Until then, typing, **Replace all** and the lists and dates inside leave the contents as they are. A lock also covers the controls inside.
+- Some controls show data that is kept in the file. What you type goes to that data too. If Nosos can't write the data, the control acts as if it were locked. Choose **Remove, keep contents** to edit its text.
+- For a picture, enter the path of an image and choose **Replace picture**.
+- In a repeating section, **Add item** adds an empty item, **Duplicate item** repeats one with its contents, and **Remove item** takes one out. An item with a lock on it or in it stays.
+- **Remove, keep contents** leaves the text and takes the control away.
+
+Save as DOCX to keep the controls. An OpenDocument file keeps their text as ordinary text, and Nosos tells you so. Boxes to tick, lists and dates have a dialog of their own.

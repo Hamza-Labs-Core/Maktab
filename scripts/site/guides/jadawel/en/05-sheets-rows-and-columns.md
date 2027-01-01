@@ -163,3 +163,23 @@ Choose **Split horizontally**, **Split vertically** or **Split into four panes**
 **Page Break Preview** numbers pages in print order. **Page Layout** marks page edges with a thicker border. Choose **Normal view** to hide page boundaries.
 
 Press <kbd>F11</kbd> for **Full Screen**. Press <kbd>Esc</kbd> or choose **Exit** to leave it. **New Window** opens a second, read-only view of the current sheet. Use the arrow keys or the mouse wheel to scroll there while editing in the original window.
+
+### Save a view under a name
+
+A custom view remembers how the whole workbook looks, for example one view for data entry and another for printing.
+
+1. Arrange the sheets: open one, set the zoom, freeze panes, and hide rows or columns.
+2. Press <kbd>Ctrl+Shift+K</kbd> and choose **Custom views**.
+3. Enter a name. Choose whether the view also keeps **Print settings** and **Hidden rows, columns and filters**.
+4. Choose **Save as new view**.
+
+Select a view and choose **Show** to go back to it. **Update selected** stores how the workbook looks now. **Delete view** removes only the view, not its sheets. If you delete a sheet, the views keep the other sheets. A view that opened with the deleted sheet then opens with the first visible one.
+
+A sheet view keeps only this sheet: the order of its rows, its filter and its hidden rows and columns. Everybody can then have a view of the same list.
+
+1. Filter the sheet and hide what you do not need.
+2. Open **Custom views** and choose **This sheet** at the top.
+3. Enter a name and choose the order of the rows, for example by one column from large to small.
+4. Choose **Save as new view**. **Show** brings it back later, and one **Undo** takes that back.
+
+XLSX and ODS files keep both kinds of views. An ODS file cannot keep a workbook view with a filter by color, and Jadawel says so before it saves. Views from Excel with settings that Jadawel cannot show stay in an XLSX file as they are.

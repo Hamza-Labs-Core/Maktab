@@ -9,6 +9,12 @@ You can present the presentation as it is now, with or without unsaved changes.
 
 A second window, the audience window, shows the slides. With a second monitor, it opens full screen there. With one monitor, it opens as a separate window that you can move and make larger.
 
+### Choose the audience display
+
+With more than one display, you can say which one the audience sees. Press <kbd>Ctrl+F5</kbd> and choose it under **Audience display**. The list shows the number and size of each display and marks the primary one, like **Display 1 (1920×1080) — Primary**. **Automatic** uses a display other than the one with the presenter view.
+
+You can also change it during the show, in the list below the presenter buttons. The slides move there at once. Shara2e7 remembers your choice for the next show. If that display is not connected, the show opens on another one and a line in the presenter view says so. A display that has moved on the desktop, or a different one in its place, counts as new, so choose it again.
+
 Your first window turns into the presenter view. It shows:
 
 - **End show**, **Previous slide** and **Next slide**;
@@ -53,6 +59,16 @@ Press <kbd>Esc</kbd> or <kbd>F5</kbd>, or click **End show**. Closing the audien
 ## If the show does not start
 
 A line says **Presentation failed. Check that a slide is visible.** This happens when every slide is hidden. Show at least one slide. See [Edit slides](03-edit-slides.md#hide-a-slide-in-the-show).
+
+## Add transitions and animations
+
+Press <kbd>Ctrl+Shift+F5</kbd> to open transitions and animations.
+
+- A transition brings the slide in. Choose it on the transition tab. **Push** moves both slides, **Cover** slides the new one over the old one, and **Uncover** pulls the old one away. Choose the side it comes from. Cover and Uncover can also use the corners.
+- An animation belongs to the selected object. Choose **Entrance**, **Emphasis**, **Exit** or **Path**, then the effect, such as **Zoom**, **Spin** or **Shrink out**. Fly and Wipe effects have a direction too.
+- Choose **Preview** to see the result. Animations you do not change stay as they were in a PowerPoint file.
+
+OpenDocument keeps the transitions except Morph, Vortex and Prism. A message says so before you save.
 
 ## Run an unattended show
 

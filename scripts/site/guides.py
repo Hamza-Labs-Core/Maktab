@@ -345,7 +345,14 @@ class Guide:
             self.split_reference("sort-filter-and-charts", "charts-and-shapes", "insert-a-chart",
                                  "sales-by-month-as-a-percentage-of-the-total",
                                  "Charts, pictures and shapes", "المخططات والصور والأشكال")
+            self.split_reference("sort-filter-and-charts", "summaries-and-analysis",
+                                 "sales-by-month-as-a-percentage-of-the-total", None,
+                                 "Pivot tables, queries and analysis",
+                                 "الجداول المحورية والاستعلامات والتحليل")
         elif slug == "nosos":
+            self.split_reference("write-and-format", "tables-and-pages",
+                                 "edit-a-table-inside-a-cell", "insert-and-update-a-field",
+                                 "Tables, pictures and pages", "الجداول والصور والصفحات")
             self.split_reference("write-and-format", "sections-and-review", "insert-and-update-a-field",
                                  "charts-text-boxes-and-shapes", "Sections, review and layout",
                                  "الأقسام والمراجعة والتخطيط")

@@ -97,6 +97,7 @@ On a Mac, press <kbd>Cmd+Option</kbd> instead of <kbd>Alt+Shift</kbd>.
 | <kbd>Enter</kbd> in the search box, <kbd>F3</kbd> | Next match |
 | <kbd>Shift+Enter</kbd>, <kbd>Shift+F3</kbd> | Previous match |
 | <kbd>Esc</kbd> | Close the search |
+| <kbd>Ctrl+Enter</kbd> in a footnote or endnote | Save the note |
 
 ## Window and commands
 

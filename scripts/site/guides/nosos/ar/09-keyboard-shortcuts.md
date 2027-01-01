@@ -97,6 +97,7 @@
 | <kbd>Enter</kbd> في مربع البحث، <kbd>F3</kbd> | النتيجة التالية |
 | <kbd>Shift+Enter</kbd>، <kbd>Shift+F3</kbd> | النتيجة السابقة |
 | <kbd>Esc</kbd> | إغلاق البحث |
+| <kbd>Ctrl+Enter</kbd> في حاشية سفلية أو ختامية | حفظ الحاشية |
 
 ## النافذة والأوامر
 
