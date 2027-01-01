@@ -147,7 +147,10 @@ impl Reader<'_> {
         let id = |s: String| uuid::Uuid::parse_str(&s).ok().filter(|id| !id.is_nil());
         let bytes = |s: String| <[u8; 32]>::try_from(STANDARD.decode(s).ok()?).ok();
         let origin = self.parsed("MAKTAB_LIVE_ORIGIN", |s| (s == site.origin()).then_some(()));
-        let client = self.parsed("MAKTAB_OIDC_CLIENT_ID", |s| ClientId::configured(&s).ok());
+        let client = self.parsed("MAKTAB_OIDC_CLIENT_ID", |s| {
+            ClientId::registered(site.environment(), site.region())
+                .filter(|client| client.as_str() == s)
+        });
         let secret = self.parsed("MAKTAB_OIDC_CLIENT_SECRET", |s| {
             (!s.trim().is_empty()).then(|| SecretString::new(s))
         });

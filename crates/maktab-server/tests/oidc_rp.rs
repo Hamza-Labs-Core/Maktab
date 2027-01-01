@@ -354,7 +354,9 @@ fn rejects_wrong_algorithms_curves_embedded_keys_and_ambiguous_kids() {
 fn rejects_wrong_issuer_audience_nonce_times_assurance_and_sid() {
     let harness = Harness::new();
     let now = START_TIME;
-    let client = AuthEnvironment::Qa.maktab_web_client_id();
+    let client = AuthEnvironment::Qa
+        .maktab_web_client_id(HomeRegion::Eu)
+        .unwrap();
     let cases = [
         (
             "iss",
@@ -923,7 +925,7 @@ fn environments_and_regions_use_their_registered_clients() {
             );
             assert_eq!(
                 started.param("client_id"),
-                environment.maktab_web_client_id()
+                environment.maktab_web_client_id(region).unwrap()
             );
             assert_eq!(
                 Some(started.param("redirect_uri").as_str()),
@@ -932,6 +934,7 @@ fn environments_and_regions_use_their_registered_clients() {
             assert!(started
                 .location
                 .starts_with(&format!("{}/authorize?", environment.issuer_url())));
+            harness.login(ReturnRoute::Home).unwrap();
         }
     }
     assert!(

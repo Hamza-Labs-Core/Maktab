@@ -42,7 +42,7 @@ Run `migrate` first. Provision the enabled default Hamza SSO binding, identities
 | Setting | Value |
 |---|---|
 | `MAKTAB_LIVE_ORIGIN` | Exact HTTPS origin for the configured environment and region, without a trailing slash |
-| `MAKTAB_OIDC_CLIENT_ID`, `MAKTAB_OIDC_CLIENT_SECRET` | Registered confidential client for that callback |
+| `MAKTAB_OIDC_CLIENT_ID`, `MAKTAB_OIDC_CLIENT_SECRET` | Exact client ID for this environment and region from `hamza-labs-auth/config/clients.*.json` and its own secret. Both callbacks share one regional client. The server rejects other client IDs at startup. |
 | `MAKTAB_LIVE_TENANT`, `MAKTAB_LIVE_WORKSPACE` | Existing tenant and workspace UUIDs |
 | `MAKTAB_CHECKPOINT_DIR` | Absolute path to an existing private, writable, durable directory supporting hard links |
 | `MAKTAB_LIVE_KEY_ID`, `MAKTAB_LIVE_KEY` | Workspace data key UUID and 32 random bytes in standard base64 |

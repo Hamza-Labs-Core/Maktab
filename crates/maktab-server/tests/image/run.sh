@@ -272,7 +272,7 @@ passed "sharing switched on in the database, or a login with more rights, is not
 # The reverse mismatch also closes the request path, even on a valid host.
 start "${trust[@]}" --tmpfs /checkpoints:uid=65532,mode=0700 -e MAKTAB_SHARING=on -e "$restore" \
   -e MAKTAB_LIVE_ORIGIN=https://eu.maktab.qa.hamzalabs.dev -e MAKTAB_CHECKPOINT_DIR=/checkpoints \
-  -e MAKTAB_OIDC_CLIENT_ID=live-qa -e MAKTAB_OIDC_CLIENT_SECRET=test-oidc-password \
+  -e MAKTAB_OIDC_CLIENT_ID=f1f371d7-6894-41f8-b7b9-5e37d1eaa26a -e MAKTAB_OIDC_CLIENT_SECRET=test-oidc-password \
   -e MAKTAB_LIVE_TENANT=10000000-0000-0000-0000-000000000001 \
   -e MAKTAB_LIVE_WORKSPACE=10000000-0000-0000-0000-000000000002 \
   -e MAKTAB_LIVE_KEY_ID=10000000-0000-0000-0000-000000000003 \

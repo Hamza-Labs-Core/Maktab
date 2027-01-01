@@ -55,13 +55,9 @@ impl AuthEnvironment {
         }
     }
 
-    /// Confidential `maktab-web` client registered by S00-04 for this environment.
-    pub const fn maktab_web_client_id(self) -> &'static str {
-        match self {
-            Self::Production => "66b47bf4-4fa4-5b6a-959b-57776c611b14",
-            Self::Stage => "3da0623a-7bd1-5ca0-a090-22b3f7ab1e45",
-            Self::Qa => "d5f3e0f8-96bf-5421-8aa3-dfea26d18df1",
-        }
+    /// A regional client cannot be inferred from the issuer alone.
+    pub fn maktab_web_client_id(self, region: HomeRegion) -> Option<&'static str> {
+        registered_client(self, region).map(|client| client.client_id)
     }
 
     /// Registered regional host. `ae` has no registered `maktab-web` redirect yet.
@@ -138,32 +134,91 @@ impl AuthEnvironment {
 /// One registered confidential `maktab-web` client. The secret lives in regional storage.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RegisteredClient {
+    pub region: HomeRegion,
     pub environment: AuthEnvironment,
     pub issuer: &'static str,
     pub client_id: &'static str,
 }
 
-/// All S00-04 `maktab-web` registrations. Production is never contacted from CI.
-pub const REGISTERED_MAKTAB_WEB_CLIENTS: [RegisteredClient; 3] = [
-    registered_client(AuthEnvironment::Production),
-    registered_client(AuthEnvironment::Stage),
-    registered_client(AuthEnvironment::Qa),
-];
-
-/// Registered `maktab-web` client for one environment.
-pub const fn registered_client(environment: AuthEnvironment) -> RegisteredClient {
-    RegisteredClient {
-        environment,
-        issuer: environment.issuer_url(),
-        client_id: environment.maktab_web_client_id(),
+impl RegisteredClient {
+    const fn new(
+        environment: AuthEnvironment,
+        region: HomeRegion,
+        client_id: &'static str,
+    ) -> Self {
+        Self {
+            environment,
+            region,
+            issuer: environment.issuer_url(),
+            client_id,
+        }
     }
 }
 
-/// Exact issuer lookup. No prefix, suffix or case-folded match is accepted.
-pub fn registered_client_for_issuer(issuer: &str) -> Option<RegisteredClient> {
+/// Public identifiers from hamza-labs-auth/config/clients.{production,stage,qa}.json.
+/// Both callbacks at a regional origin use the same confidential client.
+pub const REGISTERED_MAKTAB_WEB_CLIENTS: [RegisteredClient; 9] = [
+    RegisteredClient::new(
+        AuthEnvironment::Production,
+        HomeRegion::MeKsa,
+        "34787024-4dae-44bb-b589-7051c10af5a4",
+    ),
+    RegisteredClient::new(
+        AuthEnvironment::Production,
+        HomeRegion::Eu,
+        "1251401b-717a-4bd3-82fb-20552e874fa3",
+    ),
+    RegisteredClient::new(
+        AuthEnvironment::Production,
+        HomeRegion::Us,
+        "54f4b416-95a2-4309-8c8b-3958cd90963c",
+    ),
+    RegisteredClient::new(
+        AuthEnvironment::Stage,
+        HomeRegion::MeKsa,
+        "46bb7b1e-b8ed-43fb-aff6-81a765ab540e",
+    ),
+    RegisteredClient::new(
+        AuthEnvironment::Stage,
+        HomeRegion::Eu,
+        "cf73de17-6f1c-426b-879a-1230e70beff5",
+    ),
+    RegisteredClient::new(
+        AuthEnvironment::Stage,
+        HomeRegion::Us,
+        "7c8f4aee-569a-4343-975a-068915691bff",
+    ),
+    RegisteredClient::new(
+        AuthEnvironment::Qa,
+        HomeRegion::MeKsa,
+        "cb9690b0-6063-430c-955a-a02fd2169e10",
+    ),
+    RegisteredClient::new(
+        AuthEnvironment::Qa,
+        HomeRegion::Eu,
+        "f1f371d7-6894-41f8-b7b9-5e37d1eaa26a",
+    ),
+    RegisteredClient::new(
+        AuthEnvironment::Qa,
+        HomeRegion::Us,
+        "81e568ad-d675-4afd-8a12-6662e0eab529",
+    ),
+];
+
+pub fn registered_client(
+    environment: AuthEnvironment,
+    region: HomeRegion,
+) -> Option<RegisteredClient> {
     REGISTERED_MAKTAB_WEB_CLIENTS
         .into_iter()
-        .find(|client| client.issuer == issuer)
+        .find(|client| client.environment == environment && client.region == region)
+}
+
+/// The region comes from the configured site, never from the sign-in response.
+pub fn registered_client_for_issuer(issuer: &str, region: HomeRegion) -> Option<RegisteredClient> {
+    REGISTERED_MAKTAB_WEB_CLIENTS
+        .into_iter()
+        .find(|client| client.issuer == issuer && client.region == region)
 }
 
 /// Resolve an exact regional origin to its environment and region.
@@ -221,8 +276,10 @@ impl Issuer {
 pub struct ClientId(String);
 
 impl ClientId {
-    pub fn registered(environment: AuthEnvironment) -> Self {
-        Self(String::from(environment.maktab_web_client_id()))
+    pub fn registered(environment: AuthEnvironment, region: HomeRegion) -> Option<Self> {
+        Some(Self(String::from(
+            environment.maktab_web_client_id(region)?,
+        )))
     }
 
     /// Deployment-configured client identifier (for example the S00-04 `maktab-desktop`
@@ -517,7 +574,7 @@ impl LoginContext {
             region,
             binding_ver,
             issuer: Issuer::registered(environment),
-            client: ClientId::registered(environment),
+            client: ClientId::registered(environment, region)?,
             redirect: RegisteredUri::callback(environment, region)?,
         })
     }
@@ -599,37 +656,36 @@ mod tests {
     use uuid::Uuid;
 
     #[test]
-    fn registered_clients_match_s00_04() {
+    fn regional_clients_have_distinct_ids_and_exact_callbacks() {
         let expected = [
             (
                 AuthEnvironment::Production,
                 "https://auth.hamzalabs.dev",
-                "66b47bf4-4fa4-5b6a-959b-57776c611b14",
                 "maktab.hamzalabs.dev",
             ),
             (
                 AuthEnvironment::Stage,
                 "https://auth.stage.hamzalabs.dev",
-                "3da0623a-7bd1-5ca0-a090-22b3f7ab1e45",
                 "maktab.stage.hamzalabs.dev",
             ),
             (
                 AuthEnvironment::Qa,
                 "https://auth.qa.hamzalabs.dev",
-                "d5f3e0f8-96bf-5421-8aa3-dfea26d18df1",
                 "maktab.qa.hamzalabs.dev",
             ),
         ];
-        for (environment, issuer, client_id, suffix) in expected {
-            let client = registered_client(environment);
-            assert_eq!(client.issuer, issuer);
-            assert_eq!(client.client_id, client_id);
-            assert_eq!(registered_client_for_issuer(issuer), Some(client));
+        let mut seen = alloc::collections::BTreeSet::new();
+        for (environment, issuer, suffix) in expected {
+            assert_eq!(registered_client(environment, HomeRegion::Ae), None);
             for (region, prefix) in [
                 (HomeRegion::MeKsa, "me"),
                 (HomeRegion::Eu, "eu"),
                 (HomeRegion::Us, "us"),
             ] {
+                let client = registered_client(environment, region).unwrap();
+                assert!(seen.insert(client.client_id));
+                assert_eq!(client.issuer, issuer);
+                assert_eq!(registered_client_for_issuer(issuer, region), Some(client));
                 let origin = format!("https://{prefix}.{suffix}");
                 assert_eq!(environment.regional_origin(region), Some(origin.as_str()));
                 let callback = format!("{origin}/auth/callback");
@@ -654,7 +710,11 @@ mod tests {
             "https://auth.hamzalabs.dev.evil.example",
             "https://evil.example/https://auth.hamzalabs.dev",
         ] {
-            assert_eq!(registered_client_for_issuer(candidate), None, "{candidate}");
+            assert_eq!(
+                registered_client_for_issuer(candidate, HomeRegion::Eu),
+                None,
+                "{candidate}"
+            );
         }
         assert_eq!(site_for_origin("https://maktab.hamzalabs.dev"), None);
         assert_eq!(site_for_origin("https://me.maktab.hamzalabs.dev/"), None);
