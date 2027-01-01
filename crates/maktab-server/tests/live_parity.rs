@@ -931,6 +931,118 @@ fn drafts_need_an_unbroken_right(addr: &Server, root: &Path, owner: &mut Client)
     http(addr, OWNER, &path("stop"), Some(json!({"savedRev":0})), 200);
 }
 
+/// A seventh document: an account that the organization suspended or removed leaves nothing that
+/// counts against the others, also when it is active again before anybody asked for anything.
+/// It is always somebody else's request here that clears it.
+fn drafts_of_a_suspended_account_count_for_nobody(addr: &Server, root: &Path, owner: &mut Client) {
+    let create = json!({"app":"nosos","nodes":[{"ref":"p","kind":"paragraph","text":"canary"}]});
+    let created = http(addr, OWNER, "/v1/live", Some(create), 201);
+    let id = response_uuid(&created, r#""id":""#);
+    let path = |leaf: &str| format!("/v1/live/{id}/{leaf}");
+    let site = format!("https://{HOST}");
+    let invite = |actor: u8, role: &str| {
+        let body = json!({"subject":format!("user{actor}"),"role":role,"expires":EXPIRES});
+        http(addr, OWNER, &path("invite"), Some(body), 200);
+    };
+    let key = |actor: u8| {
+        let path = path("recovery/key");
+        let (status, body) = keep(addr, actor, ("POST", &path), (&site, ""), b"");
+        assert_eq!(status, 200);
+        let answer: Value = serde_json::from_slice(&body).unwrap();
+        answer["generation"].as_str().unwrap().to_owned()
+    };
+    let copy = operation(930);
+    let sealed = [&[1_u8][..], &[7; 100]].concat();
+    let call = |actor: u8, method: &str, generation: &str| {
+        let path = path(&format!("recovery/{copy}"));
+        let data: &[u8] = if method == "PUT" { &sealed } else { b"" };
+        keep(addr, actor, (method, &path), (&site, generation), data).0
+    };
+    let editor = Uuid::from_u128(u128::from(EDITOR));
+    let person = root
+        .join("recovery")
+        .join(id.to_string())
+        .join(editor.to_string());
+
+    // The same person is active in another organization all the time. That is no right here.
+    let other = Uuid::from_u128(0x930);
+    owner
+        .batch_execute(&format!(
+            "INSERT INTO org_identity_bindings(tenant_id,org_handle,region,environment,identity_mode,enabled)
+                 VALUES ('{other}','elsewhere','eu','qa','default_hamza_sso',true);
+             INSERT INTO org_members(tenant_id,actor_id,role,status)
+                 VALUES ('{other}','{editor}','member','active')"
+        ))
+        .unwrap();
+    invite(EDITOR, "editor");
+    let owners = key(OWNER);
+    let actor = Uuid::from_u128(u128::from(OWNER)).to_string();
+    let only_owner = json!({&actor:owners});
+    let cases: [(&[&str], &str); 5] = [
+        (&["suspended"], "PUT"),
+        (&["removed"], "key"),
+        (&["suspended", "active"], "PUT"),
+        (&["suspended", "active"], "key"),
+        (&["removed", "active"], "invite"),
+    ];
+    for (statuses, request) in cases {
+        let why = format!("{statuses:?}, then {request}");
+        let mut account = |status: &str| {
+            let sql = "UPDATE org_members SET status=$2 WHERE actor_id=$1 AND tenant_id<>$3";
+            let changed = owner.execute(sql, &[&editor, &status, &other]).unwrap();
+            assert_eq!(changed, 1, "{why}");
+        };
+        let mine = key(EDITOR);
+        assert_eq!(call(EDITOR, "PUT", &mine), 200, "{why}");
+        // As many copies as a document may have. They count for as long as the account does.
+        for n in 1..32 {
+            let name = operation(1000 + n).to_string();
+            std::fs::write(person.join(&mine).join(name), &sealed).unwrap();
+        }
+        assert_eq!(call(OWNER, "PUT", &owners), 429, "{why}");
+        let files = std::fs::read_dir(person.join(&mine)).unwrap().count();
+        assert_eq!(files, 32, "{why}");
+
+        for status in statuses {
+            account(status);
+        }
+        match request {
+            "PUT" => assert_eq!(call(OWNER, "PUT", &owners), 200, "{why}"),
+            "key" => assert_eq!(key(OWNER), owners, "{why}"),
+            _ => invite(VIEWER, "viewer"),
+        }
+        assert!(!person.exists(), "{why}");
+        let sql = "SELECT (SELECT jsonb_object_agg(key,value->'generation')
+                 FROM jsonb_each(policy->'recovery'))::text FROM live_documents WHERE doc_id=$1";
+        let left: String = owner.query_one(sql, &[&id]).unwrap().get(0);
+        let left: Value = serde_json::from_str(&left).unwrap();
+        assert_eq!(left, only_owner, "{why}");
+        assert_eq!(call(OWNER, "PUT", &owners), 200, "{why}");
+
+        // Back again, with nothing of what there was.
+        let sql = "UPDATE org_members SET status='active' WHERE actor_id=$1 AND status<>'active'";
+        owner.execute(sql, &[&editor]).unwrap();
+        let listed = ask(addr, EDITOR, &path("recovery"), None, 200)["branches"].take();
+        assert_eq!(listed, json!([]), "{why}");
+        assert_eq!(call(EDITOR, "GET", &mine), 404, "{why}");
+        assert_eq!(call(EDITOR, "PUT", &mine), 403, "{why}");
+        let next = key(EDITOR);
+        assert_ne!(next, mine, "{why}");
+        assert_eq!(call(EDITOR, "GET", &next), 404, "{why}");
+        // What they keep from now on stays when somebody else asks.
+        assert_eq!(call(EDITOR, "PUT", &next), 200, "{why}");
+        assert_eq!(call(OWNER, "PUT", &owners), 200, "{why}");
+        assert_eq!(call(EDITOR, "GET", &next), 200, "{why}");
+    }
+    http(addr, OWNER, &path("stop"), Some(json!({"savedRev":0})), 200);
+    owner
+        .batch_execute(&format!(
+            "DELETE FROM org_members WHERE tenant_id='{other}';
+             DELETE FROM org_identity_bindings WHERE tenant_id='{other}'"
+        ))
+        .unwrap();
+}
+
 /// A third document: grants by name next to those by link, versions and mentions.
 fn grants_versions_and_mentions(addr: &Server) {
     let create = json!({"app":"nosos","nodes":[{"ref":"p","kind":"paragraph","text":"canary"}]});
@@ -2126,6 +2238,7 @@ fn share_edit_restart_replay_export_and_stop() {
     drafts_belong_to_one_grant(addr, dir.path());
     drafts_end_when_a_grant_runs_out(addr, dir.path(), &mut owner);
     drafts_need_an_unbroken_right(addr, dir.path(), &mut owner);
+    drafts_of_a_suspended_account_count_for_nobody(addr, dir.path(), &mut owner);
     restores_whole_or_not_at_all(addr, &mut owner);
     organization_and_audit(addr, &mut owner, &entries);
 
