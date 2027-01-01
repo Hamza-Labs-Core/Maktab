@@ -604,6 +604,444 @@ fn operation(n: u128) -> Uuid {
 }
 const EXPIRES: i64 = 4_102_444_800_000;
 
+/// A request about what a browser keeps for later, with the generation that it knows.
+fn keep(
+    addr: &Server,
+    actor: u8,
+    (method, path): (&str, &str),
+    (origin, generation): (&str, &str),
+    data: &[u8],
+) -> (u16, Vec<u8>) {
+    let token = base64url_encode(&[actor; 32]);
+    let mut io = addr.connect();
+    write!(io.get_mut(),"{method} {path} HTTP/1.1\r\nHost: {HOST}\r\nOrigin: {origin}\r\nCookie: __Host-maktab_session={token}\r\nConnection: close\r\nRecovery-Generation: {generation}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",data.len()).unwrap();
+    io.get_mut().write_all(data).unwrap();
+    let mut head = String::new();
+    while !head.ends_with("\r\n\r\n") {
+        assert_ne!(io.read_line(&mut head).unwrap(), 0);
+    }
+    assert!(head
+        .to_ascii_lowercase()
+        .contains("cache-control: no-store"));
+    let mut body = Vec::new();
+    io.take(1_048_577).read_to_end(&mut body).unwrap();
+    (
+        head.split_whitespace().nth(1).unwrap().parse().unwrap(),
+        body,
+    )
+}
+
+/// A fourth document: what an editor has not sent yet is kept for them alone, and only for as
+/// long as they may edit.
+fn drafts_belong_to_one_grant(addr: &Server, root: &Path) {
+    let create = json!({"app":"nosos","nodes":[{"ref":"p","kind":"paragraph","text":"canary"}]});
+    let created = http(addr, OWNER, "/v1/live", Some(create), 201);
+    let id = response_uuid(&created, r#""id":""#);
+    let path = |leaf: &str| format!("/v1/live/{id}/{leaf}");
+    let site = format!("https://{HOST}");
+    let invite = |role: &str| {
+        let body = json!({"subject":format!("user{EDITOR}"),"role":role,"expires":EXPIRES});
+        http(addr, OWNER, &path("invite"), Some(body), 200);
+    };
+    let call = |actor: u8, method: &str, leaf: &str, generation: &str, data: &[u8]| {
+        keep(
+            addr,
+            actor,
+            (method, &path(leaf)),
+            (&site, generation),
+            data,
+        )
+    };
+    let key = |actor: u8| -> Value {
+        let (status, body) = call(actor, "POST", "recovery/key", "", b"");
+        assert_eq!(status, 200);
+        serde_json::from_slice(&body).unwrap()
+    };
+    invite("editor");
+    let mine = key(EDITOR);
+    // Do not dump the recovery material when an assertion fails.
+    assert!(mine == key(EDITOR), "the same grant has the same key");
+    assert_eq!(mine["actor"], handle(id, EDITOR));
+    assert_eq!(mine["material"].as_str().unwrap().len(), 64);
+    let owners = key(OWNER);
+    assert!(mine["material"] != owners["material"]);
+    let generation = mine["generation"].as_str().unwrap();
+
+    let copy = format!("recovery/{}", operation(900));
+    let sealed = [&[1_u8][..], &[7; 100]].concat();
+    let status = |actor: u8, method: &str, generation: &str, data: &[u8]| {
+        call(actor, method, &copy, generation, data).0
+    };
+    assert_eq!(status(EDITOR, "GET", generation, b""), 404);
+    assert_eq!(status(EDITOR, "PUT", generation, &sealed), 200);
+    assert_eq!(
+        call(EDITOR, "GET", &copy, generation, b""),
+        (200, sealed.clone())
+    );
+    let listed = |actor: u8| ask(addr, actor, &path("recovery"), None, 200)["branches"].take();
+    assert_eq!(listed(EDITOR), json!([operation(900)]));
+    // Nobody else has it, not even the owner of the document, and nobody without an account.
+    assert_eq!(listed(OWNER), json!([]));
+    assert_eq!(status(OWNER, "GET", generation, b""), 404);
+    assert_eq!(status(OWNER, "PUT", generation, &sealed), 403);
+    assert_eq!(status(VIEWER, "GET", generation, b""), 403);
+    assert_eq!(status(NOBODY, "GET", generation, b""), 401);
+    // Not from another site, not for another generation, and nothing that is not sealed.
+    for origin in ["https://app.maktab.hamzalabs.dev", "null"] {
+        let (status, _) = keep(
+            addr,
+            EDITOR,
+            ("PUT", &path(&copy)),
+            (origin, generation),
+            &sealed,
+        );
+        assert_eq!(status, 403);
+    }
+    assert_eq!(status(EDITOR, "PUT", "", &sealed), 403);
+    let other = operation(901).to_string();
+    assert_eq!(status(EDITOR, "DELETE", &other, b""), 403);
+    assert_eq!(status(EDITOR, "PUT", generation, &[1; 28]), 400);
+    assert_eq!(status(EDITOR, "PUT", generation, &[2; 100]), 400);
+
+    // A longer invitation is the same grant.
+    invite("editor");
+    assert!(key(EDITOR) == mine);
+    // Without the right to edit everything is gone, and the next grant does not bring it back.
+    let files = root.join("recovery").join(id.to_string());
+    let person = files.join(Uuid::from_u128(u128::from(EDITOR)).to_string());
+    assert!(person.exists());
+    invite("viewer");
+    assert!(!person.exists());
+    assert_eq!(status(EDITOR, "GET", generation, b""), 403);
+    assert_eq!(call(EDITOR, "POST", "recovery/key", "", b"").0, 403);
+    invite("editor");
+    let again = key(EDITOR);
+    assert_ne!(again["generation"], mine["generation"]);
+    assert!(again["material"] != mine["material"]);
+    assert_eq!(listed(EDITOR), json!([]));
+    assert_eq!(status(EDITOR, "PUT", generation, &sealed), 403);
+    let generation = again["generation"].as_str().unwrap();
+    assert_eq!(status(EDITOR, "PUT", generation, &sealed), 200);
+    assert_eq!(status(EDITOR, "DELETE", generation, b""), 200);
+    assert_eq!(status(EDITOR, "DELETE", generation, b""), 200);
+    assert_eq!(listed(EDITOR), json!([]));
+    assert_eq!(status(EDITOR, "PUT", generation, &sealed), 200);
+    http(addr, OWNER, &path("stop"), Some(json!({"savedRev":0})), 200);
+    assert!(!files.exists());
+    assert_eq!(status(EDITOR, "GET", generation, b""), 403);
+}
+
+fn expire_invitation(owner: &mut Client, document: Uuid, editor: Uuid) {
+    let sql = "UPDATE live_documents SET policy=jsonb_set(
+                   jsonb_set(policy,ARRAY['direct',$2::text,'expires'],'1',false),
+                   ARRAY['expires',$2::text],'1',false)
+               WHERE doc_id=$1";
+    let changed = owner
+        .execute(sql, &[&document, &editor.to_string()])
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+
+/// A fifth document: a grant that runs out by itself leaves nothing that counts against the
+/// others, and what belongs to a grant that holds is never removed.
+fn drafts_end_when_a_grant_runs_out(addr: &Server, root: &Path, owner: &mut Client) {
+    let create = json!({"app":"nosos","nodes":[{"ref":"p","kind":"paragraph","text":"canary"}]});
+    let created = http(addr, OWNER, "/v1/live", Some(create), 201);
+    let id = response_uuid(&created, r#""id":""#);
+    let path = |leaf: &str| format!("/v1/live/{id}/{leaf}");
+    let site = format!("https://{HOST}");
+    let invite = || {
+        let body = json!({"subject":format!("user{EDITOR}"),"role":"editor","expires":EXPIRES});
+        http(addr, OWNER, &path("invite"), Some(body), 200);
+    };
+    let key = |actor: u8| {
+        let path = path("recovery/key");
+        let (status, body) = keep(addr, actor, ("POST", &path), (&site, ""), b"");
+        assert_eq!(status, 200);
+        let answer: Value = serde_json::from_slice(&body).unwrap();
+        answer["generation"].as_str().unwrap().to_owned()
+    };
+    let copy = operation(910);
+    let sealed = [&[1_u8][..], &[7; 100]].concat();
+    let put = |actor: u8, generation: &str| {
+        let path = path(&format!("recovery/{copy}"));
+        keep(addr, actor, ("PUT", &path), (&site, generation), &sealed).0
+    };
+    let editor = Uuid::from_u128(u128::from(EDITOR));
+    let person = root
+        .join("recovery")
+        .join(id.to_string())
+        .join(editor.to_string());
+    let files = |generation: &str| std::fs::read_dir(person.join(generation)).unwrap().count();
+    let generations = |owner: &mut Client| -> Value {
+        let sql = "SELECT (SELECT jsonb_object_agg(key,value->'generation')
+                 FROM jsonb_each(policy->'recovery'))::text FROM live_documents WHERE doc_id=$1";
+        let text: String = owner.query_one(sql, &[&id]).unwrap().get(0);
+        serde_json::from_str(&text).unwrap()
+    };
+
+    invite();
+    let (mine, owners) = (key(EDITOR), key(OWNER));
+    assert_eq!(put(EDITOR, &mine), 200);
+    // As many copies as a document may have.
+    for n in 1..32 {
+        let name = operation(1000 + n).to_string();
+        std::fs::write(person.join(&mine).join(name), &sealed).unwrap();
+    }
+    assert_eq!(put(OWNER, &owners), 429);
+    assert_eq!(files(&mine), 32, "the grant still holds");
+
+    // Its time is over, and nobody took it back.
+    expire_invitation(owner, id, editor);
+    assert_eq!(put(EDITOR, &mine), 403);
+    assert_eq!(put(OWNER, &owners), 200);
+    assert!(!person.exists());
+    let actor = Uuid::from_u128(u128::from(OWNER)).to_string();
+    assert_eq!(generations(owner), json!({&actor:owners}));
+
+    // The next grant begins with nothing, and what comes after does not touch it.
+    invite();
+    let again = key(EDITOR);
+    assert_ne!(again, mine);
+    assert_eq!(put(EDITOR, &mine), 403);
+    assert_eq!(put(EDITOR, &again), 200);
+    assert_eq!(put(OWNER, &owners), 200);
+    assert_eq!(files(&again), 1);
+
+    // Nobody may edit who is no member of the workspace at the moment.
+    let mut member = |active: bool| {
+        let sql = "UPDATE workspace_members SET active=$2 WHERE principal_id=$1";
+        assert_eq!(owner.execute(sql, &[&editor, &active]).unwrap(), 1);
+    };
+    member(false);
+    assert_eq!(put(OWNER, &owners), 200);
+    assert!(!person.exists());
+    member(true);
+    assert_ne!(key(EDITOR), again);
+
+    // Generations of people who are gone do not use up those that a document may have.
+    let crowd = "UPDATE live_documents SET policy=jsonb_set(policy,'{recovery}',
+            (SELECT jsonb_object_agg(gen_random_uuid()::text,gen_random_uuid()::text)
+             FROM generate_series(1,1024)))
+         WHERE doc_id=$1";
+    assert_eq!(owner.execute(crowd, &[&id]).unwrap(), 1);
+    let last = key(EDITOR);
+    assert_eq!(generations(owner), json!({editor.to_string():last}));
+    http(addr, OWNER, &path("stop"), Some(json!({"savedRev":0})), 200);
+}
+
+/// A sixth document: what was kept needs the right to edit without a break. Nobody asks for
+/// anything during the breaks here, so nothing else can have cleared it.
+fn drafts_need_an_unbroken_right(addr: &Server, root: &Path, owner: &mut Client) {
+    let create = json!({"app":"nosos","nodes":[{"ref":"p","kind":"paragraph","text":"canary"}]});
+    let created = http(addr, OWNER, "/v1/live", Some(create), 201);
+    let id = response_uuid(&created, r#""id":""#);
+    let path = |leaf: &str| format!("/v1/live/{id}/{leaf}");
+    let site = format!("https://{HOST}");
+    let invite = |expires: i64| {
+        let body = json!({"subject":format!("user{EDITOR}"),"role":"editor","expires":expires});
+        http(addr, OWNER, &path("invite"), Some(body), 200);
+    };
+    let key = |actor: u8| {
+        let path = path("recovery/key");
+        let (status, body) = keep(addr, actor, ("POST", &path), (&site, ""), b"");
+        assert_eq!(status, 200);
+        serde_json::from_slice::<Value>(&body).unwrap()
+    };
+    let name = |key: &Value| key["generation"].as_str().unwrap().to_owned();
+    let copy = operation(920);
+    let sealed = [&[1_u8][..], &[7; 100]].concat();
+    let call = |actor: u8, method: &str, key: &Value| {
+        let path = path(&format!("recovery/{copy}"));
+        let data: &[u8] = if method == "PUT" { &sealed } else { b"" };
+        keep(addr, actor, (method, &path), (&site, &name(key)), data)
+    };
+    let listed = |actor: u8| ask(addr, actor, &path("recovery"), None, 200)["branches"].take();
+    let folder = |actor: u8, key: &Value| {
+        root.join("recovery")
+            .join(id.to_string())
+            .join(Uuid::from_u128(u128::from(actor)).to_string())
+            .join(name(key))
+    };
+    let holds = |actor: u8, known: &Value, why: &str| {
+        assert!(&key(actor) == known, "{why}");
+        assert_eq!(call(actor, "GET", known), (200, sealed.clone()), "{why}");
+    };
+
+    invite(EXPIRES);
+    let (mut mine, owners) = (key(EDITOR), key(OWNER));
+    assert_eq!(call(EDITOR, "PUT", &mine).0, 200);
+    assert_eq!(call(OWNER, "PUT", &owners).0, 200);
+
+    // An invitation that is really longer, before the first one is over.
+    let later = EXPIRES + 86_400_000;
+    invite(later);
+    let sql = "SELECT (policy->'expires'->>$2::text)::bigint FROM live_documents WHERE doc_id=$1";
+    let editor = Uuid::from_u128(u128::from(EDITOR));
+    let ends: i64 = owner
+        .query_one(sql, &[&id, &editor.to_string()])
+        .unwrap()
+        .get(0);
+    assert_eq!(ends, later);
+    holds(EDITOR, &mine, "a longer invitation");
+
+    // The owner takes back what they have themselves. They own the document all the same.
+    let body = json!({"subject":format!("user{OWNER}")});
+    http(addr, OWNER, &path("revoke"), Some(body), 200);
+    holds(OWNER, &owners, "the owner revoked themselves");
+    holds(EDITOR, &mine, "the owner revoked themselves");
+
+    // The membership has an end now, and then a later one. That is no break.
+    let mut member = |set: &str| {
+        let sql = format!("UPDATE workspace_members SET {set} WHERE principal_id=$1");
+        assert_eq!(owner.execute(&sql, &[&editor]).unwrap(), 1);
+    };
+    member("expires_at=clock_timestamp()+interval '1 hour'");
+    member("expires_at=clock_timestamp()+interval '2 hours'");
+    holds(EDITOR, &mine, "a longer membership");
+
+    let mut ended = |why: &str| {
+        // Also for a page that does not ask for a new key first.
+        assert_eq!(listed(EDITOR), json!([]), "{why}");
+        assert_eq!(call(EDITOR, "GET", &mine).0, 404, "{why}");
+        assert_eq!(call(EDITOR, "PUT", &mine).0, 403, "{why}");
+        assert_eq!(call(EDITOR, "DELETE", &mine).0, 403, "{why}");
+        let next = key(EDITOR);
+        assert_ne!(next["generation"], mine["generation"], "{why}");
+        assert!(next["material"] != mine["material"], "{why}");
+        assert!(!folder(EDITOR, &mine).exists(), "{why}");
+        assert_eq!(call(EDITOR, "GET", &next).0, 404, "{why}");
+        assert_eq!(call(EDITOR, "PUT", &next).0, 200, "{why}");
+        mine = next;
+        holds(OWNER, &owners, why);
+    };
+    member("active=false");
+    member("active=true");
+    ended("suspended and active again");
+    member("expires_at=clock_timestamp()+interval '200 milliseconds'");
+    std::thread::sleep(Duration::from_millis(400));
+    member("expires_at=NULL");
+    ended("the membership ran out and was renewed");
+    for status in ["suspended", "active"] {
+        let sql = "UPDATE org_members SET status=$2 WHERE actor_id=$1";
+        assert_eq!(owner.execute(sql, &[&editor, &status]).unwrap(), 1);
+    }
+    ended("the account was suspended and is active again");
+    expire_invitation(owner, id, editor);
+    invite(later);
+    ended("the invitation ran out and was renewed");
+    http(addr, OWNER, &path("stop"), Some(json!({"savedRev":0})), 200);
+}
+
+/// A seventh document: an account that the organization suspended or removed leaves nothing that
+/// counts against the others, also when it is active again before anybody asked for anything.
+/// It is always somebody else's request here that clears it.
+fn drafts_of_a_suspended_account_count_for_nobody(addr: &Server, root: &Path, owner: &mut Client) {
+    let create = json!({"app":"nosos","nodes":[{"ref":"p","kind":"paragraph","text":"canary"}]});
+    let created = http(addr, OWNER, "/v1/live", Some(create), 201);
+    let id = response_uuid(&created, r#""id":""#);
+    let path = |leaf: &str| format!("/v1/live/{id}/{leaf}");
+    let site = format!("https://{HOST}");
+    let invite = |actor: u8, role: &str| {
+        let body = json!({"subject":format!("user{actor}"),"role":role,"expires":EXPIRES});
+        http(addr, OWNER, &path("invite"), Some(body), 200);
+    };
+    let key = |actor: u8| {
+        let path = path("recovery/key");
+        let (status, body) = keep(addr, actor, ("POST", &path), (&site, ""), b"");
+        assert_eq!(status, 200);
+        let answer: Value = serde_json::from_slice(&body).unwrap();
+        answer["generation"].as_str().unwrap().to_owned()
+    };
+    let copy = operation(930);
+    let sealed = [&[1_u8][..], &[7; 100]].concat();
+    let call = |actor: u8, method: &str, generation: &str| {
+        let path = path(&format!("recovery/{copy}"));
+        let data: &[u8] = if method == "PUT" { &sealed } else { b"" };
+        keep(addr, actor, (method, &path), (&site, generation), data).0
+    };
+    let editor = Uuid::from_u128(u128::from(EDITOR));
+    let person = root
+        .join("recovery")
+        .join(id.to_string())
+        .join(editor.to_string());
+
+    // The same person is active in another organization all the time. That is no right here.
+    let other = Uuid::from_u128(0x930);
+    owner
+        .batch_execute(&format!(
+            "INSERT INTO org_identity_bindings(tenant_id,org_handle,region,environment,identity_mode,enabled)
+                 VALUES ('{other}','elsewhere','eu','qa','default_hamza_sso',true);
+             INSERT INTO org_members(tenant_id,actor_id,role,status)
+                 VALUES ('{other}','{editor}','member','active')"
+        ))
+        .unwrap();
+    invite(EDITOR, "editor");
+    let owners = key(OWNER);
+    let actor = Uuid::from_u128(u128::from(OWNER)).to_string();
+    let only_owner = json!({&actor:owners});
+    let cases: [(&[&str], &str); 5] = [
+        (&["suspended"], "PUT"),
+        (&["removed"], "key"),
+        (&["suspended", "active"], "PUT"),
+        (&["suspended", "active"], "key"),
+        (&["removed", "active"], "invite"),
+    ];
+    for (statuses, request) in cases {
+        let why = format!("{statuses:?}, then {request}");
+        let mine = key(EDITOR);
+        assert_eq!(call(EDITOR, "PUT", &mine), 200, "{why}");
+        // As many copies as a document may have. They count for as long as the account does.
+        for n in 1..32 {
+            let name = operation(1000 + n).to_string();
+            std::fs::write(person.join(&mine).join(name), &sealed).unwrap();
+        }
+        assert_eq!(call(OWNER, "PUT", &owners), 429, "{why}");
+        let files = std::fs::read_dir(person.join(&mine)).unwrap().count();
+        assert_eq!(files, 32, "{why}");
+
+        for &status in statuses {
+            let sql = "UPDATE org_members SET status=$2 WHERE actor_id=$1 AND tenant_id<>$3";
+            let changed = owner.execute(sql, &[&editor, &status, &other]).unwrap();
+            assert!(changed == 1, "expected one membership change");
+        }
+        match request {
+            "PUT" => assert_eq!(call(OWNER, "PUT", &owners), 200, "{why}"),
+            "key" => assert_eq!(key(OWNER), owners, "{why}"),
+            _ => invite(VIEWER, "viewer"),
+        }
+        assert!(!person.exists(), "{why}");
+        let sql = "SELECT (SELECT jsonb_object_agg(key,value->'generation')
+                 FROM jsonb_each(policy->'recovery'))::text FROM live_documents WHERE doc_id=$1";
+        let left: String = owner.query_one(sql, &[&id]).unwrap().get(0);
+        let left: Value = serde_json::from_str(&left).unwrap();
+        assert_eq!(left, only_owner, "{why}");
+        assert_eq!(call(OWNER, "PUT", &owners), 200, "{why}");
+
+        // Back again, with nothing of what there was.
+        let sql = "UPDATE org_members SET status='active' WHERE actor_id=$1 AND status<>'active'";
+        owner.execute(sql, &[&editor]).unwrap();
+        let listed = ask(addr, EDITOR, &path("recovery"), None, 200)["branches"].take();
+        assert_eq!(listed, json!([]), "{why}");
+        assert_eq!(call(EDITOR, "GET", &mine), 404, "{why}");
+        assert_eq!(call(EDITOR, "PUT", &mine), 403, "{why}");
+        let next = key(EDITOR);
+        assert_ne!(next, mine, "{why}");
+        assert_eq!(call(EDITOR, "GET", &next), 404, "{why}");
+        // What they keep from now on stays when somebody else asks.
+        assert_eq!(call(EDITOR, "PUT", &next), 200, "{why}");
+        assert_eq!(call(OWNER, "PUT", &owners), 200, "{why}");
+        assert_eq!(call(EDITOR, "GET", &next), 200, "{why}");
+    }
+    http(addr, OWNER, &path("stop"), Some(json!({"savedRev":0})), 200);
+    owner
+        .batch_execute(&format!(
+            "DELETE FROM org_members WHERE tenant_id='{other}';
+             DELETE FROM org_identity_bindings WHERE tenant_id='{other}'"
+        ))
+        .unwrap();
+}
+
 /// A third document: grants by name next to those by link, versions and mentions.
 fn grants_versions_and_mentions(addr: &Server) {
     let create = json!({"app":"nosos","nodes":[{"ref":"p","kind":"paragraph","text":"canary"}]});
@@ -1796,6 +2234,10 @@ fn share_edit_restart_replay_export_and_stop() {
     mentions_and_downgrades(addr, &mut owner, &config, &db);
     grants_versions_and_mentions(addr);
     cells_written_at_once(addr);
+    drafts_belong_to_one_grant(addr, dir.path());
+    drafts_end_when_a_grant_runs_out(addr, dir.path(), &mut owner);
+    drafts_need_an_unbroken_right(addr, dir.path(), &mut owner);
+    drafts_of_a_suspended_account_count_for_nobody(addr, dir.path(), &mut owner);
     restores_whole_or_not_at_all(addr, &mut owner);
     organization_and_audit(addr, &mut owner, &entries);
 

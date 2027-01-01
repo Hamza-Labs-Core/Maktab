@@ -16,6 +16,7 @@ use crate::clock::{Clock, SystemClock};
 pub use ledger::LiveLedger;
 use maktab_protocol::{drive::DriveErrorCode, ActorId, DocumentRole};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 pub struct Access {
@@ -24,6 +25,8 @@ pub struct Access {
     pub notes: Option<Vec<u8>>,
     pub revision: u64,
     pub limit: usize,
+    /// Their unbroken membership of the workspace, see `0905_member_tenure.sql`.
+    pub tenure: Option<Uuid>,
 }
 
 fn denied() -> DriveError {
@@ -154,7 +157,8 @@ impl PgDriveTx<'_> {
         }
         const ACCESS: &str = "SELECT d.policy::text,d.notes,r.head_lsn,s.file_bytes,
             CASE WHEN m.active AND (m.expires_at IS NULL OR m.expires_at>clock_timestamp()) THEN
-                CASE WHEN i.owner_id=$2 THEN 4 ELSE live_rank(d.policy,$2,a.role::integer) END END
+                CASE WHEN i.owner_id=$2 THEN 4 ELSE live_rank(d.policy,$2,a.role::integer) END END,
+            m.tenure
             FROM live_documents d JOIN drive_items i ON i.item_id=d.doc_id
             JOIN drive_items root ON root.item_id=i.parent_id AND root.parent_id IS NULL
             JOIN collab_rooms r ON r.doc_id=d.doc_id
@@ -175,6 +179,7 @@ impl PgDriveTx<'_> {
             notes: row.get(1),
             revision: row.get::<_, i64>(2) as u64,
             limit: row.get::<_, i64>(3) as usize,
+            tenure: row.get(5),
         })
     }
 
@@ -218,6 +223,22 @@ impl PgDriveTx<'_> {
             .collect())
     }
 
+    /// Everybody who may edit a live document now, by the rules of `live_access`, and the
+    /// `tenure` of each. With the lock of the workspace held, no grant changes before the end of
+    /// the transaction.
+    pub fn live_editors(&mut self, doc: Uuid) -> Result<BTreeMap<Uuid, Uuid>, DriveError> {
+        const EDITORS: &str = "SELECT m.principal_id,m.tenure
+            FROM live_documents d JOIN drive_items i ON i.item_id=d.doc_id
+            JOIN workspace_members m ON m.active
+                AND (m.expires_at IS NULL OR m.expires_at>clock_timestamp())
+            LEFT JOIN acl_entries a ON a.item_id=d.doc_id AND a.subject_kind='user'
+                AND a.subject_id=m.principal_id
+            WHERE d.doc_id=$1 AND (i.owner_id=m.principal_id
+                OR live_rank(d.policy,m.principal_id,a.role::integer)>=3)";
+        let rows = self.tx.query(EDITORS, &[&doc]).map_err(map_pg_err)?;
+        Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
+    }
+
     /// Whether somebody is an active member of this workspace, as every grant asks for.
     pub fn live_member(&mut self, actor: ActorId) -> Result<bool, DriveError> {
         const MEMBER: &str = "SELECT 1 FROM workspace_members WHERE principal_id=$1 AND active
@@ -256,6 +277,18 @@ impl PgDriveTx<'_> {
             }
         }
         let before = granted(policy, actor, now);
+        // The row bounds what the policy says, and a restore may have taken it back.
+        let row = self
+            .tx
+            .query_opt(
+                "SELECT i.owner_id=$2,EXISTS(SELECT FROM acl_entries a WHERE a.item_id=i.item_id
+                     AND a.subject_kind='user' AND a.subject_id=$2 AND a.role=3)
+                 FROM drive_items i WHERE i.item_id=$1",
+                &[&doc, &actor.0],
+            )
+            .map_err(map_pg_err)?
+            .ok_or_else(denied)?;
+        let (owns, edited): (bool, bool) = (row.get(0), row.get(1));
         change(policy);
         let left = if self.live_member(actor)? {
             granted(policy, actor, now)
@@ -269,6 +302,15 @@ impl PgDriveTx<'_> {
                 if let Some(map) = policy[part].as_object_mut() {
                     map.remove(&key);
                 }
+            }
+        }
+        // What somebody kept as an editor belongs to that grant. It ends with the grant, and
+        // one that is given later starts with nothing. The owner edits without any grant.
+        let editor =
+            |grant: &Option<(ShareRole, u64)>| matches!(grant, Some((ShareRole::Editor, _)));
+        if !owns && !(edited && editor(&before) && editor(&left)) {
+            if let Some(kept) = policy.get_mut("recovery").and_then(Value::as_object_mut) {
+                kept.remove(&key);
             }
         }
         // Every new grant ends the open sockets, so one that changes nothing is not written.

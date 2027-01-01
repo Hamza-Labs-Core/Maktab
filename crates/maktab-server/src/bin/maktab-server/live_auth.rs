@@ -43,6 +43,8 @@ pub(super) struct Account {
     pub admin: bool,
     /// Runs the service. Only an account of ours can, never one of an organization.
     pub operator: bool,
+    /// Their unbroken membership of the organization. Another one after a suspension.
+    pub tenure: Uuid,
 }
 
 /// How the organization signs in, as the database has it.
@@ -138,7 +140,7 @@ impl Store {
         self.app(|tx| {
             let row = tx.query_opt(
                 "SELECT s.actor_id,s.session_id,i.sub,s.assurance>=3,m.role IN ('owner','admin'),
-                s.issuer=$4 AND i.sub=ANY($5) FROM web_sessions s
+                s.issuer=$4 AND i.sub=ANY($5),m.tenure FROM web_sessions s
                 JOIN org_members m USING (tenant_id,actor_id)
                 JOIN org_identity_bindings b USING(tenant_id,binding_ver)
                 JOIN identities i ON i.id=s.actor_id AND i.iss=s.issuer
@@ -163,6 +165,7 @@ impl Store {
                 mfa: r.get(3),
                 admin: r.get(4),
                 operator: r.get(5),
+                tenure: r.get(6),
             }))
         })
     }
@@ -234,6 +237,18 @@ impl Store {
                 .iter()
                 .map(|row| (ActorId(row.get(0)), row.get(1)))
                 .collect())
+        })
+    }
+
+    /// Those of these people who are active in the organization now, with the `tenure` of each.
+    pub(super) fn tenures(&self, actors: &[Uuid]) -> Result<BTreeMap<Uuid, Uuid>> {
+        self.app(|tx| {
+            let rows = tx.query(
+                "SELECT actor_id,tenure FROM org_members
+                 WHERE tenant_id=$1 AND status='active' AND actor_id=ANY($2)",
+                &[&self.cfg.scope.tenant_id.0, &actors],
+            )?;
+            Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
         })
     }
 

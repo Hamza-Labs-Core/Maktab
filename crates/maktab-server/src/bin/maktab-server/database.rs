@@ -171,6 +171,8 @@ async fn sharing_enabled(
             &[],
         )
         .await?;
+        tx.query("SELECT tenure FROM public.workspace_members LIMIT 0", &[])
+            .await?;
     }
     tx.commit().await?;
     Ok(enabled)

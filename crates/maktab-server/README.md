@@ -35,7 +35,7 @@ A missing or invalid setting stops the program with exit code 2 and its name, ne
 
 ### Regional live sharing
 
-Use one regional server and one pre-provisioned tenant and workspace per deployment. Terminate TLS at a trusted proxy, restrict direct access to the listener, preserve Host, Origin and HTTP/1.1 WebSocket upgrade headers, and keep cookies, callback queries and share paths out of logs. Serve the browser application from the same origin. Register `/v1/live/callback` on that origin with the environment's Hamza OIDC issuer.
+Use one regional server and one pre-provisioned tenant and workspace per deployment. Terminate TLS at a trusted proxy, restrict direct access to the listener, preserve Host, Origin and HTTP/1.1 WebSocket upgrade headers, and keep cookies, callback queries and share paths out of logs. The browser application has to be on the same origin: see [the web editor](#the-web-editor). Register `/v1/live/callback` on that origin with the environment's Hamza OIDC issuer.
 
 Run `migrate` first. Provision the enabled default Hamza SSO binding, identities, active organization and workspace members, and a Drive root folder with its depth-zero ancestor record. This server only invites existing workspace members. Set all of the following for `MAKTAB_SHARING=on`.
 
@@ -49,6 +49,7 @@ Run `migrate` first. Provision the enabled default Hamza SSO binding, identities
 | `MAKTAB_SESSION_KEY` | Separate regional root of 32 random bytes in standard base64 for session handles, login state, encrypted comments and the history of versions, mentions and conflicts |
 | `MAKTAB_LIVE_OPERATORS` | Optional. JSON array of the Hamza account IDs that run this deployment and may set the organization's own sign-in |
 | `MAKTAB_ORGANIZATION_SECRET` | Optional. The client secret for the organization's own sign-in. Required before that is switched on |
+| `MAKTAB_WEB_DIR` | Optional. Absolute path to the staged web editor of this host, read-only. Without it the server has no pages |
 
 Inject keys from the deployment secret store and retain them with backups. Replacing keys or losing the checkpoint volume can make existing documents unreadable. Keep the volume outside the web root. Back up the volume and database together. The server retains covered WAL rows and moves stopped documents to Drive trash. It does not schedule permanent deletion.
 
@@ -64,11 +65,40 @@ If a running server finds an unfenced database behind the ledger, it moves the s
 
 The database owner controls the second switch with `UPDATE public.sharing_settings SET enabled = true`. Leave it false for ordinary deployments. A mismatch returns 503 with `sharing_disabled_in_database` when the server is on or `sharing_enabled_in_database` when it is off. Check `/readyz` before admitting traffic. To disable, take the deployment out of service, set the database switch false and restart with sharing off.
 
-The allowlist covers `/v1/live`, its login, callback, logout and organization routes, `/v1/audit` (also as `/v1/live/audit`), `/s/{secret}`, and for each document its room, checkpoint, projection, comments, versions, restore, conflicts, settle, people, mentions, access, invite, link, revoke and stop routes. A query is accepted only where a route has one, and only one key at a time: `org`, `handle`, `after`, `rev`, `before` or `cursor`. With sharing off all of them answer 503. The owner exports the current projection before stopping with its saved revision. Editors use `maktab.collab.v1` and authenticated checkpoints. Viewers, commenters, link readers and waiting editors use `maktab.live.v1` revision notices and fetch only current projections. A configured mobile service still receives native recovery requests and DPoP checkpoint downloads. Other service routes remain closed.
+The allowlist covers `/v1/live`, its login, callback, logout and organization routes, `/v1/audit` (also as `/v1/live/audit`), `/s/{secret}`, and for each document its room, checkpoint, projection, comments, versions, restore, conflicts, settle, people, mentions, access, invite, link, revoke, stop and recovery routes. With `MAKTAB_WEB_DIR` it also covers `/`, `/manifest.json` and the files under `/assets/` that the manifest lists. A query is accepted only where a route has one, and only one key at a time: `org`, `handle`, `after`, `rev`, `before` or `cursor`. With sharing off the service routes answer 503 and there are no pages. The owner exports the current projection before stopping with its saved revision. Editors use `maktab.collab.v1` and authenticated checkpoints. Viewers, commenters, link readers and waiting editors use `maktab.live.v1` revision notices and fetch only current projections. A configured mobile service still receives native recovery requests and DPoP checkpoint downloads. Other service routes remain closed.
 
-The routes answer as those of the Worker, whose [README](../../workers/cloud-server/README.md) describes them: a version is a revision of the log, restoring and settling are refused when the document moved on, and what a link gives is kept apart from what the owner gave by name. Migration `0904_live_history` adds what they need. `/readyz` reports `database_not_migrated` until it is applied. Grants from before it keep working. Names of versions, unread mentions and open conflicts are sealed with a key derived from `MAKTAB_SESSION_KEY`.
+The routes answer as those of the Worker, whose [README](../../workers/cloud-server/README.md) describes them: a version is a revision of the log, restoring and settling are refused when the document moved on, and what a link gives is kept apart from what the owner gave by name. Migrations `0904_live_history` and `0905_member_tenure` add what they need. `/readyz` reports `database_not_migrated` until both are applied. Grants from before it keep working. Names of versions, unread mentions and open conflicts are sealed with a key derived from `MAKTAB_SESSION_KEY`.
 
 Restoring a version that takes several changes writes all of them in one transaction or none. The restore is noted in the history before the document is written, so if the server stops in between, the next request that restores or lists versions puts the list right from the receipt in the log. Comments are not part of the log here. Editors therefore also get text messages next to the binary frames of `maktab.collab.v1`: `comments` when there are new ones to fetch, `mention` when one names them, and `conflicts` when somebody has settled one.
+
+#### The web editor
+
+The server can have the editor on its own address, so that pages, API and sockets are one origin. The browser asks only the address it was loaded from, so there is nothing else to configure, and no other origin is allowed in. The anonymous preview at `app.maktab.hamzalabs.dev` stays as it is, without sharing.
+
+1. Stage a pack for the host, after the web build that the `web-shell-build` job in [`web.yml`](../../.github/workflows/web.yml) shows. A pack is for one environment and region:
+
+   ```sh
+   npm ci --prefix workers/cloud-server --ignore-scripts
+   MAKTAB_LIVE=1 MAKTAB_HOST=eu.maktab.qa.hamzalabs.dev \
+     node --experimental-strip-types workers/edge-gateway/scripts/stage-release.ts \
+     target/web-bindgen target/regional-web target/worker-bindgen target/nosos-fonts/nosos-text/fonts
+   ```
+
+2. Give it to the server. Mount the folder read-only, for example with `-v "$PWD/target/regional-web:/web:ro" -e MAKTAB_WEB_DIR=/web`, or build an image on top of the server's:
+
+   ```dockerfile
+   FROM maktab-server
+   COPY target/regional-web /web
+   ENV MAKTAB_WEB_DIR=/web
+   ```
+
+3. Start with `MAKTAB_SHARING=on`. With sharing off the setting is not read and `/` answers 404.
+
+The server reads the whole pack once, as it starts, and checks every file against the manifest, also the whole page. It stops with exit code 2 when the pack is for another host, was staged without sharing, or has a file that is missing or changed. To update or go back, start it with the other pack. A page that was open before may then ask for a file that is gone, and has to be reloaded.
+
+Anybody may load the pages. They hold no document and need no account, no cookie and no database; documents are protected by the API. Another host gets 403 for them too. They have the content security policy of the preview. The server does not compress. Let the proxy compress `/assets/`, and let it change nothing in `/` and `/manifest.json`, because the browser checks their content.
+
+Edits that could not be sent yet are kept under `/v1/live/<id>/recovery`, for the same person on the same device. The browser encrypts them before they leave it, and the server cannot read them. They are in `$MAKTAB_CHECKPOINT_DIR/recovery`, which the server creates. There are at most 8 copies for a person and 32 or 25 MB for a document. They are deleted when they have been sent, when the person may no longer edit, also because the invitation ran out or their membership was suspended, and when the document is stopped. An invitation or membership that is given again after such a break starts with no copies.
 
 #### The organization's own sign-in
 
@@ -89,7 +119,7 @@ The Worker is independently disabled by default. From `workers/cloud-server`, us
 
 ### Image verification
 
-CI starts the image against a database with a managed provider's limits: [`tests/image/run.sh`](tests/image/run.sh). To try it on Neon, see [`docs/runbooks/neon-trial-branch.md`](../../docs/runbooks/neon-trial-branch.md).
+CI starts the image against a database with a managed provider's limits in [`tests/image/run.sh`](tests/image/run.sh). [`tests/image/editor.sh`](tests/image/editor.sh) then opens the hosted editor in a browser, where two people edit a document and a guest reads it. CI runs this separately for EU and US QA hosts with fresh databases, regional packages and synthetic sessions. To run it locally, pass the image, the staged directory and its region (`eu` or `us`). To try it on Neon, see [`docs/runbooks/neon-trial-branch.md`](../../docs/runbooks/neon-trial-branch.md).
 
 The image is built from locked versions, [`image/Cargo.lock`](image/Cargo.lock), with only the crates the server needs. The rest of the repository has no lock file on purpose. After a dependency change in one of those crates, or a new workspace version, renew it as [`image/workspace.sh`](image/workspace.sh) says; until then the CI job `server-image` fails. The locked versions do not move by themselves, so renew them for security fixes too: that job also checks them for known problems and licences.
 

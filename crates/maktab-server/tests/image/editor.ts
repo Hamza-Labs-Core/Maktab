@@ -1,0 +1,202 @@
+// The editor as a regional server hosts it: the real application, the real API and the real
+// sockets on one origin with TLS. crates/maktab-server/tests/image/editor.sh starts the server.
+import test from "node:test";
+import { strict as assert } from "node:assert";
+import { once } from "node:events";
+import { readFileSync } from "node:fs";
+import { request as ask } from "node:http";
+import { createServer } from "node:https";
+import { join } from "node:path";
+import { chromium } from "playwright";
+import type { BrowserContext, Page } from "playwright";
+import { STRICT_CSP } from "../../../../workers/edge-gateway/src/shell.ts";
+import { region, session, type Name } from "./editor-seed.ts";
+
+const HOST = `${region}.maktab.qa.hamzalabs.dev`, ORIGIN = "https://" + HOST;
+const SAVED = ["Saved", "تم الحفظ"];
+
+/** The proxy that a region has in front: TLS ends here, and nothing else is changed. */
+async function front() {
+  const certs = process.env.MAKTAB_TEST_CERTS;
+  if (!certs) throw Error("Started by crates/maktab-server/tests/image/editor.sh");
+  const to = (req: any) => ask({ host: "127.0.0.1", port: 8080, method: req.method, path: req.url, headers: req.headers });
+  const server = createServer({ key: readFileSync(join(certs, "front.key")), cert: readFileSync(join(certs, "front.crt")) }, (req, res) => {
+    const up = to(req);
+    up.on("response", answer => { res.writeHead(answer.statusCode!, answer.rawHeaders); answer.pipe(res); });
+    up.on("error", () => res.destroy());
+    req.pipe(up);
+  });
+  server.on("upgrade", (req, socket) => {
+    const up = to(req), raw = (answer: any) => {
+      let head = `HTTP/1.1 ${answer.statusCode} ${answer.statusMessage}\r\n`;
+      for (let i = 0; i < answer.rawHeaders.length; i += 2) head += answer.rawHeaders[i] + ": " + answer.rawHeaders[i + 1] + "\r\n";
+      return head + "\r\n";
+    };
+    up.on("upgrade", (answer, upstream, first) => {
+      socket.write(raw(answer));
+      socket.write(first);
+      upstream.pipe(socket).pipe(upstream);
+      for (const end of [upstream, socket]) end.on("error", () => { upstream.destroy(); socket.destroy(); });
+    });
+    up.on("response", answer => { socket.write(raw(answer)); answer.pipe(socket); });
+    up.on("error", () => socket.destroy());
+    up.end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return { port: (server.address() as any).port as number, close: () => { server.closeAllConnections(); server.close(); } };
+}
+
+const fields = (page: Page) => page.locator(".live-text > .live-words > textarea");
+const texts = (page: Page) => fields(page).evaluateAll(areas => areas.map(area => (area as HTMLTextAreaElement).value));
+const saved = (page: Page) => page.waitForFunction(words => words.includes(document.querySelector("dialog output")?.textContent!), SAVED);
+async function shows(page: Page, want: string[]) {
+  let seen: string[] = [];
+  for (let i = 0; i < 200; i++) {
+    seen = await texts(page);
+    if (JSON.stringify(seen) === JSON.stringify(want)) return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.deepEqual(seen, want);
+}
+/** Waits until the server has this many copies of unsent edits of the person in front of a page. */
+async function keeps(page: Page, id: string, want: number) {
+  let seen = -1;
+  for (let i = 0; i < 100 && seen !== want; i++) {
+    if (i) await new Promise(resolve => setTimeout(resolve, 100));
+    seen = await page.evaluate(async id => (await (await fetch(`/v1/live/${id}/recovery`)).json()).branches.length, id);
+  }
+  assert.equal(seen, want, "copies on the server");
+}
+/** What the panel itself does, for the parts of it that other tests press. */
+const post = (page: Page, path: string, body: unknown) => page.evaluate(async ([path, body]) => {
+  const res = await fetch(path as string, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  return { status: res.status, body: await res.json() };
+}, [path, body] as const);
+
+test("chromium: the editor of a region, its API and its sockets are one origin", async t => {
+  const proxy = await front();
+  const browser = await chromium.launch({ args: [`--host-resolver-rules=MAP ${HOST}:443 127.0.0.1:${proxy.port}`] });
+  t.after(async () => { await browser.close(); proxy.close(); });
+  const wrong: string[] = [], sockets: string[] = [];
+  /** Another tab of the same browser, watched like every other one. */
+  const tab = async (context: BrowserContext) => {
+    const page = await context.newPage();
+    page.setDefaultTimeout(30000);
+    page.on("pageerror", error => wrong.push(error.message));
+    page.on("console", message => { if (/Content.Security.Policy|refused to/i.test(message.text())) wrong.push(message.text()); });
+    page.on("request", req => { if (/^(https?|wss?):/.test(req.url()) && new URL(req.url()).origin !== ORIGIN) wrong.push("another origin: " + req.url()); });
+    page.on("websocket", ws => sockets.push(ws.url()));
+    return page;
+  };
+  const person = async (name?: Name) => {
+    const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 800 }, ignoreHTTPSErrors: true });
+    if (name) await context.addCookies([{ name: "__Host-maktab_session", value: session(name), url: ORIGIN, secure: true, httpOnly: true, sameSite: "Lax" }]);
+    return tab(context);
+  };
+  const open = async (page: Page, path: string) => {
+    const response = await page.goto(ORIGIN + path);
+    await page.locator("#main-workspace").waitFor();
+    return response!;
+  };
+
+  // Nobody has to sign in for the editor itself, and it keeps the policy of the preview.
+  const guest = await person();
+  const first = await open(guest, "/");
+  assert.equal(first.status(), 200);
+  assert.equal(first.headers()["content-security-policy"], STRICT_CSP);
+  assert.equal(first.headers()["set-cookie"], undefined);
+  await guest.locator("#liveShare").waitFor();
+  assert.equal(await guest.evaluate(async () => (await fetch("/v1/live")).status), 401);
+
+  // The owner shares a file from the panel.
+  const alice = await person("alice");
+  await open(alice, "/");
+  await alice.locator("#liveShare").click();
+  await alice.locator('dialog input[type="file"]').setInputFiles({ name: "canary.txt", mimeType: "text/plain", buffer: Buffer.from("canary one\ncanary two") });
+  await saved(alice);
+  await shows(alice, ["canary one", "canary two"]);
+  const id = /#live\/(.*)/.exec(alice.url())![1];
+  const expires = Date.now() + 3600000;
+  const invited = await post(alice, `/v1/live/${id}/invite`, { subject: "bob", role: "editor", expires });
+  assert.equal(invited.status, 200);
+  assert.equal(invited.body.url, `${ORIGIN}/#live/${id}`);
+
+  // Two people write, each in their own browser, over the sockets of this origin.
+  let bob = await person("bob");
+  await open(bob, "/#live/" + id);
+  await saved(bob);
+  await shows(bob, ["canary one", "canary two"]);
+  await fields(bob).first().fill("canary from bob");
+  await shows(alice, ["canary from bob", "canary two"]);
+  await fields(alice).nth(1).fill("canary from alice");
+  await shows(bob, ["canary from bob", "canary from alice"]);
+  await Promise.all([saved(alice), saved(bob)]);
+  assert.ok(sockets.length >= 2 && sockets.every(url => url === `wss://${HOST}/v1/live/${id}/room`), sockets.join());
+
+  // An edit that could not be sent is kept on the server. Nothing of the edits before is left
+  // there, so the next copy that arrives is the one of this edit.
+  await keeps(bob, id, 0);
+  await bob.evaluate(() => { WebSocket.prototype.send = () => {}; });
+  const copied = bob.waitForResponse(res => res.request().method() === "PUT" && res.url().includes(`/v1/live/${id}/recovery/`));
+  await fields(bob).first().fill("canary kept");
+  await bob.locator('output[data-state="local"]').waitFor();
+  const copy = await copied;
+  assert.equal(copy.status(), 200);
+  const browsing = bob.context();
+  await bob.close();
+  // The browser loses the edit itself and has only its key left. The page that does this runs
+  // nothing of the editor, which would take the copy for one that is not needed any more.
+  const bare = await browsing.newPage();
+  await bare.goto(ORIGIN + "/manifest.json");
+  const lost = await bare.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const opening = indexedDB.open("maktab-live");
+      opening.onsuccess = () => resolve(opening.result);
+      opening.onerror = () => reject(opening.error);
+    });
+    const pending = ["edits", "branches", "meta"];
+    const tx = db.transaction([...pending, "devices"], "readwrite");
+    const count = (name: string) => tx.objectStore(name).count();
+    const before = count("edits");
+    for (const name of pending) tx.objectStore(name).clear();
+    const after = pending.map(count), devices = count("devices");
+    await new Promise<void>((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onabort = () => reject(tx.error); });
+    db.close();
+    return { before: before.result, after: after.map(left => left.result), devices: devices.result };
+  });
+  assert.ok(lost.before > 0, "the edit was in the browser");
+  assert.deepEqual([lost.after, lost.devices], [[0, 0, 0], 1]);
+  await keeps(bare, id, 1);
+  await bare.close();
+  assert.deepEqual(await texts(alice), ["canary from bob", "canary from alice"], "it was not sent");
+  // So it can only come back from the server. Then it is sent, and the copy goes.
+  bob = await tab(browsing);
+  const fetched = bob.waitForResponse(res => res.request().method() === "GET" && res.url() === copy.url());
+  await open(bob, "/#live/" + id);
+  assert.equal((await fetched).status(), 200);
+  await saved(bob);
+  await shows(bob, ["canary kept", "canary from alice"]);
+  await shows(alice, ["canary kept", "canary from alice"]);
+  await keeps(bob, id, 0);
+  // The new tab writes as itself after that. Each key is an edit of a single operation.
+  await fields(bob).first().press("End");
+  await fields(bob).first().pressSequentially(" ok");
+  await shows(alice, ["canary kept ok", "canary from alice"]);
+  await saved(bob);
+
+  // A share link leads back to the editor with its secret in the fragment, and only to read.
+  const link = await post(alice, `/v1/live/${id}/link`, { expires });
+  assert.ok(link.body.url.startsWith(ORIGIN + "/s/"));
+  await open(guest, link.body.url.slice(ORIGIN.length));
+  await guest.getByRole("button", { name: "Open the shared document", exact: true }).click();
+  await guest.getByText("canary from alice").or(fields(guest).nth(1)).first().waitFor();
+  assert.ok(!guest.url().includes("#s/"));
+  assert.equal(await guest.evaluate(async id => (await fetch(`/v1/live/${id}/checkpoint`)).status, id), 403);
+  assert.equal(await guest.evaluate(async id => (await fetch(`/v1/live/${id}/recovery/key`, { method: "POST" })).status, id), 401);
+
+  // Taking the right back closes the document at once.
+  assert.equal((await post(alice, `/v1/live/${id}/revoke`, { subject: "bob" })).status, 200);
+  await bob.waitForFunction(() => document.querySelector("dialog output")?.textContent === "No longer shared");
+  assert.deepEqual(wrong, []);
+});

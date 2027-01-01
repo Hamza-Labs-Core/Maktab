@@ -73,7 +73,19 @@ export interface EngineInputs {
   readonly fonts: string;
 }
 
-export function stageRelease(build: string, dir = output, engines?: EngineInputs, live = process.env.MAKTAB_LIVE === "1") {
+/** The hosts of `AuthEnvironment::regional_host` where a regional server can run. */
+const REGIONAL_HOST = /^(?:eu|us)\.maktab(?:\.(?:stage|qa))?\.hamzalabs\.dev$/;
+
+/**
+ * A release is for one host, which the server that holds it compares with its own. Without
+ * `MAKTAB_HOST` that is the anonymous preview. A regional host gets the same application with
+ * sharing, for the pages reach the API at their own origin.
+ */
+export function stageRelease(build: string, dir = output, engines?: EngineInputs, live = process.env.MAKTAB_LIVE === "1",
+  host = process.env.MAKTAB_HOST || CANONICAL_HOST) {
+  const regional = REGIONAL_HOST.test(host);
+  if (!regional && host !== CANONICAL_HOST) throw Error("Unknown host for a release");
+  if (regional && !live) throw Error("A regional release needs MAKTAB_LIVE=1");
   const manifestPath = join(dir, "manifest.json");
   const assets: Record<string, AssetEntry> = {
     "/": { contentType: "text/html; charset=utf-8", immutable: false },
@@ -83,6 +95,8 @@ export function stageRelease(build: string, dir = output, engines?: EngineInputs
   // Keep earlier content-addressed objects reachable for open tabs and rollback.
   if (existsSync(manifestPath)) {
     const previous: ReleaseManifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    // Files of one host must not be published on another one.
+    if (previous.host !== host) throw Error("The folder holds a release for another host");
     for (const [path, entry] of Object.entries(previous.assets)) {
       if (/^\/assets\/[a-z0-9_-]+\.[a-f0-9]{12}\.[a-z0-9]+$/.test(path) &&
           entry.sha256 && existsSync(join(dir, path)) && sha(readFileSync(join(dir, path))) === entry.sha256) {
@@ -235,11 +249,12 @@ ${liveBoot}
   const html = readFileSync(join(web, "index.html"), "utf8");
   const release = html.match(/name="maktab-release" content="([^"]+)"/)?.[1];
   if (!release || !html.includes("{{manifest-sha256}}")) throw Error("Missing release metadata");
-  const manifest = { schema: 1, release, protocolVersion: 1, host: CANONICAL_HOST, launcher, assets, workers, packs };
+  const page = html.replace("/assets/icon.svg", icon).replace("/assets/style.css", style).replace("/assets/launcher.js", boot);
+  // The page names the manifest, so the manifest can name the page only as it is before that.
+  const manifest = { schema: 1, release, protocolVersion: 1, host, ...live && { live, pageSha256: sha(page) }, launcher, assets, workers, packs };
   const json = JSON.stringify(manifest, null, 2) + "\n";
   writeFileSync(manifestPath, json);
-  writeFileSync(join(dir, "index.html"), html.replace("{{manifest-sha256}}", sha(json))
-    .replace("/assets/icon.svg", icon).replace("/assets/style.css", style).replace("/assets/launcher.js", boot));
+  writeFileSync(join(dir, "index.html"), page.replace("{{manifest-sha256}}", sha(json)));
   return manifest;
 }
 

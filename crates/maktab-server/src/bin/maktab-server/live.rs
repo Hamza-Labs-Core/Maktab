@@ -63,6 +63,8 @@ mod model;
 mod organization;
 #[path = "live_policy.rs"]
 mod policy;
+#[path = "live_recovery.rs"]
+mod recovery;
 
 const CAPS: EngineCapabilities = EngineCapabilities {
     loro_enabled: true,
@@ -88,7 +90,7 @@ pub struct Config {
 }
 pub type Connections = Arc<dyn Fn(&str) -> Option<Client> + Send + Sync>;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Failure(u16, &'static str);
 const BUSY: Failure = Failure(503, "unavailable");
 const DENIED: Failure = Failure(403, "denied");
@@ -450,6 +452,9 @@ fn route(method: &str, path: &str) -> Option<Uuid> {
     if id.is_nil() || id.to_string() != raw {
         return None;
     }
+    if let Some(rest) = recovery::asked(path) {
+        return recovery::route(method, rest).then_some(id);
+    }
     matches!(
         (method, leaf),
         (
@@ -602,16 +607,21 @@ impl RoomRegistry {
         let path = req.uri().path();
         let id = route(req.method().as_str(), path).ok_or(DENIED)?;
         let post = req.method() == "POST";
-        let mut head = RequestHead::new(
-            if post { Method::Post } else { Method::Get },
-            req.uri().to_string(),
-        );
+        let recovery = recovery::asked(path).is_some();
+        let method = match req.method().as_str() {
+            "GET" => Method::Get,
+            "POST" => Method::Post,
+            "PUT" => Method::Put,
+            "DELETE" => Method::Delete,
+            _ => return Err(DENIED),
+        };
+        let mut head = RequestHead::new(method, req.uri().to_string());
         for (k, v) in req.headers() {
             head = head.with_header(k.as_str(), v.to_str().map_err(|_| DENIED)?);
         }
         let site = self.store.cfg.site;
         site.verify_host(&head).map_err(|_| DENIED)?;
-        if post || req.headers().contains_key("upgrade") {
+        if method != Method::Get || req.headers().contains_key("upgrade") {
             site.verify_origin(&head).map_err(|_| DENIED)?;
         }
         if req.headers().contains_key("upgrade") {
@@ -638,10 +648,13 @@ impl RoomRegistry {
         }
         let max = if path == "/v1/live" {
             50_000_000
+        } else if method == Method::Put {
+            recovery::MAX
         } else {
             65536
         };
         if post
+            && !recovery
             && path != "/v1/live/logout"
             && head.single_header("content-type").ok().flatten() != Some("application/json")
         {
@@ -694,6 +707,9 @@ impl Runtime {
                 store.enter(id, token, &head, &body()?)
             };
         }
+        if let Some(rest) = recovery::asked(head.path()) {
+            return store.recover(id, &head, rest, data);
+        }
         let mut visitor = store.visitor(id, &head)?;
         let leaf = head.path().rsplit('/').next().ok_or(INVALID)?;
         let post = head.method == Method::Post;
@@ -701,11 +717,14 @@ impl Runtime {
             if visitor.role != DocumentRole::Owner {
                 return Err(DENIED);
             }
-            return if post {
-                store.manage(id, &visitor, leaf, &body()?)
-            } else {
-                store.given(id, &visitor)
-            };
+            if !post {
+                return store.given(id, &visitor);
+            }
+            let done = store.manage(id, &visitor, leaf, &body()?)?;
+            if let (true, Some(owner)) = (leaf != "access", &visitor.account) {
+                store.forget(id, owner, leaf == "stop");
+            }
+            return Ok(done);
         }
         let store = store.clone();
         let room = self.room(id)?;
@@ -1051,6 +1070,39 @@ mod tests {
         for leaf in ["versions", "restore", "settle", "access", "mentions"] {
             assert!(get("POST", &format!("{DOC}/{leaf}")), "{leaf}");
             assert!(!get("POST", &format!("{DOC}/{leaf}?rev=1")), "{leaf}");
+        }
+        let copy = "recovery/af81117a-bc7c-411e-b777-12f9af801171";
+        for (method, leaf, right) in [
+            ("GET", "recovery", true),
+            ("POST", "recovery/key", true),
+            ("GET", copy, true),
+            ("PUT", copy, true),
+            ("DELETE", copy, true),
+            ("POST", copy, false),
+            ("GET", "recovery/key", false),
+            ("PUT", "recovery/key", false),
+            ("DELETE", "recovery", false),
+            ("GET", "recovery/", false),
+            ("GET", "recovery/..", false),
+            ("GET", "recoveryx", false),
+            (
+                "PUT",
+                "recovery/AF81117A-BC7C-411E-B777-12F9AF801171",
+                false,
+            ),
+            (
+                "PUT",
+                "recovery/00000000-0000-0000-0000-000000000000",
+                false,
+            ),
+            ("GET", "recovery?rev=1", false),
+            ("PUT", "room", false),
+        ] {
+            assert_eq!(
+                get(method, &format!("{DOC}/{leaf}")),
+                right,
+                "{method} {leaf}"
+            );
         }
         for leaf in ["people", "conflicts"] {
             assert!(!get("POST", &format!("{DOC}/{leaf}")), "{leaf}");

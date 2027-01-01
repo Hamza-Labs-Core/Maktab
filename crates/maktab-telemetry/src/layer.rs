@@ -785,6 +785,7 @@ fn live_fields(event: &Event<'_>) -> Option<Map<String, Value>> {
         | "live.policy.revoke"
         | "live.policy.stop"
         | "live.policy.access"
+        | "live.recovery.forget_failed"
         | "live.version.named"
         | "live.version.restored"
         | "live.version.failed"
