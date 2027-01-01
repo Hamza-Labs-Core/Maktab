@@ -16,6 +16,8 @@
 //!    helpers, one account, workspace, or tenant can NEVER read or modify another's data.
 //! 6. Transaction-local `SET LOCAL ROLE` + `set_config(..., true)` leaves zero session state
 //!    after transaction end (safe under PgBouncer transaction pooling).
+//! 7. `0906_regional_auth_bindings` installs over existing accounts as that owner: it changes
+//!    no identity or membership, binds nobody and opens nothing to a runtime role.
 //!
 //! When `MAKTAB_REQUIRE_POSTGRES=1` (CI) a missing `DATABASE_URL` fails; elsewhere skipped.
 
@@ -862,4 +864,71 @@ fn bypassrls_owner_secdef_functions_and_direct_queries_enforce_strict_isolation(
         .expect("verify tenant b intact")
         .get(0);
     assert!(intact, "Tenant B identity state must remain untouched");
+}
+
+#[test]
+fn regional_auth_bindings_install_over_existing_accounts_without_changing_them() {
+    let Some(db) = search_db::TestDb::create("pg18_sec_bindings") else {
+        return;
+    };
+    let mut owner = db.connect_superuser();
+    // Back to the schema before 0906, with one actor in two tenants.
+    owner
+        .batch_execute(
+            "DROP TABLE public.regional_auth_bindings; \
+             ALTER TABLE public.identities DROP CONSTRAINT identities_id_iss_sub_key; \
+             DELETE FROM public.schema_migrations WHERE id = '0906_regional_auth_bindings'; \
+             INSERT INTO public.org_identity_bindings \
+                 (tenant_id, org_handle, region, environment, identity_mode, enabled) \
+             VALUES ('00000000-0000-0000-0000-0000000906a1', 'one', 'eu', 'qa', \
+                     'default_hamza_sso', true), \
+                    ('00000000-0000-0000-0000-0000000906a2', 'two', 'eu', 'qa', \
+                     'default_hamza_sso', true); \
+             INSERT INTO public.identities (id, iss, sub) \
+             VALUES ('00000000-0000-0000-0000-0000000906b1', \
+                     'https://auth.qa.hamzalabs.dev', 'person@example.test'); \
+             INSERT INTO public.org_members (tenant_id, actor_id, role, status) \
+             VALUES ('00000000-0000-0000-0000-0000000906a1', \
+                     '00000000-0000-0000-0000-0000000906b1', 'owner', 'active'), \
+                    ('00000000-0000-0000-0000-0000000906a2', \
+                     '00000000-0000-0000-0000-0000000906b1', 'guest', 'suspended');",
+        )
+        .expect("prepare the schema before 0906");
+    let accounts = |client: &mut Client| -> (String, String) {
+        let row = client
+            .query_one(
+                "SELECT (SELECT jsonb_agg(to_jsonb(i) ORDER BY i.id)::text \
+                           FROM public.identities i), \
+                        (SELECT jsonb_agg(to_jsonb(m) ORDER BY m.tenant_id)::text \
+                           FROM public.org_members m)",
+                &[],
+            )
+            .expect("read accounts");
+        (row.get(0), row.get(1))
+    };
+    let before = accounts(&mut owner);
+
+    // The second run finds it recorded and changes nothing.
+    for _ in 0..2 {
+        apply_all_migrations(&mut owner).expect("apply 0906");
+        assert_eq!(accounts(&mut owner), before);
+        let row = owner
+            .query_one(
+                "SELECT (SELECT count(*) FROM public.regional_auth_bindings), \
+                        (SELECT count(*) FROM public.schema_migrations), \
+                        (SELECT count(*) FROM pg_catalog.pg_roles r \
+                          WHERE starts_with(r.rolname::text, 'maktab_') AND NOT r.rolcanlogin \
+                            AND (has_any_column_privilege(r.oid, \
+                                     'public.regional_auth_bindings', \
+                                     'SELECT, INSERT, UPDATE, REFERENCES') \
+                                 OR has_table_privilege(r.oid, \
+                                     'public.regional_auth_bindings', \
+                                     'DELETE, TRUNCATE, TRIGGER')))",
+                &[],
+            )
+            .expect("read the installed schema");
+        assert_eq!(row.get::<_, i64>(0), 0, "nobody is bound");
+        assert_eq!(row.get::<_, i64>(1) as usize, MIGRATIONS.len());
+        assert_eq!(row.get::<_, i64>(2), 0, "a service role has a privilege");
+    }
 }

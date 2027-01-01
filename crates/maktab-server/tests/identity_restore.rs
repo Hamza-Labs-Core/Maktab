@@ -417,10 +417,11 @@ const SPENT: [u8; 32] = [0x44; 32];
 const LIVE: [u8; 32] = [0x45; 32];
 
 /// The identity tables a restore takes back, and the restore state with them.
-const RESTORED: [&str; 14] = [
+const RESTORED: [&str; 15] = [
     "org_identity_bindings",
     "organization_logins",
     "identities",
+    "regional_auth_bindings",
     "org_members",
     "login_tx",
     "web_sessions",
@@ -536,6 +537,13 @@ impl IdentityDb {
         su.execute(
             "INSERT INTO identities (id, iss, sub) VALUES ($1, $2, 'restore-subject')",
             &[&A, &ISS],
+        )
+        .unwrap();
+        su.execute(
+            "INSERT INTO regional_auth_bindings \
+                 (issuer, client_id, auth_user_id, actor_id, oidc_sub) \
+             VALUES ($1, 'app', 'restore-user', $2, 'restore-subject')",
+            &[&ISS, &A],
         )
         .unwrap();
         su.execute(
@@ -1420,9 +1428,10 @@ fn in_memory_startup_makes_only_the_missing_entries() {
 // ---------------------------------------------------------------------------------------
 
 /// The tables sign-in and its revocations are decided from.
-const IDENTITY_TABLES: [&str; 11] = [
+const IDENTITY_TABLES: [&str; 12] = [
     "org_identity_bindings",
     "identities",
+    "regional_auth_bindings",
     "org_members",
     "login_tx",
     "web_sessions",

@@ -103,6 +103,8 @@ The app role cannot make any of these changes by writing the tables: it may only
 
 Sign-outs go ahead even when the ledger cannot be written, logged as `auth.ledger_unavailable` with `outcome = signed_out`: refusing one would leave a stolen session working now, and the restore signs every restored session out anyway. The sign-out still carries an entry id, one the ledger never took, so the database accepts it. Removing a device, ending a membership or changing a binding outlasts that sign-out, so these are refused (`outcome = refused`) until the ledger takes the entry.
 
+`regional_auth_bindings` (migration `0906_regional_auth_bindings`) also goes back with the database. It is empty and closed to every runtime role, so there is nothing to reconcile. Before enrollment is added, its removals need ledger entries too: see [the requirements](../../crates/maktab-server/README.md#regional-sign-in-bindings-schema-only).
+
 ### How a restore is noticed
 
 The database fences itself. Migration `0610_identity_restore_fence` records the cluster's system identifier and its timeline in `auth_restore_state`, and `auth_restore_pending()` is true when either no longer matches. So a restore into another cluster, or a point-in-time recovery onto a new timeline, is fenced before any server runs. This is a second safeguard, not a reason to skip the manual step. **It is not proven on Neon**, whose restores may change neither value ([step 9 of the trial](neon-trial-branch.md#9-does-a-new-child-branch-notice-that-it-is-a-copy) tests one kind of copy). A failover or promotion of a replica also changes the timeline and fences the store: everyone signs in again, which is right, because a replica can lose the last commits.
