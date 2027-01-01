@@ -1072,11 +1072,24 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.equal(await at("D8"), "");
     await page.evaluate(() => window.dispatchEvent(new Event("finish-write")));
     await page.waitForFunction(() => document.documentElement.dataset.finished === "3");
-    await cancelled();
+    await page.waitForFunction(() => /Values copied|نُسخت القيم/.test(document.body.innerText));
     assert.equal(await at("A4"), original);
     await gesture(true);
     await page.waitForFunction(() => /Cut ready|الخلايا جاهزة للقص/.test(document.body.innerText));
+    // A pending navigation has no trustworthy destination yet. It must not
+    // consume the cut or queue a paste to run after the worker catches up.
+    const resume = await holdWorker(page);
+    await grid.press("Control+ArrowUp");
+    await pasteText(page, "60");
+    await page.waitForFunction(() => /Too much is waiting|هناك الكثير بانتظار الورقة/.test(document.body.innerText));
+    assert.ok(await resume() > 0);
+    await settled(page);
     assert.equal(await at("D8"), "");
+    // Dismissing the prompt changes neither range and leaves the same cut available.
+    page.once("dialog", (dialog) => void dialog.dismiss());
+    await pasteText(page, "60");
+    await settled(page);
+    assert.equal(await formula.inputValue(), "");
     page.once("dialog", (dialog) => void dialog.accept());
     await pasteText(page, "60");
     await settled(page);
@@ -1101,6 +1114,35 @@ for (const engine of [chromium, firefox, webkit]) {
     await cancelled();
     assert.equal(await at("D8"), "new edit");
     assert.equal(await at("A4"), original);
+
+    // Use the automatic restart, then stop with an unacknowledged move
+    // and a dependent Undo. Retry must preserve the last acknowledged edit.
+    const crashHeld = async () => {
+      const lost = await page.evaluate(() => (window as unknown as { __break: () => number }).__break());
+      assert.ok(lost > 0);
+    };
+    await holdWorker(page);
+    await grid.press("Control+ArrowUp");
+    await crashHeld();
+    await page.locator('#enginePanel[data-engine-generation="2"][data-engine-status="ready"]').waitFor();
+    await settled(page);
+    assert.equal(await at("A4"), original);
+    await gesture(true);
+    await page.waitForFunction(() => document.documentElement.dataset.finished === "6");
+    assert.equal(await at("D8"), "new edit");
+    await holdWorker(page);
+    page.once("dialog", (dialog) => void dialog.accept());
+    await pasteText(page, "60");
+    await grid.press("Control+z");
+    await crashHeld();
+    await page.locator('#enginePanel[data-engine-status="stopped"]').waitFor();
+    await page.locator("#engineRetry").click();
+    await settled(page);
+    assert.equal(await at("A4"), original);
+    assert.equal(await at("D8"), "new edit");
+    await grid.press("Control+z");
+    await settled(page);
+    assert.equal(await at("D8"), "");
     assert.deepEqual(errors, []);
   });
 

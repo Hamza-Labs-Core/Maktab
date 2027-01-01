@@ -234,6 +234,13 @@ fn zero_clock() -> u64 {
     0
 }
 
+/// A leading '=' needs a literal prefix when pasted. UTF-8 byte length
+/// already bounds UTF-16 units for the common short values.
+fn fits_paste_input(raw: &str) -> bool {
+    raw.len() < MAX_CELL_TEXT_CHARS
+        || raw.encode_utf16().count() + usize::from(raw.starts_with('=')) <= MAX_CELL_TEXT_CHARS
+}
+
 impl Default for JadawelSession {
     fn default() -> Self {
         Self::new()
@@ -467,10 +474,7 @@ impl JadawelSession {
         // A late oversized field must not send an earlier prefix through calculation.
         if text.len() >= MAX_CELL_TEXT_CHARS {
             for cell in paste_cells(text) {
-                let raw = cell.value();
-                if raw.encode_utf16().count() + usize::from(raw.starts_with('='))
-                    > MAX_CELL_TEXT_CHARS
-                {
+                if !fits_paste_input(&cell.value()) {
                     return Err(WebErrorCode::Limit);
                 }
             }
@@ -1555,8 +1559,7 @@ impl EngineSession for JadawelSession {
                     .map(|cell| book.format_cell_value(&cell.value, cell.style_id))
                     .unwrap_or_default();
                 if value.len() > MAX_COMMAND_TEXT_BYTES.saturating_sub(text.len())
-                    || value.encode_utf16().count() + usize::from(value.starts_with('='))
-                        > MAX_CELL_TEXT_CHARS
+                    || !fits_paste_input(&value)
                 {
                     return Err(WebErrorCode::Limit);
                 }

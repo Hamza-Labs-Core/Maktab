@@ -142,6 +142,11 @@ impl EngineStatus {
         }
     }
 
+    /// The generation that owned the sheet's pending reads and moves is gone.
+    pub const fn invalidates_sheet(self) -> bool {
+        self.is_terminal() || matches!(self, Self::Recovering)
+    }
+
     pub const fn is_terminal(self) -> bool {
         matches!(self, Self::FontsUnavailable | Self::Stopped(_))
     }

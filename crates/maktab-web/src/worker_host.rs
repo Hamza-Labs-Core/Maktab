@@ -2839,6 +2839,11 @@ impl EngineHost {
                     }
                 }
                 HostAction::Status(status) => {
+                    // Invalidate before publishing the empty edit queue. Otherwise a
+                    // queued Undo can survive a discarded move and undo an older edit.
+                    if status.invalidates_sheet() {
+                        self.emit_sheet(SheetHostEvent::WorkerRestarted);
+                    }
                     if status == EngineStatus::Recovering {
                         {
                             let mut inner = self.0.borrow_mut();
@@ -2847,7 +2852,6 @@ impl EngineHost {
                         }
                         self.send_audience_event(AudienceEvent::Blank);
                         self.emit_pdf(PdfHostEvent::WorkerRestarted);
-                        self.emit_sheet(SheetHostEvent::WorkerRestarted);
                         let held = self
                             .0
                             .borrow()

@@ -2712,6 +2712,40 @@ fn clipboard_reads_wait_for_edits_and_navigation_and_cancel_on_refusal() {
 }
 
 #[test]
+fn a_stopped_worker_discards_the_undo_queued_behind_a_lost_move() {
+    use maktab_web::supervisor::EngineStatus;
+    let mut k = Keyboard::at(0, 0, false);
+    k.send(SheetInput::Paste("prior\tb".into()));
+    k.acked();
+    k.show("prior", None);
+    let source = k.grid.clipboard_source().unwrap();
+    k.grid.select_cell(5, 0, false);
+    k.show("", None);
+    let effects = k.grid.move_cut(source, [3; 32], k.date);
+    assert!(matches!(
+        effects.first(),
+        Some(SheetEffect::Apply(GridEdit::MoveRange { .. }))
+    ));
+    assert_eq!(k.press(SheetKey::ctrl("z")), [SheetEffect::Held]);
+
+    // Follow the host's ordering: status notification, empty edit queue, then Retry.
+    let stopped = EngineStatus::Stopped(WebErrorCode::Trap);
+    if stopped.invalidates_sheet() {
+        k.grid.on_worker_restarted();
+    }
+    k.grid.set_edit_state(&mut k.formula, false, true);
+    assert!(!k.grid.moving());
+    assert!(!k.grid.is_waiting());
+    k.grid.on_worker_restarted();
+    k.grid.set_edit_state(&mut k.formula, false, false);
+    assert!(k.show("", None).is_empty());
+    // Only a fresh Undo may reach the earlier acknowledged edit.
+    assert!(k
+        .press(SheetKey::ctrl("z"))
+        .contains(&SheetEffect::Apply(GridEdit::Undo)));
+}
+
+#[test]
 fn a_later_selection_or_expired_clipboard_gesture_cancels_a_waiting_read() {
     for expired in [false, true] {
         let mut k = Keyboard::at(0, 0, false);

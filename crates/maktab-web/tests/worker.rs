@@ -1034,6 +1034,36 @@ fn only_acknowledged_moves_survive_a_worker_restart() {
         assert!(rig.sup.drafts().is_empty());
         assert_eq!(rig.sup.journal().len(), usize::from(acknowledged));
     }
+
+    // Use up automatic recovery, then lose the move acknowledgement. Retry must
+    // replay just the earlier edit, with no move left for a later draft retry.
+    let mut rig = Rig::new(WebEngine::Jadawel);
+    let actions = rig.sup.start(DocSource::Blank { rtl: true });
+    rig.run(actions);
+    let prior = Command::Grid(GridEdit::SetInput {
+        at: CellRef::new(1, 0, 0),
+        raw: "prior".into(),
+        date: CivilDate::new(2026, 6, 15).unwrap(),
+    });
+    rig.edit(prior.clone());
+    let fingerprint = rig.sup.fingerprint();
+    rig.fault(Fault::WorkerError);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    rig.drop_replies = true;
+    rig.edit(command);
+    assert_eq!(rig.dispatcher().rev(), 2);
+    rig.drop_replies = false;
+    rig.fault(Fault::WorkerError);
+    assert_eq!(rig.sup.status(), EngineStatus::Stopped(WebErrorCode::Trap));
+    assert!(rig.statuses.last().unwrap().invalidates_sheet());
+    assert!(rig.sup.drafts().is_empty());
+    let actions = rig.sup.retry();
+    rig.run(actions);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    assert_eq!(rig.sup.fingerprint(), fingerprint);
+    assert_eq!(rig.dispatcher().rev(), 1);
+    assert_eq!(rig.sup.journal().len(), 1);
+    assert_eq!(rig.sup.journal().entries()[0].op.command, prior);
 }
 
 #[test]

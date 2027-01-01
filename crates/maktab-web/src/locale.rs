@@ -419,6 +419,7 @@ pub struct Texts {
     pub sheet_paste_refused: String,
     pub sheet_clipboard_failed: String,
     pub sheet_clipboard_wait: String,
+    pub sheet_cut_copied: String,
     pub sheet_cut_ready: String,
     pub sheet_move_confirm: String,
     pub sheet_refused_entry: String,

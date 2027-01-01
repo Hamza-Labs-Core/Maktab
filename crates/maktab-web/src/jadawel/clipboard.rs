@@ -128,7 +128,6 @@ impl GridClipboard {
         });
         let written = Promise::race(&Array::of2(&place.written(), &timeout));
         let id = self.state.try_update_value(|s| {
-            s.next = s.next.wrapping_add(1);
             s.pending = Some(Pending {
                 id: s.next,
                 cut,
@@ -170,10 +169,10 @@ impl GridClipboard {
     }
 
     fn current(&self, pending: &Pending) -> bool {
-        // A background tab can delay the timeout callback.
+        // A background tab can delay the timeout callback. Navigation after
+        // the read was requested does not change the values being copied.
         Date::now() < pending.deadline
             && pending.selection.is_some()
-            && self.selection() == pending.selection
             && self.host.get_value().sheet_version() == Some(pending.version)
     }
 
@@ -214,10 +213,15 @@ impl GridClipboard {
         let Some(text) = p.text.take() else {
             return self.failed();
         };
-        if !ok || !self.current(&p) {
+        if !ok {
             return self.failed();
         }
-        let cut = if p.cut { p.selection } else { None };
+        // The OS has already accepted the values. A stale cut is now only a copy.
+        let cut = if p.cut && self.current(&p) && self.selection() == p.selection {
+            p.selection
+        } else {
+            None
+        };
         self.state.update_value(|s| {
             s.ready = Some(Ready {
                 id,
@@ -229,7 +233,13 @@ impl GridClipboard {
         });
         if p.cut {
             (self.announce)(
-                self.strings.with_untracked(|s| s.sheet_cut_ready.clone()),
+                self.strings.with_untracked(|s| {
+                    if cut.is_some() {
+                        s.sheet_cut_ready.clone()
+                    } else {
+                        s.sheet_cut_copied.clone()
+                    }
+                }),
                 false,
             );
         }
@@ -249,6 +259,7 @@ impl GridClipboard {
         let pending = self
             .state
             .try_update_value(|s| {
+                s.next = s.next.wrapping_add(1);
                 s.ready = None;
                 s.pending.take()
             })
@@ -259,6 +270,14 @@ impl GridClipboard {
             }
             self.grid.update(|g| g.cancel_copy(p.id));
         }
+    }
+
+    // A newer gesture, a reset, or a changed workbook must never revive
+    // an old cut after a modal dialog.
+    fn cut_current(&self, ready: &Ready) -> bool {
+        Date::now() < ready.deadline
+            && self.host.get_value().sheet_version() == Some(ready.version)
+            && self.state.with_value(|s| s.next == ready.id)
     }
 
     /// Clipboard text is not proof of provenance. Only an explicit confirmation
@@ -287,27 +306,32 @@ impl GridClipboard {
             }
             return None;
         };
-        let host = self.host.get_value();
-        let dest = self.selection();
-        if Date::now() >= ready.deadline
-            || dest.is_none()
-            || host.sheet_version() != Some(ready.version)
-        {
-            self.failed();
-            return Some(Vec::new());
+        let effects = self.confirm_move(&ready, selected);
+        if effects.is_empty() && self.cut_current(&ready) {
+            // Nothing was sent. Allow a retry within the original time limit.
+            self.state.update_value(|s| s.ready = Some(ready));
         }
+        Some(effects)
+    }
+
+    fn confirm_move(&self, ready: &Ready, selected: Selection) -> Vec<SheetEffect> {
+        if !self.cut_current(ready) {
+            self.failed();
+            return Vec::new();
+        }
+        let Some(dest) = self.selection() else {
+            (self.announce)(self.strings.with_untracked(|s| s.sheet_busy.clone()), true);
+            return Vec::new();
+        };
         let ask = self
             .strings
             .with_untracked(|s| s.sheet_move_confirm.clone());
         if window().confirm_with_message(&ask).ok() != Some(true) {
-            return Some(Vec::new());
+            return Vec::new();
         }
-        if Date::now() >= ready.deadline
-            || self.selection() != dest
-            || host.sheet_version() != Some(ready.version)
-        {
+        if !self.cut_current(ready) || self.selection() != Some(dest) {
             self.failed();
-            return Some(Vec::new());
+            return Vec::new();
         }
         let effects = self
             .grid
@@ -318,6 +342,6 @@ impl GridClipboard {
         } else {
             self.formula.update(|f| f.loaded = false);
         }
-        Some(effects)
+        effects
     }
 }
