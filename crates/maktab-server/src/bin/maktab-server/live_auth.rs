@@ -240,6 +240,18 @@ impl Store {
         })
     }
 
+    /// Those of these people who are active in the organization now, with the `tenure` of each.
+    pub(super) fn tenures(&self, actors: &[Uuid]) -> Result<BTreeMap<Uuid, Uuid>> {
+        self.app(|tx| {
+            let rows = tx.query(
+                "SELECT actor_id,tenure FROM org_members
+                 WHERE tenant_id=$1 AND status='active' AND actor_id=ANY($2)",
+                &[&self.cfg.scope.tenant_id.0, &actors],
+            )?;
+            Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
+        })
+    }
+
     fn signed_in(
         &self,
         actor: ActorId,

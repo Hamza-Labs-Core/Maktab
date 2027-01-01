@@ -722,7 +722,7 @@ impl Runtime {
             }
             let done = store.manage(id, &visitor, leaf, &body()?)?;
             if let (true, Some(owner)) = (leaf != "access", &visitor.account) {
-                store.forget(id, owner.actor, leaf == "stop");
+                store.forget(id, owner, leaf == "stop");
             }
             return Ok(done);
         }

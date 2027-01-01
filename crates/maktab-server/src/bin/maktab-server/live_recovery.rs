@@ -158,25 +158,40 @@ impl Store {
     }
 
     /// End the generations of all who may not edit any more, also of those whose grant ran out
-    /// without anybody taking it back or whose membership had a break, and remove what was kept
-    /// under them. Otherwise it would count against the people who are left. Answers the policy
-    /// as it is then, for somebody who may edit now.
+    /// without anybody taking it back or whose membership of the workspace or the organization
+    /// had a break, and remove what was kept under them. Otherwise it would count against the
+    /// people who are left. Answers the policy as it is then, for somebody who may edit now.
     ///
     /// Everything happens under the lock of the policy. Nobody can be given a new generation
     /// between the reading and the removal, so no copy of a grant that holds is taken for an
     /// old one. If the transaction fails after all, only what had ended is gone.
-    fn prune(&self, tx: &mut PgDriveTx<'_>, id: Uuid, actor: ActorId) -> Result<(Access, Value)> {
-        let row = tx.live_access(id, actor, true)?;
+    ///
+    /// The role of the Drive does not see the organization, so its memberships come over the
+    /// connection of the sign-in, for everybody at once. They have to be read with the lock
+    /// held: read before it, they could be older than a generation that was made meanwhile.
+    fn prune(
+        &self,
+        tx: &mut PgDriveTx<'_>,
+        id: Uuid,
+        who: &auth::Account,
+    ) -> Result<(Access, Value)> {
+        let row = tx.live_access(id, who.actor, true)?;
         let editors = tx.live_editors(id)?;
-        if !editors.contains_key(&actor.0) {
+        let people: Vec<Uuid> = editors.keys().copied().collect();
+        let accounts = self.tenures(&people)?;
+        // Also for whoever asks: their account may have had a break since they were let in.
+        if accounts.get(&who.actor.0) != Some(&who.tenure) {
             return Err(DENIED);
         }
         let mut policy: Value = serde_json::from_str(&row.policy).map_err(|_| BUSY)?;
         if let Some(all) = policy.get_mut("recovery").and_then(Value::as_object_mut) {
             let before = all.len();
             all.retain(|person, entry| {
-                let member = branch(person).and_then(|who| editors.get(&who));
-                member.is_some_and(|member| entry["member"] == json!(member))
+                let known = branch(person)
+                    .and_then(|person| Some((editors.get(&person)?, accounts.get(&person)?)));
+                known.is_some_and(|(member, account)| {
+                    entry["member"] == json!(member) && entry["account"] == json!(account)
+                })
             });
             if all.len() != before {
                 tx.live_save(id, &policy.to_string(), row.notes.as_deref())?;
@@ -190,7 +205,7 @@ impl Store {
     fn generation(&self, id: Uuid, who: &auth::Account) -> Result<Uuid> {
         let actor = who.actor;
         self.drive(actor, |tx| {
-            let (row, mut meta) = self.prune(tx, id, actor)?;
+            let (row, mut meta) = self.prune(tx, id, who)?;
             let key = actor.0.to_string();
             if let Some(known) = kept(&meta, who, row.tenure) {
                 return Ok(known);
@@ -205,8 +220,6 @@ impl Store {
             meta["recovery"][&key] =
                 json!({"generation":made,"member":row.tenure,"account":who.tenure});
             tx.live_save(id, &meta.to_string(), row.notes.as_deref())?;
-            // What they kept before their account had a break.
-            self.shelf(id).sweep(&meta)?;
             Ok(made)
         })
     }
@@ -275,7 +288,7 @@ impl Store {
                 return Err(INVALID);
             }
             // Only what belongs to people who may edit now counts against the limits.
-            let (row, policy) = self.drive(actor, |tx| self.prune(tx, id, actor))?;
+            let (row, policy) = self.drive(actor, |tx| self.prune(tx, id, account))?;
             if kept(&policy, account, row.tenure) != Some(generation) {
                 return Err(DENIED);
             }
@@ -288,12 +301,12 @@ impl Store {
 
     /// After the owner changed who may edit, or stopped sharing: nothing is kept of those who
     /// may not any more. It is out of reach already, so a failure undoes nothing.
-    pub(super) fn forget(&self, id: Uuid, owner: ActorId, stopped: bool) {
+    pub(super) fn forget(&self, id: Uuid, owner: &auth::Account, stopped: bool) {
         let shelf = self.shelf(id);
         let result = if stopped {
             gone(fs::remove_dir_all(&shelf.0))
         } else {
-            self.drive(owner, |tx| self.prune(tx, id, owner).map(|_| ()))
+            self.drive(owner.actor, |tx| self.prune(tx, id, owner).map(|_| ()))
         };
         if result.is_err() {
             tracing::warn!(name:"live.recovery.forget_failed", accepted = false);
