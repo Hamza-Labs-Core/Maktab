@@ -2128,6 +2128,46 @@ fn receipts_of_different_kinds_never_stand_in_for_each_other() {
     assert_eq!(restore.reconcile(now()).unwrap().redone, 0);
 }
 
+const AGAIN_HANDLE: [u8; 32] = [0x61; 32];
+const AGAIN_SESSION: &str = "handle_mac = decode(repeat('61', 32), 'hex')";
+const AGAIN_FAMILY: &str = "id = '00000000-0000-0000-0000-0000001d00f2'";
+
+/// A new browser session and a new native sign-in of the seeded member, both of the
+/// upstream session the seeded ones have.
+fn sign_in_again(client: &mut Client) {
+    insert_session(client, &AGAIN_HANDLE, "0 seconds").unwrap();
+    client
+        .execute(
+            "INSERT INTO grant_families (id, tenant_id, device_id, sid_mac, jkt, policy_ver, \
+                 assurance, auth_time, absolute_until) \
+             VALUES ('00000000-0000-0000-0000-0000001d00f2', $1, $2, $3, $4, 1, 2, now(), \
+                 now() + interval '30 days')",
+            &[&T, &D, &SID.as_slice(), &JKT.as_slice()],
+        )
+        .unwrap();
+    assert!(flag(
+        client,
+        "SELECT (SELECT count(DISTINCT sid_mac) = 1 AND count(*) = 2 FROM web_sessions) \
+            AND (SELECT count(DISTINCT sid_mac) = 1 AND count(*) = 2 FROM grant_families)"
+    ));
+}
+
+/// How many of the sessions and native sign-ins of [`sign_in_again`] still work.
+fn again_live(client: &mut Client) -> (i64, i64) {
+    let row = client
+        .query_one(
+            &format!(
+                "SELECT (SELECT count(*) FROM web_sessions \
+                          WHERE {AGAIN_SESSION} AND revoked_at IS NULL), \
+                        (SELECT count(*) FROM grant_families \
+                          WHERE {AGAIN_FAMILY} AND revoked_at IS NULL)"
+            ),
+            &[],
+        )
+        .unwrap();
+    (row.get(0), row.get(1))
+}
+
 /// Before 0913 a sign-out left its id with the lasting changes, without its kind. Such a
 /// row proves nothing, so the sign-out is made once more and then has its own receipt.
 #[test]
@@ -2168,6 +2208,45 @@ fn sign_outs_recorded_before_their_own_receipts_are_made_again_once() {
             assert_eq!(started, Startup::Ready { redone }, "{}", op.name);
             assert!(both(&mut su), "{}", op.name);
         }
+
+        // The person signs in again, in the browser and natively, under the same upstream
+        // session. The sign-out was made again once, so later startups leave both alone.
+        sign_in_again(&mut su);
+        for _ in 0..2 {
+            let (restore, started) = db.restore(&ledger);
+            assert_eq!(started, Startup::Ready { redone: 0 }, "{}", op.name);
+            assert!(!restore.fenced().unwrap(), "{}", op.name);
+            assert_eq!(again_live(&mut su), (1, 1), "{}", op.name);
+            assert!((op.holds)(&mut su) && both(&mut su), "{}", op.name);
+        }
+
+        // A backup with both new sign-ins and every receipt: nothing is left to replay,
+        // and the fence alone signs them out, with the two older ones of the backup.
+        su.batch_execute(&format!(
+            "INSERT INTO seed_web_sessions SELECT * FROM web_sessions WHERE {AGAIN_SESSION}; \
+             INSERT INTO seed_grant_families SELECT * FROM grant_families WHERE {AGAIN_FAMILY}; \
+             INSERT INTO seed_auth_signout_applied SELECT * FROM auth_signout_applied;"
+        ))
+        .unwrap();
+        db.restore_elsewhere();
+        let (restore, started) = db.restore(&ledger);
+        assert_eq!(started, Startup::Fenced, "{}", op.name);
+        assert_eq!(again_live(&mut su), (1, 1), "{}", op.name);
+        let done = restore.reconcile(now()).unwrap();
+        assert_eq!(
+            (done.redone, done.signed_out, done.lifted),
+            (0, 4, true),
+            "{}",
+            op.name
+        );
+        assert_eq!(again_live(&mut su), (0, 0), "{}", op.name);
+        drop(restore);
+        su.batch_execute(&format!(
+            "DELETE FROM seed_web_sessions WHERE {AGAIN_SESSION}; \
+             DELETE FROM seed_grant_families WHERE {AGAIN_FAMILY}; \
+             DELETE FROM seed_auth_signout_applied;"
+        ))
+        .unwrap();
 
         // The backup has only the older receipt.
         db.restore_elsewhere();
