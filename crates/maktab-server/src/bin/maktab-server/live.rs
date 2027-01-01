@@ -677,7 +677,10 @@ impl RoomRegistry {
                 if post {
                     store.create(account.actor, &data)
                 } else {
-                    Ok(json_reply(200, json!({"subject":account.subject})))
+                    Ok(json_reply(
+                        200,
+                        json!({"subject":account.subject,"originalUploadFormats":[]}),
+                    ))
                 }
             })
             .await
