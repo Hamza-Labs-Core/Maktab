@@ -32,7 +32,9 @@
 //!
 //! Each store keeps a checkpoint: every entry older than it is applied. The reconcile and
 //! startup read the ledger from there ([`IdentityLedgerSink::read_since`]), not from the
-//! start. A restore takes the checkpoint back with the rest of the database.
+//! start. A restore takes the checkpoint back with the rest of the database. A sink
+//! combining independent histories can instead require full replay and leave the
+//! PostgreSQL checkpoint unchanged.
 //!
 //! Sign-outs (a session, a native sign-in, an upstream logout) never fail because the
 //! ledger cannot be written: step 2 already ends every session a restore brings back, and
@@ -199,13 +201,18 @@ pub trait IdentityLedgerSink: Send + Sync {
     fn supports_regional_bindings(&self) -> bool {
         false
     }
+    /// A composite with independently timed histories must replay both in full.
+    /// PostgreSQL verifies the supplied snapshot and leaves the time cursor alone.
+    fn requires_full_replay(&self) -> bool {
+        false
+    }
     fn append_locked(&self, entry: &IdentityLedgerEntry) -> Result<(), StoreError>;
     fn read_all(&self) -> Result<Vec<IdentityLedgerEntry>, StoreError>;
     /// The entries at or after `since` (all of them for `None`). A bucket keyed by time
-    /// lists only those; this default reads everything and filters.
+    /// lists only those. Full replay sinks always return both histories.
     fn read_since(&self, since: Option<UnixTime>) -> Result<Vec<IdentityLedgerEntry>, StoreError> {
         let mut entries = self.read_all()?;
-        if let Some(since) = since {
+        if let Some(since) = since.filter(|_| !self.requires_full_replay()) {
             entries.retain(|entry| entry.revoked_at >= since);
         }
         Ok(entries)

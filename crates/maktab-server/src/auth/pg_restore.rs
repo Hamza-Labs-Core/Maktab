@@ -207,14 +207,28 @@ impl PgIdentityRestore {
     }
 
     /// This region's entries, oldest first, each id once.
-    fn entries<'a>(&self, ledger: &'a [IdentityLedgerEntry]) -> Vec<&'a IdentityLedgerEntry> {
+    fn entries<'a>(
+        &self,
+        ledger: &'a [IdentityLedgerEntry],
+    ) -> Result<Vec<&'a IdentityLedgerEntry>, StoreError> {
+        // IdentityRestore also accepts caller-provided slices. A stale or partial
+        // slice must never borrow a complete ledger's ability to lift the fence.
+        if self.ledger.requires_full_replay() && self.ledger.read_all()? != ledger {
+            return Err(StoreError::Unavailable);
+        }
         let mut seen = HashSet::new();
         let mut entries: Vec<&IdentityLedgerEntry> = ledger
             .iter()
             .filter(|entry| entry.region == self.region && seen.insert(entry.entry_id))
             .collect();
         entries.sort_by_key(|entry| entry.revoked_at);
-        entries
+        Ok(entries)
+    }
+
+    fn replay_checkpoint(&self, newest: Option<UnixTime>) -> Option<SystemTime> {
+        newest
+            .filter(|_| !self.ledger.requires_full_replay())
+            .map(|at| timestamp(UnixTime(at.secs().saturating_sub(CHECKPOINT_MARGIN_SECS))))
     }
 
     fn applied(tx: &mut Transaction<'_>, ids: &[Uuid]) -> Result<HashSet<Uuid>, StoreError> {
@@ -297,16 +311,8 @@ impl IdentityRestore for PgIdentityRestore {
         ledger: &[IdentityLedgerEntry],
         _now: UnixTime,
     ) -> Result<Option<usize>, StoreError> {
-        let entries = self.entries(ledger);
-        let checkpoint = entries
-            .iter()
-            .map(|entry| entry.revoked_at)
-            .max()
-            .map(|newest| {
-                timestamp(UnixTime(
-                    newest.secs().saturating_sub(CHECKPOINT_MARGIN_SECS),
-                ))
-            });
+        let entries = self.entries(ledger)?;
+        let checkpoint = self.replay_checkpoint(entries.iter().map(|entry| entry.revoked_at).max());
         let mut client = self.client();
         let mut tx = begin(&mut client, BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL)?;
         if Self::pending(&mut tx)? {
@@ -329,10 +335,9 @@ impl IdentityRestore for PgIdentityRestore {
         ledger: &[IdentityLedgerEntry],
         _now: UnixTime,
     ) -> Result<IdentityReconcile, StoreError> {
-        let entries = self.entries(ledger);
+        let entries = self.entries(ledger)?;
         let newest = entries.iter().map(|entry| entry.revoked_at).max();
-        let checkpoint =
-            newest.map(|at| timestamp(UnixTime(at.secs().saturating_sub(CHECKPOINT_MARGIN_SECS))));
+        let checkpoint = self.replay_checkpoint(newest);
         let newest = newest.map(timestamp);
         let mut client = self.client();
         let mut tx = begin(&mut client, BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL)?;
