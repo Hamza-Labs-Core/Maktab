@@ -121,6 +121,8 @@ struct Open {
     /// By revision, where the edit made from there was and where the one that led there.
     left: HashMap<u64, Trace>,
     reached: HashMap<u64, Trace>,
+    /// The revisions that paragraphs were set on the way to. Undo leads out of them.
+    set: HashSet<u64>,
     /// The last thing done was to take an edit back or do one again, or one that the
     /// engine does in its own way: where it was.
     undone: Option<Trace>,
@@ -427,18 +429,14 @@ fn across(doc: &Document) -> [u32; 4] {
 }
 
 /// Canonical state of the document: its blocks in order with their text and the
-/// formatting an edit can change. Local only, never logged.
-fn fingerprint(format: LocalFormat, doc: &Document) -> [u8; 32] {
-    fn paragraph(bytes: &mut Vec<u8>, doc: &Document, paragraph: &Paragraph) {
-        let set = &paragraph.format;
-        bytes.extend_from_slice(&[
-            set.heading,
-            set.bidi.map_or(2, u8::from),
-            list_kind(doc, paragraph).len() as u8,
-            set.level.min(usize::from(u8::MAX)) as u8,
-        ]);
-        bytes.extend_from_slice(&(set.align.len() as u64).to_le_bytes());
-        bytes.extend_from_slice(set.align.as_bytes());
+/// character formatting an edit can change. Local only, never logged.
+///
+/// A document can outlive its worker and be brought back by one from before paragraphs could
+/// be set, or the other way round. Both have to find the same state after the same edits, so
+/// this part never changes. With `set`, paragraphs were set on the way here: what they are set
+/// to is a part of the state then. Only a worker that sets them gets that far.
+fn fingerprint(format: LocalFormat, doc: &Document, set: bool) -> [u8; 32] {
+    fn paragraph(bytes: &mut Vec<u8>, paragraph: &Paragraph) {
         bytes.extend_from_slice(&(paragraph.runs.len() as u64).to_le_bytes());
         for run in &paragraph.runs {
             bytes.extend_from_slice(&(run.text.len() as u64).to_le_bytes());
@@ -463,7 +461,7 @@ fn fingerprint(format: LocalFormat, doc: &Document) -> [u8; 32] {
         match block {
             Block::Paragraph(p) => {
                 bytes.push(1);
-                paragraph(&mut bytes, doc, p);
+                paragraph(&mut bytes, p);
             }
             Block::Table(rows) => {
                 bytes.push(2);
@@ -473,12 +471,26 @@ fn fingerprint(format: LocalFormat, doc: &Document) -> [u8; 32] {
                     for cell in row {
                         bytes.extend_from_slice(&(cell.paragraphs.len() as u64).to_le_bytes());
                         for p in &cell.paragraphs {
-                            paragraph(&mut bytes, doc, p);
+                            paragraph(&mut bytes, p);
                         }
                     }
                 }
             }
             Block::Break => bytes.push(3),
+        }
+    }
+    if set {
+        bytes.extend_from_slice(b"paragraphs");
+        for (_, paragraph, _) in on_pages(doc) {
+            let format = &paragraph.format;
+            bytes.extend_from_slice(&[
+                format.heading,
+                format.bidi.map_or(2, u8::from),
+                list_kind(doc, paragraph).len() as u8,
+                format.level.min(usize::from(u8::MAX)) as u8,
+            ]);
+            bytes.extend_from_slice(&(format.align.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(format.align.as_bytes());
         }
     }
     sha256(&bytes)
@@ -976,6 +988,17 @@ fn makes_paragraphs(command: &Command) -> bool {
             change: SpanChange::Replace(text) | SpanChange::More(text),
             ..
         }) if text.contains('\n')
+    )
+}
+
+/// Whether an edit sets paragraphs.
+fn sets_paragraphs(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Span(SpanEdit {
+            change: SpanChange::Paragraph(_),
+            ..
+        })
     )
 }
 
@@ -1603,6 +1626,21 @@ fn shape(doc: &Document) -> u64 {
     hash.finish()
 }
 
+/// The way each paragraph runs and the side its lines are on, as they are shown.
+fn sides(
+    pages: &[(Spot, &Paragraph, Option<bool>)],
+    beside: &[(Spot, &Paragraph, Option<bool>)],
+) -> Vec<(bool, ParagraphFormat)> {
+    let all = pages.iter().chain(beside);
+    all.map(|(_, paragraph, section)| {
+        (
+            runs_rtl(paragraph, *section),
+            alignment(paragraph, *section),
+        )
+    })
+    .collect()
+}
+
 /// Write an OpenDocument text that reads the way it is shown. A paragraph that says no
 /// direction is laid out by its letters, but the engine writes one for every paragraph of a
 /// text it writes anew: the one of the page. So it is said here, in a copy. The document stays
@@ -1611,7 +1649,9 @@ fn shape(doc: &Document) -> u64 {
 ///
 /// `opened` is the [`shape`] the text had in its file. With another one it is written anew for
 /// certain, and only once. Otherwise only the file that was written tells, so a text with such
-/// paragraphs is read once more, and written again if it has to be.
+/// paragraphs is read once more, and written again if it does not read the same. That is not
+/// only so when its text was written anew: a file without page styles gets some, and the pages
+/// the engine puts there always say a direction.
 fn write_odt(doc: &Document, opened: u64) -> nosos_core::Result<Vec<u8>> {
     let usual = doc.section.rtl == Some(true);
     let pages = on_pages(doc);
@@ -1635,15 +1675,9 @@ fn write_odt(doc: &Document, opened: u64) -> nosos_core::Result<Vec<u8>> {
     }
     if doc.odt_origin.is_some() && shape(doc) == opened {
         let bytes = nosos_core::write::write_odt(doc)?;
-        let mut written = nosos_core::parse(&bytes)?;
-        // Written anew, every paragraph says a direction.
-        let kept = match pages.iter().find(silent) {
-            Some((spot, ..)) => spot
-                .find(&mut written)
-                .is_some_and(|paragraph| paragraph.format.bidi.is_none()),
-            None => beside_pages(&written, &[]).iter().any(|one| silent(&one)),
-        };
-        if kept {
+        let written = nosos_core::parse(&bytes)?;
+        let again = on_pages(&written);
+        if sides(&again, &beside_pages(&written, &again)) == sides(&pages, &beside) {
             return Ok(bytes);
         }
     }
@@ -1674,7 +1708,10 @@ impl Open {
     fn fingerprint(&self) -> [u8; 32] {
         match &self.draft {
             Some(draft) => draft.fingerprint,
-            None => fingerprint(self.format, self.doc()),
+            None => {
+                let set = self.set.contains(&self.session.revision());
+                fingerprint(self.format, self.doc(), set)
+            }
         }
     }
 
@@ -1745,6 +1782,21 @@ impl Open {
         let kept: HashSet<u64> = self.session.checkpoint_revisions().chain([now]).collect();
         self.left.retain(|revision, _| kept.contains(revision));
         self.reached.retain(|revision, _| kept.contains(revision));
+    }
+
+    /// An edit led here from `before`. It set paragraphs, or goes on where some were set.
+    fn keep_set(&mut self, before: u64, command: &Command) {
+        let now = self.session.revision();
+        if now == before {
+            return;
+        }
+        if sets_paragraphs(command) || self.set.contains(&before) {
+            self.set.insert(now);
+        }
+        if !self.set.is_empty() {
+            let kept: HashSet<u64> = self.session.checkpoint_revisions().chain([now]).collect();
+            self.set.retain(|revision| kept.contains(revision));
+        }
     }
 
     /// The next part of a long text, at the place where the part before it ended: only the
@@ -1830,7 +1882,10 @@ impl Open {
         match command {
             Command::Doc(DocEdit::Undo) => self.turned(true),
             Command::Doc(DocEdit::Redo) => self.turned(false),
-            _ => self.trace(revision, traces),
+            _ => {
+                self.trace(revision, traces);
+                self.keep_set(revision, command);
+            }
         }
         if told {
             self.undone = traces.map(|(_, reached)| reached);
@@ -1891,13 +1946,7 @@ impl Open {
         let (block, row, col) = (at.block as usize, at.row as usize, at.col as usize);
         let part = self.next_part(command, Some(at));
         let command = part.as_ref().unwrap_or(command);
-        let sets = matches!(
-            command,
-            Command::Span(SpanEdit {
-                change: SpanChange::Paragraph(_),
-                ..
-            })
-        );
+        let sets = sets_paragraphs(command);
         if sets && self.doc().track_changes {
             // The engine does not record it in a cell.
             return Err(WebErrorCode::Unsupported);
@@ -1969,6 +2018,7 @@ impl Open {
         });
         let traces = traces.map(|(left, reached)| (left.within(at), reached.within(at)));
         self.trace(revision, traces);
+        self.keep_set(revision, command);
         if told {
             self.undone = traces.map(|(_, reached)| reached);
         }
@@ -2241,6 +2291,12 @@ impl NososAdapter {
         }
     }
 
+    /// The open DOCX or ODT document, for the tests.
+    #[doc(hidden)]
+    pub fn document(&self) -> Option<&Document> {
+        self.rich.as_ref().map(Open::doc)
+    }
+
     /// Text of body paragraph `block`, if it is one.
     pub fn paragraph_text(&self, block: u32) -> Option<String> {
         self.rich.as_ref()?.session.paragraph_text(block as usize)
@@ -2312,6 +2368,7 @@ impl NososAdapter {
             draft: None,
             left: HashMap::new(),
             reached: HashMap::new(),
+            set: HashSet::new(),
             undone: None,
             over: None,
             layout: RefCell::new(None),
@@ -2391,6 +2448,7 @@ impl EngineSession for NososAdapter {
             draft: None,
             left: HashMap::new(),
             reached: HashMap::new(),
+            set: HashSet::new(),
             undone: None,
             over: None,
             layout: RefCell::new(None),

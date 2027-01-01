@@ -11,19 +11,24 @@ mod support;
 
 use maktab_protocol::web::frame::{
     marks, paragraphs_tag, release_tag, Caret, CaretAsk, CaretRequest, CaretView, CellAt, Command,
-    DocEdit, Envelope, FormatPatch, MarkRun, Motion, Op, ParagraphFormat, Point, Reply, Request,
-    SpanChange, SpanEdit, TextEdit, Trail, Typed, Unit, Viewport, Window, MAX_PARAGRAPH_BYTES,
-    PROTOCOL_VERSION, WEB_RELEASE,
+    DocEdit, Envelope, FormatPatch, MarkRun, Meta, Motion, Op, ParagraphFormat, Point, Reply,
+    Request, SpanChange, SpanEdit, TextEdit, Trail, Typed, Unit, Viewport, Window,
+    MAX_PARAGRAPH_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::pack::{FaceFamily, PackId};
 use maktab_protocol::web::patch::{Affinity, Patch, PatchStatus, Role, Selection, TextPoint};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
-use maktab_wasm::dispatch::{Dispatcher, EngineSession, Inbound};
-use maktab_wasm::fonts::FontStore;
+use maktab_wasm::dispatch::{Dispatcher, EngineSession, Inbound, Payload};
+use maktab_wasm::fonts::{sha256, FontStore};
 use maktab_wasm::limits::Limits;
 use maktab_wasm::nosos::NososAdapter;
+use maktab_wasm::pixels::Surface;
+use maktab_web::recovery::DocSource;
+use maktab_web::supervisor::{Arrived, EngineStatus, Fault, HostAction, Stage, WorkerSupervisor};
 use package::{crc32, docx_parts, zip_with, Related, W};
+use std::collections::VecDeque;
 use std::path::Path;
+use std::sync::OnceLock;
 use support::{face, pack, unzip, BuiltPack};
 
 const SENTINEL: &str = "TOP_SECRET_DOCUMENT_BODY_VAULT_KEY_XYZ";
@@ -4845,6 +4850,12 @@ fn the_direction_of_the_pages_is_the_one_of_the_caret_and_of_the_toolbar() {
 /// An OpenDocument text with this content, as another program writes it: no paragraph and no
 /// page says a direction.
 fn odt(content: &str) -> Vec<u8> {
+    odt_with(content, true)
+}
+
+/// The same, also without the part that has the styles and the pages, which a file may leave
+/// out.
+fn odt_with(content: &str, has_styles: bool) -> Vec<u8> {
     const KIND: &str = "application/vnd.oasis.opendocument.text";
     let ns =
         |name: &str| format!("xmlns:{name}=\"urn:oasis:names:tc:opendocument:xmlns:{name}:1.0\"");
@@ -4859,27 +4870,35 @@ fn odt(content: &str) -> Vec<u8> {
         ns("manifest"),
         entry("/", KIND),
         entry("content.xml", "text/xml"),
-        entry("styles.xml", "text/xml"),
+        if has_styles {
+            entry("styles.xml", "text/xml")
+        } else {
+            String::new()
+        },
     );
     let styles = format!("<office:document-styles {spaces} office:version=\"1.3\"/>");
     let content = format!(
         "<office:document-content {spaces} office:version=\"1.3\"><office:body><office:text>\
          {content}</office:text></office:body></office:document-content>"
     );
-    zip_with(
-        &[
-            ("mimetype", KIND.as_bytes()),
-            ("META-INF/manifest.xml", manifest.as_bytes()),
-            ("styles.xml", styles.as_bytes()),
-            ("content.xml", content.as_bytes()),
-        ],
-        None,
-    )
+    let mut entries = vec![
+        ("mimetype", KIND.as_bytes()),
+        ("META-INF/manifest.xml", manifest.as_bytes()),
+        ("content.xml", content.as_bytes()),
+    ];
+    if has_styles {
+        entries.push(("styles.xml", styles.as_bytes()));
+    }
+    zip_with(&entries, None)
 }
 
 fn opened_odt(content: &str) -> Page {
+    opened_file(&odt(content))
+}
+
+fn opened_file(bytes: &[u8]) -> Page {
     let mut adapter = NososAdapter::new(clock);
-    let meta = adapter.open(LocalFormat::Odt, &odt(content)).unwrap();
+    let meta = adapter.open(LocalFormat::Odt, bytes).unwrap();
     assert!(meta.editable);
     Page::of(adapter, fonts())
 }
@@ -5046,10 +5065,8 @@ fn an_odt_written_anew_keeps_the_direction_its_marks_give() {
     }
 }
 
-/// Notes and comments are written with the text. Those that say no direction keep the one of
-/// their letters when the file is written anew, and go on saying none when it is not.
-#[test]
-fn notes_and_comments_in_an_odt_keep_their_direction_when_it_is_saved() {
+/// A paragraph with two footnotes, an endnote and a comment. All but the second note are Arabic.
+fn with_notes() -> String {
     let note = |class: &str, number: u32, text: &str| {
         format!(
             "<text:note text:note-class=\"{class}\"><text:note-citation>{number}\
@@ -5057,28 +5074,38 @@ fn notes_and_comments_in_an_odt_keep_their_direction_when_it_is_saved() {
              </text:note>"
         )
     };
-    let content = [
-        "<text:p>Title</text:p><text:p>River",
+    [
+        "<text:p>River",
         &note("footnote", 1, ARABIC_WORD),
         &note("footnote", 2, "Bank"),
         &note("endnote", 1, ARABIC_WORD),
         &format!("<office:annotation><text:p>{ARABIC_WORD}</text:p></office:annotation>"),
         "</text:p>",
     ]
-    .concat();
-    let said = |bytes: &[u8]| {
-        let doc = nosos_core::parse(bytes).unwrap();
-        let of = |notes: &[nosos_core::Paragraph]| -> Vec<(bool, Option<bool>)> {
-            let text = |note: &nosos_core::Paragraph| -> String {
-                note.runs.iter().map(|run| run.text.as_str()).collect()
-            };
-            let notes = notes.iter();
-            notes
-                .map(|note| (text(note).contains(ARABIC_WORD), note.format.bidi))
-                .collect()
+    .concat()
+}
+
+/// The footnotes, the endnotes and the comments of a file: whether each is Arabic, and the
+/// direction it says.
+fn said(bytes: &[u8]) -> [Vec<(bool, Option<bool>)>; 3] {
+    let doc = nosos_core::parse(bytes).unwrap();
+    let of = |notes: &[nosos_core::Paragraph]| -> Vec<(bool, Option<bool>)> {
+        let text = |note: &nosos_core::Paragraph| -> String {
+            note.runs.iter().map(|run| run.text.as_str()).collect()
         };
-        [of(&doc.footnotes), of(&doc.endnotes), of(&doc.comments)]
+        let notes = notes.iter();
+        notes
+            .map(|note| (text(note).contains(ARABIC_WORD), note.format.bidi))
+            .collect()
     };
+    [of(&doc.footnotes), of(&doc.endnotes), of(&doc.comments)]
+}
+
+/// Notes and comments are written with the text. Those that say no direction keep the one of
+/// their letters when the file is written anew, and go on saying none when it is not.
+#[test]
+fn notes_and_comments_in_an_odt_keep_their_direction_when_it_is_saved() {
+    let content = format!("<text:p>Title</text:p>{}", with_notes());
     let (arabic, english) = ((true, Some(true)), (false, Some(false)));
 
     let mut page = opened_odt(&content);
@@ -5089,6 +5116,7 @@ fn notes_and_comments_in_an_odt_keep_their_direction_when_it_is_saved() {
         said(&bytes),
         [vec![arabic, english], vec![arabic], vec![arabic]]
     );
+    let told = said(&bytes);
     page.apply(Command::Doc(DocEdit::Undo)).unwrap();
     assert_eq!(page.adapter.fingerprint(), state, "saving changes nothing");
 
@@ -5103,11 +5131,547 @@ fn notes_and_comments_in_an_odt_keep_their_direction_when_it_is_saved() {
             vec![(true, None)]
         ]
     );
+    // Nothing else says one for them, so their letters do. And they stand there as before.
+    assert_eq!(nosos_core::parse(&bytes).unwrap().section.rtl, None);
     let xml = String::from_utf8(unzip(&bytes)["content.xml"].clone()).unwrap();
-    assert!(
-        xml.contains("A Title") && !xml.contains("writing-mode"),
+    assert!(!xml.contains("writing-mode"), "{xml}");
+    let line = format!("<text:p>{ARABIC_WORD}</text:p>");
+    assert_eq!(
+        xml.matches(&format!("{line}</text:note-body>")).count(),
+        2,
         "{xml}"
     );
+    assert!(
+        xml.contains(&format!("{line}</office:annotation>")),
+        "{xml}"
+    );
+
+    // The next edit of that file writes it anew, and they still run the same way.
+    let mut again = opened_file(&bytes);
+    assert_eq!(again.text(0), "A Title");
+    again.set(ParagraphFormat::Heading1).unwrap();
+    assert_eq!(said(&again.adapter.export(LocalFormat::Odt).unwrap()), told);
+}
+
+/// A file may come without the part that has its pages. The engine puts one in, and its pages
+/// say that they run from left to right, also when it only changes the words of the text. Arabic
+/// text that says no direction must not turn because of that: on the page, in a table, in a note
+/// and in a comment, and after the next edit as well.
+#[test]
+fn words_typed_into_an_odt_without_page_styles_do_not_turn_its_arabic_text() {
+    use ParagraphFormat::{AlignStart, Ltr, Rtl};
+    let line = format!("<text:p>{ARABIC_WORD}</text:p>");
+    let content = [
+        "<text:p>Title</text:p>",
+        &line,
+        &format!(
+            "<table:table table:name=\"T\"><table:table-column/><table:table-row>\
+             <table:table-cell>{line}</table:table-cell></table:table-row></table:table>"
+        ),
+        &with_notes(),
+    ]
+    .concat();
+    let cell = CellAt {
+        block: 2,
+        row: 0,
+        col: 0,
+    };
+    let places = [
+        (None, 0, false),
+        (None, 1, true),
+        (Some(cell), 0, true),
+        (None, 3, false),
+    ];
+    let (arabic, english) = ((true, Some(true)), (false, Some(false)));
+    let mut bytes = odt_with(&content, false);
+    assert!(!unzip(&bytes).contains_key("styles.xml"));
+    for round in ["first", "second"] {
+        let mut page = opened_file(&bytes);
+        let before = page.text(0);
+        page.apply(replace(1, 0, 0, 0, "A ").command).unwrap();
+        let state = page.adapter.fingerprint();
+        bytes = page.adapter.export(LocalFormat::Odt).unwrap();
+        assert_eq!(page.adapter.fingerprint(), state, "saving changes nothing");
+        // The pages say it now: nothing can be left to the letters.
+        assert!(unzip(&bytes).contains_key("styles.xml"));
+        let saved = nosos_core::parse(&bytes).unwrap();
+        assert_eq!(saved.section.rtl, Some(false));
+        assert_eq!(
+            said(&bytes),
+            [vec![arabic, english], vec![arabic], vec![arabic]],
+            "{round}"
+        );
+        let mut again = opened_file(&bytes);
+        assert_eq!(again.text(0), format!("A {before}"));
+        for (place, block, rtl) in places {
+            for page in [&mut page, &mut again] {
+                page.show(place, (block, 0), (block, 0));
+                assert_eq!(page.at.caret.rtl, rtl, "{round}: {place:?} {block}");
+                assert_eq!(page.has(Rtl), Some(rtl), "{round}: {place:?} {block}");
+                assert_eq!(page.has(Ltr), Some(!rtl), "{round}: {place:?} {block}");
+                assert_eq!(page.has(AlignStart), Some(true), "{round}: {place:?}");
+            }
+            // How wide a column is that says no width is not what this is about.
+            let [was, is] = [&page, &again].map(|page| page.at.caret.caret[0]);
+            let moved = place.is_none() && (was - is).abs() > 2;
+            assert!(!moved, "{round}: moved from {was} to {is}");
+        }
+    }
+}
+
+/// The state of a document as every worker told it before paragraphs could be set. It is written
+/// down here once more, as it was at commit `bd08da3c`, and not taken from the worker of now:
+/// what a shell has from such a worker cannot change any more.
+fn state_before_paragraphs(format: LocalFormat, doc: &nosos_core::Document) -> [u8; 32] {
+    use nosos_core::{Block, Paragraph};
+    fn paragraph(bytes: &mut Vec<u8>, paragraph: &Paragraph) {
+        bytes.extend_from_slice(&(paragraph.runs.len() as u64).to_le_bytes());
+        for run in &paragraph.runs {
+            bytes.extend_from_slice(&(run.text.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(run.text.as_bytes());
+            let format = &run.format;
+            bytes.push(
+                u8::from(format.bold)
+                    | (u8::from(format.italic) << 1)
+                    | (u8::from(format.underline) << 2)
+                    | (u8::from(format.strike) << 3)
+                    | (u8::from(format.rtl) << 4),
+            );
+            bytes.extend_from_slice(&format.size.unwrap_or(0.0).to_bits().to_le_bytes());
+            bytes.extend_from_slice(&(format.font.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(format.font.as_bytes());
+        }
+    }
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(format.as_str().as_bytes());
+    bytes.extend_from_slice(&(doc.blocks.len() as u64).to_le_bytes());
+    for block in &doc.blocks {
+        match block {
+            Block::Paragraph(p) => {
+                bytes.push(1);
+                paragraph(&mut bytes, p);
+            }
+            Block::Table(rows) => {
+                bytes.push(2);
+                bytes.extend_from_slice(&(rows.len() as u64).to_le_bytes());
+                for row in rows {
+                    bytes.extend_from_slice(&(row.len() as u64).to_le_bytes());
+                    for cell in row {
+                        bytes.extend_from_slice(&(cell.paragraphs.len() as u64).to_le_bytes());
+                        for p in &cell.paragraphs {
+                            paragraph(&mut bytes, p);
+                        }
+                    }
+                }
+            }
+            Block::Break => bytes.push(3),
+        }
+    }
+    sha256(&bytes)
+}
+
+/// Which worker the page gets.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Made {
+    Now,
+    /// From before paragraphs could be set.
+    Before,
+    /// One of now with a fault: it makes another heading than it was told to.
+    Wrong,
+}
+
+/// The real engine in one of these workers.
+struct Engine {
+    nosos: NososAdapter,
+    made: Made,
+    format: LocalFormat,
+}
+
+impl Engine {
+    fn state(&self, now: [u8; 32]) -> [u8; 32] {
+        match self.nosos.document() {
+            Some(doc) if self.made == Made::Before => state_before_paragraphs(self.format, doc),
+            _ => now,
+        }
+    }
+
+    fn told(&self, mut patch: Patch) -> Patch {
+        patch.fingerprint = self.state(patch.fingerprint);
+        patch
+    }
+}
+
+impl EngineSession for Engine {
+    fn open(&mut self, format: LocalFormat, bytes: &[u8]) -> Result<Meta, WebErrorCode> {
+        self.format = format;
+        let mut meta = self.nosos.open(format, bytes)?;
+        meta.fingerprint = self.state(meta.fingerprint);
+        Ok(meta)
+    }
+
+    fn create(&mut self, rtl: bool) -> Result<Meta, WebErrorCode> {
+        self.nosos.create(rtl)
+    }
+
+    fn apply(&mut self, op: &Op, fonts: &FontStore) -> Result<Patch, WebErrorCode> {
+        let mut op = op.clone();
+        if let Command::Span(SpanEdit {
+            change: SpanChange::Paragraph(format),
+            ..
+        }) = &mut op.command
+        {
+            assert_ne!(self.made, Made::Before, "it cannot even read this");
+            if self.made == Made::Wrong {
+                *format = ParagraphFormat::Heading2;
+            }
+        }
+        let patch = self.nosos.apply(&op, fonts)?;
+        Ok(self.told(patch))
+    }
+
+    fn paint(
+        &mut self,
+        view: Viewport,
+        limits: &Limits,
+        fonts: &FontStore,
+    ) -> Result<Surface, WebErrorCode> {
+        self.nosos.paint(view, limits, fonts)
+    }
+
+    fn describe(&self, window: Window, fonts: &FontStore) -> Result<Patch, WebErrorCode> {
+        let patch = self.nosos.describe(window, fonts)?;
+        Ok(self.told(patch))
+    }
+
+    fn hit(&self, point: Point, fonts: &FontStore) -> Result<Selection, WebErrorCode> {
+        self.nosos.hit(point, fonts)
+    }
+
+    fn export(&self, format: LocalFormat) -> Result<Vec<u8>, WebErrorCode> {
+        self.nosos.export(format)
+    }
+
+    fn close(&mut self) {
+        self.nosos.close();
+    }
+}
+
+/// The shell's own supervisor with real documents behind it, and workers that break.
+struct Tab {
+    sup: WorkerSupervisor,
+    /// The worker it gets next.
+    next: Made,
+    worker: Option<(u32, Made, Dispatcher<Engine>)>,
+    fonts: &'static BuiltPack,
+    stopped: Option<WebErrorCode>,
+}
+
+impl Tab {
+    fn open(first: Made, format: LocalFormat, bytes: &[u8]) -> Self {
+        static FONTS: OnceLock<BuiltPack> = OnceLock::new();
+        let fonts = FONTS.get_or_init(base);
+        let path = "/assets/worker.js".to_owned();
+        let session = *b"SESSION-NONCE-16";
+        let mut tab = Self {
+            sup: WorkerSupervisor::new(WebEngine::Nosos, path, vec![fonts.key], session, false),
+            next: first,
+            worker: None,
+            fonts,
+            stopped: None,
+        };
+        let bytes = bytes.into();
+        let actions = tab.sup.start(DocSource::Bytes { format, bytes });
+        tab.run(actions);
+        assert_eq!(tab.sup.stage(), Stage::Ready);
+        tab
+    }
+
+    fn run(&mut self, actions: Vec<HostAction>) {
+        let mut queue: VecDeque<HostAction> = actions.into();
+        while let Some(action) = queue.pop_front() {
+            match action {
+                HostAction::Spawn { generation, .. } => {
+                    let engine = Engine {
+                        nosos: NososAdapter::new(clock),
+                        made: self.next,
+                        format: LocalFormat::Docx,
+                    };
+                    let worker =
+                        Dispatcher::new(WebEngine::Nosos, release_tag(WEB_RELEASE), engine);
+                    self.worker = Some((generation, self.next, worker));
+                    queue.extend(self.sup.booted(generation));
+                }
+                HostAction::Terminate { .. } => self.worker = None,
+                HostAction::LoadPack(id) => {
+                    let bytes = self.fonts.compressed.clone().into();
+                    queue.extend(self.sup.pack_loaded(id, bytes));
+                }
+                HostAction::Post {
+                    generation,
+                    header,
+                    attachment,
+                } => {
+                    let Some((_, made, worker)) =
+                        self.worker.as_mut().filter(|(of, ..)| *of == generation)
+                    else {
+                        continue;
+                    };
+                    let mut request = Envelope::<Request>::decode(&header).unwrap();
+                    if let Request::Hello { release, .. } = &mut request.body {
+                        // To one from before, this is a release like any other.
+                        if *made == Made::Before && *release != release_tag(WEB_RELEASE) {
+                            *release = release_tag("0.0.0");
+                        }
+                    }
+                    let header = request.encode().unwrap();
+                    let inbound = attachment.as_deref().map_or(Inbound::None, Inbound::Bytes);
+                    let Some(out) = worker.handle(&header, inbound) else {
+                        continue;
+                    };
+                    let arrived = match &out.payload {
+                        Payload::None => Arrived::None,
+                        Payload::Bytes(bytes) => Arrived::Bytes(bytes.len() as u32),
+                        Payload::Pixels { .. } => Arrived::Bitmap,
+                    };
+                    queue.extend(self.sup.reply(generation, &out.header, arrived));
+                }
+                HostAction::EditRejected(code) => panic!("refused: {code:?}"),
+                HostAction::Status(EngineStatus::Stopped(code)) => self.stopped = Some(code),
+                _ => {}
+            }
+        }
+    }
+
+    fn edit(&mut self, command: Command) {
+        let rev = self.sup.rev();
+        let what = format!("{command:?}");
+        let actions = self.sup.edit(command).unwrap();
+        self.run(actions);
+        assert_eq!(self.sup.rev(), rev + 1, "{what}");
+    }
+
+    /// The worker breaks, and the page gets another one.
+    fn change_worker(&mut self, next: Made) {
+        self.next = next;
+        let generation = self.sup.generation();
+        let actions = self.sup.fault(generation, Fault::WorkerError);
+        self.run(actions);
+    }
+
+    fn document(&self) -> &nosos_core::Document {
+        let (_, _, worker) = self.worker.as_ref().expect("a worker");
+        worker.document().nosos.document().expect("a document")
+    }
+
+    /// The text of every paragraph and how it is set.
+    fn content(&self) -> Vec<String> {
+        use nosos_core::{Block, Paragraph};
+        let one = |paragraph: &Paragraph| {
+            let set = &paragraph.format;
+            let text: String = paragraph.runs.iter().map(|run| run.text.as_str()).collect();
+            let look = (set.heading, &set.align, set.bidi, &set.list, set.level);
+            format!("{text}: {look:?}")
+        };
+        let mut all = Vec::new();
+        for block in &self.document().blocks {
+            match block {
+                Block::Paragraph(paragraph) => all.push(one(paragraph)),
+                Block::Table(rows) => {
+                    for cell in rows.iter().flatten() {
+                        all.extend(cell.paragraphs.iter().map(one));
+                    }
+                }
+                Block::Break => {}
+            }
+        }
+        all
+    }
+}
+
+/// Ordinary edits of a document whose first paragraphs are `Title` and [`ARABIC_WORD`], with a
+/// table in `table`. The paragraphs have alignments and directions of their own, which nobody
+/// touches.
+fn ordinary_edits(table: u32) -> Vec<Command> {
+    let cell = CellAt {
+        block: table,
+        row: 0,
+        col: 0,
+    };
+    let bold = FormatPatch {
+        bold: Some(true),
+        ..FormatPatch::default()
+    };
+    vec![
+        typed(1, 0, 5, "s").command,
+        replace(1, 1, 0, 0, ARABIC_WORD).command,
+        Command::Doc(DocEdit::Format {
+            block: 0,
+            start: 0,
+            end: 5,
+            patch: bold,
+        }),
+        Command::Within(cell, Box::new(typed(1, 0, 0, "x").command)),
+        // Enter in the first paragraph: the new one is set as that one is.
+        Command::Doc(DocEdit::Split {
+            block: 0,
+            offset: 3,
+        }),
+        Command::Doc(DocEdit::MergePrevious { block: 1 }),
+        Command::Doc(DocEdit::Undo),
+        Command::Doc(DocEdit::Undo),
+        Command::Doc(DocEdit::Redo),
+        Command::Span(SpanEdit {
+            from: (0, 1),
+            to: (1, 1),
+            change: SpanChange::Replace("a\nb".to_owned()),
+        }),
+    ]
+}
+
+/// The documents of these tests, with the block their table is in.
+fn documents() -> [(LocalFormat, Vec<u8>, u32); 2] {
+    let centered = "<w:p><w:pPr><w:jc w:val=\"center\"/><w:outlineLvl w:val=\"0\"/></w:pPr>\
+                    <w:r><w:t>Title</w:t></w:r></w:p>";
+    let body = [
+        centered.to_owned(),
+        paragraph(ARABIC_WORD, true),
+        list_item("Alpha", 0),
+        list_item("Beta", 0),
+        table(),
+    ]
+    .concat();
+    let line = format!("<text:p>{ARABIC_WORD}</text:p>");
+    let content = [
+        "<text:h text:outline-level=\"1\">Title</text:h>",
+        &line,
+        &format!(
+            "<table:table table:name=\"T\"><table:table-column/><table:table-row>\
+             <table:table-cell>{line}</table:table-cell></table:table-row></table:table>"
+        ),
+    ]
+    .concat();
+    [
+        (LocalFormat::Docx, docx(&body), 4),
+        (LocalFormat::Odt, odt(&content), 2),
+    ]
+}
+
+/// While no paragraph was set, this worker tells the same states as the ones from before, for
+/// the file as it is opened and after every edit.
+#[test]
+fn states_without_set_paragraphs_are_the_ones_from_before() {
+    for (format, bytes, table) in documents() {
+        let mut adapter = NososAdapter::new(clock);
+        assert!(adapter.open(format, &bytes).unwrap().editable);
+        let mut page = Page::of(adapter, fonts());
+        let same = |page: &Page, what: &str| {
+            let doc = page.adapter.document().unwrap();
+            let before = state_before_paragraphs(format, doc);
+            assert_eq!(
+                page.adapter.fingerprint(),
+                Some(before),
+                "{format:?} {what}"
+            );
+        };
+        same(&page, "opened");
+        let mut edits = ordinary_edits(table);
+        if format == LocalFormat::Docx {
+            let level = Some(1);
+            edits.insert(0, Command::Doc(DocEdit::List { block: 3, level }));
+        }
+        for edit in edits {
+            let what = format!("{edit:?}");
+            page.apply(edit).unwrap();
+            same(&page, &what);
+        }
+        let plain = page.adapter.fingerprint();
+
+        // A paragraph that is set is another state, also where the text goes on after it.
+        page.show(None, (0, 0), (0, 0));
+        page.set(ParagraphFormat::Justify).unwrap();
+        let set = page.adapter.fingerprint();
+        let doc = page.adapter.document().unwrap();
+        assert_ne!(set, Some(state_before_paragraphs(format, doc)));
+        page.apply(typed(1, 0, 0, "z").command).unwrap();
+        let doc = page.adapter.document().unwrap();
+        let typed_on = page.adapter.fingerprint();
+        assert_ne!(typed_on, Some(state_before_paragraphs(format, doc)));
+        // Taken back it is the old one, and it goes on from there as it always did.
+        page.apply(Command::Doc(DocEdit::Undo)).unwrap();
+        assert_eq!(page.adapter.fingerprint(), set);
+        page.apply(Command::Doc(DocEdit::Undo)).unwrap();
+        assert_eq!(page.adapter.fingerprint(), plain);
+        page.apply(Command::Doc(DocEdit::Redo)).unwrap();
+        assert_eq!(page.adapter.fingerprint(), set);
+        page.apply(Command::Doc(DocEdit::Undo)).unwrap();
+        page.apply(typed(2, 0, 0, "y").command).unwrap();
+        same(&page, "typed after the setting was taken back");
+    }
+}
+
+/// The page is updated, or an older one is put back, while a document is open. Its edits were
+/// told by one worker and are done once more by the other one, which has to come to the same
+/// state after each of them. Then it goes on, and the change back works too.
+#[test]
+fn ordinary_edits_outlive_a_change_to_a_newer_or_an_older_worker() {
+    for (format, bytes, table) in documents() {
+        for (first, other) in [(Made::Before, Made::Now), (Made::Now, Made::Before)] {
+            let mut tab = Tab::open(first, format, &bytes);
+            assert_eq!(tab.sup.sets_paragraphs(), first == Made::Now);
+            for edit in ordinary_edits(table) {
+                tab.edit(edit);
+            }
+            for next in [other, first] {
+                let (rev, state) = (tab.sup.rev(), tab.sup.fingerprint());
+                let content = tab.content();
+                let worker = tab.sup.generation();
+                tab.change_worker(next);
+                let what = format!("{format:?}, {first:?} first, to {next:?}");
+                assert_eq!(tab.stopped, None, "{what}");
+                assert_eq!(tab.sup.stage(), Stage::Ready, "{what}");
+                assert!(tab.sup.generation() > worker, "{what}");
+                assert_eq!(tab.sup.rev(), rev, "{what}");
+                assert_eq!(tab.sup.fingerprint(), state, "{what}");
+                assert_eq!(tab.content(), content, "{what}");
+                assert_eq!(tab.sup.sets_paragraphs(), next == Made::Now, "{what}");
+                tab.edit(typed(1, 0, 0, "q").command);
+            }
+        }
+    }
+}
+
+/// Set paragraphs are brought back by a worker that sets them, and only when it sets them the
+/// same. Typing goes on behind them here, so the last state is not the one of the setting.
+#[test]
+fn set_paragraphs_are_only_brought_back_as_they_were() {
+    for (format, bytes, _) in documents() {
+        for (next, stops) in [
+            (Made::Now, None),
+            (Made::Before, Some(WebErrorCode::BadVersion)),
+            (Made::Wrong, Some(WebErrorCode::Conflict)),
+        ] {
+            let mut tab = Tab::open(Made::Now, format, &bytes);
+            tab.edit(typed(1, 0, 5, "s").command);
+            tab.edit(Command::Span(SpanEdit {
+                from: (1, 0),
+                to: (1, 0),
+                change: SpanChange::Paragraph(ParagraphFormat::Heading3),
+            }));
+            tab.edit(typed(1, 0, 6, "!").command);
+            let (state, content) = (tab.sup.fingerprint(), tab.content());
+            tab.change_worker(next);
+            let what = format!("{format:?} to {next:?}");
+            assert_eq!(tab.stopped, stops, "{what}");
+            assert_eq!(tab.sup.journal().len(), 3, "nothing is lost: {what}");
+            if stops.is_none() {
+                assert_eq!(tab.sup.stage(), Stage::Ready, "{what}");
+                assert_eq!(tab.sup.fingerprint(), state, "{what}");
+                assert_eq!(tab.content(), content, "{what}");
+            } else {
+                assert_ne!(tab.sup.stage(), Stage::Ready, "{what}");
+            }
+        }
+    }
 }
 
 /// A shell from before paragraphs could be set says only its release. It gets every view byte
