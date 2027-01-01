@@ -38,7 +38,10 @@ use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     path::Path,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 use tokio::{
@@ -1553,6 +1556,124 @@ fn restores_whole_or_not_at_all(addr: &Server, owner: &mut Client) {
     );
 }
 
+/// A room is kept for a while after its last request, and its lease may end before that. The
+/// next request opens it again from the log. Nobody who was connected goes on in it, and a
+/// lease that somebody else has by now stays with them.
+fn a_room_left_alone_outlives_its_lease(
+    owner: &mut Client,
+    config: &live::Config,
+    db: &live::Connections,
+) {
+    static AHEAD: AtomicU64 = AtomicU64::new(0);
+    // Later than the renewal is due, and sooner than the room is let go.
+    let wait = || AHEAD.fetch_add(6, Ordering::SeqCst);
+    let config = live::Config {
+        now: || Instant::now() + Duration::from_secs(AHEAD.load(Ordering::SeqCst)),
+        ..config.clone()
+    };
+    let server = start(config.clone(), db.clone());
+    let create = json!({"app":"nosos","nodes":[{"ref":"p","kind":"paragraph","text":"canary"}]});
+    let created = http(&server, OWNER, "/v1/live", Some(create), 201);
+    let id = response_uuid(&created, r#""id":""#);
+    let path = |leaf: &str| format!("/v1/live/{id}/{leaf}");
+    let body = json!({"subject":format!("user{VIEWER}"),"role":"viewer","expires":EXPIRES});
+    http(&server, OWNER, &path("invite"), Some(body), 200);
+    let mut writer = Writer::join(&server, OWNER, id, PeerId(71));
+    let target = *writer
+        .engine
+        .project()
+        .unwrap()
+        .nodes
+        .keys()
+        .next()
+        .unwrap();
+    let change = writer.write(Intent::TextInsert {
+        target,
+        pos: 0,
+        text: "blue ".to_owned(),
+    });
+    assert_eq!(writer.send(&change), 1);
+    drop(writer);
+    server.stop();
+
+    // The number of the lease, who has it, and how far the log goes.
+    let lease = |owner: &mut Client| -> (i64, Option<Uuid>, i64) {
+        let sql = "SELECT writer_fence,lease_owner,head_lsn FROM collab_rooms WHERE doc_id=$1";
+        let row = owner.query_one(sql, &[&id]).unwrap();
+        (row.get(0), row.get(1), row.get(2))
+    };
+    let until = |owner: &mut Client, end: &str| {
+        let sql =
+            format!("UPDATE collab_rooms SET lease_until=now()+interval '{end}' WHERE doc_id=$1");
+        assert_eq!(owner.execute(&sql, &[&id]).unwrap(), 1);
+    };
+    let page = |server: &Server| {
+        let mut page = ask(server, VIEWER, &path("projection"), None, 200);
+        let text = page["nodes"][0]["text"].take();
+        (text, page["threads"].as_array().unwrap().len())
+    };
+
+    // Nobody is connected to this one, so that there are only requests.
+    until(owner, "-1 second");
+    let one = start(config.clone(), db.clone());
+    assert_eq!(page(&one), (json!("blue canary"), 0));
+    let first = lease(owner);
+    assert_eq!(first.2, 1);
+
+    // The first request after that is answered, and what it writes is written once.
+    until(owner, "-1 second");
+    wait();
+    let comment = json!({"id":operation(70),"kind":"comment","text":"note",
+        "anchor":{"target":target,"start":0,"end":0}});
+    let receipt = http(&one, OWNER, &path("comments"), Some(comment.clone()), 200);
+    let second = lease(owner);
+    assert_eq!((second.0, second.2), (first.0 + 1, 1));
+    assert_ne!(second.1, first.1);
+    let again = http(&one, OWNER, &path("comments"), Some(comment), 200);
+    assert!(again == receipt, "comment retry changed the receipt");
+    assert_eq!(page(&one), (json!("blue canary"), 1));
+    // A lease that is good is renewed, and not taken again.
+    until(owner, "1 hour");
+    wait();
+    assert_eq!(page(&one), (json!("blue canary"), 1));
+    assert_eq!(lease(owner), second);
+
+    // So is a new connection. It ends with the lease it came in under, and opens nothing.
+    until(owner, "-1 second");
+    wait();
+    let (status, mut reader) = request(&one, VIEWER, &path("room"), None, "maktab.live.v1");
+    assert_eq!(status, 101);
+    notice(&mut reader, "ready");
+    let third = lease(owner);
+    assert_eq!((third.0, third.2), (first.0 + 2, 1));
+    until(owner, "-1 second");
+    wait();
+    let mut closed = [0; 4];
+    reader.read_exact(&mut closed).unwrap();
+    assert_eq!(closed, [0x88, 2, 3, 243]);
+    assert_eq!(lease(owner), third);
+    assert_eq!(page(&one), (json!("blue canary"), 1));
+    assert_eq!(lease(owner).0, first.0 + 3);
+
+    // Another server has the document by now. This one does not take it back.
+    until(owner, "-1 second");
+    let two = start(config, db.clone());
+    assert_eq!(page(&two), (json!("blue canary"), 1));
+    let theirs = lease(owner);
+    assert_eq!(theirs.0, first.0 + 4);
+    until(owner, "1 hour");
+    wait();
+    http(&one, VIEWER, &path("projection"), None, 503);
+    let (status, _) = request(&one, VIEWER, &path("room"), None, "maktab.live.v1");
+    assert_eq!(status, 503);
+    assert_eq!(lease(owner), theirs);
+    assert_eq!(page(&two), (json!("blue canary"), 1));
+    assert_eq!(lease(owner), theirs);
+    drop(reader);
+    one.stop();
+    two.stop();
+}
+
 /// How the organization signs in, its audit log, and what a link is worth when only its own
 /// accounts may come in. The third document is not needed any more.
 fn organization_and_audit(addr: &Server, owner: &mut Client, entries: &Path) {
@@ -2075,6 +2196,7 @@ fn share_edit_restart_replay_export_and_stop() {
         ),
         operators: vec![format!("user{COMMENTER}")],
         organization_secret: None,
+        now: Instant::now,
     };
     let server = start(config.clone(), db.clone());
     let addr = &server;
@@ -2239,6 +2361,7 @@ fn share_edit_restart_replay_export_and_stop() {
     drafts_need_an_unbroken_right(addr, dir.path(), &mut owner);
     drafts_of_a_suspended_account_count_for_nobody(addr, dir.path(), &mut owner);
     restores_whole_or_not_at_all(addr, &mut owner);
+    a_room_left_alone_outlives_its_lease(&mut owner, &config, &db);
     organization_and_audit(addr, &mut owner, &entries);
 
     let mut actor = String::new();
