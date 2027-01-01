@@ -489,6 +489,134 @@ fn replay_across_simulated_midnight_reproduces_fingerprint_and_detects_divergenc
     ));
 }
 
+fn formula_inputs() -> Vec<u8> {
+    let mut book = Workbook::new("Inputs", SourceFormat::Xlsx);
+    let mut sheet = Sheet::new("Inputs");
+    for row in 0..2048 {
+        sheet.set_cell(
+            row,
+            1,
+            Cell {
+                value: CellValue::Number(99.0),
+                formula: Some(format!("A{}+1", row + 1).into()),
+                ..Default::default()
+            },
+        );
+    }
+    sheet.set_cell(
+        0,
+        2,
+        Cell {
+            formula: Some("TODAY()".into()),
+            value: CellValue::Number(11111.0),
+            ..Default::default()
+        },
+    );
+    book.sheets.push(sheet);
+    write_xlsx(&book).unwrap()
+}
+
+#[test]
+fn thousands_of_inputs_take_one_calculation_on_apply_and_replay() {
+    let bytes = formula_inputs();
+    let date = CivilDate::new(2024, 2, 29).unwrap();
+    let paste = Op {
+        id: [1; 16],
+        command: Command::Grid(GridEdit::Paste {
+            at: CellRef::new(1, 0, 0),
+            text: "7\n".repeat(2048),
+            date,
+        }),
+    };
+    let run = |day| {
+        let clock = FakeClock::new(vec![Ok(0.0)], CoreCivilDate::new(2027, 1, day).unwrap());
+        let mut rig = WorkerRig::new(clock.clone(), EvalLimits::default());
+        let open = Request::Open {
+            format: LocalFormat::Xlsx,
+            len: bytes.len() as u32,
+        };
+        assert!(matches!(rig.send(open, Some(&bytes)), Reply::Opened(_)));
+        let reads = || clock.idx.load(Ordering::SeqCst);
+        let start = reads();
+        let Reply::Applied { next: 1, patch, .. } = rig.send(Request::Apply(paste.clone()), None)
+        else {
+            panic!("paste was refused")
+        };
+        let batch = reads() - start;
+        for (row, col, expected) in [(0, 1, "8"), (2047, 1, "8"), (0, 2, "45351")] {
+            let at = CellRef::new(1, row, col);
+            let Reply::Sheet(SheetReply::Cell(cell)) =
+                rig.send(Request::Sheet(SheetRequest::CellDetail { at }), None)
+            else {
+                panic!("missing cell")
+            };
+            assert_eq!(cell.display, expected);
+        }
+        // A control calculation on the same graph gives a deterministic bound
+        // on deadline checks, independent of the CI machine's wall clock.
+        let start = reads();
+        let recalc = Op {
+            id: [2; 16],
+            command: Command::Grid(GridEdit::Recalculate { date }),
+        };
+        assert!(matches!(
+            rig.send(Request::Apply(recalc), None),
+            Reply::Applied { next: 2, .. }
+        ));
+        let single = reads() - start;
+        assert!(
+            batch > 0 && batch <= single,
+            "{batch} clock reads vs {single} for one calculation"
+        );
+        patch.fingerprint
+    };
+    assert_eq!(run(1), run(2));
+}
+
+#[test]
+fn thousands_of_fields_with_a_late_oversize_input_never_start_calculating() {
+    let bytes = formula_inputs();
+    let date = CivilDate::new(2026, 12, 25).unwrap();
+    let clock = FakeClock::new(vec![Ok(0.0)], CoreCivilDate::new(2027, 1, 1).unwrap());
+    let mut rig = WorkerRig::new(clock.clone(), EvalLimits::default());
+    let open = Request::Open {
+        format: LocalFormat::Xlsx,
+        len: bytes.len() as u32,
+    };
+    assert!(matches!(rig.send(open, Some(&bytes)), Reply::Opened(_)));
+    let cell = |rig: &mut WorkerRig, col| {
+        let at = CellRef::new(1, 0, col);
+        match rig.send(Request::Sheet(SheetRequest::CellDetail { at }), None) {
+            Reply::Sheet(SheetReply::Cell(cell)) => cell,
+            _ => panic!("missing cell detail"),
+        }
+    };
+    let before = [cell(&mut rig, 0), cell(&mut rig, 1)];
+    // The final field fits until the literal-text prefix is included.
+    let text = format!("{}={}", "1\n".repeat(2048), "x".repeat(32_766));
+    let edit = GridEdit::Paste {
+        at: CellRef::new(1, 0, 0),
+        text,
+        date,
+    };
+    let op = Op {
+        id: [1; 16],
+        command: Command::Grid(edit),
+    };
+    let reads = clock.idx.load(Ordering::SeqCst);
+    assert!(matches!(
+        rig.send(Request::Apply(op), None),
+        Reply::Failed {
+            code: WebErrorCode::Limit,
+            ..
+        }
+    ));
+    // Every real recalculation starts a deadline on this clock.
+    assert_eq!(clock.idx.load(Ordering::SeqCst), reads);
+    assert_eq!(rig.rev, 0);
+    assert_eq!([cell(&mut rig, 0), cell(&mut rig, 1)], before);
+}
+
 /// Two workers with clocks that agree in nothing, and the same recorded edits. After each edit
 /// every cell must be the same, or a crash would cost the edits.
 #[test]
@@ -518,6 +646,11 @@ fn edits_with_random_or_changing_formulas_replay_to_the_same_state() {
             set(5, 6, "=D1"),
             GridEdit::Recalculate { date },
             set(4, 5, "12"),
+            GridEdit::Paste {
+                at: CellRef::new(1, 9, 0),
+                text: "7\t8\n9\t=TODAY()".into(),
+                date,
+            },
             GridEdit::Undo,
             GridEdit::Redo { date: Some(date) },
             GridEdit::FillRange {

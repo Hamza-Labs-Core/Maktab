@@ -220,6 +220,7 @@
   "sheetFillMergeRefused": "To do this, all the merged cells need to be the same size.",
   "sheetProtectedEditRefused": "This sheet is protected and cannot be edited",
   "sheetFinishFirst": "Finish the cell you're editing first: press Enter to enter it, or Esc to leave it.",
+  "sheetPasteRefused": "Nothing was pasted. Check cell sizes, merged or protected cells, and table headers. Headers need unique, nonempty names.",
   "sheetBusy": "Too much is waiting for the sheet. Wait a moment, then try again.",
   "sheetRefusedEntry": "This entry couldn't be made:",
   "sheetRefusedCellHolds": "Not entered, because the cell already holds something:",

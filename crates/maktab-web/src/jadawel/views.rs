@@ -782,7 +782,19 @@ pub fn JadawelWorkspaceView(
                 let Ok(kev) = ev.dyn_into::<KeyboardEvent>() else {
                     return;
                 };
-                let key = sheet_key(&kev);
+                let mut key = sheet_key(&kev);
+                // Only grid commands use the physical key on non-Latin layouts.
+                // The native editor, IME and AltGr keep the key the browser gave them.
+                if key.ctrl && key.composing {
+                    return;
+                }
+                if key.ctrl && !key.alt {
+                    let code = kev.code();
+                    let shortcut = crate::commands::shortcut_key(&key.key, &code);
+                    if matches!(shortcut, "Z" | "Y" | "D" | "R") {
+                        key.key = shortcut.to_owned();
+                    }
+                }
                 // Accessible keyboard exit from the grid when not editing a cell:
                 // Escape and F6 move focus forward to the active worksheet tab (or toolbar);
                 // Shift+F6 moves focus backward to the toolbar Name Box.

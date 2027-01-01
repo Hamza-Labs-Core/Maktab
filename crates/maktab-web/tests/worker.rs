@@ -1006,6 +1006,62 @@ fn op(id: u8, text: &str) -> maktab_protocol::web::frame::Op {
 }
 
 #[test]
+fn one_paste_is_reserved_retried_and_replayed_as_one_operation() {
+    use maktab_protocol::web::sheet::{CellRef, CivilDate, GridEdit};
+    use maktab_web::supervisor::CALC_WATCHDOG_MS;
+    let text = "مرحبا\t=1+1\n".repeat(2048);
+    let bytes = text.capacity();
+    let command = Command::Grid(GridEdit::Paste {
+        at: CellRef::new(1, 3, 4),
+        text,
+        date: CivilDate::new(2026, 12, 25).unwrap(),
+    });
+    let op = Op {
+        id: [9; 16],
+        command,
+    };
+    let cost = std::mem::size_of::<Entry>() + bytes;
+    assert_eq!(Journal::cost(&op), cost);
+    assert_eq!(
+        Journal::new(cost - 1).reserve(&op),
+        Err(WebErrorCode::Limit)
+    );
+
+    for acknowledged in [true, false] {
+        let mut rig = Rig::new(WebEngine::Jadawel);
+        let actions = rig.sup.start(DocSource::Blank { rtl: true });
+        rig.run(actions);
+        rig.hold = !acknowledged;
+        let start = rig.watches.len();
+        rig.edit(op.command.clone());
+        rig.hold = false;
+        rig.held.clear();
+        let restart = rig.watches.len();
+        assert!(rig.watches[start..restart]
+            .iter()
+            .any(|&(_, _, ms)| ms == CALC_WATCHDOG_MS));
+        rig.fault(Fault::WorkerError);
+        assert_eq!(rig.sup.stage(), Stage::Ready);
+        if !acknowledged {
+            assert!(rig.sup.journal().is_empty());
+            assert_eq!(rig.sup.drafts().len(), 1);
+            assert_eq!(rig.sup.drafts()[0].command, op.command);
+            let actions = rig.sup.retry_drafts();
+            rig.run(actions);
+        }
+        assert_eq!(rig.sup.rev(), 1);
+        assert_eq!(rig.sup.journal().len(), 1);
+        assert_eq!(rig.sup.journal().entries()[0].op.command, op.command);
+        assert_eq!(rig.applies(), if acknowledged { 2 } else { 1 });
+        assert!(rig.watches[restart..]
+            .iter()
+            .any(|&(generation, _, ms)| generation == 2 && ms == CALC_WATCHDOG_MS));
+        assert_eq!(rig.dispatcher().rev(), 1);
+        assert!(rig.sup.drafts().is_empty());
+    }
+}
+
+#[test]
 fn the_journal_reserves_before_send_and_never_exceeds_its_cap() {
     let first = op(1, "abcd");
     // An entry costs its struct plus the heap of its text, not its wire size.

@@ -1,6 +1,6 @@
 //! Pinned release manifest and the public font pack cache.
 //!
-//! Packs are opaque Brotli-9 bytes named only by a fixed public identifier. They are
+//! Packs are opaque Brotli bytes named only by a fixed public identifier. They are
 //! read from IndexedDB `maktab-fonts-v1/packs`, rechecked on every hit, refetched once
 //! with cache bypass when corrupt, and kept in memory when storage is denied. Only
 //! packs listed in the pinned manifest are ever fetched or stored. No document data,
