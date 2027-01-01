@@ -11,8 +11,8 @@ mod support;
 
 use maktab_protocol::web::frame::{
     marks, Caret, CaretAsk, CaretRequest, CaretView, CellAt, Command, DocEdit, FormatPatch,
-    MarkRun, Motion, Op, Point, SpanChange, SpanEdit, TextEdit, Trail, Typed, Unit, Viewport,
-    Window, MAX_PARAGRAPH_BYTES,
+    MarkRun, Motion, Op, ParagraphFormat, Point, SpanChange, SpanEdit, TextEdit, Trail, Typed,
+    Unit, Viewport, Window, MAX_PARAGRAPH_BYTES,
 };
 use maktab_protocol::web::pack::{FaceFamily, PackId};
 use maktab_protocol::web::patch::{Affinity, PatchStatus, Role, Selection, TextPoint};
@@ -2754,6 +2754,19 @@ fn a_restricted_and_a_signed_file_are_only_read_and_say_why() {
             adapter.apply(&replace(1, 0, 0, 0, "x"), &fonts).err(),
             Some(WebErrorCode::Unsupported)
         );
+        let heading = Command::Span(SpanEdit {
+            from: (0, 0),
+            to: (0, 0),
+            change: SpanChange::Paragraph(ParagraphFormat::Heading1),
+        });
+        let op = Op {
+            id: [2; 16],
+            command: heading,
+        };
+        assert_eq!(
+            adapter.apply(&op, &fonts).err(),
+            Some(WebErrorCode::Unsupported)
+        );
         assert_eq!(adapter.paragraph_text(0).unwrap(), "Agreed text");
         assert_eq!(adapter.export(LocalFormat::Docx).unwrap(), bytes);
     }
@@ -4350,4 +4363,317 @@ fn fresh_odt_round_trips_as_an_editable_package() {
     let bytes = adapter.export(LocalFormat::Odt).unwrap();
     assert!(bytes.starts_with(b"PK\x03\x04"));
     assert!(adapter.open(LocalFormat::Odt, &bytes).unwrap().editable);
+}
+
+impl Page {
+    /// Set the selected paragraphs as the toolbar does, and ask where the selection is then.
+    fn set(&mut self, format: ParagraphFormat) -> Result<(), WebErrorCode> {
+        let selection = self.selection();
+        let ends = [selection.anchor, selection.focus].map(|point| (point.block, point.byte));
+        let edit = Command::Span(SpanEdit {
+            from: ends[0].min(ends[1]),
+            to: ends[0].max(ends[1]),
+            change: SpanChange::Paragraph(format),
+        });
+        let edit = match self.at.cell {
+            Some(cell) => Command::Within(cell, Box::new(edit)),
+            None => edit,
+        };
+        let edit = if ends[0] == ends[1] {
+            edit
+        } else {
+            Command::Over(selection, Box::new(edit))
+        };
+        self.apply(edit)?;
+        self.ask(CaretAsk::Changed(selection.focus));
+        Ok(())
+    }
+
+    fn has(&self, format: ParagraphFormat) -> Option<bool> {
+        self.at
+            .look
+            .expect("paragraphs that can be set")
+            .has(format)
+    }
+
+    /// The file as it is saved now, opened again.
+    fn reopened(&mut self, format: LocalFormat) -> Self {
+        let bytes = self.adapter.export(format).unwrap();
+        let mut adapter = NososAdapter::new(clock);
+        assert!(adapter.open(format, &bytes).unwrap().editable);
+        Self::of(adapter, fonts())
+    }
+}
+
+/// Headings, alignment, direction and lists over several paragraphs: each is one step to undo,
+/// leaves the paragraph behind the selection alone and is there when the file is opened again.
+#[test]
+fn paragraphs_are_set_as_one_step_and_stay_set_in_the_file() {
+    for (rtl, word) in [(false, "River"), (true, ARABIC_WORD)] {
+        let body: String = (0..4).map(|_| paragraph(word, rtl)).collect();
+        let mut page = Page::new(&body);
+        for format in ParagraphFormat::ALL {
+            page.show(None, (0, 0), (2, 2));
+            if page.has(format) == Some(true) || format == ParagraphFormat::NoList {
+                // It starts as plain text at its start, in its own direction.
+                continue;
+            }
+            assert_eq!(page.has(format), Some(false), "{format:?}");
+            let clean = page.adapter.fingerprint();
+            page.set(format).unwrap();
+            let done = page.adapter.fingerprint();
+            assert_ne!(done, clean, "{format:?}");
+            assert_eq!(page.has(format), Some(true), "{format:?}");
+            let selection = page.selection();
+            assert_eq!((selection.anchor.block, selection.focus.block), (0, 2));
+            page.show(None, (3, 0), (3, 0));
+            assert_eq!(page.has(format), Some(false), "{format:?} behind it");
+
+            let mut again = page.reopened(LocalFormat::Docx);
+            again.show(None, (0, 0), (2, 1000));
+            assert_eq!(again.has(format), Some(true), "{format:?} opened again");
+            assert!(again.text(2).ends_with(word));
+            again.show(None, (3, 0), (3, 0));
+            assert_eq!(again.has(format), Some(false), "{format:?} behind it");
+
+            page.apply(Command::Doc(DocEdit::Undo)).unwrap();
+            assert_eq!(page.adapter.fingerprint(), clean, "{format:?}");
+            page.apply(Command::Doc(DocEdit::Redo)).unwrap();
+            assert_eq!(page.adapter.fingerprint(), done, "{format:?}");
+            page.apply(Command::Doc(DocEdit::Undo)).unwrap();
+            assert_eq!(page.adapter.fingerprint(), clean, "{format:?}");
+            assert_eq!(
+                page.apply(Command::Doc(DocEdit::Undo)).err(),
+                Some(WebErrorCode::Conflict),
+                "{format:?} is one step"
+            );
+        }
+    }
+}
+
+/// What only some of the selected paragraphs have is told apart from what all or none have.
+/// A heading looks like one at once.
+#[test]
+fn a_selection_says_what_all_and_what_some_of_its_paragraphs_have() {
+    use ParagraphFormat::{AlignCenter, Bullets, Heading1, Heading2, NoList, Normal, Numbers};
+    let body: String = ["One", "Two", "Three"]
+        .iter()
+        .map(|text| paragraph(text, false))
+        .collect();
+    let mut page = Page::new(&body);
+    let before = page.pixels();
+    page.set(Heading1).unwrap();
+    assert_ne!(page.pixels(), before);
+    page.show(None, (0, 0), (2, 1));
+    assert_eq!(page.has(Heading1), None);
+    assert_eq!(page.has(Normal), None);
+    assert_eq!(page.has(Heading2), Some(false));
+    page.set(AlignCenter).unwrap();
+    assert_eq!(page.has(AlignCenter), Some(true));
+    assert_eq!(page.has(Heading1), None, "the headings stay");
+
+    page.show(None, (0, 0), (1, 1));
+    page.set(Bullets).unwrap();
+    assert_eq!(page.has(Bullets), Some(true));
+    page.show(None, (0, 0), (2, 1));
+    assert_eq!(page.has(Bullets), None);
+    page.set(Numbers).unwrap();
+    assert_eq!(page.has(Numbers), Some(true));
+    assert_eq!(page.has(Bullets), Some(false));
+    assert!(page.text(2).starts_with('3'), "{}", page.text(2));
+    page.set(NoList).unwrap();
+    assert_eq!(page.has(Numbers), Some(false));
+    assert_eq!(page.text(2), "Three");
+
+    // Down to the start of a paragraph: that one is neither shown nor set.
+    page.show(None, (0, 0), (1, 0));
+    assert_eq!(page.has(Heading1), Some(true));
+    page.set(Heading2).unwrap();
+    page.show(None, (1, 0), (1, 0));
+    assert_eq!(page.has(Normal), Some(true));
+}
+
+/// The start and the end of a line go with the text, also where the file says no direction,
+/// and the caret runs the way a paragraph is told to.
+#[test]
+fn alignment_goes_with_the_text_and_the_caret_with_the_direction() {
+    use ParagraphFormat::{AlignEnd, AlignStart, Ltr, Rtl};
+    let mut page = Page::new(&[paragraph(ARABIC_WORD, false), paragraph("River", false)].concat());
+    assert!(page.at.caret.rtl);
+    assert_eq!(
+        (page.has(Rtl), page.has(AlignStart)),
+        (Some(true), Some(true))
+    );
+    page.set(AlignEnd).unwrap();
+    assert_eq!(page.has(AlignEnd), Some(true));
+    let end = page.at.caret.caret[0];
+    assert!(end < 300, "the end of Arabic text is on the left: {end}");
+    assert_eq!(page.reopened(LocalFormat::Docx).has(AlignEnd), Some(true));
+    // To say the direction it has already moves nothing.
+    page.set(Rtl).unwrap();
+    assert_eq!(page.has(AlignEnd), Some(true));
+    assert!((page.at.caret.caret[0] - end).abs() <= 1);
+    page.set(Ltr).unwrap();
+    assert!(!page.at.caret.rtl, "the input element follows");
+    assert_eq!(
+        (page.has(Ltr), page.has(AlignEnd)),
+        (Some(true), Some(true))
+    );
+    assert!(page.at.caret.caret[0] > 400);
+    let again = page.reopened(LocalFormat::Docx);
+    assert!(!again.at.caret.rtl);
+    assert_eq!(
+        (again.has(Ltr), again.has(AlignEnd)),
+        (Some(true), Some(true))
+    );
+
+    page.show(None, (1, 0), (1, 0));
+    page.set(Rtl).unwrap();
+    assert!(page.at.caret.rtl);
+    assert_eq!(page.has(AlignStart), Some(true));
+    assert!(page.at.caret.caret[0] > 400);
+}
+
+/// A whole table in the selection is refused and nothing is set. The text of a cell is set like
+/// any other.
+#[test]
+fn a_whole_table_is_not_set_and_a_cell_is() {
+    use ParagraphFormat::{AlignCenter, Bullets, Heading1, Rtl};
+    let body = [
+        paragraph("Before", false),
+        table(),
+        paragraph("After", false),
+    ]
+    .concat();
+    let mut page = Page::new(&body);
+    let clean = page.adapter.fingerprint();
+    for format in ParagraphFormat::ALL {
+        page.show(None, (0, 0), (2, 2));
+        assert_eq!(page.at.look, None);
+        assert_eq!(page.set(format).err(), Some(WebErrorCode::Unsupported));
+        assert_eq!(page.adapter.fingerprint(), clean);
+    }
+    let cell = CellAt {
+        block: 1,
+        row: 0,
+        col: 0,
+    };
+    for format in [Heading1, AlignCenter, Bullets, Rtl] {
+        page.show(Some(cell), (0, 0), (0, 2));
+        assert_eq!(page.has(format), Some(false), "{format:?}");
+        page.set(format).unwrap();
+        assert_eq!(page.at.cell, Some(cell));
+        assert_eq!(page.has(format), Some(true), "{format:?}");
+        let mut again = page.reopened(LocalFormat::Docx);
+        again.show(Some(cell), (0, 0), (0, 0));
+        assert_eq!(again.has(format), Some(true), "{format:?} opened again");
+        page.apply(Command::Doc(DocEdit::Undo)).unwrap();
+        assert_eq!(page.adapter.fingerprint(), clean, "{format:?}");
+    }
+}
+
+/// In a document that records its changes, what the engine records is done and is a tracked
+/// change in the file. What it cannot record is refused: nobody would see that it changed.
+#[test]
+fn a_document_that_tracks_changes_takes_only_what_is_recorded() {
+    use ParagraphFormat::{AlignCenter, Bullets, Heading1, NoList, Normal, Numbers};
+    let settings: Related = (
+        "settings.xml",
+        "settings",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml",
+        format!("<w:settings xmlns:w=\"{W}\"><w:trackRevisions/></w:settings>").into_bytes(),
+    );
+    let body = [paragraph("Agreed", false), table()].concat();
+    let (adapter, fonts) = opened(&docx_related(&body, Some(&settings)));
+    let mut page = Page::of(adapter, fonts);
+    let clean = page.adapter.fingerprint();
+    for format in [Normal, Heading1, Bullets, Numbers, NoList] {
+        assert_eq!(page.set(format).err(), Some(WebErrorCode::Unsupported));
+    }
+    let cell = CellAt {
+        block: 1,
+        row: 0,
+        col: 0,
+    };
+    page.show(Some(cell), (0, 0), (0, 0));
+    assert_eq!(page.set(AlignCenter).err(), Some(WebErrorCode::Unsupported));
+    assert_eq!(page.adapter.fingerprint(), clean);
+
+    page.show(None, (0, 0), (0, 0));
+    page.set(AlignCenter).unwrap();
+    assert_eq!(page.has(AlignCenter), Some(true));
+    let xml = main_xml(&page.adapter.export(LocalFormat::Docx).unwrap());
+    assert!(xml.contains("w:pPrChange"), "{xml}");
+    page.apply(Command::Doc(DocEdit::Undo)).unwrap();
+    assert_eq!(page.adapter.fingerprint(), clean);
+}
+
+/// A worker that starts again does the same edits once more, and has to come to the same
+/// state after each of them. One that is set differently is another state.
+#[test]
+fn set_paragraphs_replay_to_the_same_state_after_every_edit() {
+    let body: String = (0..3).map(|_| paragraph(MIXED, true)).collect();
+    let run = || {
+        let (mut adapter, fonts) = opened(&docx(&body));
+        let mut states = vec![adapter.fingerprint().unwrap()];
+        let sets = ParagraphFormat::ALL.map(Some).into_iter();
+        // Then back twice and on once.
+        for (index, format) in sets.chain([None; 3]).enumerate() {
+            let command = match format {
+                Some(format) => Command::Span(SpanEdit {
+                    from: (0, 0),
+                    to: (1, adapter.paragraph_text(1).unwrap().len() as u32),
+                    change: SpanChange::Paragraph(format),
+                }),
+                None if index + 1 < ParagraphFormat::ALL.len() + 3 => Command::Doc(DocEdit::Undo),
+                None => Command::Doc(DocEdit::Redo),
+            };
+            let op = Op {
+                id: [index as u8 + 1; 16],
+                command,
+            };
+            let patch = adapter.apply(&op, &fonts).unwrap();
+            assert_eq!(Some(patch.fingerprint), adapter.fingerprint());
+            states.push(patch.fingerprint);
+        }
+        states
+    };
+    let states = run();
+    assert_eq!(states, run());
+    // Heading 1 and centered text read the same as plain text and are not the same.
+    assert_ne!(states[2], states[1]);
+    assert_ne!(states[6], states[5]);
+}
+
+/// An OpenDocument text takes all of it too, and has it when it is opened again.
+#[test]
+fn an_odt_keeps_headings_alignment_direction_and_lists() {
+    use ParagraphFormat::{AlignEnd, Bullets, Heading2, Justify, Numbers, Rtl};
+    let mut adapter = NososAdapter::new(clock);
+    assert!(adapter.create_as(LocalFormat::Odt, false).unwrap().editable);
+    let mut page = Page::of(adapter, fonts());
+    let formats = [Heading2, AlignEnd, Justify, Rtl, Bullets, Numbers];
+    let text = vec!["Word"; formats.len()].join("\n");
+    page.span(SpanChange::Replace(text)).unwrap();
+    for (block, format) in (0..).zip(formats) {
+        page.show(None, (block, 0), (block, 0));
+        assert_eq!(page.has(format), Some(false), "{format:?}");
+        page.set(format).unwrap();
+        assert_eq!(page.has(format), Some(true), "{format:?}");
+    }
+    let mut again = page.reopened(LocalFormat::Odt);
+    for (block, format) in (0..).zip(formats) {
+        again.show(None, (block, 0), (block, 0));
+        assert_eq!(again.has(format), Some(true), "{format:?} opened again");
+        assert!(again.text(block).ends_with("Word"));
+    }
+    // And is edited on.
+    again.show(None, (0, 0), (0, 0));
+    again.set(ParagraphFormat::Normal).unwrap();
+    assert_eq!(
+        again
+            .reopened(LocalFormat::Odt)
+            .has(ParagraphFormat::Normal),
+        Some(true)
+    );
 }

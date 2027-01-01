@@ -9,7 +9,8 @@
 //! This is not the 36-byte `maktab.collab.v1` frame, which remains an SDK concern.
 
 pub use super::caret::{
-    CaretAsk, CaretRequest, CaretView, CellAt, Motion, SpanChange, SpanEdit, Trail, Unit,
+    CaretAsk, CaretRequest, CaretView, CellAt, Motion, ParagraphFormat, ParagraphLook, SpanChange,
+    SpanEdit, Trail, Unit,
 };
 use super::pack::{PackId, PackRef};
 use super::patch::{Patch, Selection, TextPoint};

@@ -3021,15 +3021,17 @@ pub fn AppShell() -> impl IntoView {
         };
         let text =
             strings.with_untracked(|s| semantics::notice_text(notice, s, locale.get_untracked()));
-        if save_waits.get_untracked() && matches!(notice, Notice::Rejected | Notice::OverTable) {
+        if save_waits.get_untracked()
+            && matches!(notice, Notice::Rejected | Notice::OverTable | Notice::Unset)
+        {
             // The page refused it itself. The file would be without it, as after a refusal of
             // the engine.
             save_waits.set(false);
             return announce_error(strings.with_untracked(|s| {
-                let edit = if notice == Notice::OverTable {
-                    &s.rich_over_table
-                } else {
-                    &s.rich_rejected
+                let edit = match notice {
+                    Notice::OverTable => &s.rich_over_table,
+                    Notice::Unset => &s.rich_unset,
+                    _ => &s.rich_rejected,
                 };
                 format!("{edit} {}", s.save_failed)
             }));
@@ -3044,6 +3046,7 @@ pub fn AppShell() -> impl IntoView {
             Notice::Conflict => |s| &s.ime_conflict,
             Notice::TooLong => |s| &s.rich_too_long,
             Notice::OverTable => |s| &s.rich_over_table,
+            Notice::Unset => |s| &s.rich_unset,
             Notice::Untaken => |s| &s.rich_untaken,
             Notice::Uncopied => |s| &s.rich_uncopied,
             Notice::Waiting => |s| &s.rich_waiting,

@@ -6,9 +6,9 @@ mod support;
 use maktab_protocol::web::frame::{
     check_attachment, marks, release_tag, Attachment, Caps, Caret, CaretAsk, CaretRequest,
     CaretView, CellAt, Command, DocEdit, Envelope, EnvelopeHead, FormatPatch, FrameMeta, MarkRun,
-    Meta, Motion, Op, PdfEdit, PixelMode, Point, Reply, Request, SceneEdit, SheetEdit, SpanChange,
-    SpanEdit, TextEdit, Trail, Typed, Unit, Viewport, Window, ENVELOPE_LEN, MAX_CARET_TEXT_BYTES,
-    MAX_HEADER_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
+    Meta, Motion, Op, ParagraphFormat, ParagraphLook, PdfEdit, PixelMode, Point, Reply, Request,
+    SceneEdit, SheetEdit, SpanChange, SpanEdit, TextEdit, Trail, Typed, Unit, Viewport, Window,
+    ENVELOPE_LEN, MAX_CARET_TEXT_BYTES, MAX_HEADER_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::pack::{PackId, PackRef};
 use maktab_protocol::web::patch::{
@@ -232,6 +232,17 @@ fn caret_requests() -> Vec<Request> {
         ),
         change(0xE7, span(SpanChange::Shift(true))),
         change(0xE8, span(SpanChange::Shift(false))),
+        change(
+            0xE9,
+            span(SpanChange::Paragraph(ParagraphFormat::AlignStart)),
+        ),
+        change(
+            0xEA,
+            Command::Within(
+                CELL,
+                Box::new(span(SpanChange::Paragraph(ParagraphFormat::NoList))),
+            ),
+        ),
         ask(
             None,
             CaretAsk::Changed(TextPoint {
@@ -440,6 +451,20 @@ fn caret_view() -> CaretView {
         },
         marks: marks::ITALIC,
         rects: vec![[1, 2, 3, 4]],
+        look: None,
+    }
+}
+
+/// The same with how the selected paragraphs are set.
+fn caret_view_with_look() -> CaretView {
+    CaretView {
+        look: Some(ParagraphLook {
+            any: ParagraphFormat::Heading1.bit()
+                | ParagraphFormat::Normal.bit()
+                | ParagraphFormat::Numbers.bit(),
+            all: ParagraphFormat::Numbers.bit(),
+        }),
+        ..caret_view()
     }
 }
 
@@ -498,6 +523,7 @@ fn every_reply() -> Vec<Reply> {
         Reply::Closed,
         Reply::Caret(caret()),
         Reply::View(Box::new(caret_view())),
+        Reply::View(Box::new(caret_view_with_look())),
         Reply::Pdf(PdfReply::Document(PdfDocumentSummary {
             rev: 1,
             page_count: 1,
@@ -787,6 +813,8 @@ fn caret_question_and_span_vectors_are_stable() {
         ),
         changed(0xE7, &[&[8], from_to, &[5, 1]]),
         changed(0xE8, &[&[8], from_to, &[5, 0]]),
+        changed(0xE9, &[&[8], from_to, &[6, 4]]),
+        changed(0xEA, &[&[9], CELL_BYTES, &[8], from_to, &[6, 12]]),
         asked(None, &[&[7, 3, 0, 0, 0, 14, 0, 0, 0, 0]]),
     ];
     for (request, bytes) in caret_requests().into_iter().zip(expected) {
@@ -805,6 +833,8 @@ fn caret_question_and_span_vectors_are_stable() {
     for broken in [
         changed(1, &[&[8], backwards, &[3]]),
         changed(1, &[&[8], from_to, &[2, 0, 0, 0]]),
+        changed(1, &[&[8], from_to, &[6, 13]]),
+        changed(1, &[&[8], from_to, &[7]]),
         changed(1, &[&[9], CELL_BYTES, &[5, 4]]),
         changed(
             1,
@@ -1772,4 +1802,44 @@ fn open_format_wire_tags_round_trip_without_moving_drawio() {
         assert_eq!(bytes[ENVELOPE_LEN + 1], tag);
         assert_eq!(Envelope::<Request>::decode(&bytes).unwrap(), request);
     }
+}
+
+/// How paragraphs are set comes behind a view as it always was. Only a bit of the marks says
+/// so, and every view from before reads as one that does not say.
+#[test]
+fn a_view_says_how_paragraphs_are_set_without_moving_what_was_there() {
+    let plain = envelope(Reply::View(Box::new(caret_view())));
+    let with = envelope(Reply::View(Box::new(caret_view_with_look())));
+    let (plain, with) = (plain.encode().unwrap(), with.encode().unwrap());
+    let (body, look) = with.split_at(plain.len());
+    assert_eq!(look, [0b11, 0b1000, 0, 0b1000], "{look:?}");
+    // The count of the rectangles and one of them are behind the marks.
+    let marks_at = plain.len() - 4 - 16 - 1;
+    assert_eq!(plain[marks_at], marks::ITALIC);
+    assert_eq!(body[marks_at], marks::ITALIC | 0x80);
+    assert_eq!(body[..marks_at], plain[..marks_at]);
+    assert_eq!(body[marks_at + 1..], plain[marks_at + 1..]);
+
+    // A bit nobody knows, and one that all paragraphs have and none does.
+    for broken in [[0, 0b1_0000, 0, 0], [0b1, 0, 0b10, 0]] {
+        let mut bytes = with.clone();
+        bytes[plain.len()..].copy_from_slice(&broken);
+        assert_eq!(
+            Envelope::<Reply>::decode(&bytes).err(),
+            Some(WebErrorCode::BadFrame)
+        );
+    }
+    // Each way to set a paragraph has a bit of its own, but for being in no list.
+    let mut seen = 0;
+    for format in ParagraphFormat::ALL {
+        assert_eq!(seen & format.bit(), 0);
+        seen |= format.bit();
+        let look = ParagraphLook {
+            any: format.bit(),
+            all: 0,
+        };
+        let known = (format == ParagraphFormat::NoList).then_some(false);
+        assert_eq!(look.has(format), known, "{format:?}");
+    }
+    assert_eq!(seen, 0x0FFF);
 }

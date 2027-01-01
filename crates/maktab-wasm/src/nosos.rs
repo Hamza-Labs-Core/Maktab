@@ -21,8 +21,8 @@ use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{checked_len, Surface};
 use maktab_protocol::web::frame::{
     marks, Caret, CaretRequest, CaretView, CellAt, Command, DocEdit, FormatPatch, MarkRun, Meta,
-    Op, Point, SpanChange, SpanEdit, TextEdit, Typed, Viewport, Window, MAX_CARET_TEXT_BYTES,
-    MAX_LIST_LEVEL, MAX_TYPED_RUN_BYTES,
+    Op, ParagraphFormat, Point, SpanChange, SpanEdit, TextEdit, Typed, Viewport, Window,
+    MAX_CARET_TEXT_BYTES, MAX_LIST_LEVEL, MAX_TYPED_RUN_BYTES,
 };
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_NODE_TEXT_BYTES,
@@ -31,7 +31,7 @@ use maktab_protocol::web::patch::{
 use maktab_protocol::web::studio::{StudioAsk, StudioView};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use nosos_core::edit::{
-    next_paragraph_format, typed_format, DocPos, DocRange, EditChange, EditSession,
+    list_kind, next_paragraph_format, typed_format, DocPos, DocRange, EditChange, EditSession,
     ParaFormatPatch, RunFormatPatch, MAX_INSERT_BYTES,
 };
 use nosos_core::{Block, Cell as TableCell, Document, DocumentLayout, Format, Paragraph};
@@ -192,7 +192,7 @@ fn in_own_way<'a>(command: &Command, paragraph: impl Fn(usize) -> Option<&'a Par
         }
         // The numbers and bullets at both ends change with it.
         Command::Span(SpanEdit {
-            change: SpanChange::Shift(_),
+            change: SpanChange::Shift(_) | SpanChange::Paragraph(_),
             ..
         }) => return true,
         Command::Span(edit) => (edit.from.0, edit.to.0),
@@ -270,13 +270,76 @@ fn typing_format(
     format
 }
 
+/// Whether a paragraph runs from right to left: what it says itself, or else its letters.
 fn paragraph_rtl(paragraph: &Paragraph, text: &str) -> bool {
-    paragraph.format.bidi.unwrap_or(false)
-        || paragraph.format.rtl
-        || text
-            .chars()
-            .find(|ch| ch.is_alphabetic())
-            .is_some_and(is_rtl)
+    paragraph.format.bidi.unwrap_or_else(|| {
+        paragraph.format.rtl
+            || text
+                .chars()
+                .find(|ch| ch.is_alphabetic())
+                .is_some_and(is_rtl)
+    })
+}
+
+/// The same as it is laid out in a section that has a direction.
+fn runs_rtl(paragraph: &Paragraph, section: Option<bool>) -> bool {
+    let declared = paragraph.format.bidi.or(section);
+    declared.unwrap_or_else(|| paragraph_rtl(paragraph, &paragraph_text(paragraph)))
+}
+
+/// Where the lines of a paragraph are drawn, by the way its text runs. In a file `left` is
+/// where a paragraph starts that says it runs from right to left, and the left of the page
+/// in any other.
+fn alignment(paragraph: &Paragraph, section: Option<bool>) -> ParagraphFormat {
+    let right = match &*paragraph.format.align {
+        "center" => return ParagraphFormat::AlignCenter,
+        "both" | "justify" | "distribute" => return ParagraphFormat::Justify,
+        "end" => return ParagraphFormat::AlignEnd,
+        "left" => paragraph.format.bidi == Some(true),
+        "right" => paragraph.format.bidi != Some(true),
+        "physical-left" => false,
+        "physical-right" => true,
+        _ => return ParagraphFormat::AlignStart,
+    };
+    if right == runs_rtl(paragraph, section) {
+        ParagraphFormat::AlignStart
+    } else {
+        ParagraphFormat::AlignEnd
+    }
+}
+
+/// What a paragraph is set to, as [`ParagraphFormat::bit`]s.
+fn paragraph_bits(doc: &Document, paragraph: &Paragraph) -> u16 {
+    let format = &paragraph.format;
+    let heading = match format.heading {
+        0 => {
+            // A title or a quote is no heading, and not plain text either.
+            let id = &format.style_id;
+            let plain = match &doc.styles {
+                Some(styles) if !id.is_empty() => id == styles.plain() || styles.name(id).is_none(),
+                _ => true,
+            };
+            plain.then_some(ParagraphFormat::Normal)
+        }
+        1 => Some(ParagraphFormat::Heading1),
+        2 => Some(ParagraphFormat::Heading2),
+        3 => Some(ParagraphFormat::Heading3),
+        _ => None,
+    };
+    let direction = if runs_rtl(paragraph, doc.section.rtl) {
+        ParagraphFormat::Rtl
+    } else {
+        ParagraphFormat::Ltr
+    };
+    let list = match list_kind(doc, paragraph) {
+        "" => ParagraphFormat::NoList,
+        "bullet" => ParagraphFormat::Bullets,
+        _ => ParagraphFormat::Numbers,
+    };
+    heading.map_or(0, ParagraphFormat::bit)
+        | alignment(paragraph, doc.section.rtl).bit()
+        | direction.bit()
+        | list.bit()
 }
 
 /// True when a caret may rest at byte `at`, by the segmentation layout shapes with.
@@ -328,9 +391,18 @@ fn across(doc: &Document) -> [u32; 4] {
 }
 
 /// Canonical state of the document: its blocks in order with their text and the
-/// character formatting an edit can change. Local only, never logged.
+/// formatting an edit can change. Local only, never logged.
 fn fingerprint(format: LocalFormat, doc: &Document) -> [u8; 32] {
-    fn paragraph(bytes: &mut Vec<u8>, paragraph: &Paragraph) {
+    fn paragraph(bytes: &mut Vec<u8>, doc: &Document, paragraph: &Paragraph) {
+        let set = &paragraph.format;
+        bytes.extend_from_slice(&[
+            set.heading,
+            set.bidi.map_or(2, u8::from),
+            list_kind(doc, paragraph).len() as u8,
+            set.level.min(usize::from(u8::MAX)) as u8,
+        ]);
+        bytes.extend_from_slice(&(set.align.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(set.align.as_bytes());
         bytes.extend_from_slice(&(paragraph.runs.len() as u64).to_le_bytes());
         for run in &paragraph.runs {
             bytes.extend_from_slice(&(run.text.len() as u64).to_le_bytes());
@@ -355,7 +427,7 @@ fn fingerprint(format: LocalFormat, doc: &Document) -> [u8; 32] {
         match block {
             Block::Paragraph(p) => {
                 bytes.push(1);
-                paragraph(&mut bytes, p);
+                paragraph(&mut bytes, doc, p);
             }
             Block::Table(rows) => {
                 bytes.push(2);
@@ -365,7 +437,7 @@ fn fingerprint(format: LocalFormat, doc: &Document) -> [u8; 32] {
                     for cell in row {
                         bytes.extend_from_slice(&(cell.paragraphs.len() as u64).to_le_bytes());
                         for p in &cell.paragraphs {
-                            paragraph(&mut bytes, p);
+                            paragraph(&mut bytes, doc, p);
                         }
                     }
                 }
@@ -664,12 +736,14 @@ fn text_of(session: &EditSession, block: usize) -> Result<String, WebErrorCode> 
 
 /// Do one edit of the shell, in the document or in the text of one cell. Everything is
 /// validated first: a refused edit leaves the text untouched. `typing` is the look
-/// chosen for the run that is being typed, `next` the one it has after Enter.
+/// chosen for the run that is being typed, `next` the one it has after Enter, and `section`
+/// the direction of the pages, which the text of a cell does not know.
 fn change(
     session: &mut EditSession,
     command: &Command,
     typing: &mut Option<(FormatPatch, Format)>,
     next: Option<Format>,
+    section: Option<bool>,
 ) -> Result<Did, WebErrorCode> {
     match command {
         Command::Text(edit) => {
@@ -687,7 +761,7 @@ fn change(
         }
         Command::Span(edit) => {
             *typing = None;
-            change_span(session, edit)
+            change_span(session, edit, section)
         }
         _ => Err(WebErrorCode::Unsupported),
     }
@@ -816,7 +890,11 @@ fn is_run(edit: &TextEdit) -> bool {
 
 /// Change a stretch of text that can begin and end in different paragraphs, as one
 /// undo step.
-fn change_span(session: &mut EditSession, edit: &SpanEdit) -> Result<Did, WebErrorCode> {
+fn change_span(
+    session: &mut EditSession,
+    edit: &SpanEdit,
+    section: Option<bool>,
+) -> Result<Did, WebErrorCode> {
     let place = |(block, byte): (u32, u32)| {
         let text = text_of(session, block as usize)?;
         if is_stop(&text, byte as usize) {
@@ -894,6 +972,7 @@ fn change_span(session: &mut EditSession, edit: &SpanEdit) -> Result<Did, WebErr
             }
         }
         SpanChange::Shift(deeper) => shift_items(session, range, *deeper)?,
+        SpanChange::Paragraph(format) => set_paragraphs(session, range, *format, section)?,
     };
     session.break_typing_coalesce();
     Ok(did)
@@ -909,12 +988,7 @@ fn shift_items(
     let (from, to) = (range.anchor.block, range.focus.block);
     let end = range.focus.offset;
     let before = [from, to].map(|block| (block, mark_of(session, block)));
-    // A selection that ends before the text of a paragraph does not mean that one.
-    let last = if to > from && end as isize <= before[1].1 {
-        to - 1
-    } else {
-        to
-    };
+    let last = last_meant(from, to, end, before[1].1 as usize);
     let mut lists = Vec::new();
     let mut items = Vec::new();
     let blocks = session.document().blocks.iter().enumerate();
@@ -959,11 +1033,35 @@ fn shift_items(
         session.commit_transaction();
     }
     result.map_err(error_code)?;
+    Ok(beside_marks(session, before, end, &lists))
+}
+
+/// The last paragraph that is meant by a selection from one to another. One that ends at
+/// `end`, before the text of its last paragraph, does not mean that one. `mark` is the
+/// length of the number or bullet there.
+fn last_meant(from: usize, to: usize, end: usize, mark: usize) -> usize {
+    if to > from && end <= mark {
+        to - 1
+    } else {
+        to
+    }
+}
+
+/// What a change of whole paragraphs did, when the numbers and bullets at both ends may
+/// have changed with it. `before` has how long they were, and `end` is where the
+/// selection ended.
+fn beside_marks(
+    session: &EditSession,
+    before: [(usize, isize); 2],
+    end: usize,
+    lists: &[std::sync::Arc<str>],
+) -> Did {
+    let [(from, _), (to, _)] = before;
     let ends = before.map(|(block, was)| (block, mark_of(session, block) - was));
     let look = Trace::look(from, to, end);
     let longer = ends[1].1;
-    let (first, last) = renumbered(session.document(), &lists, (from, to));
-    Ok(Did {
+    let (first, last) = renumbered(session.document(), lists, (from, to));
+    Did {
         from: first,
         count: last - first + 1,
         focus: Some(to),
@@ -978,7 +1076,111 @@ fn shift_items(
                 ..look
             },
         )),
-    })
+    }
+}
+
+/// Set the paragraphs of a stretch, as one undo step. Nothing is left out without a word:
+/// a stretch with a table in it is refused, and so is what the engine cannot record in a
+/// document that keeps track of its changes.
+fn set_paragraphs(
+    session: &mut EditSession,
+    range: DocRange,
+    format: ParagraphFormat,
+    section: Option<bool>,
+) -> Result<Did, WebErrorCode> {
+    let (from, to) = (range.anchor.block, range.focus.block);
+    let end = range.focus.offset;
+    let before = [from, to].map(|block| (block, mark_of(session, block)));
+    let last = last_meant(from, to, end, before[1].1 as usize);
+    let doc = session.document();
+    let mut lists = Vec::new();
+    // What to patch: the paragraph, its direction and its alignment.
+    let mut patches: Vec<(usize, Option<bool>, Option<&'static str>)> = Vec::new();
+    for (at, block) in doc.blocks.iter().enumerate().take(last + 1).skip(from) {
+        let paragraph = match block {
+            Block::Paragraph(paragraph) => paragraph,
+            Block::Table(_) => return Err(WebErrorCode::Unsupported),
+            Block::Break => continue,
+        };
+        lists.push(paragraph.format.list.clone());
+        let now = alignment(paragraph, section);
+        // `left` and `right` mean sides of the page where no direction is declared.
+        let side = |align, turned| match (align, turned) {
+            (ParagraphFormat::AlignCenter, _) => "center",
+            (ParagraphFormat::Justify, _) => "both",
+            (ParagraphFormat::AlignEnd, false) => "right",
+            (ParagraphFormat::AlignEnd, true) => "physical-left",
+            (_, false) => "left",
+            (_, true) => "physical-right",
+        };
+        match format {
+            ParagraphFormat::AlignStart
+            | ParagraphFormat::AlignCenter
+            | ParagraphFormat::AlignEnd
+            | ParagraphFormat::Justify
+                if format != now =>
+            {
+                let turned = paragraph.format.bidi.is_none() && runs_rtl(paragraph, section);
+                patches.push((at, None, Some(side(format, turned))));
+            }
+            ParagraphFormat::Ltr | ParagraphFormat::Rtl => {
+                // Text at its start stays at its start when that is the other side.
+                let sided = ["left", "right", "physical-left", "physical-right"]
+                    .contains(&&*paragraph.format.align);
+                let rtl = format == ParagraphFormat::Rtl;
+                patches.push((at, Some(rtl), sided.then(|| side(now, false))));
+            }
+            _ => {}
+        }
+    }
+    let style = match format {
+        ParagraphFormat::Normal => Some(0),
+        ParagraphFormat::Heading1 => Some(1),
+        ParagraphFormat::Heading2 => Some(2),
+        ParagraphFormat::Heading3 => Some(3),
+        _ => None,
+    };
+    let list = match format {
+        ParagraphFormat::Bullets => Some("bullet"),
+        ParagraphFormat::Numbers => Some("decimal"),
+        ParagraphFormat::NoList => Some(""),
+        _ => None,
+    };
+    if doc.track_changes && (style.is_some() || list.is_some()) {
+        return Err(WebErrorCode::Unsupported);
+    }
+    session
+        .edit_together(|session| {
+            if let Some(level) = style {
+                let key = session.styles().heading(level);
+                let all = DocRange::new(DocPos::new(from, 0), DocPos::new(last, 0));
+                return session.apply_style(all, &key);
+            }
+            if let Some(kind) = list {
+                return session.set_list(from, last, kind);
+            }
+            let same = patches.chunk_by(|a, b| a.0 + 1 == b.0 && (a.1, a.2) == (b.1, b.2));
+            for run in same {
+                let patch = ParaFormatPatch {
+                    rtl: run[0].1,
+                    align: run[0].2.map(Into::into),
+                    ..ParaFormatPatch::default()
+                };
+                session.apply_paragraph_format(run[0].0, run[run.len() - 1].0, &patch)?;
+            }
+            Ok(())
+        })
+        .map_err(error_code)?;
+    let blocks = session.document().blocks.get(from..=last);
+    for block in blocks.unwrap_or_default() {
+        if let Block::Paragraph(paragraph) = block {
+            lists.push(paragraph.format.list.clone());
+        }
+    }
+    lists.sort_unstable();
+    lists.dedup();
+    lists.retain(|list| !matches!(&**list, "" | "0"));
+    Ok(beside_marks(session, before, end, &lists))
 }
 
 /// The first and the last block with an item of `lists`, and at least `range`. The engine
@@ -1308,7 +1510,8 @@ impl Open {
         let kept = self.next.take().and_then(|next| next.of(None, command));
         let next = look_after(&self.session, command, kept.as_ref());
         let goes_on = self.over.take() == Some(revision) && goes_on(command);
-        let did = change(&mut self.session, command, &mut self.typing, kept);
+        let section = self.doc().section.rtl;
+        let did = change(&mut self.session, command, &mut self.typing, kept, section);
         if did.is_err() && is_more(command) {
             // The parts before it are in: the caret goes to their end.
             self.undone = self.reached.get(&revision).copied();
@@ -1384,6 +1587,17 @@ impl Open {
         let (block, row, col) = (at.block as usize, at.row as usize, at.col as usize);
         let part = self.next_part(command, Some(at));
         let command = part.as_ref().unwrap_or(command);
+        let sets = matches!(
+            command,
+            Command::Span(SpanEdit {
+                change: SpanChange::Paragraph(_),
+                ..
+            })
+        );
+        if sets && self.doc().track_changes {
+            // The engine does not record it in a cell.
+            return Err(WebErrorCode::Unsupported);
+        }
         if let Command::Doc(DocEdit::MergePrevious { block: paragraph }) = command {
             let before = (paragraph.checked_sub(1)).ok_or(WebErrorCode::Conflict)? as usize;
             if !self
@@ -1405,9 +1619,10 @@ impl Open {
         let mut typing = self.typing.take();
         let kept = self.next.take().and_then(|next| next.of(Some(at), command));
         let mut next = None;
+        let section = self.doc().section.rtl;
         let did = self.session.edit_cell(block, (row, col), |cell| {
             next = look_after(cell, command, kept.as_ref());
-            change(cell, command, &mut typing, kept).map_err(|code| {
+            change(cell, command, &mut typing, kept, section).map_err(|code| {
                 failed = Some(code);
                 "refused"
             })
@@ -1443,7 +1658,9 @@ impl Open {
         let mut clipped = false;
         let mut upserts = Vec::new();
         match self.doc().blocks.get(block) {
-            Some(Block::Table(rows)) if !matches!(command, Command::Doc(edit) if !matches!(edit, DocEdit::Erase { .. })) =>
+            Some(Block::Table(rows))
+                if !sets
+                    && !matches!(command, Command::Doc(edit) if !matches!(edit, DocEdit::Erase { .. })) =>
             {
                 let cell = rows.get(row).and_then(|row| row.get(col));
                 if let Some(cell) = cell {

@@ -6,15 +6,15 @@
 //! in the nearest row and never makes anything.
 
 use super::{
-    direction, is_stop, list_level, mark_runs, paragraph_rtl, paragraph_text, NososAdapter, Open,
-    Trace, PAGE_GAP, PX_PER_PT,
+    direction, is_stop, last_meant, list_level, mark_runs, paragraph_bits, paragraph_rtl,
+    paragraph_text, NososAdapter, Open, Trace, PAGE_GAP, PX_PER_PT,
 };
 use crate::fonts::FontStore;
 use maktab_kit::caret::{self as rules, outer, step, step_word, toward, word_beside, Rows, Spot};
 use maktab_protocol::web::caret::MAX_SELECTION_RECTS;
 use maktab_protocol::web::frame::{
-    marks, Caret, CaretAsk, CaretRequest, CaretView, CellAt, Motion, Point, Trail, Unit,
-    MAX_CARET_TEXT_BYTES,
+    marks, Caret, CaretAsk, CaretRequest, CaretView, CellAt, Motion, ParagraphLook, Point, Trail,
+    Unit, MAX_CARET_TEXT_BYTES,
 };
 use maktab_protocol::web::patch::{Affinity, Selection, TextPoint};
 use maktab_protocol::web::WebErrorCode;
@@ -1278,7 +1278,44 @@ impl Open {
                 common_marks(&drawn.stretches(from, to))
             },
             rects: drawn.rects(from, to, band),
+            look: self.paragraph_look(from, to),
         })
+    }
+
+    /// What the paragraphs from one place to another are set to. Nothing when there is a
+    /// whole table between them.
+    fn paragraph_look(&self, from: &Place, to: &Place) -> Option<ParagraphLook> {
+        let doc = self.doc();
+        let mark = paragraph_at(doc, to.block, to.cell).map_or(0, mark_len);
+        let mut look: Option<ParagraphLook> = None;
+        let mut add = |paragraph: &Paragraph| {
+            let bits = paragraph_bits(doc, paragraph);
+            look = Some(look.map_or(
+                ParagraphLook {
+                    any: bits,
+                    all: bits,
+                },
+                |look| ParagraphLook {
+                    any: look.any | bits,
+                    all: look.all & bits,
+                },
+            ));
+        };
+        if let (Some((row, col, first)), Some((_, _, last))) = (from.cell, to.cell) {
+            for at in first..=last_meant(first, last, to.byte, mark) {
+                add(paragraph_at(doc, from.block, Some((row, col, at)))?);
+            }
+            return look;
+        }
+        let last = last_meant(from.block, to.block, to.byte, mark);
+        for block in doc.blocks.get(from.block..=last)? {
+            match block {
+                Block::Paragraph(paragraph) => add(paragraph),
+                Block::Table(_) => return None,
+                Block::Break => {}
+            }
+        }
+        look
     }
 }
 

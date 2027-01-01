@@ -19,8 +19,8 @@ use crate::overlay::{is_rtl_text, Outcome, Reconciler};
 use crate::supervisor::MAX_UNDRAWN_EDITS;
 use maktab_protocol::web::frame::{
     marks, Caret, CaretAsk, CaretView, CellAt, Command, DocEdit, FormatPatch, MarkRun, Motion,
-    Point, SpanChange, SpanEdit, TextEdit, Trail, Typed, Unit, MAX_LIST_LEVEL, MAX_PARAGRAPH_BYTES,
-    MAX_TYPED_RUN_BYTES,
+    ParagraphFormat, ParagraphLook, Point, SpanChange, SpanEdit, TextEdit, Trail, Typed, Unit,
+    MAX_LIST_LEVEL, MAX_PARAGRAPH_BYTES, MAX_TYPED_RUN_BYTES,
 };
 use maktab_protocol::web::patch::{Affinity, Selection, TextPoint};
 use maktab_protocol::web::WebErrorCode;
@@ -51,6 +51,8 @@ pub enum Key {
     Indent,
     /// Shift+Tab: one list level up.
     Outdent,
+    /// Set every selected paragraph. A kind of list that all of them have goes again.
+    Paragraph(ParagraphFormat),
 }
 
 /// How a press of the pointer goes with the selection there is.
@@ -209,6 +211,10 @@ pub enum Notice {
     Rejected,
     /// Text over a whole table is not replaced.
     OverTable,
+    /// The selected paragraphs cannot be set this way, and none of them was.
+    Unset,
+    /// The selected paragraphs are set to this now.
+    Paragraph(ParagraphFormat),
     /// A character format, one of [`marks`], was switched on or off.
     Format { mark: u8, on: bool },
     /// Bold, italic and underline were all taken off.
@@ -289,6 +295,10 @@ pub struct RichDocument {
     anchor: Option<TextPoint>,
     /// The marks all of a selection over several paragraphs has.
     common: u8,
+    /// How the selected paragraphs are set, as the engine said last.
+    look: ParagraphLook,
+    /// The last edit sets paragraphs.
+    sets: bool,
     /// What the pointer took when it went down. A drag never selects less.
     base: Option<Selection>,
     trail: Trail,
@@ -607,6 +617,11 @@ impl RichDocument {
     /// The list level of the paragraph, when it is a list item.
     pub fn list(&self) -> Option<u8> {
         self.list
+    }
+
+    /// How the selected paragraphs are set.
+    pub fn look(&self) -> ParagraphLook {
+        self.look
     }
 
     /// The time now, in milliseconds. A pause ends a typing run.
@@ -1499,6 +1514,7 @@ impl RichDocument {
             trail,
             marks,
             rects,
+            look,
         } = view;
         let moved = self.moving.take().is_some();
         self.barred = false;
@@ -1559,6 +1575,8 @@ impl RichDocument {
         self.select = (at.min(from), at.max(from));
         self.anchor = ((anchor.block, anchor.byte) != (point.block, point.byte)).then_some(anchor);
         self.common = marks;
+        self.look = look.unwrap_or_default();
+        self.sets = false;
         self.rects = rects;
         if moved {
             self.trail = trail;
@@ -1674,6 +1692,7 @@ impl RichDocument {
         self.text.clear();
         self.runs.clear();
         self.list = None;
+        self.look = ParagraphLook::default();
         self.select = (0, 0);
     }
 
@@ -2456,6 +2475,32 @@ impl RichDocument {
         }
     }
 
+    /// Set the selected paragraphs, or the one the caret is in. The engine says what they
+    /// read like then, and where the selection is beside new numbers.
+    fn set_paragraphs(&mut self, format: ParagraphFormat) -> Step {
+        let listed = matches!(format, ParagraphFormat::Bullets | ParagraphFormat::Numbers);
+        let format = if listed && self.look.has(format) == Some(true) {
+            ParagraphFormat::NoList
+        } else {
+            format
+        };
+        let (from, to) = self.ends();
+        self.picked = self.picked();
+        self.epoch = self.epoch.wrapping_add(1);
+        self.unsure();
+        self.sets = true;
+        Step {
+            intents: self.send(vec![Command::Span(SpanEdit {
+                from,
+                to,
+                change: SpanChange::Paragraph(format),
+            })]),
+            render: true,
+            notice: Some(Notice::Paragraph(format)),
+            ..Step::handled()
+        }
+    }
+
     /// Put the paragraph at a list level, or take it out of its list. The engine
     /// numbers the list again, so the paragraph is read again: the caret stays
     /// in the text where it was, whatever its marker now reads.
@@ -2566,6 +2611,7 @@ impl RichDocument {
             Key::Undo => self.undo(),
             Key::Redo => self.redo(),
             Key::Clear => self.clear(),
+            Key::Paragraph(format) => self.set_paragraphs(format),
             Key::Enter if !collapsed => self.insert("\n"),
             Key::Backspace | Key::Delete if wide => self.insert(""),
             // Enter in an empty list item, or Backspace at the start of one, ends the
@@ -2737,6 +2783,7 @@ impl RichDocument {
         self.held
             .retain(|what| *what != Held::Move(Motion::NextCell, false));
         let over = std::mem::take(&mut self.over) && code == WebErrorCode::Unsupported;
+        let unset = std::mem::take(&mut self.sets) && code == WebErrorCode::Unsupported;
         // With nothing to take back or do again, the text and the caret are where they were:
         // behind what was typed before, also when the engine has not shown that yet.
         let history = only_history(lost);
@@ -2754,6 +2801,7 @@ impl RichDocument {
                 _ if untaken => Some(Notice::Untaken),
                 WebErrorCode::Conflict => None,
                 _ if over => Some(Notice::OverTable),
+                _ if unset => Some(Notice::Unset),
                 _ => Some(Notice::Rejected),
             },
             ..Step::default()

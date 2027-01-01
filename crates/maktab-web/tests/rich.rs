@@ -7,7 +7,8 @@
 
 use maktab_protocol::web::frame::{
     marks, Caret, CaretAsk, CaretView, CellAt, Command, DocEdit, FormatPatch, MarkRun, Motion,
-    Point, SpanChange, SpanEdit, TextEdit, Trail, Typed, Unit, MAX_PARAGRAPH_BYTES,
+    ParagraphFormat, ParagraphLook, Point, SpanChange, SpanEdit, TextEdit, Trail, Typed, Unit,
+    MAX_PARAGRAPH_BYTES,
 };
 use maktab_protocol::web::patch::{Affinity, PatchStatus, Selection, TextPoint};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
@@ -69,6 +70,7 @@ fn view(caret: Caret) -> CaretView {
         trail: Trail::default(),
         marks: 0,
         rects: Vec::new(),
+        look: None,
     }
 }
 
@@ -3825,5 +3827,95 @@ fn a_fitted_page_has_no_more_pixels_than_its_scale_allows() {
         for (px, css) in [(w, css.0), (h, css.1)] {
             assert!((f64::from(px) - f64::from(css) * ratio).abs() <= 1.0);
         }
+    }
+}
+
+/// A button of the toolbar sets every selected paragraph in one edit, which undo selects them
+/// for again. The engine says where they are then, and what is typed meanwhile waits for it.
+#[test]
+fn paragraphs_are_set_in_one_edit_and_a_list_goes_when_all_are_in_it() {
+    use ParagraphFormat::{Bullets, Heading1, NoList, Numbers};
+    let look = |any: &[ParagraphFormat], all: &[ParagraphFormat]| {
+        let bits = |of: &[ParagraphFormat]| of.iter().fold(0, |bits, one| bits | one.bit());
+        Some(ParagraphLook {
+            any: bits(any),
+            all: bits(all),
+        })
+    };
+    let select = across().surface().unwrap().select;
+    assert_eq!(across().look(), ParagraphLook::default());
+    for (known, key, sent_as) in [
+        (None, Heading1, Heading1),
+        (look(&[Bullets], &[]), Bullets, Bullets),
+        (look(&[Bullets], &[Bullets]), Numbers, Numbers),
+        (look(&[Numbers], &[Numbers]), Numbers, NoList),
+        (look(&[Heading1], &[Heading1]), Heading1, Heading1),
+    ] {
+        let mut doc = across();
+        let answer = CaretView {
+            look: known,
+            ..chosen(point(1, 4), caret(3, 3, "Fourth"), 0)
+        };
+        doc.select_all(select);
+        doc.viewed(doc.asked(), answer.clone());
+        assert_eq!(doc.look(), known.unwrap_or_default());
+        let step = doc.key(Key::Paragraph(key), select);
+        assert_eq!(step.notice, Some(Notice::Paragraph(sent_as)));
+        let [Command::Over(selection, edit)] = &sent(&step)[..] else {
+            panic!("{step:?}");
+        };
+        assert_eq!(
+            (selection.anchor, selection.focus),
+            (point(1, 4), point(3, 3))
+        );
+        assert_eq!(
+            **edit,
+            Command::Span(SpanEdit {
+                from: (1, 4),
+                to: (3, 3),
+                change: SpanChange::Paragraph(sent_as),
+            })
+        );
+        assert!(doc.text("x", select).intents.is_empty(), "it waits");
+        let step = doc.advanced(true);
+        assert!(matches!(asks(&step)[..], [CaretAsk::Changed(_)]));
+        let step = doc.viewed(doc.asked(), answer);
+        assert_eq!(edits(&step).len(), 1, "and goes in now");
+    }
+
+    // At a caret it is the paragraph the caret is in, also in a cell.
+    let mut doc = placed(3, 1, 2, "text");
+    let step = doc.key(Key::Paragraph(Heading1), (2, 2));
+    assert_eq!(
+        sent(&step),
+        [Command::Span(SpanEdit {
+            from: (1, 2),
+            to: (1, 2),
+            change: SpanChange::Paragraph(Heading1),
+        })]
+    );
+}
+
+/// What cannot be set is said in words of its own, and the text is read again.
+#[test]
+fn paragraphs_that_cannot_be_set_say_so() {
+    let mut doc = across();
+    let step = doc.key(Key::Paragraph(ParagraphFormat::Bullets), (0, 3));
+    let step = doc.rejected(WebErrorCode::Unsupported, &sent(&step));
+    assert_eq!(step.notice, Some(Notice::Unset));
+    assert_eq!(asks(&step).len(), 1);
+    located(&mut doc, caret(3, 3, "Fourth"));
+    // The next refusal is not about paragraphs.
+    let step = doc.key(Key::Clear, (0, 3));
+    let step = doc.rejected(WebErrorCode::Unsupported, &sent(&step));
+    assert_eq!(step.notice, Some(Notice::Rejected));
+    for locale in [Locale::En, Locale::Ar] {
+        let strings = LocaleStrings::load(locale);
+        let said = |notice| semantics::notice_text(notice, &strings, locale);
+        assert_eq!(
+            said(Notice::Paragraph(ParagraphFormat::Heading2)),
+            Some(strings.rich_heading2.clone())
+        );
+        assert_eq!(said(Notice::Unset), None, "it is shown");
     }
 }

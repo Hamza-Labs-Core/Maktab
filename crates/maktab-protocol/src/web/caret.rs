@@ -168,6 +168,85 @@ pub struct CaretView {
     pub marks: u8,
     /// Left, top, width and height of what is selected inside the band.
     pub rects: Vec<[i32; 4]>,
+    /// How the selected paragraphs are set. Nothing where they cannot be set from here,
+    /// such as around a whole table.
+    pub look: Option<ParagraphLook>,
+}
+
+/// Set in the byte of the marks when a [`ParagraphLook`] comes at the end. Not one of
+/// [`marks`](super::frame::marks): a view without a look is written as it always was.
+const HAS_LOOK: u8 = 1 << 7;
+
+/// One thing a paragraph can be set to. The number is the one on the wire.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum ParagraphFormat {
+    /// Plain text, no heading.
+    Normal,
+    Heading1,
+    Heading2,
+    Heading3,
+    /// To the side where its lines start, whatever way the text runs.
+    AlignStart,
+    AlignCenter,
+    AlignEnd,
+    Justify,
+    Ltr,
+    Rtl,
+    Bullets,
+    Numbers,
+    /// Out of its list.
+    NoList,
+}
+
+impl ParagraphFormat {
+    pub const ALL: [Self; 13] = [
+        Self::Normal,
+        Self::Heading1,
+        Self::Heading2,
+        Self::Heading3,
+        Self::AlignStart,
+        Self::AlignCenter,
+        Self::AlignEnd,
+        Self::Justify,
+        Self::Ltr,
+        Self::Rtl,
+        Self::Bullets,
+        Self::Numbers,
+        Self::NoList,
+    ];
+
+    /// Its bit in a [`ParagraphLook`]. Being in no list has none.
+    pub const fn bit(self) -> u16 {
+        match self {
+            Self::NoList => 0,
+            one => 1 << one as u8,
+        }
+    }
+}
+
+/// What the selected paragraphs are set to, as [`ParagraphFormat::bit`]s. What only some
+/// of them have is in `any` and not in `all`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ParagraphLook {
+    pub any: u16,
+    pub all: u16,
+}
+
+impl ParagraphLook {
+    const BITS: u16 = (1 << ParagraphFormat::NoList as u8) - 1;
+
+    /// Whether the paragraphs have it. `None` when only some do.
+    pub const fn has(self, format: ParagraphFormat) -> Option<bool> {
+        let bit = format.bit();
+        if self.all & bit != 0 {
+            Some(true)
+        } else if self.any & bit != 0 {
+            None
+        } else {
+            Some(false)
+        }
+    }
 }
 
 /// What happens to a stretch of text.
@@ -183,6 +262,9 @@ pub enum SpanChange {
     More(String),
     /// Every list item a level deeper, or with `false` a level back, as far as it goes.
     Shift(bool),
+    /// Set every paragraph of the stretch. One the stretch ends before the text of is not
+    /// meant.
+    Paragraph(ParagraphFormat),
 }
 
 /// One change of a stretch of text, also over several paragraphs: one step to undo.
@@ -218,6 +300,10 @@ impl SpanEdit {
                 w.u8(5);
                 w.bool(*deeper);
             }
+            SpanChange::Paragraph(format) => {
+                w.u8(6);
+                w.u8(*format as u8);
+            }
         }
     }
 
@@ -230,6 +316,11 @@ impl SpanEdit {
             3 => SpanChange::Clear,
             4 => SpanChange::More(r.string(max)?),
             5 => SpanChange::Shift(r.bool()?),
+            6 => SpanChange::Paragraph(
+                *ParagraphFormat::ALL
+                    .get(usize::from(r.u8()?))
+                    .ok_or(WebErrorCode::BadFrame)?,
+            ),
             _ => return Err(WebErrorCode::BadFrame),
         };
         // One that runs backwards or changes nothing is not canonical.
@@ -383,10 +474,14 @@ impl CaretView {
         self.caret.write(w);
         self.anchor.write(w);
         self.trail.write(w);
-        w.u8(self.marks);
+        w.u8(self.marks | if self.look.is_some() { HAS_LOOK } else { 0 });
         w.u32(self.rects.len() as u32);
         for rect in &self.rects {
             write_rect(w, rect);
+        }
+        if let Some(look) = self.look {
+            w.u16(look.any);
+            w.u16(look.all);
         }
     }
 
@@ -396,6 +491,8 @@ impl CaretView {
         let anchor = TextPoint::read(r)?;
         let trail = Trail::read(r)?;
         let marks = r.u8()?;
+        let has_look = marks & HAS_LOOK != 0;
+        let marks = marks & !HAS_LOOK;
         if marks & !super::frame::marks::ALL != 0 {
             return Err(WebErrorCode::BadFrame);
         }
@@ -407,6 +504,18 @@ impl CaretView {
         for _ in 0..count {
             rects.push(read_rect(r)?);
         }
+        let look = if has_look {
+            let look = ParagraphLook {
+                any: r.u16()?,
+                all: r.u16()?,
+            };
+            if look.any & !ParagraphLook::BITS != 0 || look.all & !look.any != 0 {
+                return Err(WebErrorCode::BadFrame);
+            }
+            Some(look)
+        } else {
+            None
+        };
         Ok(Box::new(Self {
             cell,
             caret,
@@ -414,6 +523,7 @@ impl CaretView {
             trail,
             marks,
             rects,
+            look,
         }))
     }
 }
