@@ -76,6 +76,14 @@ struct Member {
     active: bool,
     guest: bool,
     expires: Option<SystemTime>,
+    predecessor: Option<Uuid>,
+}
+
+struct Applied {
+    audit: bool,
+    after: Option<Uuid>,
+    limit: Option<i64>,
+    checksum: Option<Vec<u8>>,
 }
 
 struct Snapshot {
@@ -106,16 +114,25 @@ fn snapshot(tx: &mut PgDriveTx<'_>, history: &[Receipt]) -> Result<Snapshot, Dri
         .map_err(unavailable)?;
     let epoch: i64 = row.get(0);
     let pending: bool = row.get(1);
-    let mut ids: HashMap<Uuid, bool> = tx
+    let mut ids: HashMap<Uuid, Applied> = tx
         .raw()
         .query(
-            "SELECT entry_id, audit_pending FROM drive_ledger_applied
+            "SELECT entry_id, audit_pending, membership_after, membership_limit, membership_checksum
+         FROM drive_ledger_applied
          WHERE tenant_id=$1 AND workspace_id=$2",
             &[&scope.tenant_id.0, &scope.workspace_id.0],
         )
         .map_err(unavailable)?
         .iter()
-        .map(|r| (r.get(0), r.get(1)))
+        .map(|r| {
+            let record = Applied {
+                audit: r.get(1),
+                after: r.get(2),
+                limit: r.get(3),
+                checksum: r.get(4),
+            };
+            (r.get(0), record)
+        })
         .collect();
 
     // The admin holds the rows through validation and mutation. The app
@@ -152,10 +169,13 @@ fn snapshot(tx: &mut PgDriveTx<'_>, history: &[Receipt]) -> Result<Snapshot, Dri
                 active: row.get(2),
                 guest: row.get(3),
                 expires: row.try_get(4).map_err(unavailable)?,
+                predecessor: None,
             },
         );
     }
 
+    // Only a replay can have a different result UUID from the original write.
+    let replayed_through = history.iter().rposition(|e| ids.contains_key(&e.fence_id));
     let mut applied = 0;
     let mut owed = 0;
     let mut owned = false;
@@ -167,32 +187,50 @@ fn snapshot(tx: &mut PgDriveTx<'_>, history: &[Receipt]) -> Result<Snapshot, Dri
         {
             return Err(UNAVAILABLE);
         }
-        if let Some(audit) = ids.remove(&entry.id) {
-            if i != applied || (audit && !pending) || (!audit && (owed != 0 || epoch < entry.epoch))
+        if let Some(record) = ids.remove(&entry.id) {
+            let audit = record.audit;
+            let actual = record.after.ok_or(UNAVAILABLE)?;
+            if i != applied
+                || (audit && !pending)
+                || (!audit && (owed != 0 || epoch < entry.epoch))
+                || record.checksum.as_deref() != Some(entry.outcome_checksum(actual).as_slice())
+                || record.limit != entry.restriction.end().map(|end| end.secs() as i64)
+                || (entry.after.is_none() && !actual.is_nil())
+                || (actual != entry.after.unwrap_or_default()
+                    && replayed_through.is_none_or(|last| i > last))
+                || tenures
+                    .get(&actual)
+                    .is_some_and(|actor| *actor != entry.member)
             {
                 return Err(UNAVAILABLE);
             }
             applied += 1;
             owed += usize::from(audit);
-            if let Some(row) = members.get(&entry.member) {
-                // A revoked tenure cannot reappear even with all IDs present.
-                // A future expiry can leave the same tenure in force.
-                if row.tenure == entry.tenure && !matches!(entry.restriction, Restriction::Ends(_))
+            if let Some(row) = members.get_mut(&entry.member) {
+                // Check the original and replayed inputs. A later removal must
+                // also reject a resurrected tenure created on this timeline.
+                let input = row.tenure == entry.tenure
+                    || (row.predecessor.is_some() && row.predecessor == entry.predecessor);
+                if (input && !matches!(entry.restriction, Restriction::Ends(_)))
+                    || (Some(row.tenure) == entry.after && row.tenure != actual)
                 {
                     return Err(UNAVAILABLE);
                 }
-                if (audit || Some(row.tenure) == entry.after || row.tenure == entry.tenure)
-                    && !entry.restriction.satisfied(row)
-                {
+                if (audit || input || row.tenure == actual) && !entry.restriction.satisfied(row) {
                     return Err(UNAVAILABLE);
                 }
+                row.predecessor = (row.tenure == actual).then_some(entry.id);
             }
         }
-        match ids.remove(&entry.fence_id) {
-            Some(true) if pending && i + 1 == history.len() => owned = true,
-            Some(false) if i < applied && owed == 0 => (),
-            None => (),
-            _ => return Err(UNAVAILABLE),
+        if let Some(marker) = ids.remove(&entry.fence_id) {
+            if marker.after.is_some() || marker.limit.is_some() || marker.checksum.is_some() {
+                return Err(UNAVAILABLE);
+            }
+            match marker.audit {
+                true if pending && i + 1 == history.len() => owned = true,
+                false if i < applied && owed == 0 => (),
+                _ => return Err(UNAVAILABLE),
+            }
         }
     }
     if !ids.is_empty()
@@ -213,7 +251,11 @@ fn snapshot(tx: &mut PgDriveTx<'_>, history: &[Receipt]) -> Result<Snapshot, Dri
 
 // No upsert. Missing rows stay absent. Preserve subsecond timestamps and
 // never widen a shorter expiry, promote a guest or reactivate an account.
-fn restrict_member(tx: &mut PgDriveTx<'_>, entry: &Receipt) -> Result<(), DriveError> {
+fn restrict_member(
+    tx: &mut PgDriveTx<'_>,
+    entry: &Receipt,
+    replay: bool,
+) -> Result<Option<Uuid>, DriveError> {
     let scope = tx.scope;
     if matches!(entry.restriction, Restriction::Remove) {
         tx.acl_remove_member(scope, entry.member)?;
@@ -239,7 +281,30 @@ fn restrict_member(tx: &mut PgDriveTx<'_>, entry: &Receipt) -> Result<(), DriveE
             )
             .map_err(unavailable)?;
     }
-    Ok(())
+    let after: Option<Uuid> = tx.raw().query_opt(
+        "SELECT tenure FROM workspace_members WHERE tenant_id=$1 AND workspace_id=$2 AND principal_id=$3",
+        &[&scope.tenant_id.0, &scope.workspace_id.0, &entry.member.0],
+    ).map_err(unavailable)?.map(|row| row.get(0));
+    let actual = after.unwrap_or_default();
+    let checksum = entry.outcome_checksum(actual);
+    let limit = entry.restriction.end().map(|end| end.secs() as i64);
+    tx.raw()
+        .execute(
+            "INSERT INTO drive_ledger_applied(tenant_id,workspace_id,entry_id,audit_pending,
+                                          membership_after,membership_limit,membership_checksum)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)",
+            &[
+                &scope.tenant_id.0,
+                &scope.workspace_id.0,
+                &entry.id,
+                &replay,
+                &actual,
+                &limit,
+                &checksum.as_slice(),
+            ],
+        )
+        .map_err(unavailable)?;
+    Ok(after)
 }
 
 fn record_pending(tx: &mut PgDriveTx<'_>, id: Uuid) -> Result<(), DriveError> {
@@ -278,25 +343,22 @@ impl MembershipLedger {
         {
             return Err(UNAVAILABLE);
         }
+        let ids = tx
+            .raw()
+            .query_one("SELECT gen_random_uuid(), gen_random_uuid()", &[])
+            .map_err(unavailable)?;
         let mut entry = Receipt {
             previous: self.head(),
-            id: tx.ledger_entry_applied(self.scope)?,
-            fence_id: tx
-                .raw()
-                .query_one("SELECT gen_random_uuid()", &[])
-                .map_err(unavailable)?
-                .get(0),
+            id: ids.get(0),
+            fence_id: ids.get(1),
+            predecessor: row.predecessor,
             member,
             tenure,
             after: None,
             restriction,
             epoch: tx.bump_acl_epoch(self.scope)?.0,
         };
-        restrict_member(&mut tx, &entry)?;
-        entry.after = tx.raw().query_opt(
-            "SELECT tenure FROM workspace_members WHERE tenant_id=$1 AND workspace_id=$2 AND principal_id=$3",
-            &[&self.scope.tenant_id.0, &self.scope.workspace_id.0, &member.0],
-        ).map_err(unavailable)?.map(|row| row.get(0));
+        entry.after = restrict_member(&mut tx, &entry, false)?;
         if !entry.valid_transition() {
             return Err(UNAVAILABLE);
         }
@@ -366,22 +428,23 @@ impl MembershipLedger {
         let mut expected: HashMap<_, _> = state
             .members
             .iter()
-            .map(|(&actor, row)| (actor, row.tenure))
+            .map(|(&actor, row)| (actor, (row.tenure, row.predecessor)))
             .collect();
         for entry in &history[state.applied..] {
-            // Check the first outstanding tenure against the snapshot, then
-            // follow original transitions. Never cross an unrecorded grant.
+            // A root requires the exact UUID. A successor requires proof
+            // that the row came from the same preceding receipt, whether
+            // applied by the writer, this replay or a previous replay.
             // A removal leaves no row for a later restriction to affect.
-            if let Some(tenure) = expected.remove(&entry.member) {
-                if tenure != entry.tenure {
+            if let Some((tenure, predecessor)) = expected.remove(&entry.member) {
+                if predecessor != entry.predecessor
+                    || (predecessor.is_none() && tenure != entry.tenure)
+                {
                     return Err(UNAVAILABLE);
                 }
-                if let Some(next) = entry.after {
-                    expected.insert(entry.member, next);
-                }
             }
-            restrict_member(&mut tx, entry)?;
-            record_pending(&mut tx, entry.id)?;
+            if let Some(next) = restrict_member(&mut tx, entry, true)? {
+                expected.insert(entry.member, (next, Some(entry.id)));
+            }
         }
         let corrected = snapshot(&mut tx, &history)?;
         if corrected.applied != history.len() || corrected.owed == 0 {

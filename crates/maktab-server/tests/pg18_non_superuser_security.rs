@@ -892,6 +892,7 @@ fn regional_auth_bindings_install_over_existing_accounts_without_changing_them()
              REVOKE maktab_preauth, maktab_collab_definer FROM CURRENT_USER GRANTED BY CURRENT_USER; \
              DROP POLICY identities_lock_only ON public.identities; \
              REVOKE UPDATE (created_at) ON public.identities FROM maktab_preauth; \
+             ALTER TABLE public.drive_ledger_applied DROP COLUMN membership_after, DROP COLUMN membership_limit, DROP COLUMN membership_checksum; \
              DROP TABLE public.regional_auth_bindings; \
              ALTER TABLE public.identities DROP CONSTRAINT identities_id_iss_sub_key; \
              DELETE FROM public.schema_migrations WHERE id IN \

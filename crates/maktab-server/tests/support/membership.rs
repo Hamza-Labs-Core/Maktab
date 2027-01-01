@@ -540,3 +540,238 @@ fn a_gap_between_outstanding_tenures_keeps_the_fence_closed() {
     assert_eq!(original, f.tenure(B));
     f.check("SELECT reconcile_pending FROM workspaces");
 }
+
+#[test]
+fn a_later_removal_follows_a_replayed_guest_across_original_and_replayed_backups() {
+    let Some(mut f) = Fixture::new("membership_repeated", HomeRegion::Eu) else {
+        return;
+    };
+    f.restrict(A, Restriction::ToGuest { shorten_to: None })
+        .unwrap();
+    let original_guest = f.tenure(A);
+    f.owner
+        .batch_execute(
+            "CREATE TEMP TABLE guest_members AS TABLE workspace_members;
+        CREATE TEMP TABLE guest_ids AS TABLE drive_ledger_applied;",
+        )
+        .unwrap();
+    f.restore();
+    f.reopen();
+    f.reconcile().unwrap();
+    let replayed_guest = f.tenure(A);
+    assert_ne!(original_guest, replayed_guest);
+    f.owner
+        .batch_execute(
+            "CREATE TEMP TABLE replay_members AS TABLE workspace_members;
+        CREATE TEMP TABLE replay_ids AS TABLE drive_ledger_applied;
+        CREATE TEMP TABLE replay_workspace AS TABLE workspaces;",
+        )
+        .unwrap();
+    f.restrict(B, Restriction::Deactivate).unwrap();
+    f.restrict(A, Restriction::Remove).unwrap();
+
+    // The same second restriction must work from the pre-demotion backup,
+    // the original guest snapshot and the guest produced by a previous replay.
+    for prefix in [
+        "",
+        "UPDATE workspaces SET acl_epoch=2;
+         DELETE FROM workspace_members;
+         INSERT INTO workspace_members SELECT * FROM guest_members;
+         INSERT INTO drive_ledger_applied SELECT * FROM guest_ids;",
+        "DELETE FROM workspace_members;
+         DELETE FROM workspaces;
+         INSERT INTO workspaces SELECT * FROM replay_workspace;
+         INSERT INTO workspace_members SELECT * FROM replay_members;
+         INSERT INTO drive_ledger_applied SELECT * FROM replay_ids;",
+    ] {
+        f.restore();
+        if !prefix.is_empty() {
+            f.owner.batch_execute(prefix).unwrap();
+        }
+        f.reopen();
+        f.reconcile().unwrap();
+        f.reconcile().unwrap();
+        f.check("SELECT NOT reconcile_pending FROM workspaces");
+        f.check(
+            "SELECT count(*)=3 AND count(*) FILTER (WHERE NOT active)=1 FROM workspace_members",
+        );
+        assert!(f
+            .owner
+            .query_opt(
+                "SELECT 1 FROM workspace_members WHERE principal_id=$1",
+                &[&A.0]
+            )
+            .unwrap()
+            .is_none());
+    }
+    // Merely looking like a guest is insufficient evidence of continuity.
+    f.restore();
+    f.owner
+        .batch_execute(
+            "UPDATE workspaces SET acl_epoch=2;
+        DELETE FROM workspace_members;
+        INSERT INTO workspace_members SELECT * FROM guest_members;
+        INSERT INTO drive_ledger_applied SELECT * FROM guest_ids;
+        UPDATE workspace_members SET tenure=gen_random_uuid() WHERE kind='guest';",
+        )
+        .unwrap();
+    let unrelated = f.tenure(A);
+    assert!(f.reconcile().is_err());
+    assert_eq!(unrelated, f.tenure(A));
+    f.check("SELECT reconcile_pending FROM workspaces");
+}
+
+#[test]
+fn failed_demotion_commit_then_replay_and_new_restrictions_survive_the_oldest_backup() {
+    let Some(mut f) = Fixture::new("membership_rollback_chain", HomeRegion::MeKsa) else {
+        return;
+    };
+    f.owner
+        .batch_execute(
+            "CREATE FUNCTION stop_write() RETURNS trigger LANGUAGE plpgsql
+        AS $$ BEGIN RAISE EXCEPTION 'reject commit after append'; END $$;
+        CREATE CONSTRAINT TRIGGER stop_write AFTER INSERT ON drive_ledger_applied
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION stop_write()",
+        )
+        .unwrap();
+    let before = f.ledger.head();
+    assert!(f
+        .restrict(
+            C,
+            Restriction::ToGuest {
+                shorten_to: Some(END)
+            }
+        )
+        .is_err());
+    assert_ne!(before, f.ledger.head());
+    f.check("SELECT NOT EXISTS (SELECT FROM drive_ledger_applied)");
+    f.owner
+        .batch_execute("DROP TRIGGER stop_write ON drive_ledger_applied")
+        .unwrap();
+    f.reopen();
+    f.reconcile().unwrap();
+    let guest = f.tenure(C);
+    f.restrict(C, Restriction::Deactivate).unwrap();
+    f.restore();
+    f.reopen();
+    f.reconcile().unwrap();
+    assert_ne!(guest, f.tenure(C));
+    f.check(
+        "SELECT count(*)=1 FROM workspace_members WHERE kind='guest' AND NOT active
+             AND expires_at=to_timestamp(4102444800)",
+    );
+    f.restrict(C, Restriction::Remove).unwrap();
+    f.restore();
+    f.reopen();
+    f.reconcile().unwrap();
+    f.check("SELECT count(*)=3 AND bool_and(active AND kind='member') FROM workspace_members");
+    f.check("SELECT NOT reconcile_pending FROM workspaces");
+}
+
+#[test]
+fn expiry_limits_are_local_to_the_recorded_tenure_before_and_after_replay() {
+    use super::share_db::try_tx;
+    for (name, region) in [
+        ("membership_renew_ksa", HomeRegion::MeKsa),
+        ("membership_renew_us", HomeRegion::Us),
+    ] {
+        let Some(mut f) = Fixture::new(name, region) else {
+            return;
+        };
+        let authority = AclAuthority::new(
+            Arc::new(ManualClock::new(now_unix())),
+            ShareOrgPolicy::default(),
+        );
+        let (mut admin, login) = f.db.connect_admin_role();
+        let sc = f.scope;
+        let mut put = |actor, row| {
+            try_tx(&mut admin, &login, sc, |tx| {
+                IdentityFence::put_member(tx, &authority, actor, row)
+            })
+        };
+        f.restrict(A, Restriction::Ends(END)).unwrap();
+        f.restrict(
+            B,
+            Restriction::ToGuest {
+                shorten_to: Some(END),
+            },
+        )
+        .unwrap();
+        for restored in [false, true] {
+            if restored {
+                f.restore();
+                f.reopen();
+                f.reconcile().unwrap();
+            }
+            for (actor, base) in [(A, member_row()), (B, guest_row())] {
+                let tenure = f.tenure(actor);
+                for expires_at in [Some(END.plus(100)), None] {
+                    let err = put(actor, MemberRow { expires_at, ..base }).unwrap_err();
+                    assert_eq!(err.code, maktab_protocol::drive::DriveErrorCode::Conflict);
+                    assert_eq!(f.tenure(actor), tenure);
+                }
+            }
+            f.check("SELECT count(*)=2 FROM workspace_members WHERE expires_at=to_timestamp(4102444800)");
+            f.reconcile().unwrap();
+        }
+        // An unrelated unbroken membership can still be extended and cleared.
+        let d = f.tenure(D);
+        for expires_at in [Some(END.plus(2000)), None] {
+            put(
+                D,
+                MemberRow {
+                    expires_at,
+                    ..member_row()
+                },
+            )
+            .unwrap();
+            assert_eq!(d, f.tenure(D));
+        }
+        f.restrict(C, Restriction::Remove).unwrap();
+        f.restrict(A, Restriction::Deactivate).unwrap();
+        f.restrict(B, Restriction::Remove).unwrap();
+        f.reconcile().unwrap();
+        f.check("SELECT count(*)=2 AND count(*) FILTER (WHERE active)=1 FROM workspace_members");
+        // A later, genuinely new tenure is not subject to the expired limit.
+        let inactive = f.tenure(A);
+        put(A, member_row()).unwrap();
+        assert_ne!(inactive, f.tenure(A));
+        f.reconcile().unwrap();
+    }
+}
+
+#[test]
+fn missing_outcome_or_changed_expiry_evidence_cannot_authorize_a_new_write() {
+    let Some(mut f) = Fixture::new("membership_limit_tamper", HomeRegion::MeKsa) else {
+        return;
+    };
+    f.restrict(
+        A,
+        Restriction::ToGuest {
+            shorten_to: Some(END),
+        },
+    )
+    .unwrap();
+    let head = f.ledger.head();
+    f.restore();
+    f.reconcile().unwrap();
+    f.owner
+        .batch_execute("CREATE TEMP TABLE intact AS TABLE drive_ledger_applied;")
+        .unwrap();
+    for change in [
+        "UPDATE drive_ledger_applied SET membership_after=NULL WHERE membership_limit IS NOT NULL",
+        "UPDATE drive_ledger_applied SET membership_after=gen_random_uuid() WHERE membership_limit IS NOT NULL",
+        "UPDATE drive_ledger_applied SET membership_limit=membership_limit+1 WHERE membership_limit IS NOT NULL",
+        // Simulate a damaged snapshot with intact receipt IDs but a wider end.
+        "ALTER TABLE workspace_members DISABLE TRIGGER workspace_member_tenure;
+         UPDATE workspace_members SET expires_at=NULL WHERE kind='guest';
+         ALTER TABLE workspace_members ENABLE TRIGGER workspace_member_tenure",
+    ] {
+        f.owner.batch_execute(change).unwrap();
+        assert!(f.reconcile().is_err(), "{change}");
+        assert!(f.restrict(B, Restriction::Remove).is_err());
+        assert_eq!(f.ledger.head(), head);
+        f.owner.batch_execute("DELETE FROM drive_ledger_applied;
+            INSERT INTO drive_ledger_applied SELECT * FROM intact;").unwrap();
+    }
+}
