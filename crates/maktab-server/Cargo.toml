@@ -24,7 +24,7 @@ maktab-protocol = { workspace = true, features = ["sign-fields"] }
 maktab-sign-pki = { path = "../maktab-sign-pki" }
 maktab-sign-service = { path = "../maktab-sign-service" }
 miniz_oxide = "0.8"
-roxmltree = { version = "0.21", default-features = false, features = ["std"] }
+roxmltree = { version = "0.21", default-features = false, features = ["std", "positions"] }
 serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true
 tracing = { workspace = true, features = ["std", "attributes"] }

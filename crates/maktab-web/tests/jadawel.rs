@@ -825,6 +825,14 @@ impl Keyboard {
         self.effects(out)
     }
 
+    fn paste(&self, row: u32, col: u32, text: &str) -> SheetEffect {
+        SheetEffect::Apply(GridEdit::Paste {
+            at: CellRef::new(1, row, col),
+            text: text.into(),
+            date: self.date,
+        })
+    }
+
     fn set(&self, row: u32, col: u32, raw: &str) -> SheetEffect {
         self.set_on(1, row, col, raw)
     }
@@ -1880,46 +1888,24 @@ fn copied_cells_pasted_on_the_grid_fill_a_block_as_in_excel() {
     assert_eq!(paste_rows("a\t\nb"), [vec!["a", ""], vec!["b"]]);
 
     let mut k = Keyboard::at(1, 1, false);
-    let out = k.send(SheetInput::Paste("a\tb\n=1\t\n".into()));
-    assert_eq!(
-        out,
-        [
-            k.set(1, 1, "a"),
-            k.set(1, 2, "b"),
-            k.set(2, 1, "'=1"),
-            k.set(2, 2, ""),
-            Sync,
-            Sync,
-        ]
-    );
+    let text = "a\tb\n=1\t\n";
+    let out = k.send(SheetInput::Paste(text.into()));
+    assert_eq!(out, [k.paste(1, 1, text), Sync]);
     assert_eq!(k.grid.selection_bounds(), (1, 1, 2, 2));
     assert_eq!((k.grid.active_row, k.grid.active_col), (1, 1));
 
-    // What comes after the paste waits for it. An open entry is entered first.
+    // An open entry gets its own step before the block.
     let mut k = Keyboard::at(0, 0, false);
     k.typ("x");
     let out = k.send(SheetInput::Paste("1\n2".into()));
-    assert_eq!(
-        out,
-        [
-            k.set(0, 0, "x"),
-            k.set(0, 0, "1"),
-            k.set(1, 0, "2"),
-            Sync,
-            Sync
-        ]
-    );
+    assert_eq!(out, [k.set(0, 0, "x"), k.paste(0, 0, "1\n2"), Sync]);
 
-    // Edits beyond what the worker takes at once wait in line, none is refused.
-    let mut k = Keyboard::at(0, 0, false);
-    k.grid.set_edit_room(2);
-    let out = k.send(SheetInput::Paste("1\n2\n3".into()));
-    assert_eq!(out, [k.set(0, 0, "1"), k.set(1, 0, "2")]);
-    k.grid.set_edit_room(64);
-    assert_eq!(
-        k.grid.run(&mut k.formula, k.date),
-        [k.set(2, 0, "3"), Sync, Sync]
-    );
+    // The destination is resolved after navigation, including in an RTL sheet.
+    let mut k = Keyboard::on(true, 0, 0, false);
+    let ask = k.ask(SheetKey::ctrl("ArrowDown"));
+    assert_eq!(k.send(SheetInput::Paste(text.into())), [SheetEffect::Held]);
+    assert_eq!(k.answer(ask, 7, 0), [k.paste(7, 0, text), Sync]);
+    assert_eq!(k.grid.selection_bounds(), (7, 0, 8, 1));
 }
 
 #[test]
@@ -2572,12 +2558,11 @@ fn viewport_resize_and_locale_debug_behave_cleanly() {
 }
 
 #[test]
-fn large_range_paste_over_64_edits_and_unanswered_requests_drain_deterministically() {
+fn a_large_paste_waits_for_one_slot_and_unanswered_requests_are_retried() {
     use SheetEffect::Sync;
 
-    // P3: Paste 70 cells (10 rows x 7 cols) when worker accepts 64 edits at a time.
+    // Seventy cells exceed the old queue batch of 64 edits.
     let mut k = Keyboard::at(0, 0, false);
-    k.grid.set_edit_room(64);
     let block: String = (0..10)
         .map(|r| {
             (0..7)
@@ -2587,22 +2572,24 @@ fn large_range_paste_over_64_edits_and_unanswered_requests_drain_deterministical
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let first_batch = k.send(SheetInput::Paste(block));
-    assert_eq!(first_batch.len(), 64);
-    assert!(first_batch
-        .iter()
-        .all(|e| matches!(e, SheetEffect::Apply(_))));
+    k.grid.set_edit_room(0);
+    assert_eq!(
+        k.send(SheetInput::Paste(block.clone())),
+        [SheetEffect::Held]
+    );
     assert!(k.grid.is_waiting());
-
-    // Refill room: remaining 6 edits plus selection syncs flush cleanly in order.
-    k.grid.set_edit_room(64);
-    let second_batch = k.grid.run(&mut k.formula, k.date);
-    assert_eq!(second_batch.len(), 8);
-    assert!(second_batch[..6]
-        .iter()
-        .all(|e| matches!(e, SheetEffect::Apply(_))));
-    assert_eq!(second_batch[6..], [Sync, Sync]);
+    k.grid.set_edit_room(1);
+    assert_eq!(
+        k.grid.run(&mut k.formula, k.date),
+        [k.paste(0, 0, &block), Sync]
+    );
     assert_eq!(k.grid.selection_bounds(), (0, 0, 9, 6));
+    assert_eq!(
+        k.send(SheetInput::Save(LocalFormat::Xlsx)),
+        [SheetEffect::Held]
+    );
+    assert_eq!(k.acked(), [Sync]);
+    assert_eq!(k.show("v0_0", None), [SheetEffect::Save(LocalFormat::Xlsx)]);
 
     // P3: Unanswered jump + click requests are forgotten and cleanly re-asked after timeout.
     let mut k = Keyboard::at(0, 0, false);
@@ -2623,75 +2610,45 @@ fn large_range_paste_over_64_edits_and_unanswered_requests_drain_deterministical
 }
 
 #[test]
-fn mixed_oversized_and_valid_paste_commits_every_valid_cell_within_room() {
-    use std::collections::VecDeque;
+fn a_paste_that_does_not_fit_never_sends_a_prefix() {
+    for (row, col, text) in [
+        (0, 0, format!("ok\t{}", "x".repeat(MAX_COMMAND_TEXT_BYTES))),
+        (1_048_575, 0, "first\nsecond".into()),
+        (0, 16_383, "first\tsecond".into()),
+        (0, 0, "\n".repeat(100_001)),
+    ] {
+        let mut k = Keyboard::at(row, col, false);
+        assert_eq!(k.send(SheetInput::Paste(text)), [SheetEffect::PasteRefused]);
+        assert_eq!(k.grid.selection_bounds(), (row, col, row, col));
+        assert!(!k.grid.has_unfinished_input(&k.formula));
+    }
+}
 
+#[test]
+fn a_refused_paste_cancels_dependent_work_and_resends_later_typing_once() {
     let mut k = Keyboard::at(0, 0, false);
-    k.grid.set_edit_room(64);
-    // 70-cell paste where cell 0 exceeds the 192 KiB limit and the other 69 cells are valid.
-    let oversized = "x".repeat(200_000);
-    let mut rows = Vec::with_capacity(70);
-    rows.push(oversized);
-    for i in 1..70 {
-        rows.push(format!("v{i}"));
-    }
-    let initial = k.send(SheetInput::Paste(rows.join("\n")));
-    assert_eq!(initial.len(), 64);
-
-    // Simulate supervisor with max 64 in-flight edits and `run_sheet_effects` draining
-    // the local VecDeque with `room.saturating_sub(queued_applies)` on synchronous refusal.
-    let max_room = 64usize;
-    let mut in_flight = 0usize;
-    let mut committed = Vec::new();
-    let mut refused_count = 0usize;
-    let mut queue: VecDeque<SheetEffect> = initial.into();
-
-    while let Some(effect) = queue.pop_front() {
-        if let SheetEffect::Apply(edit) = effect {
-            let too_big = matches!(&edit, GridEdit::SetInput { raw, .. } if raw.len() > 192 * 1024);
-            if too_big {
-                refused_count += 1;
-                let room = max_room - in_flight;
-                let queued_applies = queue
-                    .iter()
-                    .filter(|e| matches!(e, SheetEffect::Apply(_)))
-                    .count();
-                let available = room.saturating_sub(queued_applies);
-                k.grid.on_refused(vec![edit]);
-                k.grid.set_edit_room(available);
-                k.grid.set_edit_state(&mut k.formula, in_flight > 0, false);
-                queue.extend(k.grid.run(&mut k.formula, k.date));
-            } else {
-                assert!(
-                    in_flight < max_room,
-                    "refill after refusal must never exceed supervisor room ({max_room})"
-                );
-                in_flight += 1;
-                committed.push(edit);
-            }
-        }
-    }
-    assert_eq!(refused_count, 1);
+    let out = k.send(SheetInput::Paste("a\tb".into()));
+    let SheetEffect::Apply(paste) = &out[0] else {
+        panic!()
+    };
+    assert_eq!(k.press(SheetKey::ctrl("z")), [SheetEffect::Held]);
+    assert_eq!(k.press(SheetKey::ctrl("d")), [SheetEffect::Held]);
     assert_eq!(
-        committed.len(),
-        64,
-        "first wave must fill exact 64-edit capacity"
+        k.send(SheetInput::Save(LocalFormat::Xlsx)),
+        [SheetEffect::Held]
     );
-
-    // Acknowledge all 64 in-flight edits; remaining 5 valid cells flush cleanly.
-    in_flight = 0;
-    k.grid.set_edit_room(max_room - in_flight);
-    k.grid.set_edit_state(&mut k.formula, false, false);
-    for effect in k.grid.run(&mut k.formula, k.date) {
-        if let SheetEffect::Apply(edit) = effect {
-            committed.push(edit);
-        }
-    }
-    assert_eq!(
-        committed.len(),
-        69,
-        "all 69 valid cells must commit without extra refusals"
-    );
+    let later = GridEdit::SetInput {
+        at: CellRef::new(1, 2, 3),
+        raw: "later".into(),
+        date: k.date,
+    };
+    let dropped = k.grid.on_refused(vec![paste.clone(), later]);
+    assert_eq!((dropped.undo, dropped.fill, dropped.save), (1, 1, true));
+    assert_eq!(k.grid.refused_count(), 0);
+    assert_eq!(k.acked(), [SheetEffect::Sync, k.set(2, 3, "later")]);
+    assert_eq!(k.acked(), [SheetEffect::Sync]);
+    assert!(k.show("old", None).is_empty());
+    assert!(k.grid.not_saved().is_some());
 }
 
 #[test]

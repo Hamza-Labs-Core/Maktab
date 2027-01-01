@@ -20,7 +20,8 @@
 
 use super::ledger::{
     reconcile_region, startup, IdentityLedgerEntry, IdentityLedgerSink, IdentityReconcile,
-    IdentityRecorder, IdentityRestore, IdentityRevocation, Startup, CHECKPOINT_MARGIN_SECS,
+    IdentityRecorder, IdentityRestore, IdentityRevocation, RegionalBindingScope, Startup,
+    CHECKPOINT_MARGIN_SECS,
 };
 use super::store::StoreError;
 use crate::db::{
@@ -131,6 +132,18 @@ fn apply(
                 &[&tenant.0, &version, enabled, &id],
             )
         }
+        IdentityRevocation::RegionalBinding(binding) => tx.execute(
+            "SELECT public.auth_replay_regional_binding($1, $2, $3, $4, $5, $6, $7)",
+            &[
+                &id,
+                &binding.enrollment_id,
+                &binding.issuer.as_str(),
+                &binding.client_id.as_str(),
+                &binding.auth_user_id,
+                &binding.actor.0,
+                &binding.oidc_sub.as_str(),
+            ],
+        ),
         IdentityRevocation::Family { tenant, family } => {
             bind(tx, *tenant)?;
             tx.execute(
@@ -195,14 +208,28 @@ impl PgIdentityRestore {
     }
 
     /// This region's entries, oldest first, each id once.
-    fn entries<'a>(&self, ledger: &'a [IdentityLedgerEntry]) -> Vec<&'a IdentityLedgerEntry> {
+    fn entries<'a>(
+        &self,
+        ledger: &'a [IdentityLedgerEntry],
+    ) -> Result<Vec<&'a IdentityLedgerEntry>, StoreError> {
+        // IdentityRestore also accepts caller-provided slices. A stale or partial
+        // slice must never borrow a complete ledger's ability to lift the fence.
+        if self.ledger.requires_full_replay() && self.ledger.read_all()? != ledger {
+            return Err(StoreError::Unavailable);
+        }
         let mut seen = HashSet::new();
         let mut entries: Vec<&IdentityLedgerEntry> = ledger
             .iter()
             .filter(|entry| entry.region == self.region && seen.insert(entry.entry_id))
             .collect();
         entries.sort_by_key(|entry| entry.revoked_at);
-        entries
+        Ok(entries)
+    }
+
+    fn replay_checkpoint(&self, newest: Option<UnixTime>) -> Option<SystemTime> {
+        newest
+            .filter(|_| !self.ledger.requires_full_replay())
+            .map(|at| timestamp(UnixTime(at.secs().saturating_sub(CHECKPOINT_MARGIN_SECS))))
     }
 
     fn applied(tx: &mut Transaction<'_>, ids: &[Uuid]) -> Result<HashSet<Uuid>, StoreError> {
@@ -220,9 +247,45 @@ impl PgIdentityRestore {
 
     /// Make every entry the database lacks again. How many.
     fn redo_missing(
+        &self,
         tx: &mut Transaction<'_>,
         entries: &[&IdentityLedgerEntry],
     ) -> Result<usize, StoreError> {
+        // The checkpoint and fence cover the whole primary. Check the snapshot
+        // in this transaction before even the first replay, including on an
+        // empty or already applied history.
+        let covered: bool = match self.ledger.regional_binding_scope() {
+            RegionalBindingScope::Unsupported => {
+                let present: bool = tx
+                    .query_one("SELECT public.auth_has_regional_bindings()", &[])
+                    .map_err(unavailable)?
+                    .get(0);
+                !present
+                    && !entries.iter().any(|entry| {
+                        matches!(entry.revocation, IdentityRevocation::RegionalBinding(_))
+                    })
+            }
+            RegionalBindingScope::SingleTenant { tenant, client } => {
+                client.region == self.region
+                    && tx
+                        .query_one(
+                            "SELECT public.auth_matches_binding_scope($1, $2, $3, $4, $5)",
+                            &[
+                                &tenant.0,
+                                &self.region.as_str(),
+                                &client.environment.as_str(),
+                                &client.issuer,
+                                &client.client_id,
+                            ],
+                        )
+                        .map_err(unavailable)?
+                        .get(0)
+            }
+            RegionalBindingScope::RegionWide => true,
+        };
+        if !covered {
+            return Err(StoreError::Unavailable);
+        }
         let ids: Vec<Uuid> = entries.iter().map(|entry| entry.entry_id).collect();
         let applied = Self::applied(tx, &ids)?;
         let mut redone = 0;
@@ -269,22 +332,14 @@ impl IdentityRestore for PgIdentityRestore {
         ledger: &[IdentityLedgerEntry],
         _now: UnixTime,
     ) -> Result<Option<usize>, StoreError> {
-        let entries = self.entries(ledger);
-        let checkpoint = entries
-            .iter()
-            .map(|entry| entry.revoked_at)
-            .max()
-            .map(|newest| {
-                timestamp(UnixTime(
-                    newest.secs().saturating_sub(CHECKPOINT_MARGIN_SECS),
-                ))
-            });
+        let entries = self.entries(ledger)?;
+        let checkpoint = self.replay_checkpoint(entries.iter().map(|entry| entry.revoked_at).max());
         let mut client = self.client();
         let mut tx = begin(&mut client, BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL)?;
         if Self::pending(&mut tx)? {
             return Ok(None);
         }
-        let redone = Self::redo_missing(&mut tx, &entries)?;
+        let redone = self.redo_missing(&mut tx, &entries)?;
         let advanced: bool = tx
             .query_one("SELECT auth_restore_advance($1)", &[&checkpoint])
             .map_err(unavailable)?
@@ -301,14 +356,13 @@ impl IdentityRestore for PgIdentityRestore {
         ledger: &[IdentityLedgerEntry],
         _now: UnixTime,
     ) -> Result<IdentityReconcile, StoreError> {
-        let entries = self.entries(ledger);
+        let entries = self.entries(ledger)?;
         let newest = entries.iter().map(|entry| entry.revoked_at).max();
-        let checkpoint =
-            newest.map(|at| timestamp(UnixTime(at.secs().saturating_sub(CHECKPOINT_MARGIN_SECS))));
+        let checkpoint = self.replay_checkpoint(newest);
         let newest = newest.map(timestamp);
         let mut client = self.client();
         let mut tx = begin(&mut client, BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL)?;
-        let redone = Self::redo_missing(&mut tx, &entries)?;
+        let redone = self.redo_missing(&mut tx, &entries)?;
         let advanced: bool = tx
             .query_one("SELECT auth_restore_advance($1)", &[&checkpoint])
             .map_err(unavailable)?
@@ -378,6 +432,11 @@ impl PgIdentityRevocations {
     /// records the entry as applied in the same transaction. A sign-out goes ahead when
     /// the ledger is down; anything else is refused until the ledger takes it.
     pub fn revoke(&self, revocation: IdentityRevocation, now: UnixTime) -> Result<(), StoreError> {
+        // A failed SQL call would still leave a durable instruction for startup.
+        // Never let the application writer append a restore-only removal.
+        if matches!(revocation, IdentityRevocation::RegionalBinding(_)) {
+            return Err(StoreError::Unavailable);
+        }
         let mut client = self.client();
         let mut tx = begin(&mut client, BEGIN_APP_TRANSACTION_SQL)?;
         let entry = self

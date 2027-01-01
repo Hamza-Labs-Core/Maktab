@@ -25,6 +25,7 @@ pub mod http;
 pub mod indexer;
 pub mod invites;
 pub mod links;
+pub mod native_review;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pg;
 pub mod quota;

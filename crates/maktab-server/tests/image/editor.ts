@@ -109,12 +109,23 @@ test("chromium: the editor of a region, its API and its sockets are one origin",
   await guest.locator("#liveShare").waitFor();
   assert.equal(await guest.evaluate(async () => (await fetch("/v1/live")).status), 401);
 
-  // The owner shares a file from the panel.
+  // The regional API accepts only the visible model. Check the panel's actual exchange.
   const alice = await person("alice");
   await open(alice, "/");
+  const account = alice.waitForResponse(res => res.url() === ORIGIN + "/v1/live" && res.request().method() === "GET");
+  const uploads: string[] = [];
+  alice.on("request", req => {
+    if (req.url() === ORIGIN + "/v1/live" && req.method() === "POST") uploads.push(req.headers()["content-type"]);
+  });
   await alice.locator("#liveShare").click();
+  const response = await account;
+  assert.equal(response.headers()["cache-control"], "no-store");
+  assert.deepEqual(await response.json(), { subject: "alice", originalUploadFormats: [] });
+  await alice.getByText(/Only visible content is uploaded\.$/).waitFor();
+  assert.equal(await alice.getByRole("checkbox", { name: /original file/i }).count(), 0);
   await alice.locator('dialog input[type="file"]').setInputFiles({ name: "canary.txt", mimeType: "text/plain", buffer: Buffer.from("canary one\ncanary two") });
   await saved(alice);
+  assert.deepEqual(uploads, ["application/json"]);
   await shows(alice, ["canary one", "canary two"]);
   const id = /#live\/(.*)/.exec(alice.url())![1];
   const expires = Date.now() + 3600000;

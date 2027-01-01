@@ -24,7 +24,9 @@ use grid::{
     to_core_viewport, SheetIdMap, MAX_FILL_CELLS,
 };
 use jadawel_core::clock::{CalcClock, CivilDate as CoreCivilDate};
-use jadawel_core::edit::{EditSession, FillDirection, MERGE_SIZE_MESSAGE};
+use jadawel_core::edit::{
+    CellInput, EditSession, FillDirection, MERGE_SIZE_MESSAGE, PASTE_MERGE_MESSAGE,
+};
 use jadawel_core::error::JadawelError;
 use jadawel_core::formula::{EvalLimits, RecalcReport};
 use jadawel_core::layout::GridLayout;
@@ -38,9 +40,9 @@ use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_PATCH_NODES,
 };
 use maktab_protocol::web::sheet::{
-    CellDetail, CellRef, ColId, DeadlineOutcome, GridEdge, GridEdit, GridFillDirection, GridHit,
-    GridNavDirection, GridPatch, GridRange, GridViewport, RowId, SheetCacheState, SheetExportMode,
-    SheetId, WorkbookSummary,
+    paste_cells, paste_range, CellDetail, CellRef, ColId, DeadlineOutcome, GridEdge, GridEdit,
+    GridFillDirection, GridHit, GridNavDirection, GridPatch, GridRange, GridViewport, RowId,
+    SheetCacheState, SheetExportMode, SheetId, WorkbookSummary,
 };
 use maktab_protocol::web::studio::{StudioAsk, StudioView};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
@@ -89,7 +91,11 @@ fn map_jadawel_error(err: &JadawelError) -> WebErrorCode {
         }
         JadawelError::SecurityLimit(_) => WebErrorCode::Limit,
         JadawelError::UnsupportedFormat => WebErrorCode::Unsupported,
-        JadawelError::MalformedContent(why) if why == MERGE_SIZE_MESSAGE => WebErrorCode::MergeSize,
+        JadawelError::MalformedContent(why)
+            if why == MERGE_SIZE_MESSAGE || why == PASTE_MERGE_MESSAGE =>
+        {
+            WebErrorCode::MergeSize
+        }
         JadawelError::MalformedArchive(_)
         | JadawelError::MalformedXml { .. }
         | JadawelError::MalformedContent(_) => WebErrorCode::Unsupported,
@@ -442,6 +448,62 @@ impl JadawelSession {
         Ok(report)
     }
 
+    fn apply_paste(
+        &mut self,
+        at: CellRef,
+        text: &str,
+        date: CoreCivilDate,
+    ) -> Result<RecalcReport, WebErrorCode> {
+        paste_range(at, text)?;
+        let (index, top, left) = self.sheet_ids.resolve_cell(at)?;
+        let sheet = self
+            .session()?
+            .workbook()
+            .sheets
+            .get(index)
+            .ok_or(WebErrorCode::Conflict)?;
+        if !self.editable || sheet.protected {
+            return Err(WebErrorCode::Permission);
+        }
+        if !sheet.merged_cells.is_empty() && self.layout_for(index)?.merges_truncated() {
+            return Err(WebErrorCode::Limit);
+        }
+
+        // Keep the decoded text alive for the borrowed inputs. Use physical
+        // coordinates even for filtered rows, and leave missing ragged fields alone.
+        let values: Vec<_> = paste_cells(text)
+            .map(|cell| {
+                let mut raw = cell.value();
+                if raw.starts_with('=') {
+                    raw.insert(0, '\'');
+                }
+                (top + cell.row, left + cell.col, raw)
+            })
+            .collect();
+        let inputs: Vec<_> = values
+            .iter()
+            .map(|(row, col, raw)| CellInput {
+                row: *row,
+                col: *col,
+                raw,
+            })
+            .collect();
+        // The engine validates the whole batch (including UTF-16 lengths and
+        // merged followers), calculates once and reserves both history directions
+        // against the real stacks. An outer compound step would hide that history.
+        let started = (self.telemetry_clock)();
+        let report = self
+            .session_mut()?
+            .set_cell_inputs_on(index, &inputs, date)
+            .map_err(|e| map_jadawel_error(&e))?;
+        self.journaled_date = Some(date);
+        self.cache_only = false;
+        self.layout_cache = None;
+        self.fingerprint_cache = None;
+        self.emit_recalc_event(&report, started);
+        Ok(report)
+    }
+
     /// The range a clear acts on. The selection sent by the shell can end inside a merged
     /// cell that is off screen, so it is grown here.
     fn whole_merges(&self, sheet_idx: usize, range: GridRange) -> Result<GridRange, WebErrorCode> {
@@ -716,6 +778,15 @@ impl EngineSession for JadawelSession {
                         PatchStatus::Complete
                     };
                     (Some(node), status)
+                }
+                GridEdit::Paste { at, text, date } => {
+                    let report = self.apply_paste(*at, text, to_core_date(*date)?)?;
+                    let status = if report.incomplete() {
+                        PatchStatus::Partial
+                    } else {
+                        PatchStatus::Complete
+                    };
+                    (None, status)
                 }
                 GridEdit::Recalculate { date } => {
                     if !self.editable {

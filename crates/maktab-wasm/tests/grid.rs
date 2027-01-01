@@ -1214,6 +1214,325 @@ fn sync(
     }
 }
 
+fn grid_edit(rig: &mut Rig, id: u8, edit: GridEdit) -> Reply {
+    rig.send(
+        Request::Apply(Op {
+            id: [id; 16],
+            command: Command::Grid(edit),
+        }),
+        None,
+    )
+    .0
+}
+
+fn paste(text: &str) -> GridEdit {
+    GridEdit::Paste {
+        at: CellRef::new(1, 0, 0),
+        text: text.into(),
+        date: CivilDate::new(2026, 6, 15).unwrap(),
+    }
+}
+
+#[test]
+fn paste_is_one_revision_and_one_history_step_with_literal_formulas() {
+    let mut sheet = sheet_with(&["A1:B2"], &[]);
+    sheet.right_to_left = true;
+    sheet.set_cell(
+        0,
+        2,
+        Cell {
+            formula: Some("A1+A2".into()),
+            value: CellValue::Number(2.0),
+            ..Default::default()
+        },
+    );
+    let mut rig = open_sheet(sheet);
+    let edit = paste("10\t\"=1+1\"\r\n20\t\r\n");
+    let first = grid_edit(&mut rig, 1, edit.clone());
+    assert!(matches!(first, Reply::Applied { next: 1, .. }));
+    assert_eq!(grid_edit(&mut rig, 1, edit), first, "retry is idempotent");
+    let read = |rig: &mut Rig, addr| sync(rig, a1(addr), a1(addr));
+    assert_eq!(read(&mut rig, "C1").active_display, "30");
+    let literal = read(&mut rig, "B1");
+    assert!(!literal.active_is_formula);
+    assert_eq!(literal.active_raw, "'=1+1");
+    assert_eq!(read(&mut rig, "B2").active_display, "");
+
+    assert!(matches!(
+        grid_edit(&mut rig, 2, GridEdit::Undo),
+        Reply::Applied { next: 2, .. }
+    ));
+    for addr in ["A1", "A2", "B1", "B2"] {
+        let cell = read(&mut rig, addr);
+        assert_eq!(cell.active_display, "1");
+        assert!(!cell.can_undo && cell.can_redo);
+    }
+    assert!(matches!(
+        grid_edit(&mut rig, 3, GridEdit::Redo { date: None }),
+        Reply::Applied { next: 3, .. }
+    ));
+    assert_eq!(read(&mut rig, "A1").active_display, "10");
+    assert_eq!(read(&mut rig, "A2").active_display, "20");
+    assert_eq!(read(&mut rig, "B1").fingerprint, literal.fingerprint);
+    assert!(!read(&mut rig, "B2").can_redo);
+}
+
+#[test]
+fn paste_matches_typed_values_and_formats_including_ragged_rows() {
+    let original = sheet_with(&["A1:D2"], &[]);
+    let mut typed = open_sheet(original.clone());
+    let mut pasted = open_sheet(original);
+    let date = CivilDate::new(2026, 6, 15).unwrap();
+    let inputs = [
+        (0, 0, "007"),
+        (0, 1, "12.5%"),
+        (0, 2, "2026-06-15"),
+        (0, 3, "'001"),
+        (1, 0, "'=2+3"),
+        (1, 1, "a\r\nb"),
+        (1, 2, ""),
+    ];
+    for (i, (row, col, raw)) in inputs.into_iter().enumerate() {
+        let edit = GridEdit::SetInput {
+            at: CellRef::new(1, row, col),
+            raw: raw.into(),
+            date,
+        };
+        assert!(matches!(
+            grid_edit(&mut typed, i as u8 + 1, edit),
+            Reply::Applied { .. }
+        ));
+    }
+    let edit = paste("007\t12.5%\t2026-06-15\t'001\n=2+3\t\"a\r\nb\"\t");
+    assert!(matches!(
+        grid_edit(&mut pasted, 1, edit),
+        Reply::Applied { .. }
+    ));
+    for addr in ["A1", "B1", "C1", "D1", "A2", "B2", "C2", "D2"] {
+        let compare = |rig: &mut Rig| {
+            let cell = sync(rig, a1(addr), a1(addr));
+            (
+                cell.active_raw,
+                cell.active_display,
+                cell.active_is_formula,
+                cell.fingerprint,
+            )
+        };
+        assert_eq!(compare(&mut pasted), compare(&mut typed), "{addr}");
+    }
+}
+
+#[test]
+fn late_paste_failure_restores_cells_recalc_and_both_history_stacks() {
+    let mut rig = open_sheet(sheet_with(&["A1:B1"], &[]));
+    for (id, edit) in [(1, paste("2\t3")), (2, paste("4\t5")), (3, GridEdit::Undo)] {
+        assert!(matches!(
+            grid_edit(&mut rig, id, edit),
+            Reply::Applied { .. }
+        ));
+    }
+    let before = sync(&mut rig, a1("A1"), a1("A1"));
+    assert!(before.can_undo && before.can_redo);
+    // Within the wire limit, but the second entry exceeds Excel's UTF-16 limit.
+    let bad = paste(&format!("1234567890123\t{}", "x".repeat(32_768)));
+    assert!(matches!(
+        grid_edit(&mut rig, 4, bad),
+        Reply::Failed {
+            code: WebErrorCode::Limit,
+            ..
+        }
+    ));
+    assert_eq!(rig.rev, 3);
+    assert_eq!(sync(&mut rig, a1("A1"), a1("A1")), before);
+    assert!(matches!(
+        grid_edit(&mut rig, 5, GridEdit::Redo { date: None }),
+        Reply::Applied { .. }
+    ));
+    assert_eq!(sync(&mut rig, a1("A1"), a1("A1")).active_display, "4");
+    assert_eq!(sync(&mut rig, a1("B1"), a1("B1")).active_display, "5");
+}
+
+#[test]
+fn paste_refuses_invented_table_headers_and_preserves_prior_history() {
+    let mut book = jadawel_core::edit::EditSession::new_blank(false);
+    book.set_cell_input(0, 0, 1, "a").unwrap();
+    book.set_cell_input(0, 0, 2, "b").unwrap();
+    book.create_table(0, 0, 1, 1, 2, Default::default())
+        .unwrap();
+    let mut rig = open_sheet(book.workbook().sheets[0].clone());
+    for (id, edit) in [
+        (1, paste("prior")),
+        (2, paste("later")),
+        (3, GridEdit::Undo),
+    ] {
+        assert!(matches!(
+            grid_edit(&mut rig, id, edit),
+            Reply::Applied { .. }
+        ));
+    }
+    let before = sync(&mut rig, a1("A1"), a1("C1"));
+    assert!(before.can_undo && before.can_redo);
+    for (id, text) in [(4, "prefix\tb"), (5, "prefix\tx\tx"), (6, "prefix\tx\t")] {
+        assert!(matches!(
+            grid_edit(&mut rig, id, paste(text)),
+            Reply::Failed {
+                code: WebErrorCode::Unsupported,
+                ..
+            }
+        ));
+        assert_eq!(sync(&mut rig, a1("A1"), a1("C1")), before);
+        assert_eq!(rig.rev, 3);
+    }
+    assert!(matches!(
+        grid_edit(&mut rig, 7, GridEdit::Redo { date: None }),
+        Reply::Applied { .. }
+    ));
+    assert_eq!(sync(&mut rig, a1("A1"), a1("A1")).active_raw, "later");
+    assert!(matches!(
+        grid_edit(&mut rig, 8, paste("ok\tb\ta")),
+        Reply::Applied { .. }
+    ));
+    let check = |rig: &mut Rig, names: [&str; 3]| {
+        for (addr, name) in ["A1", "B1", "C1"].into_iter().zip(names) {
+            assert_eq!(sync(rig, a1(addr), a1(addr)).active_raw, name);
+        }
+    };
+    check(&mut rig, ["ok", "b", "a"]);
+    assert!(matches!(
+        grid_edit(&mut rig, 9, GridEdit::Undo),
+        Reply::Applied { .. }
+    ));
+    check(&mut rig, ["later", "a", "b"]);
+    assert!(matches!(
+        grid_edit(&mut rig, 10, GridEdit::Redo { date: None }),
+        Reply::Applied { .. }
+    ));
+    check(&mut rig, ["ok", "b", "a"]);
+}
+
+#[test]
+fn paste_keeps_physical_rows_even_when_the_filter_hides_one() {
+    let mut book = jadawel_core::edit::EditSession::new_blank(false);
+    for (row, value) in ["key", "show", "hide", "show"].into_iter().enumerate() {
+        book.set_cell_input(0, row as u32, 0, value).unwrap();
+    }
+    book.filter_values(0, span("A1:B4"), 0, ["show".to_owned()].into())
+        .unwrap();
+    let sheet = &book.workbook().sheets[0];
+    assert!(sheet.filtered_out(2));
+    let mut rig = open_sheet(sheet.clone());
+    let edit = GridEdit::Paste {
+        at: CellRef::new(1, 1, 1),
+        text: "before\ninside\nafter".into(),
+        date: CivilDate::new(2026, 6, 15).unwrap(),
+    };
+    assert!(matches!(
+        grid_edit(&mut rig, 1, edit),
+        Reply::Applied { next: 1, .. }
+    ));
+    for (row, expected) in [(1, "before"), (2, "inside"), (3, "after"), (4, "")] {
+        let at = CellRef::new(1, row, 1);
+        let Reply::Sheet(SheetReply::Cell(cell)) = rig
+            .send(Request::Sheet(SheetRequest::CellDetail { at }), None)
+            .0
+        else {
+            panic!("missing cell")
+        };
+        assert_eq!(cell.raw, expected);
+    }
+}
+
+#[test]
+fn paste_reserves_redo_against_the_existing_history() {
+    // Three typed edits each keep a little over 5 MiB of this sheet. Adding
+    // six new cells costs little to undo, but their text needs 192 KiB to redo.
+    let line = "x".repeat(32_767) + "\n";
+    let csv = line.repeat(169);
+    let mut rig = Rig::new(JadawelSession::new());
+    let open = Request::Open {
+        format: LocalFormat::Csv,
+        len: csv.len() as u32,
+    };
+    assert!(matches!(
+        rig.send(open, Some(csv.as_bytes())).0,
+        Reply::Opened(_)
+    ));
+    let date = CivilDate::new(2026, 6, 15).unwrap();
+    let apply = |rig: &mut Rig, id, edit| {
+        let Reply::Applied { patch, .. } = grid_edit(rig, id, edit) else {
+            panic!("edit {id} was refused")
+        };
+        patch.fingerprint
+    };
+    let mut prior = Vec::new();
+    for id in 1..=3 {
+        prior.push(apply(
+            &mut rig,
+            id,
+            GridEdit::SetInput {
+                at: CellRef::new(1, 0, 5),
+                raw: id.to_string(),
+                date,
+            },
+        ));
+    }
+    let pasted = apply(
+        &mut rig,
+        4,
+        GridEdit::Paste {
+            at: CellRef::new(1, 0, 1),
+            text: line.repeat(6),
+            date,
+        },
+    );
+    assert_ne!(prior[2], pasted);
+    assert_eq!(apply(&mut rig, 5, GridEdit::Undo), prior[2]);
+    // A refused paste must leave that redo intact.
+    assert!(matches!(
+        grid_edit(
+            &mut rig,
+            6,
+            paste(&format!("first\t{}", "x".repeat(32_768)))
+        ),
+        Reply::Failed {
+            code: WebErrorCode::Limit,
+            ..
+        }
+    ));
+    assert_eq!(apply(&mut rig, 7, GridEdit::Redo { date: None }), pasted);
+    assert_eq!(apply(&mut rig, 8, GridEdit::Undo), prior[2]);
+    assert_eq!(apply(&mut rig, 9, GridEdit::Undo), prior[1]);
+    assert_eq!(apply(&mut rig, 10, GridEdit::Undo), prior[0]);
+}
+
+#[test]
+fn paste_cannot_overwrite_a_merged_follower_or_a_protected_sheet() {
+    for protected in [false, true] {
+        let mut sheet = sheet_with(&["A1"], &["B1:C1"]);
+        sheet.protected = protected;
+        let mut rig = open_sheet(sheet);
+        let before = sync(&mut rig, a1("A1"), a1("A1"));
+        let expected = if protected {
+            WebErrorCode::Permission
+        } else {
+            WebErrorCode::MergeSize
+        };
+        assert!(
+            matches!(grid_edit(&mut rig, 1, paste("2\t3\t4")), Reply::Failed { code, .. } if code == expected)
+        );
+        assert_eq!(rig.rev, 0);
+        assert_eq!(sync(&mut rig, a1("A1"), a1("A1")), before);
+        if !protected {
+            // C1 is not a destination of the shorter first row.
+            assert!(matches!(
+                grid_edit(&mut rig, 2, paste("2\t3\n4\t5\t6")),
+                Reply::Applied { .. }
+            ));
+            assert_eq!(sync(&mut rig, a1("C2"), a1("C2")).active_display, "6");
+        }
+    }
+}
+
 fn fill_down(rig: &mut Rig, id: u8, range: &str) -> Reply {
     let range = span(range);
     let edit = GridEdit::FillRange {

@@ -11,8 +11,10 @@
 
 use super::formula_bar::{EditBase, Entry, FormulaBarState};
 use super::grid::{GridKeyOutcome, JadawelGridState};
+use maktab_protocol::web::frame::MAX_COMMAND_TEXT_BYTES;
+pub use maktab_protocol::web::sheet::MAX_PASTED_CELLS;
 use maktab_protocol::web::sheet::{
-    CellRef, CivilDate, GridEdit, GridNavDirection, GridViewport, SheetId,
+    paste_cells, paste_range, CellRef, CivilDate, GridEdit, GridNavDirection, GridViewport, SheetId,
 };
 use maktab_protocol::web::LocalFormat;
 use std::collections::{BTreeSet, VecDeque};
@@ -170,9 +172,6 @@ impl SheetInput {
     }
 }
 
-/// The most cells one paste fills. A larger paste is refused, and the user is told.
-pub const MAX_PASTED_CELLS: usize = 100_000;
-
 /// Whether pasted text is a block of cells rather than text for one cell.
 pub fn is_cell_block(text: &str) -> bool {
     let body = text
@@ -182,65 +181,15 @@ pub fn is_cell_block(text: &str) -> bool {
     body.contains(['\t', '\n', '\r'])
 }
 
-/// The rows of tab-separated pasted text, as spreadsheets copy it: a final line break ends
-/// the last row, and a field in quotes can hold tabs, line breaks and `""` for a quote.
+/// Decode a clipboard block for callers that need its rows. The queue itself
+/// only measures the fields and keeps the original text until acknowledgement.
 pub fn paste_rows(text: &str) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
-    let mut row = Vec::new();
-    let mut field = String::new();
-    let mut chars = text.chars().peekable();
-    let mut at_start = true;
-    while let Some(c) = chars.next() {
-        match c {
-            '"' if at_start => {
-                // A quoted field, if a quote closes it before the next tab or line.
-                let mut quoted = String::new();
-                let mut closed = false;
-                let mut look = chars.clone();
-                while let Some(q) = look.next() {
-                    if q == '"' {
-                        if look.peek() == Some(&'"') {
-                            look.next();
-                            quoted.push('"');
-                        } else {
-                            closed = matches!(look.peek(), None | Some('\t' | '\n' | '\r'));
-                            break;
-                        }
-                    } else {
-                        quoted.push(q);
-                    }
-                }
-                if closed {
-                    chars = look;
-                    field.push_str(&quoted);
-                } else {
-                    field.push('"');
-                }
-                at_start = false;
-            }
-            '\t' => {
-                row.push(std::mem::take(&mut field));
-                at_start = true;
-            }
-            '\r' | '\n' => {
-                if c == '\r' && chars.peek() == Some(&'\n') {
-                    chars.next();
-                }
-                row.push(std::mem::take(&mut field));
-                rows.push(std::mem::take(&mut row));
-                at_start = true;
-            }
-            other => {
-                if !other.is_control() {
-                    field.push(other);
-                }
-                at_start = false;
-            }
+    for cell in paste_cells(text) {
+        if cell.col == 0 {
+            rows.push(Vec::new());
         }
-    }
-    if !at_start || !field.is_empty() || !row.is_empty() {
-        row.push(field);
-        rows.push(row);
+        rows[cell.row as usize].push(cell.value());
     }
     rows
 }
@@ -266,6 +215,8 @@ pub enum SheetEffect {
     FinishFirst,
     /// Say that the sheet is still busy. The input was not taken.
     Busy,
+    /// No part of the clipboard block was applied.
+    PasteRefused,
     /// Say what was dropped, because an entry before it waits for the user.
     Dropped(Dropped),
 }
@@ -601,12 +552,8 @@ impl JadawelGridState {
             }
         }
         if let SheetInput::Paste(text) = &input {
-            let cells: usize = paste_rows(text).iter().map(Vec::len).sum();
-            if !self.may_type() {
-                return Vec::new();
-            }
-            if cells > MAX_PASTED_CELLS {
-                return vec![SheetEffect::Busy];
+            if !self.may_type() || text.len() > MAX_COMMAND_TEXT_BYTES {
+                return vec![SheetEffect::PasteRefused];
             }
         }
         if formula.editing {
@@ -987,7 +934,7 @@ impl JadawelGridState {
                     out.push(SheetEffect::Sync);
                 }
             }
-            SheetInput::Paste(text) => self.paste(&text, date),
+            SheetInput::Paste(text) => self.paste(text, date, out),
             SheetInput::Save(_) | SheetInput::ExportCsv(_) => {
                 if self.left_out(&input).is_empty() {
                     save_now(&input, out);
@@ -1007,53 +954,25 @@ impl JadawelGridState {
         }
     }
 
-    /// Fill the block from the active cell, then select it. Each cell is its own edit, in
-    /// line before anything that came after the paste. Text never becomes a formula of its
-    /// own, as when it is pasted into one cell.
-    fn paste(&mut self, text: &str, date: CivilDate) {
-        let rows = paste_rows(text);
-        let (top, left) = (self.active_row, self.active_col);
-        let last_row = self.max_rows().saturating_sub(1);
-        let last_col = self.max_cols().saturating_sub(1);
-        let mut steps = Vec::new();
-        let (mut bottom, mut right) = (top, left);
-        for (r, fields) in rows.iter().enumerate() {
-            let Some(row) = top.checked_add(r as u32).filter(|row| *row <= last_row) else {
-                break;
-            };
-            for (c, field) in fields.iter().enumerate() {
-                let Some(col) = left.checked_add(c as u32).filter(|col| *col <= last_col) else {
-                    break;
-                };
-                let raw = if field.starts_with('=') {
-                    format!("'{field}")
-                } else {
-                    field.clone()
-                };
-                let at = CellRef::new(self.active_sheet.0, row, col);
-                steps.push(Step::Resend(GridEdit::SetInput { at, raw, date }));
-                bottom = bottom.max(row);
-                right = right.max(col);
+    /// Resolve the destination only after preceding jumps and edits. One paste
+    /// consumes one worker slot, even when the selection spans many cells.
+    fn paste(&mut self, text: String, date: CivilDate, out: &mut Vec<SheetEffect>) {
+        let at = self.active_cell();
+        let range = paste_range(at, &text)
+            .ok()
+            .filter(|range| range.end_row < self.max_rows() && range.end_col < self.max_cols());
+        let Some(range) = range else {
+            let dropped = self.drop_dependent(None);
+            out.push(SheetEffect::PasteRefused);
+            if dropped.steps() > 0 {
+                out.push(SheetEffect::Dropped(dropped));
             }
-        }
-        if steps.is_empty() {
             return;
-        }
-        steps.push(Step::Input(SheetInput::Select {
-            sheet: None,
-            row: top,
-            col: left,
-            extend: false,
-        }));
-        steps.push(Step::Input(SheetInput::Select {
-            sheet: None,
-            row: bottom,
-            col: right,
-            extend: true,
-        }));
-        for step in steps.into_iter().rev() {
-            self.queue.steps.push_front(step);
-        }
+        };
+        self.send(GridEdit::Paste { at, text, date }, out);
+        self.select_cell(range.start_row, range.start_col, false);
+        self.select_cell(range.end_row, range.end_col, true);
+        out.push(SheetEffect::Sync);
     }
 
     fn ask(
@@ -1265,7 +1184,6 @@ impl JadawelGridState {
     /// The cells whose entries were not made and are not in the file this input saves, each
     /// once. A CSV file has only its own sheet.
     fn left_out(&self, save: &SheetInput) -> Vec<CellRef> {
-        // A paste can be refused in very many cells.
         let mut seen = BTreeSet::new();
         self.queue
             .refused

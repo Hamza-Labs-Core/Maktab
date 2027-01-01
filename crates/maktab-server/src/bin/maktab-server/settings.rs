@@ -216,6 +216,7 @@ impl Reader<'_> {
             outbox: Arc::new(outbox),
             operators,
             organization_secret,
+            now: std::time::Instant::now,
         })
     }
 

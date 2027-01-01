@@ -429,6 +429,7 @@ pub struct Texts {
     pub sheet_protected_edit_refused: String,
     pub sheet_finish_first: String,
     pub sheet_busy: String,
+    pub sheet_paste_refused: String,
     pub sheet_refused_entry: String,
     pub sheet_refused_cell_holds: String,
     pub sheet_refused_count: String,

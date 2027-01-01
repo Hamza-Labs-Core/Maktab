@@ -100,7 +100,8 @@ impl Journal {
                 std::mem::size_of::<Command>() + Self::heap(command)
             }
             Command::Grid(edit) => match edit {
-                maktab_protocol::web::sheet::GridEdit::SetInput { raw, .. } => raw.capacity(),
+                maktab_protocol::web::sheet::GridEdit::SetInput { raw, .. }
+                | maktab_protocol::web::sheet::GridEdit::Paste { text: raw, .. } => raw.capacity(),
                 _ => 0,
             },
         }

@@ -166,7 +166,7 @@ export function stagedDocument(dir: string, engine: string): TransferAsset[] {
         !pack.path.startsWith(`/assets/pack-${pack.id}.` + pack.brSha256.slice(0, 12))) {
       throw Error("Pack does not match its manifest entry: " + pack.path);
     }
-    // Already Brotli-9 inside the container, so the transfer is the file itself.
+    // Already Brotli-compressed, so the transfer is the file itself.
     assets.push({ path: pack.path, encodedBytes: bytes.length, kind: "doc-font-pack" });
   }
   if (assets.length !== 1 + wanted.length) throw Error("Expected exactly these packs: " + wanted.join(", "));

@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { BROWSER_HEADERS, WEBSITE_URL, checkShell, checkWebsite } from "../scripts/check-live.ts";
 import { minifyCss, stageRelease } from "../scripts/stage-release.ts";
 import { BASE_FACES, sealPack, WEIGHTS_FACES } from "../scripts/build-pack.ts";
-import { brotliDecompressSync } from "node:zlib";
+import { brotliCompressSync, brotliDecompressSync, constants } from "node:zlib";
 import { stagedLauncher } from "../../../tests/web/measure-transfer.ts";
 import { describe, it } from "node:test";
 import {
@@ -469,7 +469,9 @@ it("fails closed on ASSETS errors, HTML fallbacks and every HEAD error", async (
 it("builds font pack containers with the exact layout the worker parses and verifies", () => {
   const data = [Buffer.from("synthetic-face-one"), Buffer.from("face-two"), Buffer.from("signs")];
   const tags = [1, 2, 9];
-  const built = sealPack("base", 1, 7, BASE_FACES.map((input, index) => ({ input, data: data[index] })));
+  const faces = BASE_FACES.map((input, index) => ({ input, data: data[index] }));
+  const built = sealPack("base", 1, 7, faces);
+  assert.deepEqual(sealPack("base", 1, 7, faces).compressed, built.compressed);
   const raw = built.raw;
   const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
   // Head: magic, schema, pack, version, face count.
@@ -489,6 +491,12 @@ it("builds font pack containers with the exact layout the worker parses and veri
   });
   assert.equal(offset, raw.length, "faces are contiguous and nothing trails them");
   // The descriptor pins both the compressed and the raw bytes.
+  const baseline = brotliCompressSync(raw, { params: {
+    [constants.BROTLI_PARAM_QUALITY]: 9,
+    [constants.BROTLI_PARAM_LGWIN]: 22,
+    [constants.BROTLI_PARAM_SIZE_HINT]: raw.length,
+  } });
+  assert.ok(built.compressed.length <= baseline.length);
   assert.deepEqual(brotliDecompressSync(built.compressed), raw);
   assert.deepEqual(built.descriptor, { id: "base", schema: 1, version: 7, brLen: built.compressed.length,
     rawLen: raw.length, brSha256: digest(built.compressed), rawSha256: digest(raw) });

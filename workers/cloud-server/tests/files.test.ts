@@ -67,6 +67,26 @@ test("deleted text, comments, notes and properties of a file are never read",asy
   assert.deepEqual(deck.nodes.slice(1).map((n:any)=>[n.attrs.at,n.attrs.size,n.attrs.angle]),[["1,2","3,4",undefined],["120,20","20,40","90"]]);
 });
 
+// crates/maktab-server/tests/native_review.rs holds the regional server to the same limits.
+test("a cell keeps every run, however many there are",async()=>{
+  const pair="<w:r><w:rPr><w:b/></w:rPr><w:t>a</w:t></w:r><w:r><w:t>b</w:t></w:r>";
+  const {nodes}=await read(word("<w:tbl><w:tr><w:tc><w:p>"+pair.repeat(100000)+"</w:p></w:tc></w:tr></w:tbl>"),"docx");
+  assert.equal(nodes[1].runs.length,200000);
+  assert.equal(nodes[1].text,"ab".repeat(100000));
+  assert.deepEqual(nodes[1].runs.slice(-2),[{text:"a",marks:{bold:"true"}},{text:"b",marks:{}}]);
+});
+
+test("the model stops at five digits of columns and rows and at 1000 units of a style",async()=>{
+  const wide=(span:number)=>`<w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="${span}"/></w:tcPr><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>`;
+  const rows=(empty:number)=>`<w:tbl>${"<w:tr/>".repeat(empty)}<w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>`;
+  const named=(name:string)=>`<w:p><w:pPr><w:pStyle w:val="${name}"/></w:pPr></w:p>`;
+  const create=async(body:string)=>Model.create(loro,crypto.randomUUID(),await read(word(body),"docx"));
+  for(const body of [wide(99999),rows(99999),named("س".repeat(1000)),named("\u{1f600}".repeat(500))]) await create(body);
+  for(const body of [wide(100000),rows(100000),named("س".repeat(1001)),named("\u{1f600}".repeat(500)+"a")])
+    await assert.rejects(create(body),{message:"protected"});
+  await assert.rejects(create("<w:tbl><w:tr><w:tc><w:tbl/><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>a</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"),{message:"invalid"});
+});
+
 test("shared formulas, dates and text that looks like a formula read as a person would type them",async()=>{
   assert.deepEqual([shift("SUM(A1:B$2)+$C3*2",1,1),shift('IF(A1="A1",Sheet2!B2,LOG10(C3))',2,0),shift("A1",-1,0)],
     ["SUM(B2:C$2)+$C4*2",'IF(A3="A1",Sheet2!B4,LOG10(C5))',"#REF!"]);

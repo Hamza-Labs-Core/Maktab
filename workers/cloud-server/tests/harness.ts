@@ -13,6 +13,7 @@ export const origin="https://example.test";
 /** What a room asks of its database and blob store. */
 export class MemoryStore {
   row:any; entries:any[]=[]; blobs=new Map<number,Uint8Array>(); signedOut=new Set<string>(); fail=""; trash=false;
+  original?:Uint8Array;
   versionRows:any[]=[]; events:any[]=[]; mentions:{subject:string,thread:string,comment:string,seen:boolean}[]=[];
   /** Runs right before the next commit: what somebody else does to the database meanwhile. */
   race:(()=>void)|null=null;
@@ -38,6 +39,7 @@ export class MemoryStore {
   async read(){ this.trip("read"); return this.trash?null:structuredClone(this.row); }
   async signedIn(digests:string[]){ return new Set(digests.filter(d=>!this.signedOut.has(d))); }
   async base(rev:number){ return this.blobs.get(rev)!.slice(); }
+  async source(){ return this.original!.slice(); }
   async since(rev:number,limit:number){ return this.entries.filter(e=>e.rev>rev).slice(0,limit); }
   async find(id:string){ const e=this.entries.find(e=>e.id===id); return e?{rev:e.rev,subject:e.subject,update:e.update}:null; }
   async writer(peer:number){ return this.entries.find(e=>e.peer===peer)?.subject??null; }

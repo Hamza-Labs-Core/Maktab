@@ -2,14 +2,14 @@
 //! state, identity lookup or account action lives here.
 
 use super::discovery::{DiscoveryCache, KeyLookupError};
+use super::hamza::{opaque_id, Object};
 use maktab_crypto::{jose::parse_compact_set, SecretString};
 use maktab_protocol::auth::{
     registered_client, AuthEnvironment, Issuer, RegisteredClient, UnixTime, MAX_CLOCK_SKEW_SECS,
 };
 use maktab_protocol::HomeRegion;
-use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
-use serde::{Deserialize, Deserializer};
-use std::{fmt, marker::PhantomData, sync::Arc};
+use serde::Deserialize;
+use std::{fmt, sync::Arc};
 use uuid::{Uuid, Variant};
 
 /// Auth signs each delivery attempt anew, including retries.
@@ -185,17 +185,6 @@ struct Export {
     export_id: String,
 }
 
-fn opaque_id(value: String) -> Result<SecretString, VerificationError> {
-    if !(1..=255).contains(&value.len())
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_graphic() && byte != b'@')
-    {
-        return Err(VerificationError::InvalidToken);
-    }
-    Ok(SecretString::new(value))
-}
-
 impl Event {
     fn validate(
         self,
@@ -210,7 +199,9 @@ impl Event {
             {
                 return Ok(AccountEvent::Verification);
             }
-            SubjectId::IssSub { iss, sub } if iss == registration.issuer => opaque_id(sub)?,
+            SubjectId::IssSub { iss, sub } if iss == registration.issuer => {
+                opaque_id(sub).ok_or(InvalidToken)?
+            }
             _ => return Err(InvalidToken),
         };
         Ok(match self {
@@ -226,33 +217,9 @@ impl Event {
             Self::Purged(_) => AccountEvent::Purged { auth_user_id },
             Self::ExportRequested(Object(body)) => AccountEvent::ExportRequested {
                 auth_user_id,
-                export_id: opaque_id(body.export_id)?,
+                export_id: opaque_id(body.export_id).ok_or(InvalidToken)?,
             },
             Self::Verification(_) => return Err(InvalidToken),
         })
-    }
-}
-
-// Serde also accepts positional arrays for structs. Require JSON objects for
-// nested records without collecting a Value map that would erase duplicates.
-struct Object<T>(T);
-
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct ObjectVisitor<T>(PhantomData<T>);
-
-        impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
-            type Value = Object<T>;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("an object")
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
-            }
-        }
-
-        deserializer.deserialize_map(ObjectVisitor(PhantomData))
     }
 }

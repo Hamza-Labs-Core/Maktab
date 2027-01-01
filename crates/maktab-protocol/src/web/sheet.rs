@@ -431,6 +431,105 @@ impl GridFillDirection {
     }
 }
 
+/// Maximum number of actual fields in a pasted block, including empty fields.
+pub const MAX_PASTED_CELLS: usize = 100_000;
+
+/// A field borrowed from the clipboard. Checking the shape of a block needs no allocations.
+pub struct PasteCell<'a> {
+    pub row: u32,
+    pub col: u32,
+    text: &'a str,
+    quoted: bool,
+}
+
+impl PasteCell<'_> {
+    /// Decode the field as plain text. A quoted field can contain tabs and newlines.
+    pub fn value(&self) -> String {
+        if self.quoted {
+            self.text.replace("\"\"", "\"")
+        } else {
+            self.text.chars().filter(|c| !c.is_control()).collect()
+        }
+    }
+}
+
+/// Parse spreadsheet TSV in logical order. A final line break terminates the last row.
+/// A malformed opening quote is ordinary text, as in the single-field fallback.
+pub fn paste_cells(text: &str) -> impl Iterator<Item = PasteCell<'_>> {
+    let mut rest = text;
+    let mut more = !text.is_empty();
+    let (mut row, mut col) = (0, 0);
+    core::iter::from_fn(move || {
+        if !more {
+            return None;
+        }
+        let mut quoted = false;
+        let mut field = rest;
+        if let Some(body) = rest.strip_prefix('"') {
+            let mut tail = body;
+            while let Some((_, after)) = tail.split_once('"') {
+                if let Some(next) = after.strip_prefix('"') {
+                    tail = next;
+                } else {
+                    if after.is_empty() || after.starts_with(['\t', '\r', '\n']) {
+                        field = &body[..body.len() - after.len() - 1];
+                        rest = after;
+                        quoted = true;
+                    }
+                    break;
+                }
+            }
+        }
+        if !quoted {
+            let end = rest.find(['\t', '\r', '\n']).unwrap_or(rest.len());
+            (field, rest) = rest.split_at(end);
+        }
+        let cell = PasteCell {
+            row,
+            col,
+            text: field,
+            quoted,
+        };
+        if let Some(next) = rest.strip_prefix('\t') {
+            rest = next;
+            col += 1;
+        } else {
+            rest = rest
+                .strip_prefix("\r\n")
+                .or_else(|| rest.get(1..))
+                .unwrap_or_default();
+            more = !rest.is_empty();
+            row += 1;
+            col = 0;
+        }
+        Some(cell)
+    })
+}
+
+/// Validate the complete block before accepting a journal entry. Ragged rows leave
+/// missing fields alone, but even their longest row must fit at the destination.
+pub fn paste_range(at: CellRef, text: &str) -> Result<GridRange, WebErrorCode> {
+    if text.is_empty() || at.sheet.0 == 0 || at.sheet.0 as usize > MAX_SHEETS_SUMMARY {
+        return Err(WebErrorCode::BadFrame);
+    }
+    if text.len() > MAX_COMMAND_TEXT_BYTES || at.row.0 >= MAX_GRID_ROWS || at.col.0 >= MAX_GRID_COLS
+    {
+        return Err(WebErrorCode::Limit);
+    }
+    let mut range = GridRange::spanning((at.row.0, at.col.0), (at.row.0, at.col.0));
+    for (i, cell) in paste_cells(text).enumerate() {
+        if i >= MAX_PASTED_CELLS
+            || cell.row >= MAX_GRID_ROWS - at.row.0
+            || cell.col >= MAX_GRID_COLS - at.col.0
+        {
+            return Err(WebErrorCode::Limit);
+        }
+        range.end_row = at.row.0 + cell.row;
+        range.end_col = range.end_col.max(at.col.0 + cell.col);
+    }
+    Ok(range)
+}
+
 /// Journaled spreadsheet mutations carried in [`super::frame::Command::Grid`] (wire tag `7`).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum GridEdit {
@@ -438,6 +537,12 @@ pub enum GridEdit {
     SetInput {
         at: CellRef,
         raw: String,
+        date: CivilDate,
+    },
+    /// Untrusted clipboard TSV, one journal entry and one civil date for the whole block.
+    Paste {
+        at: CellRef,
+        text: String,
         date: CivilDate,
     },
     /// Explicitly recalculate all formulas in the workbook on the carried civil date.
@@ -475,6 +580,7 @@ impl GridEdit {
             Self::SetInput { raw, date, .. } => {
                 raw.len() <= MAX_FORMULA_INPUT_BYTES && date.is_valid()
             }
+            Self::Paste { at, text, date } => date.is_valid() && paste_range(*at, text).is_ok(),
             Self::Recalculate { date } => date.is_valid(),
             Self::Undo => true,
             Self::Redo { date } => date.is_none_or(CivilDate::is_valid),
@@ -488,6 +594,12 @@ impl GridEdit {
                 w.u8(1);
                 at.write(w);
                 w.str(raw);
+                date.write(w);
+            }
+            Self::Paste { at, text, date } => {
+                w.u8(7);
+                at.write(w);
+                w.str(text);
                 date.write(w);
             }
             Self::Recalculate { date } => {
@@ -546,6 +658,13 @@ impl GridEdit {
                 raw: r.string(MAX_FORMULA_INPUT_BYTES)?,
                 date: CivilDate::read(r)?,
             },
+            7 => {
+                let at = CellRef::read(r)?;
+                let text = r.string(MAX_COMMAND_TEXT_BYTES)?;
+                let date = CivilDate::read(r)?;
+                paste_range(at, &text)?;
+                Self::Paste { at, text, date }
+            }
             2 => Self::Recalculate {
                 date: CivilDate::read(r)?,
             },
@@ -1409,5 +1528,86 @@ impl SheetReply {
             5 => Self::Edge(GridEdge::read(r)?),
             _ => return Err(WebErrorCode::BadFrame),
         })
+    }
+}
+
+#[cfg(test)]
+mod paste_tests {
+    use super::*;
+    use crate::web::frame::{Command, Op};
+
+    #[test]
+    fn clipboard_fields_preserve_quotes_ragged_rows_and_trailing_blanks() {
+        let fields = paste_cells("a\tb\r\n=1\t\"two\nlines\"\n\"x\ty\"\t\"a\"\"b\"\r\n\"x\ty\nb\t")
+            .map(|cell| (cell.row, cell.col, cell.value()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            fields,
+            [
+                (0, 0, "a"),
+                (0, 1, "b"),
+                (1, 0, "=1"),
+                (1, 1, "two\nlines"),
+                (2, 0, "x\ty"),
+                (2, 1, "a\"b"),
+                (3, 0, "\"x"),
+                (3, 1, "y"),
+                (4, 0, "b"),
+                (4, 1, ""),
+            ]
+            .map(|(r, c, s)| (r, c, String::from(s)))
+        );
+        assert_eq!(
+            paste_range(CellRef::new(1, 3, 5), "a\t\nb").unwrap(),
+            GridRange::spanning((3, 5), (4, 6))
+        );
+    }
+
+    #[test]
+    fn paste_limits_apply_to_the_sender_and_journal_decoder() {
+        let date = CivilDate::new(2024, 2, 29).unwrap();
+        let at = CellRef::new(1, 0, 0);
+        let check = |at, text: String, date, valid| {
+            let edit = GridEdit::Paste { at, text, date };
+            assert_eq!(edit.is_within_limits(), valid);
+            let op = Op {
+                id: [7; 16],
+                command: Command::Grid(edit),
+            };
+            let bytes = op.to_bytes();
+            if valid {
+                assert_eq!(Op::from_bytes(&bytes), Ok(op));
+                assert!(Op::from_bytes(&bytes[..bytes.len() - 1]).is_err());
+            } else {
+                assert!(Op::from_bytes(&bytes).is_err());
+            }
+        };
+        check(at, "أ\t\"b\nc\"".into(), date, true);
+        check(at, "\n".repeat(MAX_PASTED_CELLS), date, true);
+        check(at, "\n".repeat(MAX_PASTED_CELLS + 1), date, false);
+        check(at, "x".repeat(MAX_COMMAND_TEXT_BYTES), date, true);
+        check(at, "x".repeat(MAX_COMMAND_TEXT_BYTES + 1), date, false);
+        check(at, String::new(), date, false);
+        check(at, "a\tb".into(), CivilDate { day: 30, ..date }, false);
+        check(CellRef::new(0, 0, 0), "1\t2".into(), date, false);
+        check(CellRef::new(1, u32::MAX, 0), "1\n2".into(), date, false);
+        check(
+            CellRef::new(1, MAX_GRID_ROWS - 1, 0),
+            "1\n2".into(),
+            date,
+            false,
+        );
+        check(
+            CellRef::new(1, 0, MAX_GRID_COLS - 1),
+            "1\n2\t3".into(),
+            date,
+            false,
+        );
+        check(
+            CellRef::new(1, MAX_GRID_ROWS - 1, MAX_GRID_COLS - 2),
+            "1\t2".into(),
+            date,
+            true,
+        );
     }
 }
