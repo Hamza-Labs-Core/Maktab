@@ -4,6 +4,10 @@
 
 > Unified Arabic-first, bilingual (RTL/LTR), Rust-powered productivity, collaboration, and e-signature platform across **Web (WASM)**, **Desktop (Windows/macOS/Linux)**, and **Mobile (iOS/Android)** — uniting **Wathaeq** (PDF), **Nosos** (Docs), **Jadawel** (Sheets), **Shara2e7** (Slides), **Rosoom** (Diagrams), **Maktab Sign / توقيع** (DocuSign parity), and **Bareed** email integration.
 
+## License
+
+Maktab's first-party source code in this repository is licensed under the [Mozilla Public License 2.0](LICENSE) (SPDX identifier `MPL-2.0`). This covers the server, shared libraries, web, desktop and mobile clients, workers and development tools. Third-party code and assets, including bundled fonts, retain their own licenses and notices.
+
 ## Documentation Structure
 
 - [`docs/spec/`](docs/spec/) — Frozen architecture, KSA/`me.` sovereignty & compliance, and Office Collab + DocuSign parity specifications.

@@ -2,6 +2,7 @@
 name = "maktab-slint"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 links = "maktab_slint_v1"
 include = ["src/**", "ui/**", "i18n/**", "build.rs", "tests/**", "README.md"]
