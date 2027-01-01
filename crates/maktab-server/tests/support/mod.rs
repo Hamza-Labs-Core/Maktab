@@ -43,7 +43,6 @@ use uuid::Uuid;
 /// Fixed fake-clock start (2030-03-17).
 pub const START_TIME: u64 = 1_900_000_000;
 pub const FIRST_KID: &str = "synthetic-key-1";
-pub const REGISTERED_REGIONS: [HomeRegion; 3] = [HomeRegion::MeKsa, HomeRegion::Eu, HomeRegion::Us];
 
 /// 32 random bytes as base64url, generated at runtime.
 pub fn random_token() -> String {
@@ -176,6 +175,7 @@ struct IdpState {
 
 /// In-process stand-in for `https://auth{,.stage,.qa}.hamzalabs.dev`.
 pub struct FakeIdp {
+    region: HomeRegion,
     environment: AuthEnvironment,
     issuer: String,
     client_id: String,
@@ -185,13 +185,19 @@ pub struct FakeIdp {
 }
 
 impl FakeIdp {
-    pub fn new(environment: AuthEnvironment, clock: Arc<ManualClock>, client_secret: &str) -> Self {
+    pub fn new(
+        environment: AuthEnvironment,
+        region: HomeRegion,
+        clock: Arc<ManualClock>,
+        client_secret: &str,
+    ) -> Self {
         let mut private_keys = HashMap::new();
         private_keys.insert(String::from(FIRST_KID), signing_key());
         Self {
             environment,
             issuer: String::from(environment.issuer_url()),
-            client_id: String::from(environment.maktab_web_client_id()),
+            region,
+            client_id: String::from(environment.maktab_web_client_id(region).unwrap()),
             client_secret: String::from(client_secret),
             clock,
             state: Mutex::new(IdpState {
@@ -399,9 +405,10 @@ impl FakeIdp {
         assert_eq!(params["code_challenge"].len(), 43);
         assert!(params["scope"].split(' ').any(|scope| scope == "openid"));
         let redirect = params["redirect_uri"].clone();
-        assert!(REGISTERED_REGIONS
-            .iter()
-            .any(|region| self.environment.callback_uri(*region) == Some(redirect.as_str())));
+        assert_eq!(
+            self.environment.callback_uri(self.region),
+            Some(redirect.as_str())
+        );
         let code = random_token();
         self.state().codes.insert(
             code.clone(),
@@ -716,7 +723,12 @@ impl Harness {
         ));
         let streams = Arc::new(InMemoryStreams::default());
         let client_secret = random_token();
-        let idp = Arc::new(FakeIdp::new(environment, clock.clone(), &client_secret));
+        let idp = Arc::new(FakeIdp::new(
+            environment,
+            region,
+            clock.clone(),
+            &client_secret,
+        ));
         let root = SecretBytes::random(&OsRandom, 32).unwrap();
         let runtime = AuthRuntime {
             keys: Arc::new(RegionalKeyring::from_root(region, &root).unwrap()),

@@ -63,7 +63,7 @@ impl RelyingPartyConfig {
         Some(Self {
             site: RegionalSite::new(environment, region)?,
             issuer: Issuer::registered(environment),
-            client_id: ClientId::registered(environment),
+            client_id: ClientId::registered(environment, region)?,
             redirect: RegisteredUri::callback(environment, region)?,
             client_secret,
             scopes: vec!["openid"],
@@ -846,7 +846,7 @@ mod tests {
 
     #[test]
     fn audience_rules() {
-        let client = ClientId::registered(AuthEnvironment::Qa);
+        let client = ClientId::registered(AuthEnvironment::Qa, HomeRegion::Eu).unwrap();
         let id = client.as_str();
         let single = Value::from(id);
         let many = serde_json::json!([id, "other"]);
@@ -873,7 +873,7 @@ mod tests {
         )
         .unwrap();
         let request = config.client_post("https://auth.stage.hamzalabs.dev/token", &[("a", "b")]);
-        let expected = STANDARD.encode("3da0623a-7bd1-5ca0-a090-22b3f7ab1e45:s3cr%3Aet");
+        let expected = STANDARD.encode("7c8f4aee-569a-4343-975a-068915691bff:s3cr%3Aet");
         assert_eq!(
             request.header("authorization"),
             Some(format!("Basic {expected}").as_str())

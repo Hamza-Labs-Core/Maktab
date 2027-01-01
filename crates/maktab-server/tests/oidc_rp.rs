@@ -61,7 +61,7 @@ fn golden_s256_vector_and_registered_authorization_request() {
     assert_eq!(started.param("response_type"), "code");
     assert_eq!(
         started.param("client_id"),
-        "d5f3e0f8-96bf-5421-8aa3-dfea26d18df1"
+        "f1f371d7-6894-41f8-b7b9-5e37d1eaa26a"
     );
     assert_eq!(
         started.param("redirect_uri"),
@@ -354,7 +354,9 @@ fn rejects_wrong_algorithms_curves_embedded_keys_and_ambiguous_kids() {
 fn rejects_wrong_issuer_audience_nonce_times_assurance_and_sid() {
     let harness = Harness::new();
     let now = START_TIME;
-    let client = AuthEnvironment::Qa.maktab_web_client_id();
+    let client = AuthEnvironment::Qa
+        .maktab_web_client_id(HomeRegion::Eu)
+        .unwrap();
     let cases = [
         (
             "iss",
@@ -912,13 +914,18 @@ fn discovery_is_pinned_to_the_configured_issuer() {
 
 #[test]
 fn environments_and_regions_use_their_registered_clients() {
+    let mut seen = std::collections::HashSet::new();
     for environment in AuthEnvironment::ALL {
         for region in [HomeRegion::MeKsa, HomeRegion::Eu, HomeRegion::Us] {
             let harness = Harness::with(environment, region, OrgIdentityMode::DefaultHamzaSso);
             let started = harness.start(ReturnRoute::Home).unwrap();
+            assert!(
+                seen.insert(started.param("client_id")),
+                "reused client for {environment:?}/{region:?}"
+            );
             assert_eq!(
                 started.param("client_id"),
-                environment.maktab_web_client_id()
+                environment.maktab_web_client_id(region).unwrap()
             );
             assert_eq!(
                 Some(started.param("redirect_uri").as_str()),
@@ -927,6 +934,7 @@ fn environments_and_regions_use_their_registered_clients() {
             assert!(started
                 .location
                 .starts_with(&format!("{}/authorize?", environment.issuer_url())));
+            harness.login(ReturnRoute::Home).unwrap();
         }
     }
     assert!(
