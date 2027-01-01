@@ -5,7 +5,7 @@
 use crate::collab::checkpoint::RoomScope;
 use crate::collab::crypto::{sha256_digest, RoomCipherKey};
 use crate::collab::wal::{
-    canonical_request_hash, RoomRow, RoomWalStore, WalChangeRow, WalCommitInput,
+    canonical_request_hash, PeerHighWater, RoomRow, RoomWalStore, WalChangeRow, WalCommitInput,
 };
 use maktab_collab::engine::{CollabEngine, EngineCapabilities, EngineConfig};
 use maktab_collab::open_engine;
@@ -507,6 +507,14 @@ pub fn prepare_offer_pair(
             return reject(WireErrorCode::DuplicateConflict);
         }
         peer_counter
+    } else if offer.peer_counter == Some(0)
+        && room.codec == maktab_protocol::collab::Codec::LoroV1
+        && hwm == PeerHighWater::default()
+    {
+        // A browser numbers its changes by the clock that they start at, so the first one of a
+        // writer is 0. Kept as 1 it would refuse the next one after a change of one operation.
+        // Once anything of the writer is committed, this is no longer its first change.
+        0
     } else {
         hwm.last_counter.saturating_add(1)
     };
