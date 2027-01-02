@@ -172,8 +172,9 @@ export function mount({loro,wasm,recovery},launch) {
       const {message:code}=error;
       if(code==="401") signed(false);
       say(wrong(code),...code==="401"?[signin]:[]);
-      // An owner can only invite an account that they can name.
-      if(code==="403") api("/v1/live").then(({subject})=>message.append(" ",tr("Your account ID: ","معرّف حسابك: "),el("code",subject)),()=>{ signin.hidden=false; message.append(" ",signin); });
+      // An owner can only invite an account that they can name. By then the line may say something else.
+      const said=message.firstChild, more=(...parts)=>said===message.firstChild && message.append(" ",...parts);
+      if(code==="403") api("/v1/live").then(({subject})=>more(tr("Your account ID: ","معرّف حسابك: "),el("code",subject)),()=>{ signin.hidden=false; more(signin); });
     }
   };
   // The same for what stands in a window over the panel, where the line above is covered.
@@ -729,8 +730,20 @@ export function mount({loro,wasm,recovery},launch) {
     password.autocomplete="new-password";
     const week=new Date(Date.now()+7*864e5);
     expiry.value=new Date(week-week.getTimezoneOffset()*60000).toISOString().slice(0,16);
-    const room=session;
-    const ask=(leaf,body)=>api("/v1/live/"+room.id+"/"+leaf,body);
+    // These belong to this document and to the account that opened it. Once it is closed, what is
+    // on the screen is about something else: nothing is sent, and a late answer says nothing there.
+    const room=session, here=()=>room===session && !room.frozen && room.role==="owner";
+    const act=fn=>{
+      const go=run(async()=>{ try { await fn(); } catch(error) { if(here()) throw error; } });
+      return async()=>{ if(here()) await go(); };
+    };
+    const ask=async(leaf,body,still)=>{
+      const check=()=>{ if(!here()) throw Error("409"); still?.(); };
+      check();
+      const made=await room.ask(leaf,body,check);
+      if(!here()) throw Error("409");
+      return made;
+    };
     const field=control=>{
       const row=el("label",control.getAttribute("aria-label"));
       row.append(control);
@@ -753,12 +766,11 @@ export function mount({loro,wasm,recovery},launch) {
     address.append(url);
     result.hidden=true;
     result.append(notice,address,copy);
-    const grant=leaf=>run(async()=>{
+    const grant=leaf=>act(async()=>{
       const expires=Date.parse(expiry.value);
       if(!(expires>Date.now())) return expiry.focus();
       if(leaf==="invite" && !subject.value.trim()) return subject.focus();
       const made=await ask(leaf,leaf==="link"?{expires,...password.value && {password:password.value}}:{expires,subject:subject.value.trim(),role:role.value});
-      if(room!==session || room.frozen || room.role!=="owner") return;
       password.value="";
       result.hidden=false;
       notice.textContent=made.link?tr("View link created","أُنشئ رابط العرض"):tr("Invite created","أُنشئت الدعوة");
@@ -767,19 +779,19 @@ export function mount({loro,wasm,recovery},launch) {
       url.select();
       if(made.link) {
         const row=el("p",tr("View link until ","رابط عرض حتى ")+new Date(expires).toLocaleString(document.documentElement.lang));
-        row.append(" ",action(tr("Revoke link","إلغاء الرابط"),run(async()=>{ await ask("revoke",{link:made.link}); row.remove(); if(url.value===made.url){url.value="";result.hidden=true;} })));
+        row.append(" ",action(tr("Revoke link","إلغاء الرابط"),act(async()=>{ await ask("revoke",{link:made.link}); row.remove(); if(url.value===made.url){url.value="";result.hidden=true;} })));
         links.append(row);
       }
     });
-    const stop=action(tr("Save and stop sharing","حفظ وإيقاف المشاركة"),run(async()=>{
-      if(session.status!=="saved") throw Error("409");
-      const {rev}=session;
-      const end=run(async()=>{ if(room!==session || room.status!=="saved" || room.rev!==rev) throw Error("409"); await ask("stop",{savedRev:rev}); });
-      if(await keep()) await end();
-      else say(tr("Check that the file is in your downloads.","تأكّد من وجود الملف في التنزيلات."),action(tr("I have the file. Stop sharing","لديّ الملف. أوقف المشاركة"),end));
+    const stop=action(tr("Save and stop sharing","حفظ وإيقاف المشاركة"),act(async()=>{
+      const {rev}=room, same=()=>{ if(room.status!=="saved" || room.rev!==rev) throw Error("409"); };
+      same();
+      const end=act(()=>ask("stop",{savedRev:rev},same)), safe=await keep();
+      if(safe) await end();
+      else if(here()) say(tr("Check that the file is in your downloads.","تأكّد من وجود الملف في التنزيلات."),action(tr("I have the file. Stop sharing","لديّ الملف. أوقف المشاركة"),end));
     }));
     const account=input(tr("Account ID","معرّف الحساب"));
-    revoke.append(field(account),action(tr("Revoke access","إلغاء الصلاحية"),run(async()=>{
+    revoke.append(field(account),action(tr("Revoke access","إلغاء الصلاحية"),act(async()=>{
       if(!account.value.trim()) return account.focus();
       await ask("revoke",{subject:account.value.trim()});
       account.value="";

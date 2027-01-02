@@ -10,7 +10,14 @@ const terms=()=>[[1,tr("1 day","يوم واحد")],[7,tr("7 days","٧ أيام")
 
 export function openAccess({panel,ctx,run}) {
   const {session}=ctx, view=windowOf(panel,"share-dialog",tr("Share this document","مشاركة هذا المستند")), {body}=view;
-  const ask=(leaf,to)=>session.ask(leaf,to);
+  // Once the document is closed, a late answer is not for whoever is here now.
+  const open=()=>{ if(session.frozen) throw new DOMException("","AbortError"); };
+  const ask=async(leaf,to)=>{
+    open();
+    const answer=await session.ask(leaf,to);
+    open();
+    return answer;
+  };
   const who=field(tr("Account ID","معرّف الحساب")), role=pick(tr("Role","الدور"),roles(),"viewer"), ends=pick(tr("Access ends in","تنتهي الصلاحية بعد"),terms(),7);
   who.dir="ltr";
   who.autocomplete="off";

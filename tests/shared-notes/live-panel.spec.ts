@@ -2405,6 +2405,142 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(alice,page);
   });
 
+  for(const lang of ["en","ar"]) await t.test("the side panel shares for the account that opened the document, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("nosos",fixture("Loom Yard.docx")), {store,sockets}=server.rooms.get(id);
+    await first.close();
+    // Erin is called the same by another provider, and may edit this document herself.
+    server.grant(id,"erin","editor");
+    server.grant(id,"dora","viewer");
+    server.namesakes("alice","erin");
+    const page=await person("alice",lang,"nosos","#live/"+id);
+    await saved(page);
+    const words=ar?{room:"الغرفة",people:"الأشخاص",invites:"دعوة",account:"معرّف الحساب",invite:"دعوة",invited:"أُنشئت الدعوة",link:"إنشاء رابط عرض",linked:"أُنشئ رابط العرض",
+      unlink:"إلغاء الرابط",revoke:"إلغاء الصلاحية",revoked:"أُلغيت الصلاحية",stop:"حفظ وإيقاف المشاركة",sure:"لديّ الملف. أوقف المشاركة",other:"سُجّل الدخول الآن بحساب آخر.",again:"فتح المستند من جديد"}:
+      {room:"Room",people:"People",invites:"Invite",account:"Account ID",invite:"Invite",invited:"Invite created",link:"Create view link",linked:"View link created",
+      unlink:"Revoke link",revoke:"Revoke access",revoked:"Access revoked",stop:"Save and stop sharing",sure:"I have the file. Stop sharing",other:"Another account is signed in now.",again:"Open the document again"};
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const given=()=>JSON.stringify([store.row.policy,store.events.length,store.trash]), policy=()=>store.row.policy;
+    const pane=page.getByRole("tabpanel"), address=page.locator('dialog input[type="url"]'), line=page.locator(".live-message");
+    /** The document is gone, and the only thing that is said is why, with the way back. */
+    const closed=async()=>{
+      await line.filter({hasText:words.other}).waitFor();
+      await button(page,words.again).waitFor();
+      assert.equal(await fields(page).count(),0);
+      assert.equal(await address.count(),0);
+      for(const word of [words.invited,words.linked,words.revoked]) assert.equal(await page.getByText(word,{exact:true}).count(),0);
+    };
+    /** The other one signs in right before this is pressed. */
+    const refused=async(press:()=>Promise<void>)=>{
+      const before=given();
+      await beCalled("erin");
+      await press();
+      await closed();
+      assert.equal(given(),before);
+    };
+    const again=async()=>{
+      await beCalled("alice");
+      await button(page,words.again).click();
+      await saved(page);
+    };
+    /** The other one signs in and the connection ends, while something is still awaited. */
+    const leave=async()=>{
+      await beCalled("erin");
+      for(const end of [...sockets] as any[]) if(end.who==="alice") end.ws.close(4003);
+      await closed();
+    };
+    /** Long enough for an answer that is there to be read and shown. */
+    const shown=()=>page.evaluate(()=>new Promise<void>(done=>setTimeout(done,200)));
+    const invite=async()=>{ await tab(page,words.invites).click(); await pane.getByLabel(words.account).fill("carol"); await button(page,words.invite).click(); };
+    const revoke=async(name:string)=>{ await tab(page,words.people).click(); await pane.getByLabel(words.account).fill(name); await button(page,words.revoke).click(); };
+    const link=async()=>{ await tab(page,words.invites).click(); await button(page,words.link).click(); };
+
+    // An edit that has not arrived yet is not lost with the refusal.
+    await page.evaluate(()=>{ (globalThis as any).send=WebSocket.prototype.send; WebSocket.prototype.send=()=>{}; });
+    await fields(page).first().focus();
+    await page.keyboard.type("x");
+    await t.waitFor(async()=>assert.equal((await kept(page)).length,1));
+    await refused(invite);
+    assert.equal((await kept(page)).length,1);
+    await page.evaluate(()=>{ WebSocket.prototype.send=(globalThis as any).send; });
+    await again();
+    await t.waitFor(async()=>assert.equal((await kept(page)).length,0));
+    await invite();
+    await page.getByText(words.invited,{exact:true}).waitFor();
+    assert.deepEqual([policy().grants.carol.role,store.events.at(-1).actor],["viewer","alice"]);
+
+    await refused(link);
+    await again();
+    await link();
+    await page.getByText(words.linked,{exact:true}).waitFor();
+    assert.match(await address.inputValue(),/\/s\/[0-9a-f]+$/);
+    await refused(()=>button(page,words.unlink).click());
+    await again();
+    await link();
+    await page.getByText(words.linked,{exact:true}).waitFor();
+    assert.equal(Object.keys(policy().links).length,2);
+    await button(page,words.unlink).click();
+    await button(page,words.unlink).waitFor({state:"detached"});
+    assert.equal(Object.keys(policy().links).length,1);
+
+    await refused(()=>revoke("carol"));
+    await again();
+    await revoke("carol");
+    await line.getByText(words.revoked).waitFor();
+    assert.equal(policy().grants.carol,undefined);
+    // Done for the owner, and answered when somebody else is here: it is not said to them.
+    await page.evaluate(()=>{
+      const real=globalThis.fetch;
+      globalThis.fetch=async(...request)=>{
+        const answer=await real(...request);
+        if(!String(request[0]).endsWith("/revoke")) return answer;
+        globalThis.fetch=real;
+        await new Promise<void>(go=>{ (globalThis as any).answer=go; });
+        return answer;
+      };
+    });
+    await revoke("dora");
+    await page.waitForFunction(()=>(globalThis as any).answer);
+    assert.equal(policy().grants.dora,undefined);
+    await leave();
+    await page.evaluate(()=>(globalThis as any).answer());
+    await shown();
+    await closed();
+    await again();
+
+    // The same while the owner is still choosing where to save the file.
+    await page.evaluate(()=>{ (window as any).showSaveFilePicker=()=>new Promise(go=>{ (globalThis as any).choose=()=>go({}); }); });
+    const before=given();
+    await tab(page,words.room).click();
+    await button(page,words.stop).click();
+    await page.waitForFunction(()=>(globalThis as any).choose);
+    await leave();
+    await page.evaluate(()=>(globalThis as any).choose());
+    await shown();
+    await closed();
+    assert.equal(given(),before);
+    await again();
+
+    await allowDownloads(page);
+    const sure=button(page,words.sure);
+    const stop=async()=>{
+      await tab(page,words.room).click();
+      const saving=page.waitForEvent("download");
+      await button(page,words.stop).click();
+      await saving;
+      await sure.waitFor();
+    };
+    await stop();
+    await refused(()=>sure.click());
+    assert.equal(await sure.count(),0);
+    await again();
+    await stop();
+    await sure.click();
+    await page.locator('output[data-state="revoked"]').waitFor();
+    assert.deepEqual([policy().stopped,store.trash,store.events.at(-1).actor],[true,true,"alice"]);
+    await well(page);
+  });
+
   await t.test("an admin's browser checks the audit log itself",{timeout:60000},async t=>{
     const {server,person,well}=await setup(t,browser);
     const tenant="11111111-1111-4111-8111-111111111111", nil="00000000-0000-0000-0000-000000000000", records:any[]=[];

@@ -318,6 +318,82 @@ test("a server that cannot tell accounts apart is asked who is here before each 
   await net.settle(()=>a.events.some((e:any)=>e.kind==="ended"));
   assert.deepEqual([posts.length,stored(),journal.entries.size],[sent,now,1]);
 });
+const until=4102444800000;
+/** Everything that the side panel and the window for access can change. */
+const sharing:Record<string,(s:any,still?:()=>void)=>Promise<any>>={
+  invite:(s,still)=>s.ask("invite",{subject:"carol",role:"viewer",expires:until},still),
+  link:(s,still)=>s.ask("link",{expires:until},still),
+  "revoke access":(s,still)=>s.ask("revoke",{subject:"carol"},still),
+  "revoke a link":(s,still)=>s.ask("revoke",{link:"given"},still),
+  "change access":(s,still)=>s.ask("access",{history:true},still),
+  stop:(s,still)=>s.ask("stop",{savedRev:s.rev},still),
+};
+const given=(net:Net)=>JSON.stringify([net.store.row.policy,net.store.events,net.store.trash]);
+for(const [act,share] of Object.entries(sharing)) test("to "+act+" is done for the owner who opened the document or not at all",async t=>{
+  for(const [who,code] of [["alice",""],["bob","412"],["","401"]]) await t.test(who||"nobody",async t=>{
+    const net=await grid();
+    const {a,b,here,journal,unsent}=await contested(t,(path,body,actor,who)=>net.http(who,path,body,actor),net);
+    net.store.row.policy.links.given={expires:until};
+    net.grant("carol","commenter");
+    if(!code) {
+      // To be the right account gives nobody a right that they do not have.
+      const before=given(net);
+      await assert.rejects(share(b),(e:any)=>e.message==="403");
+      assert.equal(given(net),before);
+      assert.equal(b.status,"saved");
+      await share(a);
+      const {grants,links,history,stopped}=net.store.row.policy;
+      assert.equal(net.store.events.at(-1).actor,"alice");
+      if(act==="invite") assert.equal(grants.carol.role,"viewer");
+      if(act==="link") assert.equal(Object.keys(links).length,2);
+      if(act==="revoke access") assert.equal(grants.carol,undefined);
+      if(act==="revoke a link") assert.deepEqual(links,{});
+      if(act==="change access") assert.equal(history,true);
+      if(act==="stop") assert.deepEqual([stopped,net.store.trash],[true,true]);
+      return;
+    }
+    await unsent();
+    const before=given(net);
+    here.who=who;
+    await assert.rejects(share(a),(e:any)=>e.message===code);
+    await net.settle(()=>a.events.some((e:any)=>e.kind==="ended"));
+    assert.equal(given(net),before);
+    assert.equal(journal.entries.size,1);
+  });
+});
+test("sharing on a server that cannot tell accounts apart is changed only after it was asked who is here",async t=>{
+  for(const [act,share] of Object.entries(sharing)) await t.test(act,async t=>{
+    const net=await grid(), posts:(string|undefined)[]=[];
+    let older=true;
+    const {a,here,journal,unsent}=await contested(t,async(path,body,actor,who)=>{
+      if(body) posts.push(actor);
+      const res=await net.http(who,path,body,older?undefined:actor);
+      if(!older || !path.endsWith("/room")) return res;
+      const {bound,sole,...info}=await res.json() as any;
+      return Response.json(info);
+    },net);
+    net.store.row.policy.links.given={expires:until};
+    net.grant("carol","commenter");
+    const before=given(net);
+    // Not wanted any more by the time that the server has said who is here.
+    await assert.rejects(share(a,()=>{ throw Error("409"); }),(e:any)=>e.message==="409");
+    assert.deepEqual([posts.length,given(net),a.status],[0,before,"saved"]);
+    if(act!=="stop") {
+      await share(a);
+      assert.deepEqual(posts,[undefined]);
+      older=false;
+      await share(a);
+      assert.match(posts.at(-1)!,/^[0-9a-f]{12}$/);
+      older=true;
+    }
+    await unsent();
+    const sent=posts.length, now=given(net);
+    here.who="bob";
+    await assert.rejects(share(a),(e:any)=>e.message==="412");
+    await net.settle(()=>a.events.some((e:any)=>e.kind==="ended"));
+    assert.deepEqual([posts.length,given(net),journal.entries.size],[sent,now,1]);
+  });
+});
 test("a formula that a restored version brings back is no conflict any more",async t=>{
   const net=await grid(); t.after(()=>net.close());
   net.grant("bob","editor");
