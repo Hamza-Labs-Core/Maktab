@@ -411,7 +411,7 @@ fn retained_histories_survive_joint_rollback_and_replay_exactly_once() {
             &mut owner,
             "SELECT count(*)=1 FROM drive_ledger_applied"
         ));
-        drop((drive, store, interrupted));
+        drop((drive, admin, store, interrupted));
         let receipts = [
             root.join("regional-binding-removals").join(id.to_string()),
             dir.join("00000000000000000001"),
@@ -419,9 +419,12 @@ fn retained_histories_survive_joint_rollback_and_replay_exactly_once() {
         ];
         let saved = receipts.each_ref().map(|path| fs::read(path).unwrap());
         db.restore_backup();
+        // Both restrictions shorten expiry. The member still references
+        // the workspace, so restore the child rows in dependency order.
         owner
             .batch_execute(
                 "DELETE FROM drive_ledger_applied;
+             DELETE FROM workspace_members;
              DELETE FROM workspaces;
              INSERT INTO workspaces TABLE backup;
              INSERT INTO workspace_members TABLE original;",
@@ -481,6 +484,7 @@ fn retained_histories_survive_joint_rollback_and_replay_exactly_once() {
         assert_eq!(active.files.len(), 2);
         let latest = active.files[&InventoryFile::DriveMembership(2)];
         assert_ne!(latest, prefix);
+        let mut admin = db.db.connect_admin_role().0;
         let mut app = db.db.connect_app().0;
         for redone in [1, 0] {
             let restore = start(Arc::new(open().unwrap()), redone);
