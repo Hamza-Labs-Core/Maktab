@@ -1339,6 +1339,52 @@ for(const how of ["left","refused","saved"]) test("an edit that could not be pre
   assert.deepEqual([at(again,"p1").text,net.store.entries.length,rest.entries.size],["First paragraph, kept",1,0]);
   assert.equal(net.store.entries[0].id,await opId(net.id,value.op.peer,value.op.counter));
 });
+for(const what of ["the edit","the engine"]) for(const next of ["nobody","somebody else","the writer"]) test("an edit that is held stays its writer's while "+what+" cannot be prepared again, and then "+next+" is here",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  for(const name of ["bob","carl"]) net.grant(name,"editor");
+  const held:any[]=[], b=net.join("bob",{journal:Object.assign(new MemoryJournal(),{hold:(items:any[])=>held.push(...items)}),lapsed:async()=>"unknown"});
+  await net.settle();
+  const proto=Object.getPrototypeOf(crypto.subtle), digest=proto.digest;
+  t.after(()=>{ proto.digest=digest; });
+  proto.digest=async()=>{ throw new DOMException("refused","OperationError"); };
+  b.edit((m:any)=>m.edit(at(b,"p1").id,"First paragraph, kept"));
+  await b.leaveBehind();
+  net.sessions=net.sessions.filter(s=>s!==b);
+  const {key:_,fresh:__,sent:___,...value}=held[0], rest=new MemoryJournal();
+  assert.deepEqual([held.length,value.op.op_id,value.actor],[1,undefined,undefined]);
+  await rest.add(value);
+
+  // It fails when the document is opened again, and once more when that is tried again.
+  let broken=true, failed=0, who:string|null="bob";
+  const fail=()=>{ failed++; throw new DOMException("refused","OperationError"); };
+  proto.digest=async function(kind:any,data:any) {
+    const bytes=ArrayBuffer.isView(data)?new Uint8Array(data.buffer,data.byteOffset,data.byteLength):new Uint8Array(data);
+    if(broken && what==="the edit" && Buffer.compare(bytes,value.op.update)===0) fail();
+    return digest.call(this,kind,data);
+  };
+  const again:any=net.join("bob",{journal:rest,load:async()=>{ if(broken && what==="the engine") fail(); return loro; },
+    request:async(path:string,body?:any,_signal?:any,actor?:string)=>{
+      // Nothing fails any more once it is asked for somebody else. Bob's last try still does.
+      if(who==="carl") broken=false;
+      return who?net.http(who,path,body,actor):Response.json({error:"login"},{status:401});
+    },
+    // Like the panel: whoever has no account has nothing here that they could lose.
+    lapsed:async()=>!again.account?"":who?"other":"out"});
+  await until(t,()=>failed>1);
+  assert.equal(again.actor,b.actor);
+  who=next==="nobody"?null:next==="the writer"?"bob":"carl";
+  if(next==="the writer") {
+    broken=false;
+    await converged(net,again);
+    assert.deepEqual([at(again,"p1").text,net.store.entries.map(({subject}:any)=>subject),rest.entries.size],["First paragraph, kept",["bob"],0]);
+    return;
+  }
+  await until(t,()=>again.events.some((e:any)=>e.kind==="ended"));
+  const {why,lost}=again.events.find((e:any)=>e.kind==="ended");
+  assert.deepEqual([why,lost,again.actor],[next==="nobody"?"out":"other",0,b.actor]);
+  assert.deepEqual([rest.entries.size,net.store.entries.length],[1,0]);
+});
 /** The answer to the first comment of `who` comes when the test says so. */
 function late(net:Net,who:string,older:boolean,status:number) {
   const here=telling(net,who), {request}=here, asked=Promise.withResolvers<void>(), gate=Promise.withResolvers<void>();
