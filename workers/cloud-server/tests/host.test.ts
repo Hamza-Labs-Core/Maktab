@@ -265,6 +265,7 @@ test("recovery keys require an enabled host, origin and signed-in writer and sta
   assert.equal(response.headers.get("cache-control"),"no-store");
   const key=await response.json();
   assert.match(key.material,/^[a-f0-9]{64}$/);
+  assert.equal(key.sole,true);
   assert.deepEqual(await (await post("alice")).json(),key);
   assert.notEqual((await (await post("editor")).json()).material,key.material);
   assert.ok(!(await (await host.fetch(request("/v1/live/"+id+"/projection"),f.env)).text()).includes(key.material));

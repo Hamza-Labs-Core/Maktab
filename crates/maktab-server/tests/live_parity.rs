@@ -532,6 +532,8 @@ fn namesakes_are_separate(addr: &Server, owner: &mut Client, keys: &RegionalKeyr
         // What browsers from before go by is as it was.
         let person = if actor == NAMESAKE { COMMENTER } else { actor };
         assert_eq!(room["actor"], handle(id, person));
+        // Only of the employee does that name say who it is.
+        assert_eq!(room["sole"], json!(actor == EMPLOYEE));
         named.unwrap()
     };
     let (ours, theirs, employee) = (name(COMMENTER), name(NAMESAKE), name(EMPLOYEE));
@@ -643,6 +645,22 @@ fn namesakes_are_separate(addr: &Server, owner: &mut Client, keys: &RegionalKeyr
     );
     assert_eq!(key(NAMESAKE, &ours).0, 412);
     assert_eq!(key(COMMENTER, &theirs).0, 412);
+    // A browser from before those keys names nobody, and would take what was kept under the name
+    // that both have for its own. It gets none, with an answer that makes it try again later and
+    // delete nothing. The keys that others have got stay as they are.
+    for who in [COMMENTER, NAMESAKE] {
+        let (status, _, answer) = meant(who, "recovery/key", Some(json!({})), None);
+        assert_eq!((status, &answer["error"]), (409, &json!("writer")));
+        assert!(answer["material"].is_null(), "no key comes with it");
+    }
+    assert!(key(COMMENTER, &ours).2 == mine.2, "the same key again");
+    assert!(key(NAMESAKE, &theirs).2 == other.2, "the same key again");
+    // For whoever has the name alone nothing changes, whether they are named or not.
+    invite(EMPLOYEE, "editor");
+    let (status, _, alone) = meant(EMPLOYEE, "recovery/key", Some(json!({})), None);
+    assert_eq!((status, &alone["sole"]), (200, &json!(true)));
+    assert_eq!(alone["actor"], json!(former));
+    assert!(key(EMPLOYEE, &former).2 == alone, "one key for one account");
 
     owner
         .batch_execute("DELETE FROM organization_logins")

@@ -805,7 +805,7 @@ export class Room {
     if(!await active()) return denied();
     if(leaf==="key" && method==="POST") {
       const envelope=await store.envelope(subject,crypto.randomUUID(),hex(crypto.getRandomValues(new Uint8Array(32))));
-      return respond({...envelope,actor:(await identify(id+subject)).slice(0,12)});
+      return respond({...envelope,actor:(await identify(id+subject)).slice(0,12),sole:true});
     }
     if(!leaf && method==="GET") return respond({branches:await store.recoveryList(subject)});
     if(!leaf || !isUuid(leaf)) return denied();
@@ -879,7 +879,9 @@ export class Room {
       const place=seat(role,this.peers().filter(({peer})=>peer.mode==="collab").length), waiting=place!==role;
       if(!req.headers.has("upgrade")) return respond({role:place,waiting,rev:row.rev,app:(await this.load(row)).app,
         ...edits(place) && row.source && {sourceFormat:row.source.format},policy_rev:row.policy.rev??0,actor,
-        history:remembers(row.policy,identity,role),account:!!identity.sub,bound:identity.sub?actor:undefined});
+        history:remembers(row.policy,identity,role),account:!!identity.sub,
+        // A subject here names its tenant as well, so no two accounts have the same name.
+        ...identity.sub && {bound:actor,sole:true}});
       if(!upgrade || upgrade===COLLAB && !edits(place)) return denied();
       const session=uuid(actor+hex(crypto.getRandomValues(new Uint8Array(10))));
       const {sub,link,expires,digest}=identity;

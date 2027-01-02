@@ -857,7 +857,7 @@ test("an answer names its account, and a request for another one does nothing",a
   const carl=await name("carl"), cora=await name("cora"), target=(await clean(net)).nodes[1].id;
   const told=async(who:string,leaf:string,actor?:string,body?:any)=>{ const res=await net.http(who,path+leaf,body,actor); return [res.status,res.headers.get("live-actor")]; };
   const info=await (await net.http("carl",path+"room")).json();
-  assert.deepEqual([info.actor,info.bound],[carl,carl]);
+  assert.deepEqual([info.actor,info.bound,info.sole],[carl,carl,true]);
   assert.deepEqual(await told("carl","room"),[200,carl]);
   assert.deepEqual(await told("carl","room",carl),[200,carl]);
   assert.deepEqual(await told("mallory","room"),[403,await name("mallory")]);
@@ -899,7 +899,7 @@ test("a queued comment stays with its writer when the account changes or the ser
   const c=net.join("carl",{journal:older,request:async(path:string,body?:any)=>{
     const res=await net.http("carl",path,body);
     if(!path.endsWith("/room")) return res;
-    const {bound,...info}=await res.json();
+    const {bound,sole,...info}=await res.json();
     return Response.json(info);
   }});
   await net.settle(()=>c.status==="saved" && c.withheld.length===1);
@@ -928,7 +928,7 @@ test("a server that cannot tell accounts apart gets a comment again only on some
     const res=await net.http(body?who:"carl",path,body,older?undefined:actor);
     if(body && fate==="lost") throw TypeError("network");
     if(!older || !path.endsWith("/room")) return res;
-    const {bound,...info}=await res.json();
+    const {bound,sole,...info}=await res.json();
     return Response.json(info);
   }});
   const say=(text:string)=>c.note({kind:"comment",text,anchor:{target,start:0,end:3}}), waits=(n:number)=>net.settle(()=>c.status==="saved" && c.withheld.length===n);
@@ -975,21 +975,37 @@ test("a server that cannot tell accounts apart gets a comment again only on some
   assert.equal(net.store.entries.length,3);
   assert.equal(journal.entries.size,0);
 
-  // The server learns to tell accounts apart. What was written before that still waits once.
-  fate="";
-  net.offline(c);
-  await net.settle(()=>c.status==="offline");
-  await say("fourth");
-  older=false;
-  net.online(c);
+  // Somebody gave their word for this one, and nobody knows what became of it.
+  fate="refused";
+  say("fourth");
   await waits(1);
-  assert.equal(net.store.entries.length,3);
+  c.release();
+  await waits(1);
+  // The server learns to tell accounts apart. What was written or tried before that still waits,
+  // however often the connection comes back, and after a reload as well.
+  const before=posts.length, reconnect=async()=>{
+    net.offline(c);
+    await net.settle(()=>c.status==="offline");
+  };
+  await reconnect();
+  await say("fifth");
+  older=false;
+  fate="";
+  for(let i=0;i<3;i++) {
+    if(i) await reconnect();
+    net.online(c);
+    await waits(2);
+    await quiet();
+    assert.ok(c.bound);
+    assert.deepEqual([posts.length,net.store.entries.length],[before,3]);
+  }
+  assert.deepEqual([...journal.entries.values()].map(({unsure})=>unsure),[true,true]);
   c.release();
   await waits(0);
-  assert.equal(net.store.entries.length,4);
-  assert.equal(posts.at(-1)!.actor,c.bound);
-  assert.ok(c.bound);
-  assert.equal(new Set(net.store.entries.map(({id}:any)=>id)).size,4);
+  assert.equal(net.store.entries.length,5);
+  assert.deepEqual(posts.slice(before).map(({actor})=>actor),[c.bound,c.bound]);
+  assert.equal(new Set(net.store.entries.map(({id}:any)=>id)).size,5);
+  assert.equal(journal.entries.size,0);
 });
 
 test("two accounts that share the older name are not taken for each other",async t=>{
@@ -1016,6 +1032,43 @@ test("two accounts that share the older name are not taken for each other",async
   net.online(c);
   await net.settle(()=>c.events.some((e:any)=>e.kind==="ended"));
   assert.deepEqual([posts,journal.entries.size,net.store.entries.length],[0,1,0]);
+});
+
+test("a session goes on over a change of the server only for an account that is certainly the same",async t=>{
+  type Tells={bound?:boolean,sole?:boolean};
+  const cases:[string,Tells,Tells,boolean][]=[["nobody else has the name",{},{bound:true,sole:true},true],["somebody else has it",{},{bound:true,sole:false},false],
+    ["the server does not say",{},{bound:true},false],["an older server comes back",{bound:true,sole:true},{},false]];
+  for(const [name,from,to,same] of cases) await t.test(name,async t=>{
+    const net=await open("nosos");
+    t.after(()=>net.close());
+    net.grant("carl","commenter");
+    const target=(await clean(net)).nodes[1].id, journal=new MemoryJournal();
+    let tells=from, posts=0;
+    const c=net.join("carl",{journal,lapsed:async()=>"unproven",request:async(path:string,body?:any,_signal?:any,actor?:string)=>{
+      if(body) posts++;
+      const res=await net.http("carl",path,body,actor);
+      if(!path.endsWith("/room")) return res;
+      const {bound,sole,...info}=await res.json();
+      return Response.json({...info,...tells.bound && {bound},sole:tells.sole});
+    }});
+    await net.settle();
+    net.offline(c);
+    await net.settle(()=>c.status==="offline");
+    await c.note({kind:"comment",text:"written before",anchor:{target,start:0,end:3}});
+    tells=to;
+    net.online(c);
+    if(same) {
+      await net.settle(()=>c.status==="saved" && c.withheld.length===1);
+      assert.equal(c.events.filter((e:any)=>e.kind==="bound").length,1);
+      assert.equal(posts,0);
+      c.release();
+      await net.settle(()=>c.status==="saved" && !c.withheld.length);
+      assert.deepEqual([posts,journal.entries.size,net.store.entries.length],[1,0,1]);
+    } else {
+      await net.settle(()=>c.events.some((e:any)=>e.kind==="ended"));
+      assert.deepEqual([c.view,c.threads,posts,journal.entries.size,net.store.entries.length],[null,[],0,1,0]);
+    }
+  });
 });
 
 test("private recovery checkpoints are scoped to a writer and grant, outside the room history",async t=>{

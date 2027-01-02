@@ -149,10 +149,28 @@ export const writerOf=room=>{ try { return indexed(room)?.actor; } catch { retur
 // What only this page has, for each writer of each document: comments of people who may not edit,
 // and what the device could not store. It outlives a session, so that the same writer can send it
 // later. Nobody else is shown it. `refused` and `drafts` are never sent on their own.
+// Work from a server that cannot tell accounts apart has only the older name. That may also be the
+// `bound` of somebody, so the two kinds are never looked up as one.
 const pages=new Map();
-export function held(room,actor) {
-  const key=JSON.stringify([room,actor]);
-  if(!pages.has(key)) pages.set(key,{room,actor,generation:undefined,pending:new Map(),refused:new Map(),drafts:[]});
+const pageOf=(room,actor,bound)=>JSON.stringify([room,bound?"account":"name",bound??actor]);
+/** What this account has in this page. Work under the older name becomes its own once the server
+    says that no other account has that name. Until then it stays where it is. */
+export function held(room,{actor,bound:account,sole}) {
+  const bound=account||undefined, key=pageOf(room,actor,bound), before=pageOf(room,actor), own=pages.get(key), old=bound && sole===true && pages.get(before);
+  if(old) {
+    pages.delete(before);
+    old.bound=bound;
+    // Somebody may have tried to send these already.
+    for(const value of old.pending.values()) if(value.note) value.unsure=true;
+    if(own) {
+      const ended=old.generation!==undefined && own.generation!==undefined && old.generation!==own.generation;
+      for(const [from,to] of [[own.pending,ended?old.refused:old.pending],[own.refused,old.refused]])
+        for(const [id,value] of from) if(!to.has(id)) to.set(id,value);
+      old.generation??=own.generation;
+      old.drafts.push(...own.drafts);
+    }
+    pages.set(key,old);
+  } else if(!own) pages.set(key,{room,actor,bound,generation:undefined,pending:new Map(),refused:new Map(),drafts:[]});
   return pages.get(key);
 }
 export const holds=()=>[...pages.values()];
@@ -236,7 +254,8 @@ async function envelopeOf(room,actor,bound) {
 /** The number of the grant that this account has now. Another one is another right. */
 export const generationOf=async(room,actor,bound)=>(await envelopeOf(room,actor,bound)).generation;
 /** One authenticated account on one device. Neither input alone opens a draft. */
-export async function provision(room,actor,bound,current) {
+export async function provision(room,info,current) {
+  const {actor}=info, bound=info.bound||undefined;
   const path="/v1/live/"+room+"/recovery", envelope=await envelopeOf(room,actor,bound);
   const {generation,material}=envelope;
   if(current?.generation) {
@@ -245,20 +264,21 @@ export async function provision(room,actor,bound,current) {
     return current;
   }
   const db=await database(), root=await device(db);
-  const info=encoder.encode(JSON.stringify(["maktab-live-v4",room,actor,generation,root.id]));
-  const key=await crypto.subtle.deriveKey({name:"HKDF",hash:"SHA-256",salt:encoder.encode(material),info},
+  const label=encoder.encode(JSON.stringify(["maktab-live-v4",room,actor,generation,root.id]));
+  const key=await crypto.subtle.deriveKey({name:"HKDF",hash:"SHA-256",salt:encoder.encode(material),info:label},
     root.key,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
-  const name=await digest(info), store=local(db,room,name,key);
-  // Those rows know their writer only by a name. If others have it too they stay where they are.
-  if(envelope.sole!==false) await migrate(room,actor,store);
+  const name=await digest(label), store=local(db,room,name,key);
+  // Those rows know their writer only by a name. Unless the server says that nobody else has it,
+  // they stay where they are.
+  if(envelope.sole===true) await migrate(room,actor,store);
   try { const last=indexed(room); if(last?.name!==name || last.actor!==bound) sessionStorage.setItem(indexName(room),JSON.stringify({name,actor:bound})); } catch { /* Optional sign-in hint only. */ }
-  return together(await checkpoints(store,path,generation,name,actor,bound),held(room,bound??actor));
+  return together(await checkpoints(store,path,generation,name,actor,bound),held(room,info));
 }
 
 // Projections have no right to the writer's key. Comments can queue in the
 // open page, without leaving a readable copy for another account.
-export function projectionJournal(room,actor) {
-  const {pending}=held(room,actor);
+export function projectionJournal(room,info) {
+  const {pending}=held(room,info);
   return {
     async list(){ return [...pending].map(([key,value])=>({key,value})); },
     async add(value){ const id=identity(value); pending.set(id,value); return id; },

@@ -242,6 +242,14 @@ impl Store {
         }
         let shelf = self.shelf(id);
         if rest == "/key" {
+            // Rows from before keys like this one know their writer only by the older name. Whoever
+            // names the account knows of `sole` too, and leaves them alone if it is false. A
+            // browser that does not would take them for its own, whoever wrote them. This answer
+            // makes it wait and delete nothing, until the page is loaded again.
+            let sole = self.sole(&account.subject)?;
+            if !sole && policy::meant(head)?.is_none() {
+                return Err(Failure(409, "writer"));
+            }
             let generation = self.generation(id, account)?;
             let parts = [id, actor.0, generation].map(Uuid::into_bytes);
             let material = self
@@ -250,10 +258,9 @@ impl Store {
                 .mac(KeyPurpose::LiveRecovery, &[&parts[0], &parts[1], &parts[2]]);
             return Ok(json_reply(
                 200,
-                // `material` is of this account alone, whoever else has the name. Rows from before
-                // there was any have only the name, so they are its own only if that is `sole`.
+                // `material` is of this account alone, whoever else has the name.
                 json!({"generation":generation,"material":hex(material.as_bytes()),
-                    "actor":policy::former(id, account),"sole":self.sole(&account.subject)?}),
+                    "actor":policy::former(id, account),"sole":sole}),
             ));
         }
         let policy: Value = serde_json::from_str(&who.access.policy).map_err(|_| BUSY)?;
