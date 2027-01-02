@@ -7,6 +7,10 @@ import { Model, Outline } from "./live-document.mjs";
 const LIVE="maktab.live.v1";
 const encoder=new TextEncoder(), decoder=new TextDecoder("utf-8",{fatal:true});
 export const edits=role=>role==="owner" || role==="editor";
+/** Whether an answer of the room is about the account of `one`, as far as anybody can know. A server
+    that cannot tell accounts apart gives no `bound`. What comes from there has only the older name,
+    and on a server that can tell this proves something only if it is `sole`: of no other account. */
+export const isOf=({actor,bound,sole},one)=>one.bound?bound===one.bound:actor===one.actor && (!bound || sole===true);
 /** Numbers of writers are never used again, so a tab that was copied is no danger. What another
     tab left in the journal still goes out under the number of that tab: see `rebind`. */
 function writer() {
@@ -67,6 +71,7 @@ export class Session {
         if(!res.ok) throw Error("unavailable");
         info=await res.json();
         if(!current()) return;
+        if(this.actor && !isOf(info,this)) return this.revoke();
         // The same account may have lost and regained its grant while offline.
         // Never replay an old generation into that new grant.
         if(this.refresh && this.actor===info.actor && (edits(info.role) || info.waiting)) {
@@ -82,13 +87,12 @@ export class Session {
       return this.retry();
     }
     if(!current()) return;
-    if(this.actor && (this.actor!==info.actor || this.bound && info.bound && this.bound!==info.bound)) return this.revoke();
     // A tab can change accounts while signed out. Only replay the returning writer's queue.
     // Older journal rows predate actor tags and retain their original tab scope.
     if(!this.actor) this.outbox=this.outbox.filter(item=>item.actor===undefined || item.actor===info.actor);
+    // The server has learned to tell accounts apart, and this is still the same one.
+    if(this.actor && !this.bound && info.bound) this.emit({kind:"bound",info});
     this.bound=info.bound||undefined;
-    // What waited for a server that can tell in whose name it writes. See `withhold`.
-    if(this.bound) this.outbox.push(...this.withheld.splice(0));
     const collab=edits(info.role), waiting=info.role==="viewer" && info.waiting===true;
     const wasWaiting=this.waiting;
     let unsent=0, notes=[];
@@ -315,13 +319,13 @@ export class Session {
   /** A server that cannot tell whom a comment is meant for would write it in the name of whoever is
       signed in by then. So what was queued before this connection, or was not confirmed when it
       was sent, waits for somebody's word. It stays in the journal. On a server that can tell this
-      is for what was written on one that could not. */
+      is for what was written or tried on one that could not, however often that failed. */
   withhold() {
     if(this.waiting) return;
     const waits=({note,unsure})=>note && (!this.bound || unsure), notes=this.outbox.filter(waits);
     if(notes.length) {
       this.outbox=this.outbox.filter(item=>!waits(item));
-      for(const item of notes) item.sent=false;
+      for(const item of notes) Object.assign(item,{sent:false,unsure:true});
       this.withheld.push(...notes);
       this.emit({kind:"withheld",count:this.withheld.length});
     }
@@ -333,10 +337,11 @@ export class Session {
     const here=new Set(this.threads.flatMap(({id,replies})=>[id,...replies.map(reply=>reply.id)]));
     for(const {note} of [...this.withheld]) if(here.has(note.id)) void this.confirm(note.id);
   }
-  /** Somebody has looked at it and wants it sent. */
+  /** Somebody has looked at it and wants it sent. That settles in whose name only if the server
+      can tell. Otherwise it is for this one attempt. */
   release() {
     if(this.frozen || !this.synced) throw Error("409");
-    for(const item of this.withheld) item.unsure=false;
+    for(const item of this.withheld) item.unsure=!this.bound;
     this.outbox.push(...this.withheld.splice(0));
     this.flush();
     this.tell();
@@ -607,8 +612,8 @@ export class Session {
       if(this.dropped) return;
       for(const made of await make()) {
         if(this.dropped) return;
-        // The key of a grant is of one account. Without both, the name may be somebody else's too.
-        const item=made.note && !this.bound && !this.journal.generation?{...made,unsure:true}:made;
+        // Until it is confirmed nobody knows in whose name it goes out. The journal knows that too.
+        const item=made.note && !this.bound?{...made,unsure:true}:made;
         let key;
         try { key=await this.journal.add({...item,actor:this.actor}); }
         catch {
