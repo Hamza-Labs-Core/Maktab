@@ -1140,7 +1140,31 @@ test("what was on its way already when it was dismissed is put right",async t=>{
   assert.deepEqual(await everywhere(net,target,"c:5:0"),{then:["=1","=2","=1"],told:[]});
 });
 
-for(const tried of [false,true]) test("what puts a dismissed value right never goes over what somebody wrote since, if it "+(tried?"may have been":"was not")+" sent before",async t=>{
+/** What puts a value right gets the highest numbers that it can, and editors get some right above these. Of two writes with the
+    same time the one of the higher number stands. */
+function closest(t:any) {
+  const real=crypto.getRandomValues.bind(crypto);
+  let n=0n;
+  t.mock.method(crypto,"getRandomValues",(array:any)=>{
+    if(!(array instanceof BigUint64Array)) return real(array);
+    array[0]=(2n<<40n)-++n;
+    return array;
+  });
+}
+test("no editor gets a number that is for what puts a value right",async t=>{
+  const real=crypto.getRandomValues.bind(crypto), low=[2n,1n<<20n,(1n<<40n)-1n,1n<<53n];
+  t.mock.method(crypto,"getRandomValues",(array:any)=>{
+    if(!(array instanceof BigUint64Array)) return real(array);
+    array[0]=low.shift()??1n<<40n;
+    return array;
+  });
+  const net=await open("jadawel"), alice=net.join("alice");
+  t.after(()=>net.close());
+  await net.settle(()=>alice.synced);
+  assert.deepEqual([low.length,alice.model.peer],[0,2**40]);
+});
+for(const tried of [false,true]) for(const value of ["=9",null]) test("what puts a dismissed value right never goes over what somebody wrote since, if it "+(tried?"may have been":"was not")+" sent before"+(value===null?", also if they emptied the cell":""),async t=>{
+  closest(t);
   const {net,first,target,id,journal,normal,deliver}=await underway(t), {alice}=await watched(net);
   // It is made as soon as the room has the dismissed value, and does not get there.
   first.open=(path:string,protocol:string)=>{
@@ -1154,8 +1178,12 @@ for(const tried of [false,true]) test("what puts a dismissed value right never g
   const waits=()=>[...journal.entries.values()].filter(({mends,arrived})=>mends && !arrived);
   await net.settle(()=>alice.rev===2 && waits().length===1 && !!waits()[0].tried===tried);
   assert.equal(net.store.row.rev,2);
-  alice.edit((m:any)=>m.set(target,{"c:5:0":"=9"}));
+  // Hers has the very time of the correction.
+  alice.edit((m:any)=>m.set(target,{"c:5:0":value}));
   await net.settle(()=>alice.status==="saved" && net.store.row.rev===3);
+  const time=(model:any,{peer,counter}:any)=>model.doc.exportJsonInIdSpan({peer:String(peer),counter,length:1})[0].lamport;
+  const mine=waits()[0].op, hers=net.store.entries.at(-1);
+  assert.deepEqual([time(alice.model,hers),hers.peer>mine.peer],[time(first.model,mine),true]);
   first.open=normal;
   net.online(first);
   first.socketEnd?.close(1006);
@@ -1164,9 +1192,10 @@ for(const tried of [false,true]) test("what puts a dismissed value right never g
   nothing(first);
   // Not for one revision. One that was sent before can still arrive, and has lost already.
   const {then,told}=await everywhere(net,target,"c:5:0");
-  assert.deepEqual(then,["=1","=2",...Array(tried?2:1).fill("=9")]);
-  assert.deepEqual(told,tried?[["=1","=9"]]:[]);
-  assert.deepEqual([first.view.get(target).attrs["c:5:0"],alice.view.get(target).attrs["c:5:0"]],["=9","=9"]);
+  const now=value??undefined;
+  assert.deepEqual(then,["=1","=2",...Array(tried?2:1).fill(now)]);
+  assert.deepEqual(told,tried?[["=1",value]]:[]);
+  assert.deepEqual([first.view.get(target).attrs["c:5:0"],alice.view.get(target).attrs["c:5:0"]],[now,now]);
 });
 
 test("what puts a dismissed value right is over once the room has it, also if the server's copy of the journal cannot be changed",async t=>{

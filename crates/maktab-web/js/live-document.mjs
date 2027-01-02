@@ -760,8 +760,13 @@ export class Model {
   back(frontiers) {
     // The same words can come from other operations. Then there is nothing to bring back.
     if(looks(this.at(frontiers))===looks(this.outline.whole().upserts)) return null;
-    const before=this.doc.oplogVersion();
-    this.doc.applyDiff(this.doc.diff(this.doc.frontiers(),frontiers,false).filter(([cid])=>!KEPT.includes(cid)));
+    const before=this.doc.oplogVersion(), diff=this.doc.diff(this.doc.frontiers(),frontiers,false).filter(([cid])=>!KEPT.includes(cid));
+    // The room has the lowest number of all. So at the same time as anybody else it would lose. This takes
+    // the first moment: what follows is later than all that was made right behind what is here now.
+    this.doc.getMap("settled_cells").set("",before.get(String(GENESIS_PEER))??0);
+    this.doc.commit();
+    this.changes();
+    this.doc.applyDiff(diff);
     this.doc.commit();
     const patch=this.accept(this.changes());
     return {patch,update:this.doc.export({mode:"update",from:before})};
@@ -770,10 +775,11 @@ export class Model {
       With a `value`, that is what stands in the cell now, and it has it from this change. */
   settle(id,{target,cell,value}) {
     const before=this.doc.oplogVersion();
-    const upserts=value===undefined?[]:this.set(target,{[cell]:value},true).flatMap(op=>op.changes.upserts);
+    // First, so that the cell is later than all that was made right behind what is here now: see `back`.
     this.doc.getMap("settled_cells").set(target+" "+cell,id);
     this.doc.commit();
     this.changes();
+    const upserts=value===undefined?[]:this.set(target,{[cell]:value},true).flatMap(op=>op.changes.upserts);
     return {patch:{upserts,removed:[]},update:this.doc.export({mode:"update",from:before})};
   }
 

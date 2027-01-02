@@ -4,7 +4,7 @@
 //!   carried across epochs.
 //! - `GENESIS_PEER_ID` (`PeerId(1)`) is reserved exclusively for server-side canonical
 //!   genesis publication; live writers allocate cryptographically random 53-bit peer IDs
-//!   in `2..=(2^53 - 1)` so independent devices and restarts never collide and Yrs 0.28's
+//!   in `2^40..=(2^53 - 1)` so independent devices and restarts never collide and Yrs 0.28's
 //!   53-bit `ClientID` never aliases.
 //! - Live `PeerLease` handles are intentionally non-`Clone` so a cloned profile or second
 //!   writer must allocate a fresh peer.
@@ -43,13 +43,18 @@ pub fn mint_op_id(doc_id: DocumentId, peer: PeerId, counter: u64) -> OperationId
     OperationId(Uuid::new_v5(&doc_id.0, &material))
 }
 
-/// Mint a cryptographically random writer `PeerId` in `2..=(2^53 - 1)`.
+/// The lowest peer ID that is minted for a writer. The valid ones below it belong to the web editor's
+/// corrections of a value that its writer has dismissed: of two writes at the same Lamport time the
+/// higher peer wins, so a correction never beats what somebody wrote after seeing that value.
+pub const MIN_MINTED_PEER_ID: u64 = 1 << 40;
+
+/// Mint a cryptographically random writer `PeerId` in `2^40..=(2^53 - 1)`.
 pub fn mint_random_peer_id() -> Result<PeerId, CollabError> {
     for _ in 0..64 {
         let mut buf = [0u8; 8];
         getrandom::getrandom(&mut buf).map_err(|_| CollabError::EntropyUnavailable)?;
         let candidate = PeerId(u64::from_le_bytes(buf) & MAX_WRITER_PEER_ID);
-        if is_valid_writer_peer(candidate) {
+        if candidate.0 >= MIN_MINTED_PEER_ID && is_valid_writer_peer(candidate) {
             return Ok(candidate);
         }
     }
@@ -133,7 +138,7 @@ impl PeerRegistry {
         }
     }
 
-    /// Allocate a fresh cryptographically random 53-bit peer ID (`2..=(2^53 - 1)`) for a
+    /// Allocate a fresh cryptographically random 53-bit peer ID (`2^40..=(2^53 - 1)`) for a
     /// local writer on `doc_id`. Never collides with `GENESIS_PEER_ID` or another active peer.
     pub fn allocate_exclusive(
         &mut self,
