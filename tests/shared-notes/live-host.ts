@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { WebSocketServer } from "ws";
 import { STRICT_CSP } from "../../workers/edge-gateway/src/shell.ts";
 import { stageRelease } from "../../workers/edge-gateway/scripts/stage-release.ts";
+import { SESSION, nameOf } from "../../workers/cloud-server/src/live.ts";
 import { Room, denied, fault, respond, roomOf } from "../../workers/cloud-server/src/room.ts";
 import { genesis } from "../../workers/cloud-server/src/genesis.ts";
 import { MemoryStore, allows, loro } from "../../workers/cloud-server/tests/harness.ts";
@@ -52,6 +53,7 @@ export async function host(out:string) {
   // As with the real ones, the end of a session also ends what was opened with it: a room that
   // asks the database again finds that its digest is no longer signed in.
   let older=false, alike:string[]=[], comment:null|(()=>Promise<string>)=null, fate:""|"refused"|"lost"="", posts=0;
+  let unnamed=false, ending:null|(()=>Promise<string>)=null, over:null|(()=>Promise<unknown>)=null;
   const turns=new Map<string,number>(), ended=new Set<string>();
   const digest=(sub:string)=>"d-"+sub+"-"+(turns.get(sub)??0);
   const account=async(req:Request)=>{ const sub=/(?:^|; )who=([a-z]+)/.exec(req.headers.get("cookie")??"")?.[1]; return sub && !ended.has(sub)?{sub,digest:digest(sub),expires:Date.now()+3600000}:null; };
@@ -81,6 +83,11 @@ export async function host(out:string) {
       comment=null;
       req.headers.cookie="who="+await turn();
     }
+    if(ending && url.pathname==="/v1/live/signout") {
+      const turn=ending;
+      ending=null;
+      req.headers.cookie="who="+await turn();
+    }
     const chunks:Buffer[]=[];
     for await(const chunk of req) chunks.push(chunk);
     const end=req.method==="POST" && url.pathname.endsWith("/comments")?fate:null;
@@ -93,7 +100,10 @@ export async function host(out:string) {
       if(req.method!=="GET" && request.headers.get("origin")!==origin) reply=denied();
       else if(!["GET","POST"].includes(req.method)) reply=respond({error:"missing"},404);
       else if(!owner) reply=respond({error:"login"},401);
-      else if(req.method==="GET") reply=respond({subject:alike.includes(owner.sub)?alike[0]:owner.sub,originalUploadFormats:Object.values(nativeFormats)});
+      else if(req.method==="GET") {
+        reply=respond({subject:alike.includes(owner.sub)?alike[0]:owner.sub,originalUploadFormats:Object.values(nativeFormats)});
+        if(!unnamed) reply.headers.set(SESSION,await nameOf(owner.digest));
+      }
       else try {
         const {id,model,copy,source}=await genesis(request,loro), store=new MemoryStore();
         store.blobs.set(0,copy);
@@ -106,6 +116,21 @@ export async function host(out:string) {
         open(id,store);
         reply=respond({id},201);
       } catch(error) { reply=fault(error); }
+    } else if(url.pathname==="/v1/live/signout" && !unnamed) {
+      const sub=who(req), meant=request.headers.get(SESSION);
+      if(req.method!=="POST" || request.headers.get("origin")!==origin) reply=denied();
+      else if(!meant) reply=respond({error:"invalid"},400);
+      else if(!sub) reply=respond({error:"login"},401);
+      else if(meant!==await nameOf(digest(sub))) reply=respond({error:"session"},412);
+      else {
+        // The cookie stays where it is, and is worth nothing until `signIn`.
+        endSession(sub);
+        ended.add(sub);
+        const turn=over;
+        over=null;
+        await turn?.();
+        reply=new Response(null,{status:204,headers:{"Cache-Control":"no-store"}});
+      }
     } else if(url.pathname==="/v1/live/logout") {
       const allowed=req.method==="POST" && request.headers.get("origin")===origin;
       if(allowed && name) endSession(name);
@@ -170,6 +195,12 @@ export async function host(out:string) {
     /** Comments fail before the room has them, or after. And how many were sent. */
     comments(now:""|"refused"|"lost"){ fate=now; },
     posts:()=>posts,
+    /** A server from before sessions had names, which cannot end one of them alone. */
+    unnamed(now:boolean){ unnamed=now; },
+    /** Right before the next request to sign out is looked at, the browser belongs to somebody else. */
+    beforeSignOut(turn:()=>Promise<string>){ ending=turn; },
+    /** A session has just ended, and the browser has not heard of it. */
+    afterSignOut(turn:()=>Promise<unknown>){ over=turn; },
     /** Right before the next comment is taken, the browser belongs to somebody else. */
     beforeComment(turn:()=>Promise<string>){ comment=turn; },
     /** The document as the database has it: the first version and every change after it. */

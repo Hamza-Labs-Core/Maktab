@@ -235,10 +235,11 @@ pub enum KeyPurpose {
     ShareLinkSecret,
     ShareSource,
     LiveRecovery,
+    LiveSignOut,
 }
 
 impl KeyPurpose {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::LoginState,
         Self::BrowserBinding,
         Self::SessionHandle,
@@ -265,6 +266,7 @@ impl KeyPurpose {
         Self::ShareLinkSecret,
         Self::ShareSource,
         Self::LiveRecovery,
+        Self::LiveSignOut,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -295,6 +297,7 @@ impl KeyPurpose {
             Self::ShareLinkSecret => "maktab.share.link_secret_box.v1",
             Self::ShareSource => "maktab.share.source_mac.v1",
             Self::LiveRecovery => "maktab.live.recovery_mac.v1",
+            Self::LiveSignOut => "maktab.live.signout_mac.v1",
         }
     }
 
@@ -339,6 +342,7 @@ impl KeyPurpose {
             Self::ShareLinkSecret => 23,
             Self::ShareSource => 24,
             Self::LiveRecovery => 25,
+            Self::LiveSignOut => 26,
         }
     }
 }

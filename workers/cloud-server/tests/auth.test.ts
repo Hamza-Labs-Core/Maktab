@@ -133,6 +133,48 @@ test("a session belongs to one organization, and ends with it",async()=>{
   assert.equal((await w.get("/v1/live",cookie)).status,401);
   assert.equal((await w.begin("acme")).res.status,503);
 });
+test("a request to sign out ends the session that it names, or none",async()=>{
+  const w=world(), out=(cookie:string,name?:string,from=origin,method="POST")=>host.fetch(new Request(origin+"/v1/live/signout",{method,
+    headers:{cookie,...method==="POST" && {origin:from},...name!==undefined && {"live-session":name}}}),w.env) as Promise<Response>;
+  const here=async(cookie:string)=>{ const res=await w.get("/v1/live",cookie); return [res.status,res.headers.get("live-session")] as [number,string|null]; };
+  // The same account twice, and somebody else.
+  const first=(await w.sign("",{sub:"alice"})).cookie, second=(await w.sign("",{sub:"alice"})).cookie, third=(await w.sign("acme")).cookie;
+  const names:string[]=[];
+  for(const cookie of [first,second,third]) {
+    const [status,name]=await here(cookie), value=cookie.split("=")[1];
+    assert.equal(status,200);
+    assert.match(name!,/^[0-9a-f]{64}$/);
+    // Nobody gets in with it, and it is not what the database has.
+    assert.ok(![value,digest(value)].includes(name!));
+    assert.equal((await here("__Host-maktab_live="+name))[0],401);
+    names.push(name!);
+  }
+  assert.equal(new Set(names).size,3);
+  const refused=async(answer:Promise<Response>,status:number)=>{
+    const res=await answer;
+    assert.deepEqual([res.status,res.headers.get("set-cookie")],[status,null]);
+    assert.equal(w.rows.sessions.size,3);
+  };
+  await refused(out(first),400);
+  await refused(out(first,"x"),400);
+  await refused(out("",names[0]),401);
+  await refused(out(first,names[0],"https://evil.test"),403);
+  await refused(out(first,names[0],origin,"GET"),405);
+  // The browser belongs to another session by now, also one of the same account.
+  for(const cookie of [second,third]) await refused(out(cookie,names[0]),412);
+  // Once or twice: the first answer may have got lost. The cookie is not touched, a newer one may be there.
+  for(let i=0;i<2;i++) {
+    const done=await out(first,names[0]);
+    assert.deepEqual([done.status,done.headers.get("set-cookie"),w.rows.sessions.size],[204,null,2]);
+  }
+  assert.deepEqual([(await here(first))[0],(await here(second))[0],(await here(third))[0]],[401,200,200]);
+  // Browsers from before sign out as they did.
+  const older=await host.fetch(new Request(origin+"/v1/live/logout",{method:"POST",headers:{cookie:second,origin}}),w.env);
+  assert.deepEqual([older.status,(await here(second))[0]],[204,401]);
+  assert.match(older.headers.get("set-cookie")??"",/^__Host-maktab_live=; .*Max-Age=0$/);
+  const logs=w.logs.join();
+  for(const word of [...names,first.split("=")[1]]) assert.ok(!logs.includes(word));
+});
 test("no token gets in that is not exactly right",async()=>{
   const now=Math.floor(Date.now()/1000), b64=(v:any)=>Buffer.from(JSON.stringify(v)).toString("base64url");
   const wrong:Record<string,[any,any?]>={

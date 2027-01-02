@@ -1411,6 +1411,44 @@ for(const full of [false,true]) test("what is left behind stays for its writer, 
   assert.deepEqual([c.over,c.branch,c.outbox.length,net.store.entries.length],[true,null,0,0]);
   assert.deepEqual([journal.entries.size,held.map(({note})=>note.text)],full?[0,["left"]]:[1,[]]);
 });
+for(const how of ["left","refused","saved"]) test("an edit that could not be prepared for sending is not lost: "+how,async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const held:any[]=[], journal=Object.assign(new MemoryJournal(),{hold:(items:any[])=>held.push(...items)});
+  const b=net.join("bob",{journal,lapsed:async()=>"unknown"});
+  await net.settle();
+  const target=at(b,"p1").id, before=(await clean(net)).nodes[1].text;
+  // The browser refuses to compute what the room knows the edit by.
+  const proto=Object.getPrototypeOf(crypto.subtle), digest=proto.digest;
+  proto.digest=async()=>{ throw new DOMException("refused","OperationError"); };
+  try {
+    b.edit((m:any)=>m.edit(target,"First paragraph, kept"));
+    assert.equal(b.unsaved,1);
+    if(how==="left") await b.leaveBehind();
+    if(how==="refused") b.revoke();
+    await b.writing;
+  } finally { proto.digest=digest; }
+  await quiet();
+  assert.equal((await clean(net)).nodes[1].text,before);
+  assert.equal(journal.entries.size,0);
+  if(how==="saved") {
+    // Still open: it is offered as a copy, with what was written.
+    await net.settle(()=>!!b.branch);
+    assert.deepEqual([b.branch.entries.length,b.branch.preview,b.unsaved],[1,"First paragraph, kept",0]);
+    return;
+  }
+  assert.deepEqual([held.length,held[0].op.op_id,held[0].op.peer],[1,undefined,b.model?.peer??held[0].op.peer]);
+  if(how==="refused") assert.equal(b.unsent,true);
+  // Its writer comes back, and it goes out once, as the edit that it was.
+  const {key:_,fresh:__,sent:___,...value}=held[0], rest=new MemoryJournal();
+  await rest.add(value);
+  net.sessions=net.sessions.filter(s=>s!==b);
+  const again=net.join("bob",{journal:rest});
+  await converged(net,again);
+  assert.deepEqual([at(again,"p1").text,net.store.entries.length,rest.entries.size],["First paragraph, kept",1,0]);
+  assert.equal(net.store.entries[0].id,await opId(net.id,value.op.peer,value.op.counter));
+});
 /** The answer to the first comment of `who` comes when the test says so. */
 function late(net:Net,who:string,older:boolean,status:number) {
   const here=telling(net,who), {request}=here, asked=Promise.withResolvers<void>(), gate=Promise.withResolvers<void>();
