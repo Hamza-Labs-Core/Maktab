@@ -3,8 +3,8 @@
 // here is visible to the including crate.
 pub(crate) use crate::support::{base_pack, BuiltPack};
 pub(crate) use maktab_protocol::web::frame::{
-    paragraphs_tag, release_tag, Command, Envelope, FrameMeta, PixelMode, Reply, Request, TextEdit, Viewport,
-    MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
+    paragraphs_tag, release_tag, Command, Envelope, FrameMeta, PixelMode, Reply, Request, TextEdit,
+    Viewport, MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
 };
 pub(crate) use maktab_protocol::web::pack::{hex, FaceFamily, PackId, PackRef};
 pub(crate) use maktab_protocol::web::scene::RedrawnArea;
@@ -93,6 +93,7 @@ pub(crate) struct Rig {
     pub(crate) export_failed: Vec<WebErrorCode>,
     pub(crate) exported: Vec<Vec<u8>>,
     pub(crate) patches: usize,
+    pub(crate) tables_created: usize,
     pub(crate) carets: usize,
     pub(crate) caret_failed: Vec<WebErrorCode>,
     /// Refused sheet jumps and viewports: was it a jump, its epoch and its number.
@@ -159,6 +160,7 @@ impl Rig {
             export_failed: Vec::new(),
             exported: Vec::new(),
             patches: 0,
+            tables_created: 0,
             carets: 0,
             caret_failed: Vec::new(),
             nav_failed: Vec::new(),
@@ -321,6 +323,7 @@ impl Rig {
                 | HostAction::StudioFailed { .. }
                 | HostAction::StudioRefused(_)
                 | HostAction::StudioUnchanged => self.studio.push(action),
+                HostAction::SheetTableCreated => self.tables_created += 1,
                 HostAction::EditUnchanged { .. }
                 | HostAction::PdfDocument(_)
                 | HostAction::PdfInspectFailed(_)

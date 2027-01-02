@@ -1069,6 +1069,8 @@ pub fn AppShell() -> impl IntoView {
                 }
                 SheetEffect::Busy => say(|s| &s.sheet_busy),
                 SheetEffect::PasteRefused => say(|s| &s.sheet_paste_refused),
+                SheetEffect::TableRefused => say(|s| &s.sheet_table_refused),
+                SheetEffect::TableLimit => say(|s| &s.sheet_table_limit),
                 SheetEffect::Dropped(dropped) => {
                     // A save that was dropped has a notice of its own above the sheet.
                     if dropped.steps() > 0 {
@@ -2921,7 +2923,7 @@ pub fn AppShell() -> impl IntoView {
         // A plain note has its own text field: what the engine refuses of it is not lost.
         let harmless = engine_view.with_untracked(|view| view.rich) && !rich.event(&event);
         match event {
-            EngineEvent::Advanced { .. } => {
+            EngineEvent::Advanced { table_created, .. } => {
                 // A sheet or PDF edit is held by the worker only: the document has
                 // unsaved work, and replacing or closing it asks first.
                 let recorded = {
@@ -2930,6 +2932,11 @@ pub fn AppShell() -> impl IntoView {
                 };
                 if recorded {
                     sync();
+                    // Sync restores the session's last announcement, so publish
+                    // the table confirmation after that update.
+                    if table_created {
+                        say_as(text_now(strings, |s| &s.sheet_table_created), false);
+                    }
                 }
                 export_soon();
             }

@@ -1024,6 +1024,8 @@ const FAILURE_CODES: &[WebErrorCode] = &[
     WebErrorCode::MoveResults,
     WebErrorCode::ResultsUnclear,
     WebErrorCode::MoveHeader,
+    WebErrorCode::TableHeader,
+    WebErrorCode::TableHidden,
 ];
 
 #[test]

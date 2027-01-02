@@ -36,7 +36,9 @@ use jadawel_core::model::{
 };
 use jadawel_core::parser::parse_bytes;
 use jadawel_core::security::SecurityLimits;
+use jadawel_core::table::MAX_COLUMN_NAME;
 use jadawel_core::write::{write_delimited, write_xlsx, CsvExportOptions};
+use jadawel_core::TableCreateOptions;
 use jadawel_render::{FontRegistry, NososShaper, PictureLimits, RenderTheme, Renderer};
 use maktab_protocol::web::frame::{
     Command, Meta, Op, Point, Viewport, Window, MAX_COMMAND_TEXT_BYTES,
@@ -102,6 +104,7 @@ fn map_jadawel_error(err: &JadawelError) -> WebErrorCode {
             MOVE_HEADER_MESSAGE => WebErrorCode::MoveHeader,
             MOVE_RESULTS_MESSAGE => WebErrorCode::MoveResults,
             RESULTS_UNCLEAR_MESSAGE => WebErrorCode::ResultsUnclear,
+            CHANGED_HEADER => WebErrorCode::TableHeader,
             _ => WebErrorCode::Unsupported,
         },
         JadawelError::MalformedArchive(_) | JadawelError::MalformedXml { .. } => {
@@ -166,6 +169,18 @@ pub fn workbook_fingerprint(
         size(sheet.rows.len() as u32, None, false);
         for (&row, spec) in &sheet.rows {
             size(row, spec.height_px, spec.fitted);
+        }
+        // A headerless table can change no cells at all. Include every table
+        // without a retained XLSX part, including tables imported from ODS.
+        for table in sheet.tables.iter().filter(|t| t.raw_part.is_none()) {
+            let r = table.range;
+            buf.extend_from_slice(b"table");
+            for n in [table.id, r.start_row, r.start_col, r.end_row, r.end_col] {
+                buf.extend_from_slice(&n.to_le_bytes());
+            }
+            buf.push(u8::from(table.header_row));
+            buf.extend_from_slice(&(table.name.len() as u64).to_le_bytes());
+            buf.extend_from_slice(table.name.as_bytes());
         }
         buf.extend_from_slice(&(sheet.cells.len() as u64).to_le_bytes());
         for (&(r, c), cell) in &sheet.cells {
@@ -249,6 +264,100 @@ fn zero_clock() -> u64 {
 fn fits_paste_input(raw: &str) -> bool {
     raw.len() < MAX_CELL_TEXT_CHARS
         || raw.encode_utf16().count() + usize::from(raw.starts_with('=')) <= MAX_CELL_TEXT_CHARS
+}
+
+// Each generated name starts searching again at Column1. Keep wide tables
+// with explicit labels, and bound the quadratic search for unnamed columns.
+const MAX_AUTO_NAMED_WIDTH: u32 = 1024;
+const CHANGED_HEADER: &str = "Table header changed";
+
+fn check_table_range(
+    book: &Workbook,
+    index: usize,
+    r: GridRange,
+    header_row: bool,
+) -> Result<(), WebErrorCode> {
+    let sheet = &book.sheets[index];
+    let intersects = |area: MergedRange| {
+        r.intersects(&GridRange::spanning(
+            (area.start_row, area.start_col),
+            (area.end_row, area.end_col),
+        ))
+    };
+    // Followers can be empty or absent. Check every anchor, even outside the
+    // selection. The engine would otherwise allow a table to displace a spill.
+    for (&(row, col), cell) in sheet.cells.busy() {
+        if let Some(area) = cell.array_range {
+            // A malformed extent may start away from the actual formula.
+            if intersects(area)
+                || r.intersects(&GridRange::spanning(
+                    (row, col),
+                    (area.end_row, area.end_col),
+                ))
+            {
+                return Err(WebErrorCode::InputSpill);
+            }
+        } else if cell.spill.is_some() && r.intersects(&GridRange::spanning((row, col), (row, col)))
+        {
+            return Err(WebErrorCode::InputSpill);
+        }
+    }
+    if (header_row && r.start_row == r.end_row)
+        || sheet
+            .auto_filter
+            .as_ref()
+            .is_some_and(|filter| intersects(filter.range))
+    {
+        return Err(WebErrorCode::Unsupported);
+    }
+    let rows = r.start_row..=r.end_row;
+    if sheet
+        .hidden_row_ranges
+        .iter()
+        .any(|&(start, end)| start <= r.end_row && end >= r.start_row)
+        || sheet.rows.range(rows.clone()).any(|(_, row)| row.hidden)
+        || sheet.filter_hidden_rows.range(rows).next().is_some()
+        || (r.start_col..=r.end_col).any(|col| sheet.is_col_hidden(col))
+    {
+        return Err(WebErrorCode::TableHidden);
+    }
+    let width = r.end_col - r.start_col + 1;
+    if width as usize > jadawel_core::edit::MAX_TABLE_COLUMNS
+        || (!header_row && width > MAX_AUTO_NAMED_WIDTH)
+    {
+        return Err(WebErrorCode::Limit);
+    }
+    if !header_row {
+        return Ok(());
+    }
+    // The engine rebuilds header cells from their formatted text and style.
+    // Check the stored data first, before asking it to generate any names.
+    let mut names = std::collections::HashSet::new();
+    for col in r.start_col..=r.end_col {
+        let cell = sheet.get_cell(r.start_row, col);
+        if let Some(cell) = cell {
+            if cell.formula.is_some() || cell.hyperlink.is_some() || cell.picture.is_some() {
+                return Err(WebErrorCode::TableHeader);
+            }
+            if let CellValue::Text(text) = &cell.value {
+                if text.trim().is_empty()
+                    || text.encode_utf16().count() > MAX_COLUMN_NAME
+                    || book.format_cell_value(&cell.value, cell.style_id) != text.as_ref()
+                    || !names.insert(text.to_lowercase())
+                {
+                    return Err(WebErrorCode::TableHeader);
+                }
+                continue;
+            }
+            if !cell.value.is_empty() {
+                return Err(WebErrorCode::TableHeader);
+            }
+        }
+        if width > MAX_AUTO_NAMED_WIDTH {
+            return Err(WebErrorCode::Limit);
+        }
+    }
+    Ok(())
 }
 
 impl Default for JadawelSession {
@@ -550,7 +659,7 @@ impl JadawelSession {
         }
         let r = source.range;
         let area = MergedRange::clamped(r.start_row, r.start_col, r.end_row, r.end_col);
-        self.move_step(date, &|edit| {
+        self.checked_step(date, &|edit| {
             edit.set_civil_date(Some(date));
             let result = edit.move_range(from, area, to, (row, col));
             edit.set_civil_date(None);
@@ -563,7 +672,63 @@ impl JadawelSession {
         })
     }
 
-    fn move_step(
+    fn apply_table(
+        &mut self,
+        source: SheetRange,
+        header_row: bool,
+        before: &[u8; 32],
+        date: CoreCivilDate,
+    ) -> Result<RecalcReport, WebErrorCode> {
+        if !source.is_valid() {
+            return Err(WebErrorCode::Limit);
+        }
+        let index = self
+            .sheet_ids
+            .index_of(source.sheet)
+            .ok_or(WebErrorCode::Conflict)?;
+        if self.cached_fingerprint()? != *before {
+            return Err(WebErrorCode::Conflict);
+        }
+        let book = self.session()?.snapshot();
+        let sheet = &book.sheets[index];
+        if !self.editable || sheet.protected || sheet.truncated {
+            return Err(WebErrorCode::Permission);
+        }
+        let r = source.range;
+        check_table_range(&book, index, r, header_row)?;
+        self.checked_step(date, &|edit| {
+            edit.set_civil_date(Some(date));
+            let result = edit.create_table(
+                index,
+                r.start_row,
+                r.start_col,
+                r.end_row,
+                r.end_col,
+                TableCreateOptions {
+                    header_row,
+                    ..Default::default()
+                },
+            );
+            edit.set_civil_date(None);
+            result?;
+            // A generated name can collide with a later label. Refuse inside
+            // the transaction if the engine rewrote any existing header.
+            if header_row {
+                let after = &edit.workbook().sheets[index];
+                for col in r.start_col..=r.end_col {
+                    let old = sheet.get_cell(r.start_row, col);
+                    if old.is_some_and(|c| !c.value.is_empty())
+                        && old != after.get_cell(r.start_row, col)
+                    {
+                        return Err(JadawelError::MalformedContent(CHANGED_HEADER.into()));
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn checked_step(
         &mut self,
         date: CoreCivilDate,
         run: &dyn Fn(&mut EditSession) -> Result<(), JadawelError>,
@@ -577,7 +742,7 @@ impl JadawelSession {
             .as_one_step(|trial| {
                 trial.as_one_step(run)?;
                 if !trial.undo() || !trial.redo() || !trial.can_undo() {
-                    return Err(JadawelError::SecurityLimit("move history".into()));
+                    return Err(JadawelError::SecurityLimit("edit history".into()));
                 }
                 Ok(())
             })
@@ -881,6 +1046,21 @@ impl EngineSession for JadawelSession {
                             PatchStatus::Complete
                         },
                     )
+                }
+                GridEdit::CreateTable {
+                    source,
+                    header_row,
+                    before,
+                    date,
+                } => {
+                    let report =
+                        self.apply_table(*source, *header_row, before, to_core_date(*date)?)?;
+                    let status = if report.incomplete() {
+                        PatchStatus::Partial
+                    } else {
+                        PatchStatus::Complete
+                    };
+                    (None, status)
                 }
                 GridEdit::Paste { at, text, date } => {
                     let report = self.apply_paste(*at, text, to_core_date(*date)?)?;
