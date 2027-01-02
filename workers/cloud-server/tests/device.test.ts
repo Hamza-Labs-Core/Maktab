@@ -639,10 +639,15 @@ test("a device that cannot note that the room has an edit does not stop the docu
   assert.deepEqual([first.frozen,first.branch??null],[false,null]);
   const open=async(tab:any)=>(await tab.journal.list()).filter(({value}:any)=>!value.arrived), unnoted=async(tab:any)=>(await open(tab)).length;
   assert.equal(await unnoted(first),1);
+  const before=(await open(first)).map(({value}:any)=>value.op.op_id);
+  assert.equal(typeof before[0],"string");
   store.full=false;
   first.edit((m:any)=>m.set(target,{"c:9:0":"on"}));
+  // This also waits for what the session still does with its journal, and not only for the room.
   await net.settle(()=>calm(first) && net.store.row.rev===3);
   const left=await open(first);
+  // It is the very same edit that is left, and no other.
+  assert.deepEqual(left.map(({value}:any)=>value.op.op_id),before);
   // The new edit is done with.
   assert.equal(left.filter(({value}:any)=>!value.over).length,0);
   // The one from before is not.
