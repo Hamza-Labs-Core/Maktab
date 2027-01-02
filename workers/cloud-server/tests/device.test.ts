@@ -15,10 +15,10 @@ async function stands(net:any,target:string,...cells:string[]) {
   return cells.map(cell=>attrs[cell]);
 }
 const listed=async(net:any)=>(await (await net.http("alice","/v1/live/"+net.id+"/conflicts")).json()).cellConflicts;
-/** The room has `=1` of Bob in one cell. Then his first tab writes `=2` there and in `others`, and sends it. The
-    network holds that: `deliver` brings it to the room, also if that tab is gone by then. A second tab of his
-    knows by now that the room has refused the value of the first cell. */
-async function underway(t:any,others=[B]) {
+/** The room has `=1` of Bob in one cell. Then his first tab writes `=2` there and in `others`, or one after the other
+    all `values`, and sends that. The network holds it: `deliver` brings it to the room, also if that tab is gone by
+    then. A second tab of his knows by now that the room has refused the last value of the first cell. */
+async function underway(t:any,others=[B],values=["=2"]) {
   const store=fresh(), net:any=await Net.create("jadawel",[{ref:"s1",kind:"sheet",attrs:{name:"Sales","c:0:0":"10"}}]);
   t.after(()=>net.close());
   net.grant("bob","editor");
@@ -26,7 +26,10 @@ async function underway(t:any,others=[B]) {
   await net.settle(()=>calm(first));
   const target=at(first,"s1").id, id=crypto.randomUUID(), again=crypto.randomUUID();
   const claim=(value:string,over:string[])=>({id,undo:crypto.randomUUID(),target,cell:A,value,over,again:crypto.randomUUID(),grant:crypto.randomUUID()});
-  const older={...claim("=1",[id]),again}, newest=claim("=2",[id,again]);
+  const older={...claim("=1",[id]),again}, later:any[]=[];
+  // Each names only the one before it.
+  for(const value of values) later.push(claim(value,[id,later.at(-1)?.again??again]));
+  const newest=later.at(-1);
   const write=(value:string,cells:string[],over:any)=>{ for(const op of first.edit((m:any)=>m.set(target,Object.fromEntries(cells.map(cell=>[cell,value]))))) op.over=[over]; };
   write("=1",[A],older);
   await net.settle(()=>calm(first) && net.store.row.rev===1);
@@ -34,16 +37,16 @@ async function underway(t:any,others=[B]) {
   await net.settle(()=>calm(second) && second.claims.size===1);
   const end=first.socketEnd, send=end.send.bind(end), held:Uint8Array[]=[];
   end.send=(data:Uint8Array)=>{ held.push(data); };
-  write("=2",[A,...others],newest);
-  await net.settle(()=>held.length===2 && !first.unsaved);
+  for(const one of later) write(one.value,[A,...others],one);
+  await net.settle(()=>held.length===2*values.length && !first.unsaved);
   assert.equal((await second.newer(id)).again,newest.again);
   await second.refuse(id,"size");
-  return {net,store,first,second,target,newest,
+  return {net,store,first,second,target,newest,held,
     dismiss:()=>second.dismiss(newest.again),
     /** That tab ends, and what it has sent is still on its way. */
     shut(){ end.close=()=>{}; first.stop(); },
-    /** From here on the network holds nothing of it any more. */
-    deliver(){ end.send=send; for(const data of held.splice(0)) send(data); }};
+    /** From here on the network holds nothing of it any more, or only what comes after so many edits. */
+    deliver(edits=Infinity){ end.send=send; for(const data of held.splice(0,2*edits)) send(data); }};
 }
 /** A tab that gets everything of the room, and of which the room hears nothing after its HELLO. */
 const unheard=(net:any,journal:any)=>net.join("bob",{journal,open:(path:string,protocol:string)=>{
@@ -84,6 +87,113 @@ test("a dismissed value that arrives after its tab and the one that replaced it 
   const next=net.join("bob",{journal:await visit(net)});
   await net.settle(()=>calm(next));
   assert.equal(net.store.row.rev,rev+2);
+});
+
+for(const how of ["both at once","one after the other","both at once, with a rest"]) test("of two dismissed values of one cell that arrive while nobody is there neither stays, "+how,async t=>{
+  const rest=how.endsWith("rest"), {net,store,second,target,dismiss,shut,deliver}=await underway(t,rest?[B]:[],["=2","=3"]);
+  shut();
+  await dismiss();
+  second.stop();
+  /** What a new tab shows once the room is at that revision. */
+  const visits=async(rev:number)=>{
+    const tab=net.join("bob",{journal:await visit(net)});
+    await net.settle(()=>calm(tab) && net.store.row.rev===rev);
+    const shown=tab.view.get(target).attrs[A];
+    tab.stop();
+    return shown;
+  };
+  // This one takes both out of the journal, and is closed before either of them has arrived.
+  const before=net.store.row.rev+(rest?2:0);
+  assert.equal(await visits(before),"=1");
+  assert.deepEqual(store.notes.filter(({open})=>open).map(({late})=>!!late.bytes),[true,true]);
+  if(how==="one after the other") {
+    deliver(1);
+    await net.settle(()=>net.store.row.rev===before+1);
+    assert.equal(await visits(before+2),"=1");
+    assert.deepEqual(await stands(net,target,A),["=1"]);
+  }
+  const {rev}=net.store.row, left=how==="one after the other"?1:2;
+  deliver();
+  await net.settle(()=>net.store.row.rev===rev+left);
+  // The value before the last one was dismissed as well. So it is not what the cell gets, and once is enough.
+  assert.equal(await visits(rev+left+1),"=1");
+  assert.deepEqual(await stands(net,target,A,B),["=1",rest?"=3":undefined]);
+  assert.equal(await visits(rev+left+1),"=1");
+  await t.waitFor(()=>assert.equal(store.notes.filter(({late})=>late).length,0));
+});
+
+for(const how of ["before","after"]) for(const copy of ["the device has the copy","the device could not take the copy","only the server has the copy"])
+test("a dismissed value that arrives "+how+" the recovery copy with it is gone is put right, and "+copy,async t=>{
+  const {net,store,first,second,target,dismiss,shut,held,deliver}=await underway(t,[]);
+  // A new sheet on top of it. Nobody knows whether that was sent, so all of it is set aside.
+  first.edit((m:any)=>m.create("sheet",{attrs:{name:"Extra"}}).ops);
+  await net.settle(()=>held.length===4 && !first.unsaved);
+  shut();
+  await dismiss();
+  second.stop();
+  const journal=await visit(net);
+  if(copy==="the device could not take the copy") store.full=true;
+  let tab=net.join("bob",{journal});
+  await net.settle(()=>!!tab.branch);
+  store.full=false;
+  assert.deepEqual([tab.reason,!!tab.branch.unsealed,tab.branch.entries.length,net.store.row.rev],["dismissed",copy==="the device could not take the copy",2,1]);
+  const {branchId}=tab.branch, [item]=tab.branch.entries;
+  assert.deepEqual(item.gone,[JSON.stringify([target,A])]);
+  if(!tab.branch.unsealed) {
+    // What is still to be done is noted beside the copy, and nobody can read there which cell that is about.
+    assert.equal((await journal.list()).length,0);
+    assert.deepEqual(store.notes.filter(({open})=>open).map(({late})=>!!late.bytes),[true]);
+    for(const word of [target,A]) assert.ok(!store.text().includes(word));
+  }
+  if(copy==="only the server has the copy") {
+    tab.stop();
+    for(const name of ["branches","meta"]) store.tables.get(name)!.rows.clear();
+    tab=net.join("bob",{journal:await visit(net)});
+    await net.settle(()=>!!tab.branch);
+    assert.equal(tab.branch.branchId,branchId);
+  }
+  // Only the edit that was dismissed gets there. The new sheet is lost on its way.
+  const arrive=async()=>{ deliver(1); await net.settle(()=>net.store.row.rev===2); };
+  if(how==="before") await arrive();
+  // Whoever has saved the copy, or does not want it, lets go of it here.
+  await tab.clearBranch(branchId);
+  tab.stop();
+  store.age(40);
+  if(how==="after") {
+    const between=net.join("bob",{journal:await visit(net)});
+    await net.settle(()=>calm(between));
+    assert.equal(between.branch??null,null);
+    between.stop();
+    assert.equal(net.store.row.rev,1);
+    await arrive();
+  }
+  const last=net.join("bob",{journal:await visit(net)});
+  await net.settle(()=>calm(last) && net.store.row.rev===3);
+  assert.deepEqual([await stands(net,target,A),await listed(net)],[["=1"],[]]);
+  // Nothing else of the copy is written.
+  assert.deepEqual(last.view.list().map((n:any)=>n.attrs.name),["Sales"]);
+  await t.waitFor(async()=>assert.deepEqual([(await last.journal.list()).length,store.notes.filter(({late})=>late).length],[0,0]));
+  last.stop();
+  const next=net.join("bob",{journal:await visit(net)});
+  await net.settle(()=>calm(next));
+  assert.equal(net.store.row.rev,3);
+});
+
+test("a tab that is open when the recovery copy is made puts right what arrives, and the copy stays as it is",async t=>{
+  const {net,store,first,second,target,dismiss,shut,held,deliver}=await underway(t,[]);
+  first.edit((m:any)=>m.create("sheet",{attrs:{name:"Extra"}}).ops);
+  await net.settle(()=>held.length===4 && !first.unsaved);
+  shut();
+  await dismiss();
+  const tab=net.join("bob",{journal:await visit(net)});
+  await net.settle(()=>!!tab.branch);
+  deliver(1);
+  await net.settle(()=>calm(second) && net.store.row.rev===3);
+  assert.deepEqual([second.frozen,await stands(net,target,A)],[false,["=1"]]);
+  const [branch]=await tab.journal.listBranches();
+  assert.deepEqual([branch.branchId,branch.entries.length],[tab.branch.branchId,2]);
+  await tab.clearBranch(branch.branchId);
+  await t.waitFor(()=>assert.equal(store.notes.filter(({late})=>late).length,0));
 });
 
 test("what puts a dismissed value right is done by one tab only, and is not lost if that tab is closed right then",async t=>{

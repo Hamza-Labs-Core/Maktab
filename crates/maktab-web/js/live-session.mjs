@@ -53,7 +53,8 @@ const among=(claim,over)=>!!over?.some(one=>one.id===claim.id && (one.again??cla
 /** Whether these operations of a writer, which begin at a number, are in a version: a Map of writers. */
 const within=(version,[peer,counter])=>(version.get(String(peer))??0)>counter;
 /** Each of these operations once. */
-const apart=(...spans)=>[...new Map(spans.map(one=>[one[0]+":"+one[1],one])).values()];
+const apart=(...spans)=>[...new Map(spans.map(one=>[numbers(one),one])).values()];
+const numbers=([peer,counter])=>peer+":"+counter;
 /** What puts a cell right says so: `mends` has whose writes it is about. The room takes it only while the cell
     has its value from one of these, and looks at that when it writes. */
 const mending=(op,mends)=>({...op,intent:encoder.encode(JSON.stringify({...JSON.parse(decoder.decode(op.intent)),mends}))});
@@ -460,7 +461,7 @@ export class Session {
       branch.preview=this.preview();
       if(this.model) branch.snapshotBytes=this.model.snapshot();
       else if(this.outline) branch.projection={revision:this.outline.revision,patch:this.outline.whole(),threads:this.notes};
-      await this.journal.sealBranch(branch);
+      await this.journal.sealBranch(branch,(rows,notes)=>this.owing(branch.entries,rows,notes,true));
       if(this.over) return;
       this.outbox=[];
     } catch {
@@ -468,6 +469,34 @@ export class Session {
       branch.unsealed=true;
     }
     if(!this.over) this.presentBranch(branch);
+  }
+  /** What it takes to put right what was dismissed of these `entries`, which do not go out any more: see `late` in
+      the journal. One that was sent before can still get to the room, whatever becomes of the copy that has it
+      now. And what was to put a cell right is not sent either. So what that was about is noted as it was
+      before: the room has that already. Nothing else that is in the copy is ever written by this. */
+  async owing(entries,rows,notes,sealed=false) {
+    const found=new Map(), said=id=>found.get(id)??notes.get(id);
+    for(const item of entries) {
+      const {op}=item, row=op && rows.find(({key})=>key===item.key)?.value, mine=!!row?.op && numbered(row)===numbered(item);
+      if(mine && row.gone) item.gone=[...new Set([...item.gone??[],...row.gone])];
+      // Without a number it was never sent. What the room has is put right in the step that notes that.
+      if(!op?.op_id || !item.gone?.length || mine && row.arrived) continue;
+      const old=said(op.op_id);
+      if(old?.from && !old.late) continue;
+      this.loro??=await this.load();
+      const former=this.former(mine?row:item,notes);
+      let own;
+      // The room cannot read it either.
+      try { own=item.mends?.[0]??this.span(op); } catch { continue; }
+      const open=!!item.mends || !!item.tried || !!item.sent || mine && !!row.tried || !!old?.open, gone=[...new Set([...old?.late?.gone??[],...item.gone])];
+      found.set(op.op_id,{from:own,into:null,...item.mends && {there:true},...open && {open},...sealed && {sealed},
+        late:{base:op.base.vector,gone,mends:apart(...old?.late?.mends??[],...item.mends?.slice(1)??[],...former)}});
+      for(const [id,{late,from}] of notes) if(late && former.includes(from)) {
+        const {late:now,...one}=said(id);
+        found.set(id,{...one,late:{...now,gone:[...new Set([...now.gone,...item.gone])],mends:apart(...now.mends,...former,own)}});
+      }
+    }
+    return [...found].map(([id,note])=>({...note,id}));
   }
   /** Include the surrounding words when one insertion spans several operations. */
   preview() {
@@ -509,7 +538,8 @@ export class Session {
   }
   async clearBranch(branchId) {
     if(!this.branch || this.branch.branchId!==branchId) throw Error("changed");
-    await this.journal.deleteBranch(branchId,this.branch.unsealed?this.branch.entries:[]);
+    const {unsealed,entries}=this.branch;
+    await this.journal.deleteBranch(branchId,unsealed?entries:[],unsealed?(rows,notes)=>this.owing(entries,rows,notes):undefined);
     this.branch=null;
   }
   tell() {
@@ -1167,7 +1197,7 @@ export class Session {
         if(row.arrived) { arrives(op); continue; }
         const next={...item,over:row.over,gone:row.gone,tried:!twins.has(item) && (item.tried??row.tried)};
         waits.push({item,next,row});
-      } else if(row?.op || note) {
+      } else if(row?.op || note && !note.sealed) {
         twins.delete(item);
         // Another tab has dealt with it. The room can have what it became, and then that comes from there.
         if(note?.there) { arrives(op); continue; }
@@ -1296,18 +1326,27 @@ export class Session {
       behind the edit that it is about, each cell by a writer of its own. So it never has a later time than what
       somebody writes who has seen that edit, and never stands over it, however long it was on its way.
       Changes nothing itself. `left` are the cells where something stands over it that the room does not have
-      yet, and may never get: about these nobody knows yet. `taken` are the numbers that none of them gets. */
-  corrections(own,{base,gone,mends=[]},taken) {
-    const {model}=this, rows=[], left=[], writes=[own,...mends], then=this.vectorOf(base).set(String(own[0]),own[2]);
+      yet, and may never get: about these nobody knows yet. `taken` are the numbers that none of them gets.
+      Several values of one cell can have been dismissed, each in an edit of its own. None of them is what the
+      cell had before another one. So `past` gives all of a cell that the room has, they go together, and the cell is
+      put right once, behind the one that stands there: `done` has those for which that was made. `waits` are
+      edits of which the journal does not say yet whether the room has them, so neither whether they stay. */
+  corrections(own,{base,gone,mends=[]},taken,{past=()=>[],waits=[],done=new Set()}={}) {
+    const {model}=this, rows=[], left=[], then=this.vectorOf(base).set(String(own[0]),own[2]);
     const aside=[...this.voided.values()].map(({from})=>from).filter(from=>!within(this.had,from));
     const only=[...model.doc.oplogVersion().toJSON()].filter(([peer,end])=>end>(this.had.get(peer)??0)).map(([peer,end])=>[peer,this.had.get(peer)??0,end]);
     for(const one of gone) {
-      const [target,cell]=JSON.parse(one), now=model.without({target,cell},writes,aside);
+      const [target,cell]=JSON.parse(one), writes=apart(own,...mends,...past(one)), now=model.without({target,cell},writes,aside);
       if(!now) {
-        if(model.without({target,cell},writes,only)) left.push(one);
+        const known=new Set(writes.map(numbers)), open=waits.filter(one=>!known.has(numbers(one)));
+        if(model.without({target,cell},writes,[...only,...open])) left.push(one);
         continue;
       }
-      const {doc}=model, made=new Model(this.loro,{id:this.id,peer:modest(taken),doc:doc.forkAt(doc.vvToFrontiers(new this.loro.VersionVector(then)))});
+      if(done.has(one)) continue;
+      done.add(one);
+      const {doc}=model, [by,at]=now.by, last=writes.find(([peer,from,to])=>String(peer)===by && at>=from && at<to);
+      const where=numbers(last)===numbers(own)?doc.vvToFrontiers(new this.loro.VersionVector(then)):[{peer:by,counter:Math.min(last[2],doc.oplogVersion().get(by))-1}];
+      const made=new Model(this.loro,{id:this.id,peer:modest(taken),doc:doc.forkAt(where)});
       for(const {base,intent,update,counter} of made.set(target,{[cell]:now.value}))
         rows.push({op:mending({peer:made.peer,counter,base,intent,update},writes),gone:[one],mends:writes});
     }
@@ -1351,8 +1390,15 @@ export class Session {
             if(gone) due.push([op.op_id,{into:null,...note,from:this.span(op)},{base:op.base.vector,gone,mends:[...item.mends??[],...this.former(row,notes)]},true]);
           }
           for(const [id,{late,...note}] of notes) if(late && within(this.had,note.from) && !due.some(([other])=>other===id)) due.push([id,note,late]);
+          // All that was dismissed and is not put right yet, and which cells of it: a note says so, or still the row.
+          const open=all.filter(({key,value})=>key!==item?.key && value.op && !value.arrived).map(({value})=>value), spans=op=>{ try { return [this.span(op)]; } catch { return []; } };
+          const out=[...due.map(([,{from},{gone,mends}])=>({gone,spans:[from,...mends]})),
+            ...[...notes.values()].filter(({late})=>late).map(({from,late:{gone,mends}})=>({gone,spans:[from,...mends]})),
+            ...open.filter(({gone})=>gone).map(value=>({gone:value.gone,spans:value.mends??[...spans(value.op),...this.former(value,notes)]}))];
+          const past=one=>apart(...out.filter(({gone})=>gone.includes(one)).flatMap(({spans})=>spans)).filter(from=>within(this.had,from));
+          const waits=open.filter(({mends})=>!mends).flatMap(({op})=>spans(op)), cells=new Set();
           for(const [id,{open:_,...note},late,fresh] of due) {
-            const made=this.corrections(note.from,late,taken), {left}=made;
+            const made=this.corrections(note.from,late,taken,{past,waits,done:cells}), {left}=made;
             rows.push(...made.rows);
             if(fresh?left.length>0:left.length<late.gone.length)
               changes.push({id,note:{...note,there:true,...left.length && {open:true,late:{...late,gone:left}}}});

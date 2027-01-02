@@ -1065,10 +1065,12 @@ export function mount({loro,wasm,recovery},launch) {
     check();
     if(branch) {
       // A pending comment or an update that could not be replayed is absent from the projection.
-      const pending=branch.entries.filter(item=>item.note || !item.fresh || !current).map(intended);
-      if(pending.length || !text) {
+      const apart=item=>item.note || !item.fresh || !current, pending=branch.entries.filter(apart).map(intended);
+      // The projection shows a dismissed value like any other. So the file names these as well, each with its value.
+      const dismissed=branch.entries.filter(item=>!apart(item)).flatMap(rejected);
+      if(pending.length || dismissed.length || !text) {
         const copy=text?JSON.parse(new TextDecoder().decode(text)):{app:room.app};
-        text=new TextEncoder().encode(JSON.stringify({...copy,pending}));
+        text=new TextEncoder().encode(JSON.stringify({...copy,...(pending.length || !text) && {pending},...dismissed.length && {dismissed}}));
       }
     }
     // What was written since the export began is in the text as well. What was confirmed meanwhile is
@@ -1080,7 +1082,13 @@ export function mount({loro,wasm,recovery},launch) {
     });
   }
   /** What somebody did, as it can be read in a file. What they have dismissed of it since is named as that. */
-  const intended=({op,gone,note,...item})=>op?{...JSON.parse(new TextDecoder().decode(op.intent)),...gone?.length && {dismissed:gone.map(one=>{ const [target,cell]=JSON.parse(one); return {target,cell}; })}}:note??item;
+  const intended=({op,gone,mends,note,...item})=>op?{...JSON.parse(new TextDecoder().decode(op.intent)),...gone?.length && !mends && {dismissed:gone.map(one=>{ const [target,cell]=JSON.parse(one); return {target,cell}; })}}:note??item;
+  /** What of an edit its writer has dismissed since, with the value. What puts such a cell right has none. */
+  const rejected=({op,gone=[],mends})=>{
+    if(!op || mends) return [];
+    const all=JSON.parse(new TextDecoder().decode(op.intent)), cells=new Set(gone);
+    return (all.intents??[all]).filter(({kind,id,key})=>kind==="set_attr" && cells.has(JSON.stringify([id,key]))).map(({id,key,value})=>({target:id,cell:key,value}));
+  };
   /** True if the file is known to be there, with just these bytes. `prove` asks right before anything
       gets out whether it still may, and throws if not. A file is there only once it is closed, and
       writing can take long, so it is asked again before that. */
