@@ -223,18 +223,34 @@ pub(crate) fn recovery_for_worker(
         DocSource::New { format, .. } => (format.as_str(), &[]),
         DocSource::Bytes { format, bytes } => (format.as_str(), bytes),
     };
-    let mut bundle = serde_json::json!({
-        "version": 2,
-        "release": maktab_protocol::web::frame::WEB_RELEASE,
-        "worker": worker,
-        "rtl": matches!(source, DocSource::Blank { rtl: true } | DocSource::New { rtl: true, .. }),
-        "format": format,
-        "originalBytes": original.len(),
-        "acknowledged": journal.len(),
-        "pending": drafts.len(),
+    // Write the same sorted keys directly. Both recovery formats avoid
+    // linking the recursive JSON value serializer into the launcher.
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Header<'a> {
+        acknowledged: usize,
+        format: &'a str,
+        original_bytes: usize,
+        pending: usize,
+        release: &'a str,
+        rtl: bool,
+        version: u8,
+        worker: &'a str,
+    }
+    let mut bundle = serde_json::to_vec(&Header {
+        acknowledged: journal.len(),
+        format,
+        original_bytes: original.len(),
+        pending: drafts.len(),
+        release: maktab_protocol::web::frame::WEB_RELEASE,
+        rtl: matches!(
+            source,
+            DocSource::Blank { rtl: true } | DocSource::New { rtl: true, .. }
+        ),
+        version: 2,
+        worker,
     })
-    .to_string()
-    .into_bytes();
+    .expect("recovery header contains only strings, counts and a flag");
     bundle.push(b'\n');
     bundle.extend_from_slice(original);
     let ops = journal

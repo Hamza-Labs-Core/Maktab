@@ -1,8 +1,7 @@
 //! The log of servers and native apps: a file for each day.
 
-use crate::layer::{event_line, is_wanted, span_fields};
+use crate::layer::{event_line, is_wanted, span_fields, Fields};
 use crate::{InitError, TelemetryConfig};
-use serde_json::{Map, Value};
 use std::io::Write;
 use tracing::{
     span::{Attributes, Id},
@@ -16,7 +15,7 @@ pub(crate) struct JsonLayer<W = RollingFileAppender> {
 }
 
 /// What a span said about itself.
-struct SpanFields(Map<String, Value>);
+struct SpanFields(Fields);
 
 impl JsonLayer {
     pub(crate) fn new(config: TelemetryConfig) -> Result<Self, InitError> {

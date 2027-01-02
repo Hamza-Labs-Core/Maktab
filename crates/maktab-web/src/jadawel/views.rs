@@ -257,6 +257,162 @@ fn cell_select(ev: &MouseEvent) -> Option<SheetInput> {
     })
 }
 
+/// Keep the question attached to the confirmed worker selection. Changing
+/// the selection dismisses it, and confirmation checks it again synchronously.
+fn table_dialog(
+    d: &Document,
+    bag: &mut Listeners,
+    button: &Element,
+    grid: RwSignal<JadawelGridState>,
+    formula: RwSignal<FormulaBarState>,
+    strings: Memo<LocaleStrings>,
+    actions: SheetViewActions,
+) {
+    let dialog = mk(d, "div", "confirm-dialog", "sheetTableDialog");
+    attr(&dialog, "role", "dialog");
+    attr(
+        &dialog,
+        "aria-labelledby",
+        "sheetTableTitle sheetTableRange",
+    );
+    attr(&dialog, "aria-describedby", "sheetTableHint");
+    attr(button, "aria-haspopup", "dialog");
+    let copy = mk(d, "div", "recovery-copy", "");
+    let title = mk(d, "span", "recovery-title", "sheetTableTitle");
+    let range = mk(d, "bdi", "", "sheetTableRange");
+    attr(&range, "dir", "ltr");
+    let label = mk(d, "label", "", "");
+    let check = mk(d, "input", "", "sheetTableHeaders");
+    attr(&check, "type", "checkbox");
+    let caption = mk(d, "span", "", "");
+    let _ = label.append_child(&check);
+    let _ = label.append_child(&caption);
+    let hint = mk(d, "span", "recovery-hint", "sheetTableHint");
+    for el in [&title, &range, &label, &hint] {
+        let _ = copy.append_child(el);
+    }
+    let row = mk(d, "div", "pdf-dialog-row", "");
+    let _ = dialog.append_child(&copy);
+    let _ = dialog.append_child(&row);
+    let pending = RwSignal::new(None);
+    let close = move || {
+        pending.set(None);
+        if let Some(el) = doc().and_then(|d| d.get_element_by_id("sheetTableDialog")) {
+            el.remove();
+        }
+    };
+    let cancel = move || {
+        close();
+        focus_by_id("sheetTableBtn");
+    };
+    bag.on(&dialog, "keydown", move |ev| {
+        if ev
+            .dyn_ref::<KeyboardEvent>()
+            .is_some_and(|k| k.key() == "Escape")
+        {
+            ev.prevent_default();
+            ev.stop_propagation();
+            cancel();
+        }
+    });
+    let back = mk_btn(
+        d,
+        bag,
+        "btn btn-secondary btn-xs",
+        "sheetTableCancel",
+        cancel,
+    );
+    let confirm = mk_btn(
+        d,
+        bag,
+        "btn btn-primary btn-xs",
+        "sheetTableCreate",
+        move || {
+            let (Some(selected), Some(input)) =
+                (pending.get_untracked(), input_by_id("sheetTableHeaders"))
+            else {
+                return;
+            };
+            close();
+            let fx = sheet_step(grid, formula, |g, f| {
+                g.create_table(f, selected, input.checked(), local_civil_date())
+            });
+            actions.run_effects.with_value(|run| run(fx));
+            focus_by_id("jadawelGrid");
+        },
+    );
+    let _ = row.append_child(&back);
+    let _ = row.append_child(&confirm);
+    let selection =
+        move || grid.with_untracked(|g| formula.with_untracked(|f| g.table_selection(f)));
+    let toggle = check.unchecked_into::<HtmlInputElement>();
+    bag.on(button, "click", move |_| {
+        let Some(selected) = selection() else {
+            let why = if formula.with_untracked(|f| f.editing || f.composing) {
+                SheetEffect::FinishFirst
+            } else if grid.with_untracked(|g| g.is_settled() && g.clipboard_source().is_none()) {
+                SheetEffect::TableLimit
+            } else {
+                SheetEffect::Busy
+            };
+            actions.run_effects.with_value(|run| run(vec![why]));
+            return;
+        };
+        let r = selected.source.range;
+        set_text(
+            &range,
+            &format!(
+                "{}:{}",
+                a1_address(r.start_row, r.start_col),
+                a1_address(r.end_row, r.end_col)
+            ),
+        );
+        let one = r.start_row == r.end_row;
+        toggle.set_disabled(one);
+        toggle.set_checked(!one);
+        pending.set(Some(selected));
+        if let Some(anchor) = doc().and_then(|d| d.get_element_by_id("jadawelGrid")) {
+            if let Some(parent) = anchor.parent_element() {
+                let _ = parent.insert_before(&dialog, Some(&anchor));
+                focus_by_id(if one {
+                    "sheetTableCancel"
+                } else {
+                    "sheetTableHeaders"
+                });
+            }
+        }
+    });
+    Effect::new(move |_| {
+        if let Some(selected) = pending.get() {
+            if grid.with(|g| formula.with(|f| g.table_selection(f))) != Some(selected) {
+                close();
+            }
+        }
+    });
+    let button = button.clone();
+    Effect::new(move |_| {
+        let one_row = pending.get().is_some_and(|selected| {
+            let r = selected.source.range;
+            r.start_row == r.end_row
+        });
+        strings.with(|s| {
+            crate::scene_views::dress(&button, crate::icons::PIVOT, &s.sheet_create_table);
+            set_text(&title, &s.sheet_create_table);
+            set_text(&back, &s.pdf_password_cancel);
+            set_text(&confirm, &s.sheet_create_table);
+            set_text(&caption, &s.sheet_table_headers);
+            set_text(
+                &hint,
+                if one_row {
+                    &s.sheet_table_one_row
+                } else {
+                    &s.sheet_table_hint
+                },
+            );
+        });
+    });
+}
+
 /// Jadawel spreadsheet workspace: toolbar, formula bar, banners, CSV confirm dialog,
 /// bounded accessible `role="grid"`, inline cell editor, and worksheet tabs.
 #[component]
@@ -335,6 +491,7 @@ pub fn JadawelWorkspaceView(
         let undo_btn = mk(&d, "button", "btn btn-secondary btn-xs", "sheetUndoBtn");
         let redo_btn = mk(&d, "button", "btn btn-secondary btn-xs", "sheetRedoBtn");
         let fill_btn = mk(&d, "button", "btn btn-secondary btn-xs", "sheetFillDownBtn");
+        let table_btn = mk(&d, "button", "btn btn-secondary btn-xs", "sheetTableBtn");
         let xlsx_btn = mk(&d, "button", "btn btn-primary btn-xs", "sheetExportXlsx");
         let csv_btn = mk(&d, "button", "btn btn-secondary btn-xs", "sheetExportCsv");
         for b in [
@@ -342,6 +499,7 @@ pub fn JadawelWorkspaceView(
             &undo_btn,
             &redo_btn,
             &fill_btn,
+            &table_btn,
             &xlsx_btn,
             &csv_btn,
         ] {
@@ -521,6 +679,15 @@ pub fn JadawelWorkspaceView(
         let mut csv_confirm_slot = None;
 
         listeners.update_value(|bag| {
+            table_dialog(
+                &d,
+                bag,
+                &table_btn,
+                sheet_grid,
+                sheet_formula,
+                strings,
+                actions,
+            );
             let toggle = grid_mode.clone();
             bag.on(&grid_mode, "click", move |_| {
                 let show = toggle.get_attribute("aria-pressed").as_deref() != Some("true");
@@ -1261,6 +1428,11 @@ pub fn JadawelWorkspaceView(
                     set_flag(&undo_btn, "disabled", !editable || !can_undo);
                     set_flag(&redo_btn, "disabled", !editable || !can_redo);
                     set_flag(&fill_btn, "disabled", !editable || (r1 <= r0 && r0 == 0));
+                    set_flag(
+                        &table_btn,
+                        "disabled",
+                        !editable || truncated || g.recovery_conflict,
+                    );
                     set_flag(&formula_input, "readonly", !editable);
                     set_text(&state_badge, cell_state_label(loc, active_state));
 

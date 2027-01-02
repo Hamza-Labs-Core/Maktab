@@ -6,8 +6,7 @@
 //! entered, so what comes back is a span that is nowhere. Keep the span itself where one is
 //! needed later. An event or a span without a named parent does find the one it is in.
 
-use crate::layer::{event_line, is_wanted, span_fields};
-use serde_json::{Map, Value};
+use crate::layer::{event_line, is_wanted, span_fields, Fields};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use tracing::{
     span::{Attributes, Id, Record},
@@ -31,7 +30,7 @@ struct Spans {
 
 struct Span {
     name: &'static str,
-    fields: Map<String, Value>,
+    fields: Fields,
     parent: Option<u64>,
     /// How many hold it: handles, and the spans inside it.
     refs: usize,
