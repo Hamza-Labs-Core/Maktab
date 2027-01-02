@@ -706,7 +706,7 @@ export function mount({loro,wasm,recovery},launch) {
         are there from one proof until the next that fails, or until the panel closes. `turn` is
         another one after each of these: an answer to what was asked before it comes too late. What
         somebody began ends with the panel: `visit` is the one that it was begun in. */
-    let round=0, blind=false;
+    let round=0, blind=false, covering=false, from=null, stand=null;
     const here=()=>session===owner && owner.branch===branch;
     const prove=async({visit}=turn)=>{
       const asked=round, same=()=>{ if(!here() || asked!==round || visit.over) throw Error("409"); };
@@ -715,6 +715,28 @@ export function mount({loro,wasm,recovery},launch) {
       same();
       if(branch.preview) preview.textContent=branch.preview;
       unmask();
+      uncover();
+    };
+    /** Takes it from the screen for as long as that is asked, and leaves the document as it is. A proof brings it
+        back with the focus, and `hide` is for when there is none. */
+    const conceals=()=>{
+      if(!here() || covering) return;
+      covering=true;
+      preview.textContent=count;
+      const at=document.activeElement, inside=content.contains(at) || side.contains(at);
+      if(inside) {
+        from=at;
+        stand=save.isConnected?save:open;
+      }
+      drape();
+      if(inside) stand.focus();
+    };
+    const uncover=()=>{
+      if(!covering) return;
+      covering=false;
+      drape();
+      if(from?.isConnected && document.activeElement===stand) from.focus();
+      from=stand=null;
     };
     const count=tr("Unsent changes: ","تغييرات لم تُرسل: ")+entries.length;
     const hide=()=>{
@@ -728,16 +750,20 @@ export function mount({loro,wasm,recovery},launch) {
         content.replaceChildren();
         bare();
       }
+      from=null;
+      uncover();
       const focused=document.activeElement===save;
       confirmCopy.remove();
       if(save.isConnected) save.replaceWith(open);
       if(focused) open.focus();
     };
-    veil={hide,look:()=>prove().then(()=>{
+    veil={hide,cover:conceals,get covering(){ return covering; },look:()=>prove().then(()=>{
       if(blind) advise();
       blind=false;
     },({message:code})=>{
       if(here() && code!=="409") report("error",wrong(code));
+      // Something else is in its place by now.
+      if(!here()) uncover();
     })};
     const region=card=el("section",null,"recovery-prompt");
     region.setAttribute("role","region");
@@ -897,7 +923,7 @@ export function mount({loro,wasm,recovery},launch) {
     const on=!!masked, all=!!shrouded;
     // First it cannot be used. A field that only loses the focus would enter what is in it.
     hush();
-    content.hidden=side.hidden=all;
+    content.hidden=side.hidden=all || !!veil?.covering;
     if(all) top.append(curtain);
     else if(curtain.parentNode===top) { if(add.parentNode===comments) add.after(curtain); else curtain.remove(); }
     for(const part of [freshBox,add]) part.hidden=on;
@@ -1552,6 +1578,7 @@ export function mount({loro,wasm,recovery},launch) {
     // First of all, and also if nothing is on the screen yet: what is still being asked was about before.
     looks++;
     if(!panel.open) return;
+    veil?.cover();
     // It is covered before anybody has answered, also if nobody was refused or asked about it.
     const waits=screen();
     if(prompt) {
@@ -2124,10 +2151,11 @@ export function mount({loro,wasm,recovery},launch) {
     if(!response.ok) throw Error(String(response.status));
     return {...await response.json(),sitting:response.headers.get("live-session")??""};
   }
-  /** An offer is also about the sign-in that it was made to. Older servers do not tell accounts with one subject apart. */
+  /** An offer is also about the sign-in that it was made to. Older servers do not tell accounts with one subject apart.
+      A server that gives the sign-in no name cannot say whether the one who agreed is still here. So it gets no originals. */
   function offered(account) {
     const {subject,sitting="",originalUploadFormats:allowed}=account??{};
-    if(typeof subject!=="string" || !subject.trim() || !Array.isArray(allowed) || !allowed.length ||
+    if(typeof subject!=="string" || !subject.trim() || !sitting || !Array.isArray(allowed) || !allowed.length ||
       allowed.length>nativeExtensions.length || new Set(allowed).size!==allowed.length ||
       !allowed.every(ext=>nativeExtensions.includes(ext))) return null;
     return {sitting,allowed};
@@ -2169,7 +2197,11 @@ export function mount({loro,wasm,recovery},launch) {
     asks();
     const res=await fetch("/v1/live",{...upload,method:"POST",headers:{...upload.headers,...who.name && {"live-actor":who.name}},
       credentials:"same-origin",cache:"no-store",redirect:"error"});
-    if(res.status===412) throw Error("accountChanged");
+    if(res.status===412) {
+      // The same account may have signed in again. It has not agreed to send an original by that.
+      const again=(await res.json().catch(()=>null))?.error==="session";
+      throw Object.assign(Error(again?"offerChanged":"accountChanged"),{refused:true});
+    }
     if(!res.ok) throw Error(String(res.status));
     const {id}=await res.json();
     Object.assign(goal,{id,made:true});
@@ -2336,7 +2368,7 @@ export function mount({loro,wasm,recovery},launch) {
         } catch(error) {
           const {message:code}=error;
           if(error.name==="AbortError") throw error;
-          if(!start.isConnected || code!=="401" && code!=="accountChanged") { passed(code); throw error; }
+          if(!start.isConnected || code!=="401" && code!=="accountChanged" && !error.refused) { passed(code); throw error; }
           if(code==="401" && learn(last,null,true)) { passed(code); throw error; }
           // They are told, and the next try is a new decision. What somebody has agreed to since, for
           // another account or offer, is theirs.
@@ -2367,6 +2399,8 @@ export function mount({loro,wasm,recovery},launch) {
         if(!found) return;
         if(!requested) return shareVisible(found,who,asks,heard,goal);
         const upload=await prepareOriginal(found,expected);
+        // Somebody else can come after the last answer as well. The server takes it only for the sign-in that agreed.
+        upload.headers={...upload.headers,"live-session":expected.sitting};
         // Recheck consent and the complete offer after everything else. Only passive discovery
         // swallows request errors. A failed upload check must still prompt sign-in or retry.
         await create(upload,who,answer=>{

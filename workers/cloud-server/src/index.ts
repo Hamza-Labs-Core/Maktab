@@ -76,8 +76,11 @@ export default {
           answer.headers.set(SESSION,await nameOf(owner.digest));
           return answer;
         };
-        // A new document is of the account that began it, or of nobody. Nothing is read before that.
-        const answer=meant!==null && meant!==name?respond({error:"actor"},412):req.method==="POST"?await create().catch(fault):await known();
+        // A new document is of the account that began it, or of nobody. And consent to send an original is of
+        // one sign-in. Nothing is read before that.
+        const sitting=req.method==="POST"?req.headers.get(SESSION):null;
+        const other=meant!==null && meant!==name?"actor":sitting!==null && sitting!==await nameOf(owner.digest)?"session":"";
+        const answer=other?respond({error:other},412):req.method==="POST"?await create().catch(fault):await known();
         answer.headers.set(ACTOR,name);
         return answer;
       }

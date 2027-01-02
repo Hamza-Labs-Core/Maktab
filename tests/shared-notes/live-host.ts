@@ -109,6 +109,7 @@ export async function host(out:string) {
       else if(!["GET","POST"].includes(req.method)) reply=respond({error:"missing"},404);
       else if(!owner) reply=respond({error:"login"},401);
       else if(meant!==null && meant!==name) reply=respond({error:"actor"},412);
+      else if(req.method==="POST" && request.headers.has(SESSION) && request.headers.get(SESSION)!==await nameOf(owner.digest)) reply=respond({error:"session"},412);
       else if(req.method==="GET") {
         reply=respond({subject:called.get(owner.sub)??(alike.includes(owner.sub)?alike[0]:owner.sub),...!older && {account:name},originalUploadFormats:Object.values(nativeFormats)});
         if(!unnamed) reply.headers.set(SESSION,await nameOf(owner.digest));
