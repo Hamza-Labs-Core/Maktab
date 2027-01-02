@@ -9,8 +9,8 @@
 //! So every way a session, a native sign-in, a device, a membership or an organization
 //! binding is ended or narrowed writes an [`IdentityLedgerEntry`] to the region's
 //! object-locked ledger, outside the database, and records the entry's id as applied in
-//! the same transaction (`auth_ledger_applied`, or the in-memory store's state). After a
-//! restore:
+//! the same transaction (`auth_ledger_applied`, for a sign-out `auth_signout_applied`, or
+//! the in-memory store's state). After a restore:
 //!
 //! 1. The store is fenced before anything serves from it. The database fences itself when
 //!    it runs somewhere other than where the last reconcile left it (another cluster, or a
@@ -198,8 +198,10 @@ pub const IDENTITY_KINDS: [&str; 9] = [
 /// One append-only record in the region's object-locked identity ledger.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IdentityLedgerEntry {
-    /// Recorded as applied (`auth_ledger_applied`) in the transaction of the change, so a
-    /// restored database names exactly the entries its backup has.
+    /// Recorded as applied in the transaction of the change, so a restored database names
+    /// exactly the entries its backup has. A sign-out has a receipt of its own kind
+    /// (`auth_signout_applied`), which never stands in for a lasting change
+    /// (`auth_ledger_applied`).
     pub entry_id: Uuid,
     pub region: HomeRegion,
     pub revoked_at: UnixTime,

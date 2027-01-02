@@ -16,7 +16,7 @@
 //!    helpers, one account, workspace, or tenant can NEVER read or modify another's data.
 //! 6. Transaction-local `SET LOCAL ROLE` + `set_config(..., true)` leaves zero session state
 //!    after transaction end (safe under PgBouncer transaction pooling).
-//! 7. `0906` through `0912` install over existing accounts as that owner: they change
+//! 7. `0906` through `0913` install over existing accounts as that owner: they change
 //!    no identity or membership, bind nobody and grant no runtime role table access.
 //!
 //! When `MAKTAB_REQUIRE_POSTGRES=1` (CI) a missing `DATABASE_URL` fails; elsewhere skipped.
@@ -878,6 +878,8 @@ fn regional_auth_bindings_install_over_existing_accounts_without_changing_them()
             "BEGIN; \
              GRANT maktab_preauth, maktab_collab_definer TO CURRENT_USER WITH INHERIT FALSE, SET TRUE; \
              SET LOCAL ROLE maktab_preauth; \
+             DROP FUNCTION public.auth_signout_applied_ids(uuid[], text[]); \
+             DROP FUNCTION public.auth_record_signout(uuid, text); \
              DROP FUNCTION public.auth_org_transition(uuid, uuid, uuid, text, boolean); \
              DROP FUNCTION public.auth_lock_org_history(uuid, text, text, text, text, uuid[], uuid[], uuid[], uuid[], uuid[], bigint, bigint); \
              DROP FUNCTION public.auth_matches_regional_member(uuid, uuid, text, text, text, text, text, text, bigint, bigint, uuid[]); \
@@ -894,11 +896,14 @@ fn regional_auth_bindings_install_over_existing_accounts_without_changing_them()
              REVOKE UPDATE (created_at) ON public.identities FROM maktab_preauth; \
              ALTER TABLE public.drive_ledger_applied DROP COLUMN membership_after, DROP COLUMN membership_limit, DROP COLUMN membership_checksum; \
              DROP TABLE public.regional_auth_bindings; \
+             DROP TABLE public.auth_signout_applied; \
+             INSERT INTO public.auth_ledger_applied (entry_id) \
+             VALUES ('00000000-0000-0000-0000-0000000913e1'); \
              ALTER TABLE public.identities DROP CONSTRAINT identities_id_iss_sub_key; \
              DELETE FROM public.schema_migrations WHERE id IN \
                  ('0906_regional_auth_bindings', '0907_regional_binding_restore', '0908_identity_restore_scope', \
                   '0909_regional_removal_lock', '0910_regional_membership', '0911_regional_org_revocation', \
-                  '0912_workspace_member_tenure'); COMMIT; \
+                  '0912_workspace_member_tenure', '0913_signout_receipts'); COMMIT; \
              INSERT INTO public.org_identity_bindings \
                  (tenant_id, org_handle, region, environment, identity_mode, enabled) \
              VALUES ('00000000-0000-0000-0000-0000000906a1', 'one', 'eu', 'qa', \
@@ -931,7 +936,7 @@ fn regional_auth_bindings_install_over_existing_accounts_without_changing_them()
 
     // The second run finds it recorded and changes nothing.
     for _ in 0..2 {
-        apply_all_migrations(&mut owner).expect("apply 0906 through 0912");
+        apply_all_migrations(&mut owner).expect("apply 0906 through 0913");
         assert_eq!(accounts(&mut owner), before);
         let row = owner
             .query_one(
@@ -951,7 +956,11 @@ fn regional_auth_bindings_install_over_existing_accounts_without_changing_them()
                             AND p.proname IN ('auth_lock_org_history','auth_org_transition') \
                             AND p.proowner = 'maktab_preauth'::regrole AND p.prosecdef \
                             AND NOT has_function_privilege('maktab_identity_restore', p.oid, 'EXECUTE') \
-                            AND NOT has_function_privilege('maktab_app', p.oid, 'EXECUTE'))",
+                            AND NOT has_function_privilege('maktab_app', p.oid, 'EXECUTE')), \
+                        NOT EXISTS (SELECT FROM public.auth_signout_applied) \
+                            AND (SELECT array_agg(entry_id::text) = \
+                                        ARRAY['00000000-0000-0000-0000-0000000913e1'] \
+                                   FROM public.auth_ledger_applied)",
                 &[],
             )
             .expect("read the installed schema");
@@ -962,6 +971,10 @@ fn regional_auth_bindings_install_over_existing_accounts_without_changing_them()
             row.get::<_, i64>(3),
             2,
             "both organization checks stay private"
+        );
+        assert!(
+            row.get::<_, bool>(4),
+            "an older receipt was moved, copied or dropped"
         );
     }
 }

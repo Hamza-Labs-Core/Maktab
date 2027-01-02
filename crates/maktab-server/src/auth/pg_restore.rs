@@ -13,7 +13,9 @@
 //! * [`PgIdentityRevocations`] ends a session, a native sign-in, a device, a membership or
 //!   a binding as the application role `maktab_app`, under a ledger entry. A sign-out goes
 //!   ahead when the ledger is down: it still gets an entry id, which no ledger entry
-//!   names, because the database refuses a revocation without one.
+//!   names, because the database refuses a revocation without one. Its receipt is kept
+//!   apart from the ones of lasting changes (`migrations/0913_signout_receipts`), so it
+//!   can neither stand in for one nor look like one whose ledger entry was lost.
 //!
 //! Neither writes an identity table directly: every change goes through a restricted
 //! function.
@@ -21,9 +23,9 @@
 mod regional;
 
 use super::ledger::{
-    reconcile_region, startup, IdentityLedgerEntry, IdentityLedgerSink, IdentityReconcile,
-    IdentityRecorder, IdentityRestore, IdentityRevocation, RegionalBindingScope, Startup,
-    CHECKPOINT_MARGIN_SECS,
+    reconcile_region, startup, Durability, IdentityLedgerEntry, IdentityLedgerSink,
+    IdentityReconcile, IdentityRecorder, IdentityRestore, IdentityRevocation, RegionalBindingScope,
+    Startup, CHECKPOINT_MARGIN_SECS,
 };
 use super::store::StoreError;
 use crate::db::{
@@ -183,6 +185,27 @@ fn apply(
     done.map(|_| ()).map_err(unavailable)
 }
 
+/// What the receipt of an entry is found by. A sign-out needs one of its own kind; `None`
+/// is a lasting change, which only `auth_ledger_applied` accounts for.
+type ReceiptKey = (Uuid, Option<&'static str>);
+
+fn receipt_key(entry: &IdentityLedgerEntry) -> ReceiptKey {
+    let kind = match entry.revocation.durability() {
+        Durability::SignOut => Some(entry.revocation.kind()),
+        Durability::Required => None,
+    };
+    (entry.entry_id, kind)
+}
+
+/// The ids of the lasting changes among `entries`.
+fn lasting_ids(entries: &[&IdentityLedgerEntry]) -> Vec<Uuid> {
+    entries
+        .iter()
+        .filter(|entry| entry.revocation.durability() == Durability::Required)
+        .map(|entry| entry.entry_id)
+        .collect()
+}
+
 /// The identity tables of one region's primary, for the restore path.
 pub struct PgIdentityRestore {
     region: HomeRegion,
@@ -224,7 +247,8 @@ impl PgIdentityRestore {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// This region's entries, oldest first, each id once.
+    /// This region's entries, oldest first, each receipt once. A sign-out that shares an
+    /// id with a lasting change must not hide it.
     fn entries<'a>(
         &self,
         ledger: &'a [IdentityLedgerEntry],
@@ -237,7 +261,7 @@ impl PgIdentityRestore {
         let mut seen = HashSet::new();
         let mut entries: Vec<&IdentityLedgerEntry> = ledger
             .iter()
-            .filter(|entry| entry.region == self.region && seen.insert(entry.entry_id))
+            .filter(|entry| entry.region == self.region && seen.insert(receipt_key(entry)))
             .collect();
         entries.sort_by_key(|entry| entry.revoked_at);
         Ok(entries)
@@ -254,6 +278,39 @@ impl PgIdentityRestore {
         tx.query("SELECT * FROM auth_ledger_applied_ids($1)", &[&ids])
             .map(|rows| rows.iter().map(|row| row.get(0)).collect())
             .map_err(unavailable)
+    }
+
+    /// Which sign-outs of `entries` the database has made. Without any it asks nothing, so
+    /// a ledger of lasting changes alone also works before migration 0913.
+    fn signed_out(
+        tx: &mut Transaction<'_>,
+        entries: &[&IdentityLedgerEntry],
+    ) -> Result<HashSet<ReceiptKey>, StoreError> {
+        let wanted: HashSet<ReceiptKey> = entries
+            .iter()
+            .map(|entry| receipt_key(entry))
+            .filter(|(_, kind)| kind.is_some())
+            .collect();
+        if wanted.is_empty() {
+            return Ok(wanted);
+        }
+        let (ids, kinds): (Vec<Uuid>, Vec<&str>) = wanted
+            .iter()
+            .filter_map(|(id, kind)| kind.map(|kind| (*id, kind)))
+            .unzip();
+        let found: HashSet<(Uuid, String)> = tx
+            .query(
+                "SELECT entry_id, entry_kind FROM public.auth_signout_applied_ids($1, $2)",
+                &[&ids, &kinds],
+            )
+            .map_err(unavailable)?
+            .iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect();
+        Ok(wanted
+            .into_iter()
+            .filter(|(id, kind)| kind.is_some_and(|kind| found.contains(&(*id, kind.to_owned()))))
+            .collect())
     }
 
     fn pending(tx: &mut Transaction<'_>) -> Result<bool, StoreError> {
@@ -301,8 +358,9 @@ impl PgIdentityRestore {
         if !covered {
             return Err(StoreError::Unavailable);
         }
-        let ids: Vec<Uuid> = entries.iter().map(|entry| entry.entry_id).collect();
-        let applied = Self::applied(tx, &ids)?;
+        let ids = lasting_ids(entries);
+        let mut applied = Self::signed_out(tx, entries)?;
+        applied.extend(Self::applied(tx, &ids)?.into_iter().map(|id| (id, None)));
         let mut ordered;
         let replay = if matches!(scope, RegionalBindingScope::SingleTenant { .. }) {
             ordered = entries.to_vec();
@@ -318,10 +376,20 @@ impl PgIdentityRestore {
         };
         let mut redone = 0;
         for entry in replay {
-            if !applied.contains(&entry.entry_id) {
+            if !applied.contains(&receipt_key(entry)) {
                 apply(tx, entry.entry_id, &entry.revocation)?;
                 redone += 1;
             }
+        }
+        // `auth_restore_lift` checks the lasting changes. Every sign-out needs its own
+        // receipt as well before the checkpoint may pass it.
+        let signed_out = Self::signed_out(tx, entries)?;
+        if entries
+            .iter()
+            .map(|entry| receipt_key(entry))
+            .any(|key| key.1.is_some() && !signed_out.contains(&key))
+        {
+            return Err(StoreError::Unavailable);
         }
         if let RegionalBindingScope::SingleTenant { tenant, .. } = scope {
             let confirmed = self.regional_history(tx, tenant, true)?;
@@ -410,9 +478,8 @@ impl IdentityRestore for PgIdentityRestore {
                 ..IdentityReconcile::default()
             });
         }
-        let ids: Vec<Uuid> = entries
-            .iter()
-            .map(|entry| entry.entry_id)
+        let ids: Vec<Uuid> = lasting_ids(&entries)
+            .into_iter()
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
