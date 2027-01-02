@@ -133,6 +133,59 @@ where
 }
 
 #[test]
+fn legacy_identity_scan_checks_each_digest_and_directory_without_a_writer() {
+    let scope = DriveScope {
+        region: HomeRegion::Eu,
+        tenant_id: TenantId(T),
+        workspace_id: WorkspaceId(fresh()),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    for name in ["identity-revocations", "regional-binding-removals"] {
+        fs::create_dir(root.join(name)).unwrap();
+    }
+    let ledger = Arc::new(
+        SingleTenantBindingLedger::provision(
+            &root,
+            scope.region,
+            AuthEnvironment::Qa,
+            scope.tenant_id,
+            fresh(),
+        )
+        .unwrap(),
+    );
+    let (workspace, _drive) = workspace_ledger(scope);
+    let source = FixtureInventories::provisioned(scope, &root, workspace.path());
+    let recorder = IdentityRecorder::new(ledger.clone(), Arc::new(OsRandom));
+    let binding = fresh();
+    let removal = fresh();
+    let at = UnixTime(support::START_TIME);
+    recorder
+        .append(
+            binding,
+            IdentityRevocation::Binding {
+                tenant: scope.tenant_id,
+                binding_ver: 2,
+                enabled: false,
+            },
+            at,
+        )
+        .unwrap();
+    source.record(&root, InventoryFile::Binding(binding));
+    recorder
+        .append(removal, regional_removal(fresh()), at)
+        .unwrap();
+    source.record(&root, InventoryFile::Regional(removal));
+
+    // No attached authority can reject altered evidence ahead of the scan.
+    source.require_every_file(|reader| {
+        ledger
+            .read_verified(&reader.identity.borrow().inventory)
+            .map(|_| ())
+    });
+}
+
+#[test]
 fn both_passes_require_current_evidence_for_the_exact_deployment_and_history() {
     let Some(db) = IdentityDb::with_fixture("inventory_scope", |_| {}) else {
         return;

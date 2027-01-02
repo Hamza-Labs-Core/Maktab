@@ -24,6 +24,8 @@ enum Fault {
     Unavailable,
     LostReservationReply,
     Publish,
+    LostPublishReply,
+    FailVerifyingRead,
 }
 
 enum Slot {
@@ -212,6 +214,12 @@ impl InventoryStore for DisposableStore {
             return Err(DENIED);
         }
         *slot = Slot::Published(update.next.clone());
+        // The update is already visible. Neither failure undoes publication.
+        match state.fault {
+            Fault::LostPublishReply => return Err(DENIED),
+            Fault::FailVerifyingRead => state.fault = Fault::Unavailable,
+            _ => {}
+        }
         Ok(())
     }
 }
@@ -409,6 +417,79 @@ fn unavailable_and_pending_authorities_block_even_a_matching_old_snapshot() {
 }
 
 #[test]
+fn ambiguous_drive_publication_requires_the_authoritative_head_and_sql_replay() {
+    for (label, fault) in [
+        ("drive_lost_reply", Fault::LostPublishReply),
+        ("drive_verify_read", Fault::FailVerifyingRead),
+    ] {
+        let Some(db) = IdentityDb::with_fixture(label, |_| {}) else {
+            return;
+        };
+        let mut owner = db.superuser();
+        let scope = regional_workspace(&mut owner, HomeRegion::Us);
+        let store = DisposableStore::new(scope);
+        let identity = tempfile::tempdir().unwrap();
+        let (restore, _) = store.restore(&db, &mut owner, identity.path());
+        enable_drive_observation(&mut owner);
+        let (dir, mut drive) = store.workspace();
+        let root = dir.path().canonicalize().unwrap();
+        let clock = ManualClock::new(AT);
+        let evidence = removal_evidence(scope.region, "restore-user", "restore-subject");
+        let check = |ledger: &MembershipLedger| {
+            restore.check_regional_membership(scope, ledger, &store, 1, &evidence, &clock)
+        };
+        assert_eq!(check(&drive), Ok(()));
+        let stale = drive.head();
+        let mut admin = db.db.connect_admin_role().0;
+        store.state.lock().unwrap().fault = fault;
+        assert!(drive
+            .revoke_membership(
+                &mut admin,
+                ActorId(A),
+                drive_tenure(&mut owner, A),
+                Restriction::Ends(UnixTime(4_102_444_800)),
+            )
+            .is_err());
+        store.state.lock().unwrap().fault = Fault::None;
+        assert_eq!(drive.head(), stale);
+        assert_eq!(check(&drive), Err(DENIED));
+        drop(drive);
+        assert!(flag(
+            &mut owner,
+            "SELECT NOT EXISTS (SELECT FROM drive_ledger_applied)"
+        ));
+
+        let reopen = |head| {
+            MembershipLedger::open_with_inventory(
+                &root,
+                scope,
+                store.drive_id,
+                head,
+                store.writer(),
+            )
+        };
+        assert!(reopen(stale).is_err());
+        let active = store.published(store.drive_kind()).inventory;
+        assert_eq!(active.history_id, store.drive_id);
+        assert_eq!(active.files.len(), 1);
+        let latest = active.files[&InventoryFile::DriveMembership(1)];
+        assert_ne!(latest, stale);
+        let recovered = reopen(latest).unwrap();
+        assert_eq!(
+            check(&recovered),
+            Err(DENIED),
+            "SQL still lacks the receipt"
+        );
+        let mut app = db.db.connect_app().0;
+        recovered
+            .reconcile_membership(&mut app, &mut admin, ActorId(A), now())
+            .unwrap();
+        assert_eq!(check(&recovered), Ok(()));
+        assert!(store.published(store.drive_kind()).inventory == active);
+    }
+}
+
+#[test]
 fn failed_drive_publication_rolls_back_sql_and_withholds_the_old_head() {
     let Some(db) = IdentityDb::with_fixture("drive_publish", |_| {}) else {
         return;
@@ -439,7 +520,19 @@ fn failed_drive_publication_rolls_back_sql_and_withholds_the_old_head() {
         &mut owner,
         "SELECT NOT EXISTS (SELECT FROM drive_ledger_applied)"
     ));
-    fs::remove_file(dir.path().join("00000000000000000001")).unwrap();
+    // Even a complete local file cannot stand in for a pending publication.
+    let root = dir.path().canonicalize().unwrap();
+    let file = root.join("00000000000000000001");
+    let unpublished = sha256(&fs::read(&file).unwrap());
+    assert!(MembershipLedger::open_with_inventory(
+        &root,
+        scope,
+        store.drive_id,
+        unpublished,
+        store.writer()
+    )
+    .is_err());
+    fs::remove_file(file).unwrap();
     assert_eq!(check(&drive, &store), Err(DENIED));
     assert_eq!(check(&drive, &original), Err(DENIED));
 }
