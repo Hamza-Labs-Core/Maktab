@@ -7044,6 +7044,37 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(page,bob,second);
   });
 
+  for(const lang of ["en","ar"]) await t.test("a row that waits for nothing does not keep anybody from ending the sharing, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store}=server.rooms.get(id);
+    await first.close();
+    const page=await person("alice",lang,"jadawel","#live/"+id), {box,dismiss}=refusal(page,ar), second=await page.context().newPage();
+    await saved(page);
+    second.setDefaultTimeout(15000);
+    await second.goto(server.origin+"/"+lang+"/jadawel#live/"+id);
+    await saved(second);
+    await allowDownloads(second);
+    const press=async()=>{ await tab(second,ar?"الغرفة":"Room").click(); await button(second,ar?"حفظ وإيقاف المشاركة":"Save and stop sharing").click(); };
+    const sure=button(second,ar?"لديّ الملف. أوقف المشاركة":"I have the file. Stop sharing");
+    await plant(page,id,server.stored(id).list().find((n:any)=>n.kind==="sheet").id,[{cell:"c:6:8",value:"=7+9",refused:"changed"}],{synced:true});
+    await page.reload();
+    await box.waitFor();
+    // Nobody has decided about it yet, so the other tab has to wait.
+    await press();
+    await second.locator(".live-message").filter({hasText:ar?"في علامة تبويب أخرى من هذا المتصفح تعديلات":"Another tab of this browser has edits"}).waitFor();
+    assert.deepEqual([await sure.count(),!!store.row.policy.stopped],[0,false]);
+    // Dismissed, it stays on the device as long as the server's copy of the journal cannot be changed.
+    await page.context().route("**/recovery/*",route=>["PUT","DELETE"].includes(route.request().method())?route.fulfill({status:503,json:{}}):route.fallback());
+    await dismiss.click();
+    await saved(page);
+    assert.equal((await kept(page)).length,1);
+    await press();
+    await sure.click();
+    for(const p of [second,page]) await p.locator('output[data-state="revoked"]').waitFor();
+    assert.deepEqual([store.row.policy.stopped,store.trash],[true,true]);
+    await well(page,second);
+  });
+
   for(const lang of ["en","ar"]) await t.test("nothing is undone while the end of sharing has no answer, in "+lang,{timeout:180000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
     const sure=(page:Page)=>button(page,ar?"لديّ الملف. أوقف المشاركة":"I have the file. Stop sharing");
