@@ -40,7 +40,7 @@ test("early failures retain their browser and ordinal after hundreds of passes",
   assert.match(result.stdout, /tests 334 passed 328 failed 6/);
   for (const engine of ["chromium", "webkit"]) {
     for (const ordinal of [1, 2]) {
-      assert.ok(result.stdout.includes(`FAIL ${engine} case #${ordinal} live-panel.spec.ts:4:`));
+      assert.match(result.stdout, new RegExp(`^FAIL ${engine} case #${ordinal} live-panel\\.spec\\.ts:4:\\d+ error at 8:\\d+$`, "m"));
     }
   }
   assert.ok(result.stdout.length < 600);
@@ -81,4 +81,26 @@ test("only known labels and numeric positions survive, with a fixed row budget",
   assert.match(output, /^68 more failures omitted\nFAIL firefox case #1 live\.spec\.mjs:35:\?\nFAIL case #2 unknown\n/);
   assert.equal(output.match(/^FAIL /gm).length, 32);
   assert.doesNotMatch(output, /CANARY|::error/);
+});
+
+test("only positions in the suite itself say where it stopped", async () => {
+  const file = resolve("tests/shared-notes/live-panel.spec.ts");
+  const frames = lines => "CANARY\n::error::bad\n" + lines.map(line => "    at " + line).join("\n");
+  const own = (line, column) => `async CANARY (file:///CANARY/live-panel.spec.ts:${line}:${column})`;
+  const row = async error => (await Array.fromAsync(failureTail([{
+    type: "test:fail", data: { file, name: "CANARY", nesting: 1, testNumber: 3, line: 1, column: 2, details: { error } },
+  }]))).join("");
+  const begin = "FAIL case #3 live-panel.spec.ts:1:2";
+  assert.equal(await row({ cause: { name: "TimeoutError", stack: frames(["CANARY (/CANARY/other.ts:9:9)", own(7, 8), own(9, 1)]) } }),
+    begin + " timeout at 7:8 9:1\n");
+  // What a wait gave up on is in the cause of its own error.
+  assert.equal(await row({ cause: { stack: frames([own(5, 5)]), cause: { code: "ERR_ASSERTION", stack: frames([own(6, 6)]) } } }),
+    begin + " assert at 5:5 6:6\n");
+  assert.equal(await row({ cause: { stack: frames([1, 2, 2, 3, 4, 5, 6].map(line => own(line, 1))) } }),
+    begin + " error at 1:1 2:1 3:1 4:1\n");
+  for (const error of [undefined, { cause: "CANARY" }, { cause: { stack: 7 } }, { cause: { stack: frames(["CANARY:1:1", own("CANARY", 1)]) } }])
+    assert.equal(await row(error), begin + "\n");
+  const loop = { stack: "CANARY" };
+  loop.cause = loop;
+  assert.equal(await row(loop), begin + "\n");
 });
