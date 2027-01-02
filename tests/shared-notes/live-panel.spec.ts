@@ -2520,7 +2520,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(alice,page);
   });
 
-  for(const lang of ["en","ar"]) await t.test("the side panel shares for the account that opened the document, in "+lang,{timeout:120000},async t=>{
+  for(const lang of ["en","ar"]) await t.test("the side panel shares for the account that opened the document, in "+lang,{timeout:180000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
     const {page:first,id}=await share("nosos",fixture("Loom Yard.docx")), {store,sockets}=server.rooms.get(id);
     await first.close();
@@ -2636,6 +2636,39 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     assert.equal(given(),before);
     await again();
 
+    // Somebody writes while the owner chooses, or after the copy was saved. That is not in the copy.
+    server.grant(id,"bob","editor");
+    const bob=await person("bob","en","nosos","#live/"+id), late=line.filter({hasText:ar?"تغيّر المستند في هذه الأثناء.":"The document changed meanwhile."});
+    const write=async(who:Page)=>{ await fields(who).first().focus(); await who.keyboard.press("End"); await who.keyboard.type("y"); };
+    const revised=async()=>{ const {rev}=store.row; await write(bob); await saved(bob); await t.waitFor(()=>assert.ok(store.row.rev>rev)); await same(server,id,[page,bob]); };
+    const mute=()=>page.evaluate(()=>{ (globalThis as any).send=WebSocket.prototype.send; WebSocket.prototype.send=()=>{}; });
+    const unsent=async()=>{ await mute(); await write(page); await t.waitFor(async()=>assert.equal((await kept(page)).length,1)); };
+    /** What was not sent goes out with the next connection. */
+    const sent=async()=>{
+      await page.evaluate(()=>{ WebSocket.prototype.send=(globalThis as any).send; });
+      for(const end of [...sockets] as any[]) if(end.who==="alice") end.ws.close(1001);
+      await t.waitFor(async()=>assert.equal((await kept(page)).length,0));
+      await same(server,id,[page,bob]);
+    };
+    const rules=given();
+    for(const change of [revised,unsent]) {
+      await page.evaluate(()=>{
+        const state=globalThis as any;
+        state.choose=null;
+        let file=new Uint8Array();
+        const handle={createWritable:async()=>({write:async(bytes:Uint8Array)=>{ file=bytes.slice(); },close:async()=>{}}),getFile:async()=>new Blob([file])};
+        (window as any).showSaveFilePicker=()=>new Promise(go=>{ state.choose=()=>go(handle); });
+      });
+      await tab(page,words.room).click();
+      await button(page,words.stop).click();
+      await page.waitForFunction(()=>(globalThis as any).choose);
+      await change();
+      await page.evaluate(()=>(globalThis as any).choose());
+      await late.waitFor();
+      assert.equal(given(),rules);
+      if(change===unsent) await sent();
+    }
+
     await allowDownloads(page);
     const sure=button(page,words.sure);
     const stop=async()=>{
@@ -2645,6 +2678,14 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       await saving;
       await sure.waitFor();
     };
+    for(const change of [revised,unsent]) {
+      await stop();
+      await change();
+      await sure.click();
+      await late.waitFor();
+      assert.equal(given(),rules);
+      if(change===unsent) await sent();
+    }
     await stop();
     await refused(()=>sure.click());
     assert.equal(await sure.count(),0);
@@ -2653,6 +2694,109 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await sure.click();
     await page.locator('output[data-state="revoked"]').waitFor();
     assert.deepEqual([policy().stopped,store.trash,store.events.at(-1).actor],[true,true,"alice"]);
+    await well(page,bob);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("the window for access says nothing about a document that is closed, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("nosos",fixture("Loom Yard.docx")), {store,sockets}=server.rooms.get(id);
+    await first.close();
+    server.grant(id,"erin","editor");
+    const page=await person("alice",lang,"nosos","#live/"+id);
+    await saved(page);
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const access=page.getByRole("dialog",{name:ar?"مشاركة هذا المستند":"Share this document",exact:true}), again=button(page,ar?"فتح المستند من جديد":"Open the document again");
+    const invite=async(name:string)=>{
+      if(!await access.isVisible()) await button(page,ar?"إدارة الوصول":"Manage access").click();
+      await access.getByRole("listitem").first().waitFor();
+      await access.getByLabel(ar?"معرّف الحساب":"Account ID").fill(name);
+      await access.getByRole("button",{name:ar?"دعوة":"Invite",exact:true}).click();
+    };
+    // Everything that was ever said there, also if it is gone by the time that somebody looks.
+    await page.evaluate(()=>{
+      const toasts:string[]=(globalThis as any).toasts=[];
+      new MutationObserver(all=>{ for(const {addedNodes} of all) for(const node of addedNodes)
+        if(node instanceof Element && node.classList.contains("juice-toast")) toasts.push(node.textContent!); }).observe(document.body,{childList:true,subtree:true});
+    });
+    const toasts=()=>page.evaluate(()=>(globalThis as any).toasts.splice(0) as string[]);
+    /** The next invitation is answered when the test says so, by the server or with this refusal. */
+    const hold=(status=0)=>page.evaluate(status=>{
+      const real=globalThis.fetch, state=globalThis as any;
+      state.answer=null;
+      globalThis.fetch=async(...request)=>{
+        if(!String(request[0]).endsWith("/invite")) return real(...request);
+        globalThis.fetch=real;
+        const answer=status?Response.json({error:"denied"},{status}):await real(...request);
+        await new Promise<void>(go=>{ state.answer=go; });
+        return answer;
+      };
+    },status);
+    const held=()=>page.waitForFunction(()=>(globalThis as any).answer);
+    const answered=()=>page.evaluate(()=>{ (globalThis as any).answer(); return new Promise<void>(done=>setTimeout(done,200)); });
+    const closed=async(how:()=>any)=>{
+      await beCalled("erin");
+      await how();
+      await page.locator(".live-message").filter({hasText:ar?"سُجّل الدخول الآن بحساب آخر.":"Another account is signed in now."}).waitFor();
+      await access.waitFor({state:"detached"});
+    };
+    const cut=()=>{ for(const end of [...sockets] as any[]) if(end.who==="alice") end.ws.close(4003); };
+    const back=async()=>{ await beCalled("alice"); await again.click(); await saved(page); };
+    const given=()=>JSON.stringify(store.row.policy);
+
+    // What is refused while the document is open is said, with the window and without it.
+    for(const shut of [false,true]) {
+      const before=given();
+      await hold(403);
+      await invite("bob");
+      await held();
+      if(shut) { await page.keyboard.press("Escape"); await access.waitFor({state:"detached"}); }
+      await answered();
+      assert.deepEqual(await toasts(),[ar?"لا تملك صلاحية الوصول إلى هذا المستند.":"You have no access to this document."]);
+      assert.equal(given(),before);
+    }
+
+    // Somebody else is signed in when it arrives. The line of the panel says so, and nothing else does.
+    const before=given();
+    await invite("");
+    await closed(()=>invite("bob"));
+    await page.evaluate(()=>new Promise<void>(done=>setTimeout(done,200)));
+    assert.deepEqual(await toasts(),[]);
+    assert.equal(given(),before);
+    await back();
+
+    // Done for the owner, and answered after the document was closed or while it is open anew.
+    for(const reopen of [false,true]) {
+      await hold();
+      await invite(reopen?"dora":"carol");
+      await held();
+      await closed(cut);
+      if(reopen) await back();
+      await answered();
+      assert.deepEqual(await toasts(),[]);
+      if(!reopen) await back();
+    }
+    assert.deepEqual(Object.keys(store.row.policy.grants).sort(),["carol","dora","erin"]);
+
+    // A refusal that comes when another document is open is not about that one.
+    await hold(403);
+    await invite("bob");
+    await held();
+    await page.keyboard.press("Escape");
+    await access.waitFor({state:"detached"});
+    await button(page,ar?"تسجيل الخروج":"Sign out").click();
+    const empty=button(page,ar?"بدء مستند فارغ":"Start an empty one");
+    await empty.waitFor();
+    await beCalled("alice");
+    await t.waitFor(async()=>{
+      await page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+      assert.equal(await button(page,ar?"تسجيل الخروج":"Sign out").isVisible(),true);
+    },{timeout:5000});
+    await empty.click();
+    await saved(page);
+    assert.ok(!page.url().endsWith(id));
+    await answered();
+    assert.deepEqual(await toasts(),[]);
+    assert.equal(store.row.policy.grants.bob,undefined);
     await well(page);
   });
 
