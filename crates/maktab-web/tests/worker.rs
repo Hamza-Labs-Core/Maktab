@@ -809,7 +809,7 @@ fn a_worker_from_before_paragraphs_were_set_is_used_without_it() {
 
     // The other engines are greeted without it.
     for engine in [WebEngine::Jadawel, WebEngine::Shara2e7] {
-        let own = engine_tag(engine, plain);
+        let own = engine_release(engine, plain);
         let mut rig = Rig::new(engine);
         let actions = rig.sup.start(DocSource::Blank { rtl: false });
         rig.run(actions);

@@ -8,9 +8,9 @@ use crate::fonts::FontStore;
 use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{self, Surface};
 use maktab_protocol::web::frame::{
-    check_attachment, engine_tag, paragraphs_tag, Attachment, Caps, Caret, CaretAsk, CaretRequest,
-    CaretView, CellAt, Command, CommandFamily, Envelope, EnvelopeHead, FrameMeta, Meta, Op,
-    PixelMode, Point, Reply, Request, Typed, Viewport, Window, PROTOCOL_VERSION,
+    check_attachment, engine_release, paragraphs_tag, Attachment, Caps, Caret, CaretAsk,
+    CaretRequest, CaretView, CellAt, Command, CommandFamily, Envelope, EnvelopeHead, FrameMeta,
+    Meta, Op, PixelMode, Point, Reply, Request, Typed, Viewport, Window, PROTOCOL_VERSION,
 };
 use maktab_protocol::web::line::{LineAsk, LineView};
 use maktab_protocol::web::pack::PackId;
@@ -689,7 +689,7 @@ impl<E: EngineSession> Dispatcher<E> {
             return Err(WebErrorCode::Unsupported);
         }
         let paragraphs = engine == WebEngine::Nosos && release == paragraphs_tag(self.release);
-        if release != engine_tag(engine, self.release) && !paragraphs {
+        if release != engine_release(engine, self.release) && !paragraphs {
             return Err(WebErrorCode::BadVersion);
         }
         let pixel = if bitmap && self.bitmap_capable {

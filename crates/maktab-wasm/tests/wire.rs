@@ -4,7 +4,7 @@
 mod support;
 
 use maktab_protocol::web::frame::{
-    check_attachment, engine_tag, marks, paragraphs_tag, release_tag, Attachment, Caps, Caret,
+    check_attachment, engine_release, marks, paragraphs_tag, release_tag, Attachment, Caps, Caret,
     CaretAsk, CaretRequest, CaretView, CellAt, Command, DocEdit, Envelope, EnvelopeHead,
     FormatPatch, FrameMeta, MarkRun, Meta, Motion, Op, ParagraphFormat, ParagraphLook, PdfEdit,
     PixelMode, Point, Reply, Request, SceneEdit, SheetEdit, SpanChange, SpanEdit, TextEdit, Trail,
@@ -1420,7 +1420,7 @@ fn a_shell_can_ask_for_paragraphs_and_be_refused_and_ask_again() {
             failed(&worker.send(hello(engine, refused), None)),
             (WebErrorCode::BadVersion, false)
         );
-        let plain = engine_tag(engine, plain);
+        let plain = engine_release(engine, plain);
         let Reply::Ready(caps) = worker.send(hello(engine, plain), None) else {
             panic!("the plain greeting is taken after that");
         };
@@ -1433,7 +1433,7 @@ fn a_shell_can_ask_for_paragraphs_and_be_refused_and_ask_again() {
 #[test]
 fn a_worker_of_sheets_refuses_a_shell_that_cannot_read_its_answers() {
     let plain = release_tag(WEB_RELEASE);
-    let tag = engine_tag(WebEngine::Jadawel, plain);
+    let tag = engine_release(WebEngine::Jadawel, plain);
     assert!(tag.starts_with(b"0.2.0-s01-02+results\0"));
     for engine in [
         WebEngine::Nosos,
@@ -1441,7 +1441,7 @@ fn a_worker_of_sheets_refuses_a_shell_that_cannot_read_its_answers() {
         WebEngine::Rosoom,
         WebEngine::Shara2e7,
     ] {
-        assert_eq!(engine_tag(engine, plain), plain);
+        assert_eq!(engine_release(engine, plain), plain);
     }
     let hello = |release| Request::Hello {
         engine: WebEngine::Jadawel,
@@ -1449,8 +1449,8 @@ fn a_worker_of_sheets_refuses_a_shell_that_cannot_read_its_answers() {
         bitmap: false,
     };
     let mut worker = Harness::new(WebEngine::Jadawel);
-    let other = engine_tag(WebEngine::Jadawel, release_tag("0.1.0-s01-01"));
-    for refused in [plain, other, engine_tag(WebEngine::Jadawel, tag)] {
+    let other = engine_release(WebEngine::Jadawel, release_tag("0.1.0-s01-01"));
+    for refused in [plain, other, engine_release(WebEngine::Jadawel, tag)] {
         assert_eq!(
             failed(&worker.send(hello(refused), None)),
             (WebErrorCode::BadVersion, false)

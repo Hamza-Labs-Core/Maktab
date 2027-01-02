@@ -3,7 +3,7 @@
 // here is visible to the including crate.
 pub(crate) use crate::support::{base_pack, BuiltPack};
 pub(crate) use maktab_protocol::web::frame::{
-    engine_tag, paragraphs_tag, release_tag, Command, Envelope, FrameMeta, PixelMode, Reply,
+    engine_release, paragraphs_tag, release_tag, Command, Envelope, FrameMeta, PixelMode, Reply,
     Request, TextEdit, Viewport, MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
 };
 pub(crate) use maktab_protocol::web::pack::{hex, FaceFamily, PackId, PackRef};
@@ -406,7 +406,7 @@ impl Rig {
         let mut older = request.head().with(request.body.clone());
         let plain = release_tag(WEB_RELEASE);
         let asked = paragraphs_tag(plain);
-        let sheets = engine_tag(WebEngine::Jadawel, plain);
+        let sheets = engine_release(WebEngine::Jadawel, plain);
         match &mut older.body {
             // It is a release like any other to that worker.
             Request::Hello { release, .. } if self.no_paragraphs && *release == asked => {

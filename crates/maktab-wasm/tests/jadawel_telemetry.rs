@@ -10,7 +10,7 @@ use jadawel_core::clock::{CalcClock, CivilDate as CoreCivilDate, ClockError};
 use jadawel_core::model::{Cell, CellValue, Sheet, SourceFormat, Workbook};
 use jadawel_core::write::write_xlsx;
 use maktab_protocol::web::frame::{
-    engine_tag, release_tag, Command, Envelope, Op, Reply, Request, Viewport, PROTOCOL_VERSION,
+    engine_release, release_tag, Command, Envelope, Op, Reply, Request, Viewport, PROTOCOL_VERSION,
     WEB_RELEASE,
 };
 use maktab_protocol::web::sheet::{CellRef, CivilDate, GridEdit};
@@ -99,7 +99,7 @@ fn jadawel_worker_telemetry_emits_allowlisted_events_and_suppresses_sentinels() 
             send(
                 Request::Hello {
                     engine: WebEngine::Jadawel,
-                    release: engine_tag(WebEngine::Jadawel, release_tag(WEB_RELEASE)),
+                    release: engine_release(WebEngine::Jadawel, release_tag(WEB_RELEASE)),
                     bitmap: false,
                 },
                 None
@@ -175,7 +175,7 @@ fn jadawel_worker_telemetry_emits_allowlisted_events_and_suppresses_sentinels() 
         let _ = bsend(
             Request::Hello {
                 engine: WebEngine::Jadawel,
-                release: engine_tag(WebEngine::Jadawel, release_tag(WEB_RELEASE)),
+                release: engine_release(WebEngine::Jadawel, release_tag(WEB_RELEASE)),
                 bitmap: false,
             },
             None,

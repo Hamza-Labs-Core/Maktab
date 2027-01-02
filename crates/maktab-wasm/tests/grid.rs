@@ -10,7 +10,7 @@ use jadawel_core::model::{
 use jadawel_core::security::SecurityLimits;
 use jadawel_core::write::write_xlsx;
 use maktab_protocol::web::frame::{
-    engine_tag, release_tag, Command, Envelope, Op, Reply, Request, Viewport, PROTOCOL_VERSION,
+    engine_release, release_tag, Command, Envelope, Op, Reply, Request, Viewport, PROTOCOL_VERSION,
     WEB_RELEASE,
 };
 use maktab_protocol::web::sheet::{
@@ -123,7 +123,7 @@ impl Rig {
             rig.send(
                 Request::Hello {
                     engine: WebEngine::Jadawel,
-                    release: engine_tag(WebEngine::Jadawel, release_tag(WEB_RELEASE)),
+                    release: engine_release(WebEngine::Jadawel, release_tag(WEB_RELEASE)),
                     bitmap: false,
                 },
                 None
