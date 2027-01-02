@@ -1178,6 +1178,16 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
             }
         };
 
+        // The writer reads what is there by now, and sees that this is not needed any more.
+        if self.outrun(&head_cp, offer, session.actor_id) {
+            return vec![RoomOutbound::Control(FrameBody::Error(ErrorPayload {
+                op_id: Some(offer.op_id),
+                code: WireErrorCode::Protected,
+                retryable: true,
+                policy_rev: Some(self.room.policy_rev),
+            }))];
+        }
+
         let outcome: AdmissionOutcome = admit_offer_pair(
             &self.wal,
             &self.policy,

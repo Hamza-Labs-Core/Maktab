@@ -71,14 +71,17 @@ export function windowOf(panel,cls,name,...extra) {
   box.showModal();
   return {box,head,title,body,close:()=>box.close(),get open(){ return box.isConnected; }};
 }
-/** `undo`, if there is one, is the way back for as long as the words are there. */
+/** `undo`, if there is one, is the way back for as long as the words are there. They stay if it gives
+    `false`, because nothing can be written at that moment. Gives the words, for
+    whoever has to take them away before that. */
 export function toast(panel,words,undo) {
   panel.querySelector(":scope .juice-toast")?.remove();
   const note=el("div",null,"juice juice-toast"), said=el("span",words);
   said.setAttribute("role","status");
   note.append(said);
-  if(undo) note.append(press("juice-undo",tr("Undo","تراجع"),()=>{ note.remove(); undo(); }));
+  if(undo) note.append(press("juice-undo",tr("Undo","تراجع"),()=>{ if(undo()!==false) note.remove(); }));
   // Over whatever window is open: one that is modal hides all that is not in it.
   ([...panel.querySelectorAll("dialog[open]")].at(-1)??panel).append(note);
   setTimeout(()=>note.remove(),undo?12000:4000);
+  return note;
 }

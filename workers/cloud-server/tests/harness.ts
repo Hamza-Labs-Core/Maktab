@@ -41,7 +41,7 @@ export class MemoryStore {
   async base(rev:number){ return this.blobs.get(rev)!.slice(); }
   async source(){ return this.original!.slice(); }
   async since(rev:number,limit:number){ return this.entries.filter(e=>e.rev>rev).slice(0,limit); }
-  async find(id:string){ const e=this.entries.find(e=>e.id===id); return e?{rev:e.rev,subject:e.subject,update:e.update}:null; }
+  async find(id:string){ const e=this.entries.find(e=>e.id===id); return e?{rev:e.rev,subject:e.subject,kind:e.kind,update:e.update,peer:e.peer,counter:e.counter,putBack:!!e.putBack,undone:!!e.undone}:null; }
   async writer(peer:number){ return this.entries.find(e=>e.peer===peer)?.subject??null; }
   async commit(entry:any){
     this.trip("commit");
@@ -52,6 +52,7 @@ export class MemoryStore {
     const may=(sub:string)=>authorize(this.row.policy,{sub},Date.now()), role=may(entry.subject);
     if(!edits(role) && !(role==="commenter" && entry.kind!=="edit" && !entry.editorOnly))
       throw Object.assign(Error("permission"),{code:"MK401"});
+    if(entry.grant!==undefined && this.envelopes.get(entry.subject)?.generation!==entry.grant) throw Object.assign(Error("permission"),{code:"MK401"});
     this.entries.push(structuredClone(entry));
     if(entry.restoredFrom!==undefined) this.versionRows.push({rev:entry.rev,kind:"restore",subject:entry.subject,restoredFrom:entry.restoredFrom,at:Date.now()});
     const mentions=(entry.mentions??[]).filter((sub:string)=>sub!==entry.subject && may(sub));
@@ -183,6 +184,11 @@ export class Net {
   grant(sub:string,role:string|null){ if(role) this.store.row.policy.grants[sub]={role,expires:Date.now()+3600000}; else delete this.store.row.policy.grants[sub]; }
   async http(who:string,path:string,body?:any,actor?:string) {
     if(this.down.has(who)) throw TypeError("network");
+    return this.arrives(who,path,body,actor);
+  }
+  /** A request that reaches the room although the session of this person hears nothing, as when only
+      the socket is late. */
+  async arrives(who:string,path:string,body?:any,actor?:string) {
     return this.room.fetch(new Request(origin+path,{method:body?"POST":"GET",body:body && JSON.stringify(body),
       headers:{"content-type":"application/json",origin,"x-who":who,...actor && {"live-actor":actor}}}));
   }
@@ -213,11 +219,18 @@ export class Net {
   }
   offline(session:any){ this.down.add(session.who); session.socketEnd?.close(1006); }
   online(session:any){ this.down.delete(session.who); }
+  /** What never comes fails here by name, and does not hold up the tests that follow. */
+  async within<T>(work:Promise<T>,what:string,ms=8000) {
+    let late:any;
+    try { return await Promise.race([work,new Promise<never>((_,fail)=>{ late=setTimeout(()=>fail(Error("not settled: "+what)),ms); })]); }
+    finally { clearTimeout(late); }
+  }
   /** Until nothing is on its way any more. */
   async settle(until:()=>any=()=>this.sessions.every(s=>["saved","revoked","conflict"].includes(s.status))) {
     const start=Date.now();
     for(let quiet=0;Date.now()-start<8000;) {
-      await Promise.allSettled([...this.busy,...this.sessions.flatMap(s=>[s.chain,s.writing])]);
+      await this.within(Promise.allSettled([...this.busy,...this.sessions.flatMap(s=>[s.chain,s.writing])]),
+        "still busy, "+this.sessions.map(s=>s.who+" "+s.status+" "+s.rev).join(", "),Math.max(1,8000-(Date.now()-start)));
       await new Promise(resolve=>setTimeout(resolve,0));
       quiet=!this.busy.size && until()?quiet+1:0;
       if(quiet===3) return;
@@ -230,10 +243,35 @@ export class Net {
 }
 
 export class MemoryJournal {
-  entries=new Map<number,any>(); next=1; fail=false;
+  entries=new Map<number,any>(); notes=new Map<string,any>(); next=1; fail=false;
   async list(){ return [...this.entries].map(([key,value])=>({key,value:structuredClone(value)})); }
   async add(value:any){ if(this.fail) throw Error("full"); this.entries.set(this.next,structuredClone(value)); return this.next++; }
-  async remove(key:number){ this.entries.delete(key); }
+  async remove(key:number,value?:any){ this.entries.delete(key); if(value?.op && (value.over || value.gone)) this.notes.set(value.op.op_id,{...this.notes.get(value.op.op_id),there:!!value.arrived}); }
   async change(key:number,value:any){ if(this.fail) throw Error("full"); if(this.entries.has(key)) this.entries.set(key,structuredClone(value)); }
+  /** As it is at that moment: what two tabs take out of one row is out. */
+  async update(key:number,turn:(value:any)=>any) {
+    if(!this.entries.has(key)) return;
+    const next=turn(structuredClone(this.entries.get(key)));
+    await this.change(key,next);
+    return next;
+  }
+  /** Several rows in one step, by what they all say then. If one or a note changes meanwhile, it is asked
+      again, also if it changes nothing. `device.ts` has the real one: what holds here is tested there too. */
+  async exchange(turn:(rows:any[],notes:Map<string,any>)=>Promise<any[]>) {
+    for(;;) {
+      const before=new Map(this.entries), noted=new Map(this.notes), changes=await turn(await this.list(),structuredClone(this.notes));
+      if([...before].some(([key,value])=>this.entries.get(key)!==value)) continue;
+      if(noted.size!==this.notes.size || [...noted].some(([id,note])=>this.notes.get(id)!==note)) continue;
+      if(changes.length && this.fail) throw Error("full");
+      const added:number[]=[];
+      for(const {key,value,id,note} of changes) {
+        if(key!==undefined) { if(value) this.entries.set(key,structuredClone(value)); else this.entries.delete(key); }
+        else if(value) { this.entries.set(this.next,structuredClone(value)); added.push(this.next++); }
+        if(id) this.notes.set(id,structuredClone(note));
+      }
+      return added;
+    }
+  }
+  async late(){ return new Map([...this.notes].filter(([,{late}])=>late).map(([id,{from}])=>[id,from])); }
   async clear(){ this.entries.clear(); }
 }

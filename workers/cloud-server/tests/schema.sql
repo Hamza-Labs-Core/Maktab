@@ -82,6 +82,17 @@ BEGIN
     IF (SELECT string_agg(subject,',' ORDER BY subject) FROM maktab_live.recovery_envelopes) IS DISTINCT FROM 'keeps,test' THEN
         RAISE EXCEPTION 'a recovery outlived the right to edit, or ended before it';
     END IF;
+    -- What was kept under a grant is written under that one only.
+    INSERT INTO maktab_live.changes(room,rev,id,subject,event)
+      SELECT room,100,gen_random_uuid(),subject,jsonb_build_object('kind','settle','editor_only',true,'grant',generation)
+      FROM maktab_live.recovery_envelopes WHERE subject='keeps';
+    DELETE FROM maktab_live.changes WHERE rev=100;
+    BEGIN
+        INSERT INTO maktab_live.changes(room,rev,id,subject,event)
+          SELECT room,100,gen_random_uuid(),'keeps',jsonb_build_object('kind','settle','editor_only',true,'grant',generation)
+          FROM maktab_live.recovery_envelopes WHERE subject='test';
+        RAISE EXCEPTION 'wrote under another grant';
+    EXCEPTION WHEN SQLSTATE 'MK401' THEN NULL; END;
     BEGIN
         INSERT INTO maktab_live.changes(room,rev,id,subject,event)
           SELECT id,100,gen_random_uuid(),'both','{"kind":"edit"}' FROM maktab_live.rooms;

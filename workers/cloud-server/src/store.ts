@@ -83,8 +83,9 @@ export function database(sql:Sql,blobs:Blobs,room:string):Store {
       return rows.map(row=>({rev:Number(row.rev),id:row.id,offer:bytesOf(row.offer),update:bytesOf(row.data)}));
     },
     async find(id) {
-      const [row]=await sql`SELECT rev,subject,encode(data,'hex') AS data FROM maktab_live.changes WHERE room=${room} AND id=${id}`;
-      return row?{rev:Number(row.rev),subject:row.subject,update:bytesOf(row.data)}:null;
+      const [row]=await sql`SELECT rev,subject,peer,counter,event->>'kind' AS kind,event->'put_back' IS NOT NULL AS put_back,event->'undone' IS NOT NULL AS undone,encode(data,'hex') AS data
+        FROM maktab_live.changes WHERE room=${room} AND id=${id}`;
+      return row?{rev:Number(row.rev),subject:row.subject,kind:row.kind,update:bytesOf(row.data),peer:Number(row.peer),counter:Number(row.counter),putBack:row.put_back,undone:row.undone}:null;
     },
     async writer(peer) {
       const [row]=await sql`SELECT subject FROM maktab_live.changes WHERE room=${room} AND peer=${peer} LIMIT 1`;
@@ -93,11 +94,11 @@ export function database(sql:Sql,blobs:Blobs,room:string):Store {
     /** One statement: the row of the change and the new number of the room, or neither. `written`
         has the policy as it is under the lock of the row, whatever the room read before. The table
         of mentions is only in the statement when somebody is named. */
-    async commit({rev,id,subject,digest,kind,peer,counter,offer,update,bytes,conflicts=[],restored=[],thread=id,mentions=[],editorOnly,restoredFrom}) {
+    async commit({rev,id,subject,digest,kind,peer,counter,offer,update,bytes,conflicts=[],restored=[],thread=id,mentions=[],editorOnly,restoredFrom,putBack,undone,grant}) {
       // The database takes no zero character in JSON.
       const clean=(value:string|null)=>value && value.replaceAll("\0","\ufffd");
       const event={kind,...conflicts.length && {conflicts:conflicts.map(c=>({...c,lost:clean(c.lost),kept:clean(c.kept)}))},
-        ...restored.length && {restored:restored.map(r=>({...r,lost:clean(r.lost)}))},...editorOnly && {editor_only:true}};
+        ...restored.length && {restored:restored.map(r=>({...r,lost:clean(r.lost)}))},...editorOnly && {editor_only:true},...putBack && {put_back:true},...undone && {undone:true},...grant && {grant}};
       const change=part`WITH written AS (
           UPDATE maktab_live.rooms SET rev=rev+1,bytes=${bytes}
           WHERE id=${room} AND rev=${rev-1} AND purge_after IS NULL

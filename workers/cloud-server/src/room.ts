@@ -25,7 +25,13 @@ export type Mention = {thread:string,comment:string,at:string};
 export type Version = {rev:number,kind:"original"|"auto"|"named"|"restore",label?:string,subject?:string,restoredFrom?:number,at?:number};
 /** `editorOnly` is a decision that a commenter may not make. `restoredFrom` makes it a version. */
 export type Commit = Entry & {subject:string,digest?:string,kind:string,peer:number,counter:number,bytes:number,
-  conflicts?:Conflict[],restored?:Restored[],thread?:string,mentions?:string[],editorOnly?:boolean,restoredFrom?:number};
+  conflicts?:Conflict[],restored?:Restored[],thread?:string,mentions?:string[],editorOnly?:boolean,restoredFrom?:number,
+  /** It put the other value of a conflict back into its cell. Only such a change can be undone by its number. */
+  putBack?:boolean,
+  /** It undid such a change, or went on top of that. Only on top of these a recovered value may go. */
+  undone?:boolean,
+  /** The recovery generation that it was written under. Without it nothing is written. */
+  grant?:string};
 export interface Store {
   read():Promise<Row|null>;
   envelope(subject:string,generation:string,material:string):Promise<{generation:string,material:string}>;
@@ -37,7 +43,7 @@ export interface Store {
   source():Promise<Uint8Array>;
   base(rev:number):Promise<Uint8Array>;
   since(rev:number,limit:number):Promise<Entry[]>;
-  find(id:string):Promise<{rev:number,subject:string,update:Uint8Array}|null>;
+  find(id:string):Promise<{rev:number,subject:string,kind:string,update:Uint8Array,peer:number,counter:number,putBack:boolean,undone:boolean}|null>;
   writer(peer:number):Promise<string|null>;
   /** Refuses with MK401 when this person may no longer write this. Gives the policy of the moment
       of writing and who of `mentions` could read then, or null if nothing was written. */
@@ -89,6 +95,8 @@ const LABEL=120;
     about. A browser cannot give a socket the header, so there it is `?actor=`. */
 const ACTOR="live-actor";
 const TAIL=500, CHECKPOINT=200, REMEMBERED=1000, LIGHT=5000;
+/** The changes that a recovered value may go on top of: an undoing, and what went on top of it. */
+const OVER=16;
 const ROLE=4001, REFUSED=4002, REVOKED=4003;
 const encoder=new TextEncoder(), strict=new TextDecoder("utf-8",{fatal:true,ignoreBOM:false});
 const json=(value:unknown)=>encoder.encode(JSON.stringify(value));
@@ -383,6 +391,20 @@ export class Room {
     if(owner) this.writers.set(peer,owner);
     return !owner || owner===sub;
   }
+  /** What puts a cell right after somebody dismissed a value names in `mends` whose writes it is about, each by
+      its writer, the number of the first operation and that after the last one. It is taken only while the cell
+      has its value from one of these, and only for the one who made that. If anything else stands there by now,
+      also from a version that was brought back or by a writer with a lower number, nobody gets this one. Any
+      other edit is none of that. */
+  private async mendable(model:any,intent:Uint8Array,sub:string) {
+    let asked:any;
+    try { asked=JSON.parse(new TextDecoder().decode(intent)); } catch { return true; }
+    if(asked?.mends===undefined) return true;
+    const {kind,id:target,key:cell,mends}=asked;
+    if(!Array.isArray(mends) || kind!=="set_attr" || typeof target!=="string" || typeof cell!=="string" || !model.get(target)) return false;
+    const [last]=model.wrote([{target,cell}]);
+    return !!last && mends.some((one:any)=>Array.isArray(one) && one[0]===last.peer && one[1]<=last.counter && last.counter<one[2]) && await this.owns(last.peer,sub);
+  }
   private async offer(socket:Socket,peer:Peer,row:Row,{epoch,body,update}:any) {
     const {op_id,base,intent,counter}=body, writer=body.peer;
     const refuse=(code:string)=>this.refuse(socket,code,op_id);
@@ -395,6 +417,12 @@ export class Room {
       return this.say(socket,"ack",{op_id,lsn:prior.rev,sha256:body.sha256,vector:(await this.load(row)).stamp().vector});
     }
     const model=await this.load(row);
+    // Nothing comes in between: all that reaches the room goes one after the other.
+    if(!await this.mendable(model,intent,peer.sub!)) {
+      this.say(socket,"error",{code:"protected",retryable:true,op_id});
+      console.info("live.mend.outrun");
+      return this.drop(socket,ROLE,"outrun");
+    }
     let patch;
     try { patch=model.admit(update,writer,counter); }
     catch(error:any) {
@@ -431,7 +459,7 @@ export class Room {
   private revived(patch:any) {
     const restored:Restored[]=[];
     if(this.contested.size) for(const {id:target,attrs} of patch.upserts) for(const [cell,lost] of Object.entries(attrs??{}))
-      if(typeof lost==="string" && this.contested.has(spot({target,cell}))) restored.push({target,cell,lost});
+      if((lost===null || typeof lost==="string") && this.contested.has(spot({target,cell}))) restored.push({target,cell,lost:lost??""});
     return restored;
   }
   /** What came after `rev`, or the checkpoint and what came after that. */
@@ -533,8 +561,11 @@ export class Room {
     if(!isUuid(id) || !only(body,...{comment:["id","kind","anchor","text","suggestion"],reply:["id","kind","thread","text"],
       resolve:["id","kind","thread","resolved","accepted"]}[kind as "comment"]??[])) return respond({error:"invalid"},400);
     const prior=await this.o.store.find(id);
-    if(prior) return prior.subject===person.sub?respond({rev:prior.rev}):denied();
+    if(prior && prior.subject!==person.sub) return denied();
     const model=await this.load(row);
+    // Nothing is written twice under one number. Whether it says the same, whoever asks has to know: otherwise their
+    // words would count as written, and are nowhere.
+    if(prior) return respond({rev:prior.rev,same:this.repeats(model,prior,body)});
     // The database asks again: an editor may have become a commenter by the time this is written.
     const editorOnly=kind==="resolve" && (Boolean(accepted) || model.thread(thread)?.actor!==person.actor);
     if(editorOnly && !edits(role)) return denied();
@@ -559,7 +590,27 @@ export class Room {
     catch { this.model=null; return respond({error:"invalid"},400); }
     const mentions=await this.named(text,person.sub!,row.policy);
     const rev=await this.write(row,person,before,{id,kind,update,thread:thread??id,mentions,editorOnly},{kind:"review",id});
-    return respond({rev});
+    return respond({rev,same:true});
+  }
+  /** Whether a remark says what was written under its number. Null if that cannot be told. */
+  private repeats(model:any,prior:{kind:string,counter:number},{id,kind,anchor,thread,accepted,resolved,text,suggestion}:any) {
+    if(prior.kind!==kind) return false;
+    try {
+      const was=model.reviewed(prior.counter);
+      if(!was) return null;
+      if(kind==="resolve") return was.id===thread && was.resolved===resolved && !!was.accepted===!!accepted;
+      if(kind==="reply") return was.id===thread && was.replies.some((reply:any)=>reply.id===id && reply.text===text);
+      if(was.id!==id || was.text!==text || was.suggestion!==suggestion || was.anchor.target!==anchor?.target) return false;
+      const place=({target,left,first,last,cell}:any)=>JSON.stringify({target,left,first,last,cell}), shown="rev" in anchor;
+      if(!shown && place(anchor)===place(was.anchor)) return true;
+      const version=shown?this.versions.get(anchor.rev):null;
+      if(shown && !version) return null;
+      const [asked,there]=[shown?model.shift(anchor,version):anchor,was.anchor].map(one=>model.locate(one));
+      if(asked.detached || there.detached) return null;
+      if(asked.start===there.start && asked.end===there.end) return true;
+      // Words that were written at its edge since can have moved one of them and not the other.
+      return shown && was.anchor.cell===undefined?null:false;
+    } catch { return null; }
   }
   /** Where the document is before the room itself writes something. */
   private stand() {
@@ -629,11 +680,16 @@ export class Room {
       value there. Then nobody is asked again. `kept` is what the cell had on their screen, and
       `written` the change that this came with. */
   private async settle(req:Request,row:Row,person:Person) {
-    const {id,target,cell,lost,kept,written,restore=false,...rest}=await payload(req,200000);
+    const body=await payload(req,200000);
+    if("undo" in body) return this.unsettle(row,person,body);
+    if("over" in body) return this.recover(row,person,body);
+    const {id,target,cell,lost,kept,written,restore=false,...rest}=body;
+    // What was put back can be undone by this number.
+    const done=(rev:number)=>respond({rev,...restore && {undo:id}});
     if(!isUuid(id) || Object.keys(rest).length || ![target,cell,lost].every(value=>typeof value==="string") || typeof restore!=="boolean" ||
       !Number.isSafeInteger(written) || !(kept===null || typeof kept==="string" || kept===undefined && !restore)) return respond({error:"invalid"},400);
     const prior=await this.o.store.find(id);
-    if(prior) return prior.subject===person.sub?respond({rev:prior.rev}):denied();
+    if(prior) return prior.subject===person.sub?done(prior.rev):denied();
     const clash=(await this.open(row)).find(c=>c.target===target && c.cell===cell && c.lost===lost);
     if(!clash) return respond({error:"settled"},409);
     const model=await this.load(row), now=model.get(target).attrs[cell]??null;
@@ -643,14 +699,79 @@ export class Room {
     if(written!==clash.written || restore && clash.replaced || kept!==undefined && kept!==now || restore && clash.kept!==now) return respond({error:"changed"},409);
     const before=this.stand();
     let made;
-    try { made=restore?model.settle(id,{target,cell,value:lost}):model.settle(id,{target,cell}); }
+    try { made=restore?model.settle(id,{target,cell,value:lost || null}):model.settle(id,{target,cell}); }
     catch(error:any) {
       this.model=null;
       if(error?.message==="budget_exceeded") throw Object.assign(Error("size"),{code:"MK413"});
       throw error;
     }
-    const rev=await this.write(row,person,before,{id,kind:"settle",update:made.update,restored:[{target,cell,lost}],editorOnly:true},{kind:"settle",id},made.patch);
+    const rev=await this.write(row,person,before,{id,kind:"settle",update:made.update,restored:[{target,cell,lost}],editorOnly:true,putBack:restore},{kind:"settle",id},made.patch);
     console.info("live.cell.settled",{restored:restore});
+    return done(rev);
+  }
+  /** Take back what the change `undo` put into a cell, for the one who made it, and only while that is
+      what the cell has from. Anybody's later write keeps it, even one of the same words and one that
+      lost to it. What the cell had before comes from the history and not from the request. All
+      requests and edits go one after the other, so nothing comes in between. `by` in the answer is the
+      write itself: whoever wrote in the cell without knowing of it can tell by that what stands there. */
+  private async unsettle(row:Row,person:Person,{id,undo,target,cell,...rest}:any) {
+    if(!isUuid(id) || !isUuid(undo) || Object.keys(rest).length || typeof target!=="string" || typeof cell!=="string") return respond({error:"invalid"},400);
+    const {store}=this.o, prior=await store.find(id);
+    if(prior) return prior.subject===person.sub?respond({rev:prior.rev,by:{peer:prior.peer,counter:prior.counter}}):denied();
+    const made=await store.find(undo), changed=()=>respond({error:"changed"},409);
+    if(!made) return changed();
+    if(made.subject!==person.sub) return denied();
+    // An edit, a version that was brought back and another undoing have numbers as well.
+    if(!made.putBack) return changed();
+    const model=await this.load(row), [op]=model.get(target)?model.wrote([{target,cell}]):[];
+    if(!op || (await store.revisions([op]))[0]!==made.rev || model.rewritten(await this.then(row,made.rev),{target,cell})) return changed();
+    const was=model.at(await this.then(row,made.rev-1)).find((node:any)=>node.id===target)?.attrs?.[cell]??null, before=this.stand();
+    let back;
+    try { back=model.settle(id,{target,cell,value:was}); }
+    catch(error:any) {
+      this.model=null;
+      if(error?.message==="budget_exceeded") throw Object.assign(Error("size"),{code:"MK413"});
+      throw error;
+    }
+    const rev=await this.write(row,person,before,{id,kind:"settle",update:back.update,restored:this.revived(back.patch),editorOnly:true,undone:true},{kind:"settle",id},back.patch);
+    console.info("live.cell.undone");
+    return respond({rev,by:{peer:GENESIS_PEER,counter:before.counter}});
+  }
+  /** Put on top of an undoing what the same person wrote in that cell without having seen it, and what
+      lost to it only by the clock. `over` names the changes that it may go on top of: the undoing, and
+      what went on top of it in this way. The cell has to have its value from one of them, which this
+      person asked for. What else `over` names counts for nothing. Anybody's later write keeps it, also
+      one of the same words: it is another change. So if the cell reads like that already and has it from
+      one of these, it is written all the same: an older request of this person that is still on its way
+      would go on top of it otherwise. If it has it from anybody else, there is nothing to do. `grant`
+      is the recovery generation that it was written under. All requests and edits go one after the
+      other, and the database looks at the grant once more when it writes. A refusal names the revision that it is about: once that is there, its
+      writer sees what was kept. */
+  private async recover(row:Row,person:Person,{id,over,target,cell,value,grant,...rest}:any) {
+    if(!isUuid(id) || !isUuid(grant) || Object.keys(rest).length || !Array.isArray(over) || !over.length || over.length>OVER || !over.every(one=>isUuid(one)) ||
+      typeof target!=="string" || typeof cell!=="string" || !cell.startsWith("c:") || value!==null && typeof value!=="string") return respond({error:"invalid"},400);
+    const {store}=this.o, prior=await store.find(id), changed=()=>respond({error:"changed"},409);
+    if(prior) return prior.subject===person.sub?respond({rev:prior.rev}):denied();
+    if(grant!==await store.recoveryGeneration(person.sub!)) return changed();
+    const model=await this.load(row), refused=(status:number,error:string)=>respond({error,rev:row.rev},status);
+    // Nothing goes over what another change put there. If it reads like that already, all is well.
+    const kept=()=>(model.get(target)?.attrs[cell]??null)===value?respond({rev:row.rev}):refused(409,"changed");
+    const [op]=model.get(target)?model.wrote([{target,cell}]):[];
+    if(op?.peer!==GENESIS_PEER) return kept();
+    const [now]=await store.revisions([op]), made=await Promise.all(over.map((one:string)=>store.find(one)));
+    // The number of an undoing that failed can be that of another change by now.
+    if(!made.some(one=>one?.undone && one.subject===person.sub && one.rev===now)) return kept();
+    const before=this.stand();
+    let put;
+    try { put=model.settle(id,{target,cell,value}); }
+    catch(error:any) {
+      this.model=null;
+      if(error?.message==="budget_exceeded") return refused(413,"limit");
+      if(error?.message==="invalid") return respond({error:"invalid"},400);
+      throw error;
+    }
+    const rev=await this.write(row,person,before,{id,kind:"settle",update:put.update,restored:this.revived(put.patch),editorOnly:true,undone:true,grant},{kind:"settle",id},put.patch);
+    console.info("live.cell.recovered");
     return respond({rev});
   }
   /** Who may be here, by the names that a comment can call them with. */
@@ -679,7 +800,8 @@ export class Room {
       const actor=(await identify(id+subject)).slice(0,12);
       for(const {target,cell,lost,kept} of conflicts) {
         const now=model.get(target)?.attrs, key=JSON.stringify([target,cell,lost]);
-        if(!now || now[cell]===lost || seen.has(key)) continue;
+        // An emptied cell that lost is listed as an empty value.
+        if(!now || (now[cell]??"")===lost || seen.has(key)) continue;
         seen.add(key);
         found.push({rev,actor,target,cell,lost,kept});
       }

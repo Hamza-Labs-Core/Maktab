@@ -9,7 +9,7 @@ const files = new Map([
   [resolve("tests/shared-notes", panel), panel],
 ]);
 for (const suite of [
-  "access", "audit", "auth", "collaboration", "document", "files", "host",
+  "access", "audit", "auth", "collaboration", "device", "document", "files", "host",
   "launcher", "live-parity", "migration", "room", "versions", "wire",
 ]) {
   const label = suite + ".test.ts";

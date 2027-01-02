@@ -123,13 +123,13 @@ test("a message cut right before lines that look like real frames does not add a
     assert.match(bare.stdout, new RegExp(`^FAIL firefox case #${ordinal} live-panel\\.spec\\.ts:${line}:\\d{1,6}$`, "m"));
 });
 
-test("a worker exiting before registration still fails the command", t => {
-  const result = run(t, "workers/cloud-server/tests/room.test.ts", `
+for (const suite of ["room", "device"]) test(`a worker exiting before registration still fails the command, in ${suite}`, t => {
+  const result = run(t, `workers/cloud-server/tests/${suite}.test.ts`, `
     console.error("CANARY");
     process.exit(7);
   `);
   assert.equal(result.status, 1);
-  assert.match(result.stdout, /FAIL case #1 room\.test\.ts:1:1/);
+  assert.match(result.stdout, new RegExp(`FAIL case #1 ${suite}\\.test\\.ts:1:1`));
 });
 
 test("passes, skips and expected failures keep a successful status", t => {

@@ -677,6 +677,63 @@ fn namesakes_are_separate(addr: &Server, owner: &mut Client, keys: &RegionalKeyr
     assert_eq!(alone["actor"], json!(former));
     assert!(key(EMPLOYEE, &former).2 == alone, "one key for one account");
 
+    // Versions and conflicts: a request for the other one reads and writes nothing.
+    let mut writer = Writer::join(addr, COMMENTER, id, PeerId(71));
+    let doc = writer.engine.project().unwrap();
+    let change = Intent::TextInsert {
+        target: *doc.nodes.keys().next().unwrap(),
+        pos: 6,
+        text: " one".to_owned(),
+    };
+    let change = writer.write(change);
+    let rev = writer.send(&change);
+    let changes = [
+        ("versions", json!({"label":"Draft"})),
+        (
+            "restore",
+            json!({"id":operation(40),"rev":0,"expected":rev}),
+        ),
+        (
+            "settle",
+            json!({"id":operation(41),"target":target,"cell":"c:0:0","lost":"=1","kept":"=2",
+                "written":rev,"restore":true}),
+        ),
+    ];
+    let list = || meant(COMMENTER, "versions", None, Some(&ours));
+    let page = || meant(COMMENTER, "projection", None, Some(&ours));
+    let before = (list(), page());
+    assert_eq!((before.0 .0, before.1 .0), (200, 200));
+    for (actor, wrong) in [(NAMESAKE, &ours), (COMMENTER, &theirs)] {
+        let writes = changes.iter().map(|(leaf, body)| (*leaf, Some(body)));
+        for (leaf, body) in writes.chain([("versions", None), ("conflicts", None)]) {
+            let (status, _, answer) = meant(actor, leaf, body.cloned(), Some(wrong));
+            assert_eq!((status, &answer["error"]), (412, &json!("actor")));
+        }
+    }
+    // To be the right one gives nobody a right that they do not have.
+    invite(EMPLOYEE, "commenter");
+    for (leaf, body) in &changes {
+        let refused = meant(EMPLOYEE, leaf, Some(body.clone()), Some(&former));
+        assert_eq!(refused.0, 403);
+    }
+    assert_eq!(list(), before.0);
+    assert_eq!(page(), before.1);
+    let (status, _, answer) = meant(
+        NAMESAKE,
+        "versions",
+        Some(changes[0].1.clone()),
+        Some(&theirs),
+    );
+    assert_eq!((status, answer), (200, json!({"rev":rev})));
+    assert_eq!(list().2["versions"][0]["actor"], json!(theirs));
+    let (status, _, answer) = meant(
+        COMMENTER,
+        "restore",
+        Some(changes[1].1.clone()),
+        Some(&ours),
+    );
+    assert_eq!((status, answer), (200, json!({"rev":rev+1})));
+    assert_eq!(page().2["nodes"][0]["text"], "canary");
     // Each session has a name of its own. The one that is named ends, and no other, although both
     // accounts have the same subject.
     let session = |actor: u8| {
@@ -1590,7 +1647,7 @@ fn grants_versions_and_mentions(addr: &Server) {
 }
 
 /// A sheet in which two people write the same cells at the same time.
-fn cells_written_at_once(addr: &Server) {
+fn cells_written_at_once(addr: &Server, owner: &mut Client) {
     let create = json!({"app":"jadawel","nodes":[{"ref":"s","kind":"sheet",
         "attrs":{"name":"One","c:0:0":"1","c:1:0":"1"}}]});
     let created = http(addr, OWNER, "/v1/live", Some(create), 201);
@@ -1645,14 +1702,22 @@ fn cells_written_at_once(addr: &Server) {
             "lost":clash["lost"],"kept":kept,"written":clash["written"],"restore":restore}),
         )
     };
-    let done = ask(
-        addr,
-        EDITOR,
-        &path("settle"),
-        settle(20, first, &first["kept"], true),
-        200,
+    // In the name of the one it is meant for, or not at all.
+    let named = |actor: u8| {
+        let body = settle(20, first, &first["kept"], true);
+        let name = handle(id, EDITOR);
+        let (status, _, mut io) = talk_as(addr, actor, &path("settle"), body, "", Some(&name));
+        let mut bytes = Vec::new();
+        io.read_to_end(&mut bytes).unwrap();
+        (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+    };
+    assert_eq!(named(OWNER), (412, json!({"error":"actor"})));
+    assert_eq!(open(EDITOR), found);
+    let (status, done) = named(EDITOR);
+    assert_eq!(
+        (status, &done),
+        (200, &json!({"rev":5,"undo":operation(20)}))
     );
-    assert_eq!(done, json!({"rev":5}));
     let again = settle(20, first, &first["kept"], true);
     assert_eq!(ask(addr, EDITOR, &path("settle"), again, 200), done);
     let late = settle(21, first, &first["kept"], true);
@@ -1710,6 +1775,390 @@ fn cells_written_at_once(addr: &Server) {
     }
     notice(&mut reader, "conflicts");
     assert_eq!(open(OWNER), json!([]));
+
+    // What was put back is undone by whoever did it, and other cells have nothing to do with it.
+    let undo = |op: u128, done: u128, key: &str| {
+        Some(json!({"id":operation(op),"undo":operation(done),"target":target,"cell":key}))
+    };
+    let held = |key: &str| {
+        ask(addr, VIEWER, &path("projection"), None, 200)["nodes"][0]["attrs"][key].take()
+    };
+    for (actor, done, key, status) in [
+        (OWNER, 20, "c:0:0", 403),
+        (VIEWER, 20, "c:0:0", 403),
+        (EDITOR, 29, "c:0:0", 409),
+        (EDITOR, 20, "c:1:0", 409),
+        (EDITOR, 20, "name", 409),
+    ] {
+        http(addr, actor, &path("settle"), undo(30, done, key), status);
+    }
+    let mut guessed = undo(30, 20, "c:0:0").unwrap();
+    guessed["value"] = json!("=9");
+    http(addr, EDITOR, &path("settle"), Some(guessed), 400);
+    assert_eq!(held("c:0:0"), first["lost"]);
+    let undone = ask(addr, EDITOR, &path("settle"), undo(31, 20, "c:0:0"), 200);
+    assert_eq!(held("c:0:0"), first["kept"]);
+    // The answer may get lost. Another request is about a change that is over.
+    let again = ask(addr, EDITOR, &path("settle"), undo(31, 20, "c:0:0"), 200);
+    assert_eq!(again, undone);
+    // It names the writer of that alone, which is nobody who is here.
+    let peer = undone["by"]["peer"].as_u64().unwrap();
+    assert!(peer > 1 && ![51, 52].contains(&peer));
+    let over = ask(addr, EDITOR, &path("settle"), undo(32, 20, "c:0:0"), 409);
+    assert_eq!(over, json!({"error":"changed"}));
+    // No other number undoes anything: not that of the undoing, and not that of an edit that is
+    // still what its cell has, whether it wrote the cell first or not.
+    let over = ask(addr, EDITOR, &path("settle"), undo(32, 31, "c:0:0"), 409);
+    assert_eq!(over, json!({"error":"changed"}));
+    assert_eq!(held("c:0:0"), first["kept"]);
+    for value in ["=8", "=9"] {
+        let edit = two.write(cell("c:4:0", value));
+        two.send(&edit);
+        let mut body = undo(32, 20, "c:4:0").unwrap();
+        body["undo"] = json!(edit.op_id.0);
+        let over = ask(addr, EDITOR, &path("settle"), Some(body), 409);
+        assert_eq!(over, json!({"error":"changed"}));
+        assert_eq!(held("c:4:0"), value);
+    }
+
+    // Somebody writes the cell after it was put back, without having seen that: another value, and
+    // then the same one again. Whatever the cell shows by then, it is not the change of before.
+    for (at, (key, same)) in [("c:2:0", false), ("c:3:0", true)].into_iter().enumerate() {
+        let mine = one.write(cell(key, "=5"));
+        let other = two.write(cell(key, "=6"));
+        one.send(&mine);
+        two.send(&other);
+        let clash = open(EDITOR)[0].take();
+        assert_eq!(clash["cell"], key);
+        let restored = 33 + 2 * at as u128;
+        let body = settle(restored, &clash, &clash["kept"], true);
+        let made = ask(addr, EDITOR, &path("settle"), body, 200);
+        assert_eq!(made["undo"], json!(operation(restored)));
+        let newer = one.write(cell(key, "=7"));
+        one.send(&newer);
+        if same {
+            let back = one.write(cell(key, clash["lost"].as_str().unwrap()));
+            one.send(&back);
+        }
+        let now = held(key);
+        let body = undo(restored + 1, restored, key);
+        let refused = ask(addr, EDITOR, &path("settle"), body, 409);
+        assert_eq!(refused, json!({"error":"changed"}));
+        assert_eq!(held(key), now);
+    }
+
+    // The value could not be put back, and the same number is used once more. Nobody writes to
+    // another document in the meantime.
+    for (key, op, reused) in [("c:5:0", 40, true), ("c:6:0", 42, false)] {
+        let mine = one.write(cell(key, "=5"));
+        let other = two.write(cell(key, "=6"));
+        one.send(&mine);
+        let head = two.send(&other);
+        let clash = open(EDITOR)[0].take();
+        assert_eq!(clash["cell"], key);
+        owner
+            .batch_execute(&format!(
+                "CREATE FUNCTION parity_settle() RETURNS trigger LANGUAGE plpgsql AS $$
+                 BEGIN RAISE EXCEPTION 'stopped'; END $$;
+                 CREATE TRIGGER parity_settle BEFORE INSERT ON collab_changes FOR EACH ROW
+                 WHEN (NEW.lsn={}) EXECUTE FUNCTION parity_settle()",
+                head + 1
+            ))
+            .unwrap();
+        let body = || settle(op, &clash, &clash["kept"], true);
+        http(addr, EDITOR, &path("settle"), body(), 503);
+        owner
+            .batch_execute(
+                "DROP TRIGGER parity_settle ON collab_changes; DROP FUNCTION parity_settle()",
+            )
+            .unwrap();
+        assert_eq!(held(key), clash["kept"]);
+        if reused {
+            // A version is brought back under it, which changes just this cell.
+            let body = json!({"id":operation(op),"rev":head - 2,"expected":head});
+            let made = ask(addr, EDITOR, &path("restore"), Some(body), 200);
+            assert_eq!(made, json!({"rev":head + 1}));
+            assert_eq!(held(key), Value::Null);
+            let refused = ask(addr, EDITOR, &path("settle"), undo(op + 1, op, key), 409);
+            assert_eq!(refused, json!({"error":"changed"}));
+            assert_eq!(held(key), Value::Null);
+        } else {
+            // The same request again is what it was, and can be undone.
+            let made = ask(addr, EDITOR, &path("settle"), body(), 200);
+            assert_eq!(made, json!({"rev":head + 1,"undo":operation(op)}));
+            assert_eq!(held(key), clash["lost"]);
+            ask(addr, EDITOR, &path("settle"), undo(op + 1, op, key), 200);
+            assert_eq!(held(key), clash["kept"]);
+        }
+    }
+
+    // The editor writes in a cell before they see their own undoing, and loses to it by the clock.
+    // That goes on top of it, unless anybody has written there since.
+    let grant = || ask(addr, EDITOR, &path("recovery/key"), Some(json!({})), 200);
+    let (mine, owners) = (
+        grant()["generation"].take(),
+        ask(addr, OWNER, &path("recovery/key"), Some(json!({})), 200)["generation"].take(),
+    );
+    let settling = path("settle");
+    let page = || ask(addr, VIEWER, &path("projection"), None, 200);
+    let mut last = None;
+    for (at, newer) in [None, Some("=9"), Some("same")].into_iter().enumerate() {
+        let (op, key) = (60 + 10 * at as u128, format!("c:{}:0", 7 + at));
+        let key = key.as_str();
+        let theirs = one.write(cell(key, "=5"));
+        let other = two.write(cell(key, "=6"));
+        one.send(&theirs);
+        two.send(&other);
+        let clash = open(EDITOR)[0].take();
+        assert_eq!(clash["cell"], key);
+        let body = settle(op, &clash, &clash["kept"], true);
+        ask(addr, EDITOR, &settling, body, 200);
+        ask(addr, EDITOR, &settling, undo(op + 1, op, key), 200);
+        let late = two.write(cell(key, "=7"));
+        let mut head = two.send(&late);
+        assert_eq!(held(key), clash["kept"]);
+        let recover = |number: u128, over: &[u128], value: Value| {
+            let over: Vec<Uuid> = over.iter().copied().map(operation).collect();
+            json!({"id":operation(number),"over":over,"target":target,"cell":key,
+                "value":value,"grant":mine})
+        };
+        let whole = recover(op + 2, &[op + 1], json!("=7"));
+        if let Some(newer) = newer {
+            // Somebody who has all of it writes, and then perhaps what was there again.
+            let mut seen = Writer::join(addr, OWNER, id, PeerId(53 + at as u64));
+            // The checkpoint that they begin with is older. Without the changes after it theirs would
+            // lose to the undoing by the clock as well, and then that is still what the cell has.
+            seen.follow(head);
+            let change = seen.write(cell(key, "=9"));
+            head = seen.send(&change);
+            assert_eq!(held(key), "=9");
+            if newer == "same" {
+                let back = seen.write(cell(key, clash["kept"].as_str().unwrap()));
+                head = seen.send(&back);
+            }
+            let now = held(key);
+            // Whoever is refused hears which state of the document it is about.
+            let refused = ask(addr, EDITOR, &settling, Some(whole), 409);
+            assert_eq!(refused, json!({"error":"changed","rev":head}));
+            // What they wanted to have there is there, though somebody else wrote it. Nothing is wrong.
+            let same = recover(op + 3, &[op + 1], now.clone());
+            let done = ask(addr, EDITOR, &settling, Some(same), 200);
+            assert_eq!(done, json!({"rev":head}));
+            assert_eq!(held(key), now);
+            // Nothing was written: the next change has the next number.
+            let next = seen.write(cell("c:20:0", newer));
+            assert_eq!(seen.send(&next), head + 1);
+            continue;
+        }
+        for (name, wrong, status) in [
+            ("grant", json!(operation(9)), 409),
+            ("grant", owners.clone(), 409),
+            ("over", json!([operation(op + 9)]), 409),
+            // No undoing: what was put back, an edit of their own and one of somebody else.
+            ("over", json!([operation(op)]), 409),
+            ("over", json!([late.op_id.0]), 409),
+            ("over", json!([theirs.op_id.0]), 409),
+            ("cell", json!("c:30:0"), 409),
+            ("over", json!([]), 400),
+            ("cell", json!("name"), 400),
+            ("value", json!(7), 400),
+            ("grant", Value::Null, 400),
+            ("lost", json!("x"), 400),
+        ] {
+            let mut body = whole.clone();
+            body[name] = wrong;
+            let refused = ask(addr, EDITOR, &settling, Some(body), status);
+            // Only whoever has the grant hears which revision the refusal is about.
+            let want = match (name, status) {
+                (_, 400) => json!({"error":"invalid"}),
+                ("grant", _) => json!({"error":"changed"}),
+                _ => json!({"error":"changed","rev":head}),
+            };
+            assert_eq!(refused, want);
+        }
+        // The grant of the owner is a good one, but the undoing is the editor's.
+        let mut body = whole.clone();
+        body["grant"] = owners.clone();
+        let refused = ask(addr, OWNER, &settling, Some(body), 409);
+        assert_eq!(refused, json!({"error":"changed","rev":head}));
+        let refused = ask(addr, VIEWER, &settling, Some(whole.clone()), 403);
+        assert_eq!(refused, json!({"error":"denied"}));
+        assert_eq!(held(key), clash["kept"]);
+        // There is no room for it in the document, and then the request itself is too long. That one
+        // never gets to the document, so nobody can say which revision it was about. Neither writes
+        // anything: below, the same number makes the next revision.
+        let before = page();
+        owner
+            .batch_execute("UPDATE sharing_settings SET file_bytes=1")
+            .unwrap();
+        let full = ask(addr, EDITOR, &settling, Some(whole.clone()), 413);
+        owner
+            .batch_execute("UPDATE sharing_settings SET file_bytes=DEFAULT")
+            .unwrap();
+        assert_eq!(full, json!({"error":"limit","rev":head}));
+        assert_eq!(page(), before);
+        let mut long = whole.clone();
+        long["value"] = json!("7".repeat(65_536));
+        let refused = ask(addr, EDITOR, &settling, Some(long), 413);
+        assert_eq!(refused, json!({"error":"limit"}));
+        assert_eq!(page(), before);
+        // Once, also if the answer gets lost. What is somebody else's in the list changes nothing.
+        let mut whole = whole;
+        whole["over"] = json!([theirs.op_id.0, operation(op + 1)]);
+        for _ in 0..2 {
+            let done = ask(addr, EDITOR, &settling, Some(whole.clone()), 200);
+            assert_eq!(done, json!({"rev":head + 1}));
+            assert_eq!(held(key), "=7");
+        }
+        // The cell has it from there now. What was written over that in turn says so.
+        let stale = recover(op + 3, &[op + 1], Value::Null);
+        http(addr, EDITOR, &settling, Some(stale), 409);
+        let next = recover(op + 3, &[op + 1, op + 2], Value::Null);
+        let done = ask(addr, EDITOR, &settling, Some(next), 200);
+        assert_eq!(done, json!({"rev":head + 2}));
+        assert_eq!(held(key), Value::Null);
+        last = Some((key.to_owned(), recover(op + 4, &[op + 3], json!("=8"))));
+    }
+
+    // A value goes over the undoing itself, and over no other change of its number or its writer.
+    let recover = |number: u128, over: &[Uuid], key: &str| {
+        Some(
+            json!({"id":operation(number),"over":over,"target":target,"cell":key,
+            "value":"=7","grant":mine}),
+        )
+    };
+    let refused = |over: &[Uuid], key: &str| {
+        let before = page();
+        let answer = ask(addr, EDITOR, &settling, recover(99, over, key), 409);
+        assert_eq!(answer["error"], "changed");
+        assert!(answer["rev"].is_u64());
+        assert_eq!(page(), before);
+    };
+    // Over one connection somebody writes one cell after the other, and one of them away and back.
+    let sent = [
+        ("c:10:0", "=1"),
+        ("c:11:0", "=1"),
+        ("c:11:0", "=2"),
+        ("c:11:0", "=1"),
+    ]
+    .map(|(key, value)| {
+        let edit = two.write(cell(key, value));
+        two.send(&edit);
+        edit.op_id.0
+    });
+    for made in sent {
+        refused(&[made], "c:11:0");
+    }
+    refused(&sent, "c:11:0");
+    // The undoing could not be written, and its number is used once more. Nobody writes to another
+    // document in the meantime.
+    for (key, op, reused) in [("c:12:0", 90, true), ("c:13:0", 94, false)] {
+        let theirs = one.write(cell(key, "=5"));
+        let other = two.write(cell(key, "=6"));
+        one.send(&theirs);
+        let head = two.send(&other);
+        let clash = open(EDITOR)[0].take();
+        assert_eq!(clash["cell"], key);
+        let body = settle(op, &clash, &clash["kept"], true);
+        let made = ask(addr, EDITOR, &settling, body, 200);
+        assert_eq!(made["rev"], json!(head + 1));
+        owner
+            .batch_execute(&format!(
+                "CREATE FUNCTION parity_undo() RETURNS trigger LANGUAGE plpgsql AS $$
+                 BEGIN RAISE EXCEPTION 'stopped'; END $$;
+                 CREATE TRIGGER parity_undo BEFORE INSERT ON collab_changes FOR EACH ROW
+                 WHEN (NEW.lsn={}) EXECUTE FUNCTION parity_undo()",
+                head + 2
+            ))
+            .unwrap();
+        http(addr, EDITOR, &settling, undo(op + 1, op, key), 503);
+        owner
+            .batch_execute(
+                "DROP TRIGGER parity_undo ON collab_changes; DROP FUNCTION parity_undo()",
+            )
+            .unwrap();
+        let undone = [operation(op + 1)];
+        assert_eq!(held(key), clash["lost"]);
+        refused(&undone, key);
+        if reused {
+            // A version that is brought back gets it, and writes this cell.
+            let body = json!({"id":undone[0],"rev":head - 2,"expected":head + 1});
+            let made = ask(addr, EDITOR, &path("restore"), Some(body), 200);
+            assert_eq!(made, json!({"rev":head + 2}));
+            assert_eq!(held(key), Value::Null);
+            refused(&undone, key);
+        } else {
+            // Asked again it is the undoing, as it would have been at first.
+            ask(addr, EDITOR, &settling, undo(op + 1, op, key), 200);
+            assert_eq!(held(key), clash["kept"]);
+            let body = recover(op + 2, &undone, key);
+            let made = ask(addr, EDITOR, &settling, body, 200);
+            assert_eq!(made, json!({"rev":head + 3}));
+            assert_eq!(held(key), "=7");
+        }
+    }
+
+    // What they deliberately write again is newer than a request that is still on its way, also if
+    // the cell reads like that already. Each of them may arrive twice.
+    for (key, op, clear) in [("c:14:0", 110, false), ("c:15:0", 120, true)] {
+        let theirs = one.write(cell(key, "=5"));
+        let other = two.write(cell(key, "=6"));
+        one.send(&theirs);
+        two.send(&other);
+        let clash = open(EDITOR)[0].take();
+        assert_eq!(clash["cell"], key);
+        let body = settle(op, &clash, &clash["kept"], true);
+        ask(addr, EDITOR, &settling, body, 200);
+        let made = ask(addr, EDITOR, &settling, undo(op + 1, op, key), 200);
+        let mut head = made["rev"].as_u64().unwrap();
+        let write = |number: u128, over: &[u128], value: &Value| {
+            let over: Vec<Uuid> = over.iter().copied().map(operation).collect();
+            let mut body = recover(number, &over, key).unwrap();
+            body["value"] = value.clone();
+            Some(body)
+        };
+        let (mut over, mut want) = (vec![op + 1], clash["kept"].clone());
+        if clear {
+            want = Value::Null;
+            let done = ask(addr, EDITOR, &settling, write(op + 2, &over, &want), 200);
+            head += 1;
+            assert_eq!(done, json!({"rev":head}));
+            over.push(op + 2);
+        }
+        assert_eq!(held(key), want);
+        let late = write(op + 3, &over, &json!("=7"));
+        over.push(op + 3);
+        let newest = write(op + 4, &over, &want);
+        head += 1;
+        for _ in 0..2 {
+            let done = ask(addr, EDITOR, &settling, newest.clone(), 200);
+            assert_eq!(done, json!({"rev":head}));
+            let refused = ask(addr, EDITOR, &settling, late.clone(), 409);
+            assert_eq!(refused, json!({"error":"changed","rev":head}));
+            assert_eq!(held(key), want);
+        }
+    }
+
+    // It ends with the grant. Another one is not the one that it was written under.
+    let (key, body) = last.unwrap();
+    for role in ["viewer", "editor"] {
+        let grant = json!({"subject":format!("user{EDITOR}"),"role":role,"expires":EXPIRES});
+        http(addr, OWNER, &path("invite"), Some(grant), 200);
+        let (status, error) = if role == "viewer" {
+            (403, "denied")
+        } else {
+            (409, "changed")
+        };
+        let refused = ask(addr, EDITOR, &settling, Some(body.clone()), status);
+        assert_eq!(refused, json!({ "error": error }));
+        assert_eq!(held(&key), Value::Null);
+    }
+    let again = grant()["generation"].take();
+    assert!(again != mine);
+    let mut body = body;
+    body["grant"] = again;
+    ask(addr, EDITOR, &settling, Some(body), 200);
+    assert_eq!(held(&key), "=8");
 }
 
 /// A document whose earlier version takes several changes to bring back. All of them are
@@ -2652,7 +3101,7 @@ fn share_edit_restart_replay_export_and_stop() {
     drop(reader);
     mentions_and_downgrades(addr, &mut owner, &config, &db);
     grants_versions_and_mentions(addr);
-    cells_written_at_once(addr);
+    cells_written_at_once(addr, &mut owner);
     drafts_belong_to_one_grant(addr, dir.path());
     drafts_end_when_a_grant_runs_out(addr, dir.path(), &mut owner);
     drafts_need_an_unbroken_right(addr, dir.path(), &mut owner);

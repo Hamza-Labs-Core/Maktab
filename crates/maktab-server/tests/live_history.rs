@@ -4,8 +4,10 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use maktab_collab::engine::{CollabEngine, EngineCapabilities, EngineConfig};
+use maktab_collab::identity::mint_op_id;
 use maktab_collab::open_engine;
 use maktab_collab::semantic::SemanticDoc;
+use maktab_collab::verify::stamp_clocks;
 use maktab_crypto::OsRandom;
 use maktab_protocol::collab::{
     ActionSource, Batch, Codec, Cut, Digest, EffectSet, EntityId, FrameBody, HelloPayload, Intent,
@@ -160,7 +162,12 @@ struct Writer {
 
 impl Writer {
     fn join(room: &mut Actor, person: u128, peer: u64) -> Self {
-        let session = session(person, person, peer, DocumentRole::Editor);
+        Self::visit(room, person, person, peer)
+    }
+
+    /// As `join`, for somebody who can be here more than once.
+    fn visit(room: &mut Actor, id: u128, person: u128, peer: u64) -> Self {
+        let session = session(id, person, peer, DocumentRole::Editor);
         let hello = HelloPayload {
             codec: Codec::LoroV1,
             schema: COLLAB_SCHEMA_VERSION,
@@ -191,25 +198,39 @@ impl Writer {
         self.engine.transact(origin, intent).unwrap()
     }
 
-    fn send(&mut self, room: &mut Actor, batch: &Batch) -> u64 {
+    fn offer(
+        &mut self,
+        room: &mut Actor,
+        batch: &Batch,
+        intent: &serde_json::Value,
+    ) -> Vec<RoomOutbound> {
+        self.offer_as(room, batch, serde_json::to_vec(intent).unwrap())
+    }
+
+    /// As `offer`, with the very bytes of the intent.
+    fn offer_as(&mut self, room: &mut Actor, batch: &Batch, intent: Vec<u8>) -> Vec<RoomOutbound> {
         self.sent += 1;
         let offer = OfferMetadata::from_parts(
             batch.op_id,
             batch.peer,
             batch.base.clone(),
-            serde_json::to_vec(&batch.intent).unwrap(),
+            intent,
             batch.raw.len(),
             Digest(maktab_crypto::sha256(&batch.raw)),
             1,
         )
         .unwrap();
-        let answers = room.handle_client_offer(
+        room.handle_client_offer(
             self.session.session_id,
             &offer,
             &batch.raw,
             self.sent,
             &OsRandom,
-        );
+        )
+    }
+
+    fn send(&mut self, room: &mut Actor, batch: &Batch) -> u64 {
+        let answers = self.offer(room, batch, &serde_json::to_value(&batch.intent).unwrap());
         answers
             .iter()
             .find_map(|answer| match answer {
@@ -223,6 +244,11 @@ impl Writer {
         let batch = self.write(intent);
         self.send(room, &batch)
     }
+}
+
+/// How many operations of a writer the document has.
+fn clock(engine: &dyn CollabEngine, peer: u64) -> u64 {
+    stamp_clocks(&engine.stamp()).unwrap()[&peer]
 }
 
 fn node(id: EntityId, index: u32, kind: &str) -> Intent {
@@ -405,11 +431,304 @@ fn a_viewer_brings_nothing_back() {
     assert!(room
         .bring_back(viewer.clone(), op, &empty, &OsRandom)
         .is_err());
+    let at = (TABLE, "c:0:0");
     assert!(room
-        .write_attribute(viewer, op, TABLE, "c:0:0", Some("1"), &OsRandom)
+        .write_attribute(viewer, op, PeerId(301), at, Some("1"), &OsRandom)
         .is_err());
     assert_eq!(room.past(2), Err(WireErrorCode::InvalidFrame));
     assert_eq!(room.receipt(op), Ok(None));
+}
+
+#[test]
+fn an_emptied_cell_of_an_older_writer_is_reported_if_it_lost() {
+    for cleared_first in [true, false] {
+        let mut room = room();
+        let mut alice = Writer::join(&mut room, 11, 101);
+        let mut bob = Writer::join(&mut room, 12, 102);
+        let table = alice.write(node(TABLE, 0, "table"));
+        alice.send(&mut room, &table);
+        let one = alice.write(cell("c:0:0", "=2"));
+        let known = alice.send(&mut room, &one);
+        for batch in [&table, &one] {
+            bob.engine.import(&batch.raw).unwrap();
+        }
+
+        // At the same time, and the higher number stands.
+        let emptied = alice.write(Intent::SetAttr {
+            id: TABLE,
+            key: "c:0:0".to_owned(),
+            value: None,
+        });
+        let other = bob.write(cell("c:0:0", "=1"));
+        let rev = if cleared_first {
+            alice.send(&mut room, &emptied);
+            bob.send(&mut room, &other)
+        } else {
+            bob.send(&mut room, &other);
+            alice.send(&mut room, &emptied)
+        };
+        let doc = room.project().unwrap();
+        assert_eq!(value(&doc, "c:0:0"), Some("=1"));
+        let found = room.cell_conflicts(known, cells).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!((found[0].rev, found[0].lost.as_str()), (rev, ""));
+        assert_eq!(found[0].kept.as_deref(), Some("=1"));
+        assert_eq!(found[0].won, cleared_first);
+    }
+}
+
+/// A room where Bob (11) wrote `=2` into a cell and dismissed it, and what puts that right.
+struct Dismissed {
+    room: Actor,
+    alice: Writer,
+    /// The writer of the correction, which is here as `person`.
+    right: Writer,
+    correction: Batch,
+    /// The first operation of what was dismissed and the one after its last, by writer 101.
+    span: (u64, u64),
+    rev: u64,
+}
+
+fn dismissed(person: u128) -> Dismissed {
+    let mut room = room();
+    let mut bob = Writer::join(&mut room, 11, 101);
+    let mut alice = Writer::join(&mut room, 12, 2);
+    // Of two changes with the same clock the one of writer 3 would stand.
+    let mut right = Writer::visit(&mut room, 31, person, 3);
+    // The web editor numbers its changes by the operation that they begin with.
+    let named = |mut batch: Batch, from: u64| {
+        batch.op_id = mint_op_id(SCOPE.doc_id, PeerId(101), from);
+        batch
+    };
+    let table = named(bob.write(node(TABLE, 0, "table")), 0);
+    bob.send(&mut room, &table);
+    let start = clock(bob.engine.as_ref(), 101);
+    let two = named(bob.write(cell("c:0:0", "=2")), start);
+    let rev = bob.send(&mut room, &two);
+    let span = (start, clock(bob.engine.as_ref(), 101));
+    for batch in [&table, &two] {
+        alice.engine.import(&batch.raw).unwrap();
+        right.engine.import(&batch.raw).unwrap();
+    }
+    let correction = right.write(cell("c:0:0", "=1"));
+    Dismissed {
+        room,
+        alice,
+        right,
+        correction,
+        span,
+        rev,
+    }
+}
+
+/// Nothing of the log is left. The document keeps its history, and the log its receipts.
+fn cut_log(room: &mut Actor) {
+    let all = CompactionConfig {
+        prune_covered_hot_rows: true,
+        ..CompactionConfig::default()
+    };
+    // The first one still keeps what came after the checkpoint before it.
+    for _ in 0..2 {
+        room.compact_full(&OsRandom, all).unwrap();
+    }
+}
+
+/// The intent of a correction with this in it, as the web editor writes it.
+fn mending(batch: &Batch, mends: serde_json::Value) -> Vec<u8> {
+    let mut intent = serde_json::to_vec(&batch.intent).unwrap();
+    assert_eq!(intent.pop(), Some(b'}'));
+    intent.extend_from_slice(format!(",\"mends\":{mends}}}").as_bytes());
+    intent
+}
+
+fn acked(answers: &[RoomOutbound]) -> Option<u64> {
+    answers.iter().find_map(|answer| match answer {
+        RoomOutbound::Control(FrameBody::Ack(ack)) => Some(ack.lsn),
+        _ => None,
+    })
+}
+
+/// Nobody gets it, and its writer reads what is there and sees whether it is still needed.
+fn assert_outrun(answers: &[RoomOutbound], batch: &Batch) {
+    assert!(
+        answers.iter().any(|answer| matches!(
+            answer,
+            RoomOutbound::Control(FrameBody::Error(error))
+                if error.code == WireErrorCode::Protected
+                    && error.retryable
+                    && error.op_id == Some(batch.op_id)
+        )),
+        "{answers:?}"
+    );
+}
+
+#[test]
+fn what_puts_a_cell_right_is_taken_only_while_nobody_has_written_there_since() {
+    for cut in [false, true] {
+        for since in [None, Some("=9"), Some("")] {
+            let Dismissed {
+                mut room,
+                mut alice,
+                mut right,
+                correction,
+                span: (start, end),
+                rev,
+            } = dismissed(11);
+            if let Some(value) = since {
+                alice.put(
+                    &mut room,
+                    Intent::SetAttr {
+                        id: TABLE,
+                        key: "c:0:0".to_owned(),
+                        value: (!value.is_empty()).then(|| value.to_owned()),
+                    },
+                );
+            }
+            if cut {
+                cut_log(&mut room);
+            }
+            let before = room.project().unwrap();
+            let intent = mending(&correction, serde_json::json!([[101, start, end]]));
+            let answers = right.offer_as(&mut room, &correction, intent.clone());
+            let now = room.project().unwrap();
+            if !cut {
+                assert_eq!(room.cell_conflicts(rev, cells), Ok(vec![]));
+            }
+            if since.is_some() {
+                assert_outrun(&answers, &correction);
+                assert_eq!(now.nodes, before.nodes);
+                assert_eq!(room.past(rev + 2), Err(WireErrorCode::InvalidFrame));
+            } else {
+                assert_eq!(acked(&answers), Some(rev + 1), "{answers:?}");
+                assert_eq!(value(&now, "c:0:0"), Some("=1"));
+                // Its answer got lost, and it comes again, also once the log was cut short.
+                for again in [false, true] {
+                    if again {
+                        cut_log(&mut room);
+                    }
+                    let answers = right.offer_as(&mut room, &correction, intent.clone());
+                    assert_eq!(acked(&answers), Some(rev + 1), "{answers:?}");
+                }
+                assert_eq!(room.past(rev + 2), Err(WireErrorCode::InvalidFrame));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cell_is_put_right_only_by_who_wrote_there_and_by_the_very_change() {
+    for cut in [false, true] {
+        for other in [
+            "person", "before", "behind", "wider", "writer", "none", "broken",
+        ] {
+            let person = if other == "person" { 13 } else { 11 };
+            let Dismissed {
+                mut room,
+                mut right,
+                correction,
+                span: (start, end),
+                ..
+            } = dismissed(person);
+            if cut {
+                cut_log(&mut room);
+            }
+            let mends = match other {
+                "person" => serde_json::json!([[101, start, end]]),
+                "before" => serde_json::json!([[101, 0, start]]),
+                "behind" => serde_json::json!([[101, end, end + 1]]),
+                // No change of theirs begins there.
+                "wider" => serde_json::json!([[101, start - 1, end + 9]]),
+                "writer" => serde_json::json!([[102, start, end]]),
+                "none" => serde_json::json!([]),
+                _ => serde_json::json!("101"),
+            };
+            let before = room.project().unwrap();
+            let intent = mending(&correction, mends);
+            let answers = right.offer_as(&mut room, &correction, intent);
+            assert_outrun(&answers, &correction);
+            assert_eq!(room.project().unwrap().nodes, before.nodes, "{other}");
+
+            // It is not lost by that: what names the change itself is still taken from its writer.
+            let intent = mending(&correction, serde_json::json!([[101, start, end]]));
+            let answers = right.offer_as(&mut room, &correction, intent);
+            assert_eq!(
+                acked(&answers).is_some(),
+                person == 11,
+                "{other}: {answers:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_change_with_the_number_of_the_native_engine_is_not_put_right_by_guessing() {
+    let mut room = room();
+    let mut bob = Writer::join(&mut room, 11, 101);
+    let mut right = Writer::visit(&mut room, 31, 11, 3);
+    let table = bob.write(node(TABLE, 0, "table"));
+    bob.send(&mut room, &table);
+    let start = clock(bob.engine.as_ref(), 101);
+    let two = bob.write(cell("c:0:0", "=2"));
+    bob.send(&mut room, &two);
+    let end = clock(bob.engine.as_ref(), 101);
+    // The engine goes by where a change ends, and the web editor by where it begins.
+    let id = |counter| mint_op_id(SCOPE.doc_id, PeerId(101), counter);
+    assert_eq!((table.op_id, two.op_id), (id(start), id(end)));
+    for batch in [&table, &two] {
+        right.engine.import(&batch.raw).unwrap();
+    }
+    let correction = right.write(cell("c:0:0", "=1"));
+    let before = room.project().unwrap();
+    // A native change never says that it puts something right.
+    let plain = serde_json::to_value(&correction.intent).unwrap();
+    assert!(plain.get("mends").is_none());
+    // The receipt with the number `end` is of this very change, and `start` of the one before.
+    for span in [[101, start, end], [101, end, end + 1], [101, 0, end]] {
+        let intent = mending(&correction, serde_json::json!([span]));
+        let answers = right.offer_as(&mut room, &correction, intent);
+        assert_outrun(&answers, &correction);
+        assert_eq!(room.project().unwrap().nodes, before.nodes, "{span:?}");
+    }
+}
+
+#[test]
+fn a_correction_that_was_taken_in_its_older_form_is_answered_as_the_same_one() {
+    for cut in [false, true] {
+        let Dismissed {
+            mut room,
+            mut right,
+            correction,
+            span: (start, end),
+            rev,
+            ..
+        } = dismissed(11);
+        // The older form to the byte: the editor only adds to the text that it had sent.
+        let older = serde_json::to_vec(&correction.intent).unwrap();
+        let answers = right.offer_as(&mut room, &correction, older.clone());
+        assert_eq!(acked(&answers), Some(rev + 1), "{answers:?}");
+        if cut {
+            cut_log(&mut room);
+        }
+        let intent = mending(&correction, serde_json::json!([[101, start, end]]));
+        assert!(intent.starts_with(&older[..older.len() - 1]));
+        let answers = right.offer_as(&mut room, &correction, intent);
+        assert_eq!(acked(&answers), Some(rev + 1), "{answers:?}");
+
+        // Nothing else of it may be different.
+        let mut other = correction.clone();
+        other.intent = cell("c:0:0", "=8");
+        let intent = mending(&other, serde_json::json!([[101, start, end]]));
+        let answers = right.offer_as(&mut room, &other, intent);
+        assert!(
+            answers.iter().any(|answer| matches!(
+                answer,
+                RoomOutbound::Control(FrameBody::Error(error))
+                    if error.code == WireErrorCode::DuplicateConflict
+            )),
+            "{answers:?}"
+        );
+        assert_eq!(room.past(rev + 2), Err(WireErrorCode::InvalidFrame));
+    }
 }
 
 #[test]
@@ -468,8 +787,16 @@ fn only_cells_written_without_knowing_of_each_other_are_reported() {
     let op = OperationId(Uuid::from_u128(0x0D01));
     let person = session(92, 13, 0, DocumentRole::Editor);
     let settled = room
-        .write_attribute(person, op, TABLE, "c:0:0", Some(&lost), &OsRandom)
+        .write_attribute(
+            person,
+            op,
+            PeerId(302),
+            (TABLE, "c:0:0"),
+            Some(&lost),
+            &OsRandom,
+        )
         .unwrap();
+    assert_eq!(room.writer(settled), Ok(PeerId(302)));
     assert_eq!(settled, quiet + 1);
     let doc = room.project().unwrap();
     assert_eq!(value(&doc, "c:0:0"), Some(lost.as_str()));

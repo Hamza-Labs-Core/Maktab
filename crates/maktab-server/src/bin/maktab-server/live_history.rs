@@ -3,9 +3,10 @@
 //! in the log of the room. All the rest is one record, sealed like the comments.
 use super::policy::{handle, only, Visitor};
 use super::*;
+use maktab_collab::identity::mint_random_peer_id;
 use maktab_crypto::{KeyPurpose, SealedBox};
 use maktab_protocol::OperationId;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// In one answer.
 const SHOWN: usize = 100;
@@ -15,6 +16,10 @@ const VERSIONS: usize = 500;
 const MENTIONS: usize = 1000;
 const CLASHES: usize = 200;
 const CLASH_BYTES: usize = 1_000_000;
+/// Values put back that can still be undone. That is offered right after it was done.
+const PUT_BACK: usize = 200;
+/// The changes that a recovered value may go on top of: an undoing, and what went on top of it.
+const OVER: usize = 16;
 /// The largest whole number that a browser reads back as it was.
 const SAFE: u64 = 9_007_199_254_740_991;
 /// How many changes are compared after a restart, at most.
@@ -79,6 +84,26 @@ struct Restoring {
     at: u64,
 }
 
+/// A change that puts the other value of a conflict back, or one that undoes that or goes on top of
+/// it. It is noted before it is written, and that may fail. Its number can be used again then, for a
+/// change of any kind. `peer` cannot: only what this attempt has written is from that writer.
+#[derive(Clone, Deserialize, Serialize)]
+struct PutBack {
+    op: Uuid,
+    peer: PeerId,
+}
+
+/// Only what names the writer as well can be undone. Anything else here was noted by a server that
+/// did not write that down yet. It says too little to go by, and the rest of the record is as good
+/// as ever, so it is left out.
+fn put_back<'de, D: Deserializer<'de>>(from: D) -> std::result::Result<Vec<PutBack>, D::Error> {
+    let noted = Option::<Vec<Value>>::deserialize(from)?.unwrap_or_default();
+    Ok(noted
+        .into_iter()
+        .filter_map(|entry| serde_json::from_value(entry).ok())
+        .collect())
+}
+
 fn cell<'a>(doc: &'a SemanticDoc, target: EntityId, key: &str) -> Option<&'a str> {
     Some(doc.nodes.get(&target)?.attrs.get(key)?.as_str())
 }
@@ -90,7 +115,7 @@ impl Clash {
     /// It has been put back, or there is no such cell any more.
     fn over(&self, doc: &SemanticDoc) -> bool {
         !doc.nodes.contains_key(&self.target)
-            || cell(doc, self.target, &self.cell) == Some(self.lost.as_str())
+            || cell(doc, self.target, &self.cell).unwrap_or_default() == self.lost
     }
 }
 
@@ -105,6 +130,14 @@ pub(super) struct History {
     /// The last revision whose cells were compared with those before it.
     reviewed: u64,
     restoring: Option<Restoring>,
+    /// The changes that put the other value of a conflict back into its cell, as they were asked
+    /// for. Only such a change can be undone by its number.
+    #[serde(deserialize_with = "put_back")]
+    put_back: Vec<PutBack>,
+    /// The changes that undid one of those, and what went on top of them. A recovered value may go
+    /// on top of these only.
+    #[serde(deserialize_with = "put_back")]
+    undone: Vec<PutBack>,
 }
 
 impl History {
@@ -166,6 +199,10 @@ impl History {
             surplus += 1;
         }
         self.clashes.drain(..surplus);
+        for noted in [&mut self.put_back, &mut self.undone] {
+            let surplus = noted.len().saturating_sub(PUT_BACK);
+            noted.drain(..surplus);
+        }
     }
 
     /// The cells that somebody still has to decide, the newest first.
@@ -243,6 +280,15 @@ impl Store {
             let value = change(&mut history)?;
             self.retain(tx, id, &mut history)?;
             Ok(value)
+        })
+    }
+
+    /// Before an undoing, or what goes on top of one, is written: its number and its writer.
+    fn undoing(&self, id: Uuid, op: Uuid, peer: PeerId) -> Result<()> {
+        self.note(id, |history| {
+            history.undone.retain(|held| held.op != op);
+            history.undone.push(PutBack { op, peer });
+            Ok(())
         })
     }
 
@@ -516,14 +562,20 @@ impl Room {
         }
     }
 
-    /// The answer to a change that was made already. A request may be sent again.
-    fn answered(&self, op: Uuid, who: &Visitor) -> Result<Option<Response>> {
+    /// The revision that this person has made with this change, if it is there.
+    fn made(&self, op: Uuid, who: &Visitor) -> Result<Option<u64>> {
         let me = who.account.as_ref().ok_or(DENIED)?.actor;
         match self.actor.receipt(OperationId(op))? {
             None => Ok(None),
-            Some((actor, rev)) if actor == me => Ok(Some(json_reply(200, json!({"rev":rev})))),
+            Some((actor, rev)) if actor == me => Ok(Some(rev)),
             Some(_) => Err(DENIED),
         }
+    }
+
+    /// The answer to a change that was made already. A request may be sent again.
+    fn answered(&self, op: Uuid, who: &Visitor) -> Result<Option<Response>> {
+        let rev = self.made(op, who)?;
+        Ok(rev.map(|rev| json_reply(200, json!({ "rev": rev }))))
     }
 
     /// Give a version that was brought back its place in the list, if the document has it. Says
@@ -608,6 +660,12 @@ impl Room {
     /// other value there. Then nobody is asked again. `kept` is what the cell had on their
     /// screen, and `written` the change that this came with.
     fn settle(&mut self, store: &Store, id: Uuid, who: &Visitor, body: &Value) -> Result<Response> {
+        if body.get("undo").is_some() {
+            return self.unsettle(store, id, who, body);
+        }
+        if body.get("over").is_some() {
+            return self.recover(store, id, who, body);
+        }
         only(
             body,
             &["id", "target", "cell", "lost", "kept", "written", "restore"],
@@ -628,8 +686,16 @@ impl Room {
             _ => return Err(INVALID),
         };
         let written = body["written"].as_u64().ok_or(INVALID)?;
-        if let Some(answer) = self.answered(op, who)? {
-            return Ok(answer);
+        // What was put back can be undone by this number.
+        let done = |rev: u64| {
+            let mut out = json!({ "rev": rev });
+            if restore {
+                out["undo"] = json!(op);
+            }
+            json_reply(200, out)
+        };
+        if let Some(rev) = self.made(op, who)? {
+            return Ok(done(rev));
         }
         self.compare(store, id)?;
         let history = store.history(id)?;
@@ -651,12 +717,19 @@ impl Room {
         }
         let rev = if restore {
             let session = who.session(&self.actor, uuid()?, PeerId(2))?;
+            let peer = mint_random_peer_id().map_err(|_| BUSY)?;
+            store.note(id, |history| {
+                history.put_back.retain(|held| held.op != op);
+                history.put_back.push(PutBack { op, peer });
+                Ok(())
+            })?;
             self.actor.write_attribute(
                 session,
                 OperationId(op),
-                target,
-                key,
-                Some(lost),
+                peer,
+                (target, key),
+                // An emptied cell is listed as an empty value.
+                Some(lost).filter(|lost| !lost.is_empty()),
                 &OsRandom,
             )?
         } else {
@@ -670,7 +743,159 @@ impl Room {
         for peer in self.peers.values_mut() {
             peer.notices.push(json!({"kind":"conflicts"}));
         }
-        Ok(json_reply(200, json!({"rev":rev})))
+        Ok(done(rev))
+    }
+
+    /// Take back what the change `undo` put into a cell, for the one who made it, and only while
+    /// that is what the cell has from. Anybody's later write keeps it, even one of the same words
+    /// and one that lost to it. What the cell had before comes from the history and not from the
+    /// request. All requests and edits go one after the other, so nothing comes in between. `by` in
+    /// the answer is the writer of that alone: whoever wrote in the cell without knowing of it can
+    /// tell by that what stands there.
+    fn unsettle(
+        &mut self,
+        store: &Store,
+        id: Uuid,
+        who: &Visitor,
+        body: &Value,
+    ) -> Result<Response> {
+        only(body, &["id", "undo", "target", "cell"])?;
+        let op = operation(&body["id"])?;
+        let undo = operation(&body["undo"])?;
+        let target = EntityId(operation(&body["target"])?);
+        let key = body["cell"].as_str().ok_or(INVALID)?;
+        if let Some(rev) = self.made(op, who)? {
+            return self.undone(rev);
+        }
+        let rev = self.made(undo, who)?.ok_or(CHANGED)?;
+        // An edit, a version that was brought back and another undoing have numbers as well. They
+        // can even have this one, if putting the value back failed when it was first asked for.
+        let writer = self.actor.writer(rev)?;
+        let held = store.history(id)?.put_back;
+        if !held.iter().any(|it| it.op == undo && it.peer == writer) {
+            return Err(CHANGED);
+        }
+        let earlier = rev.saturating_sub(1);
+        let cells = |name: &str| name.starts_with("c:") && name == key;
+        let written = self.actor.cells_written(earlier, cells)?;
+        let here = self.actor.project()?.nodes.contains_key(&target);
+        let writes = written.get(&(target, key.to_owned())).map(Vec::as_slice);
+        if !here || writes != Some(&[rev][..]) {
+            return Err(CHANGED);
+        }
+        let was = cell(&self.actor.past(earlier)?, target, key).map(str::to_owned);
+        let session = who.session(&self.actor, uuid()?, PeerId(2))?;
+        let peer = mint_random_peer_id().map_err(|_| BUSY)?;
+        store.undoing(id, op, peer)?;
+        let next = self.actor.write_attribute(
+            session,
+            OperationId(op),
+            peer,
+            (target, key),
+            was.as_deref(),
+            &OsRandom,
+        )?;
+        self.undone(next)
+    }
+
+    /// Put on top of an undoing what the same person wrote in that cell without having seen it, and
+    /// what lost to it only by the clock. `over` names the changes that it may go on top of: the
+    /// undoing, and what went on top of it in this way. The cell has to have its value from one of
+    /// them, which this person asked for. What else `over` names counts for nothing. Anybody's later
+    /// write keeps it, also one of the same words: it is another change. So if the cell reads like
+    /// that already and has it from one of these, it is written all the same: an older request of
+    /// this person that is still on its way would go on top of it otherwise. If it has it from
+    /// anybody else, there is nothing to do. `grant` is the recovery generation that it was
+    /// written under.
+    ///
+    /// All requests and edits go one after the other. The access of the room is read before the
+    /// grant, and the log takes the change only while that is still the same: whoever ends a grant
+    /// or gives another one changes it. A refusal names the revision that it is about: once that
+    /// is there, its writer sees what was kept.
+    fn recover(
+        &mut self,
+        store: &Store,
+        id: Uuid,
+        who: &Visitor,
+        body: &Value,
+    ) -> Result<Response> {
+        only(body, &["id", "over", "target", "cell", "value", "grant"])?;
+        let op = operation(&body["id"])?;
+        let grant = operation(&body["grant"])?;
+        let target = EntityId(operation(&body["target"])?);
+        let key = body["cell"].as_str().filter(|key| key.starts_with("c:"));
+        let key = key.ok_or(INVALID)?;
+        let value = match body.get("value") {
+            Some(Value::Null) => None,
+            Some(Value::String(value)) => Some(value.as_str()),
+            _ => return Err(INVALID),
+        };
+        let over = body["over"].as_array().ok_or(INVALID)?;
+        if over.is_empty() || over.len() > OVER {
+            return Err(INVALID);
+        }
+        let over = over.iter().map(operation).collect::<Result<Vec<Uuid>>>()?;
+        if let Some(answer) = self.answered(op, who)? {
+            return Ok(answer);
+        }
+        self.actor.sync_access_from_store()?;
+        let account = who.account.as_ref().ok_or(DENIED)?;
+        if !store.holds(id, account, grant)? {
+            return Err(CHANGED);
+        }
+        let session = who.session(&self.actor, uuid()?, PeerId(2))?;
+        let doc = self.actor.project()?;
+        let head = self.actor.room().head_lsn;
+        let refused =
+            |Failure(status, why)| Ok(json_reply(status, json!({"error":why,"rev":head})));
+        // Nothing goes over what another change put there. If it reads like that already, all is
+        // well.
+        let kept = || {
+            if cell(&doc, target, key) == value {
+                Ok(json_reply(200, json!({ "rev": head })))
+            } else {
+                refused(CHANGED)
+            }
+        };
+        let Some(writer) = self.actor.attribute_writer(target, key)? else {
+            return kept();
+        };
+        // Somebody's connection is the writer of all that they sent over it, so to have the same
+        // writer says little. An undoing has one of its own, and the record says which. The number
+        // alone says nothing either: if the undoing failed, another change can have it by now.
+        let undone = store.history(id)?.undone;
+        let mut mine = false;
+        for made in over {
+            if !undone.iter().any(|it| it.op == made && it.peer == writer) {
+                continue;
+            }
+            if let Some((actor, rev)) = self.actor.receipt(OperationId(made))? {
+                mine |= actor == account.actor && self.actor.writer(rev)? == writer;
+            }
+        }
+        if !mine || !doc.nodes.contains_key(&target) {
+            return kept();
+        }
+        let peer = mint_random_peer_id().map_err(|_| BUSY)?;
+        store.undoing(id, op, peer)?;
+        let written = self.actor.write_attribute(
+            session,
+            OperationId(op),
+            peer,
+            (target, key),
+            value,
+            &OsRandom,
+        );
+        match written {
+            Ok(rev) => Ok(json_reply(200, json!({ "rev": rev }))),
+            Err(WireErrorCode::BudgetExceeded) => refused(LIMIT),
+            Err(code) => Err(code.into()),
+        }
+    }
+
+    fn undone(&self, rev: u64) -> Result<Response> {
+        let PeerId(peer) = self.actor.writer(rev)?;
+        Ok(json_reply(200, json!({"rev":rev,"by":{"peer":peer}})))
     }
 
     /// Tell those who are here that a comment names them.
@@ -723,4 +948,38 @@ fn cursor(head: &RequestHead) -> Result<Option<(u64, Uuid)>> {
     asked(head, "cursor")?
         .map(|text| read(text).ok_or(INVALID))
         .transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_record_with_older_notes_is_read_and_nothing_of_them_can_be_undone() {
+        let op = Uuid::from_u128(7);
+        let plain =
+            json!({"versions":[{"rev":3,"kind":"named","label":"Draft","at":1}],"reviewed":3});
+        let read = |notes: Value| {
+            let mut record = plain.clone();
+            record["put_back"] = notes;
+            let record = serde_json::to_vec(&record).unwrap();
+            serde_json::from_slice::<History>(&record).unwrap()
+        };
+        // Numbers alone, something else, and one that says who wrote it.
+        let whole = json!({"op":op,"peer":PeerId(9)});
+        let history = read(json!([op, Uuid::from_u128(8), {"op":op}, 5, null, whole]));
+        assert_eq!((history.versions.len(), history.reviewed), (1, 3));
+        assert_eq!(history.put_back.len(), 1);
+        assert!(history.put_back[0].op == op && history.put_back[0].peer == PeerId(9));
+        // What is written next has only that, and reads the same again.
+        let next: History = serde_json::from_slice(&serde_json::to_vec(&history).unwrap()).unwrap();
+        assert_eq!(next.put_back.len(), 1);
+        for nothing in [json!([op]), json!([]), Value::Null] {
+            assert!(read(nothing).put_back.is_empty());
+        }
+        let older: History = serde_json::from_value(plain).unwrap();
+        assert!(older.put_back.is_empty() && older.versions.len() == 1);
+        // Nor does such a record say that anything was undone.
+        assert!(older.undone.is_empty() && history.undone.is_empty());
+    }
 }

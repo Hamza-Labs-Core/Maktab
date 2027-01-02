@@ -15,7 +15,7 @@ use crate::verify::checkout_loro_base_checkpoint;
 #[cfg(feature = "loro-engine")]
 use maktab_protocol::collab::Stamp;
 use maktab_protocol::collab::{
-    ActionSource, Batch, Checkpoint, Codec, CollabError, EntityId, Intent, LocalOrigin,
+    ActionSource, Batch, Checkpoint, Codec, CollabError, EntityId, Intent, LocalOrigin, PeerId,
 };
 use maktab_protocol::{ActorId, DocumentRole};
 use std::collections::{BTreeMap, BTreeSet};
@@ -101,6 +101,90 @@ pub fn same_vector(a: &[u8], b: &[u8]) -> Result<bool> {
     Ok(clocks(a)? == clocks(b)?)
 }
 
+/// How many operations of a writer a vector names.
+#[cfg(feature = "loro-engine")]
+pub fn clock_in(vector: &[u8], peer: PeerId) -> Result<i32> {
+    Ok(clocks(vector)?.get(&peer.0).copied().unwrap_or(0))
+}
+
+/// The document of `head` and where it keeps the attributes of a node, if that is there.
+#[cfg(feature = "loro-engine")]
+fn attributes_of(
+    head: &Checkpoint,
+    target: EntityId,
+) -> Result<Option<(loro::LoroDoc, loro::LoroMap)>> {
+    if head.at.codec != Codec::LoroV1 {
+        return Err(CollabError::WrongCodec {
+            expected: Codec::LoroV1,
+            actual: head.at.codec,
+        });
+    }
+    let doc = loro::LoroDoc::new();
+    doc.import(&head.snapshot)
+        .map_err(|_| CollabError::MissingBase)?;
+    let tree = doc.get_tree("nodes");
+    let Some(node) = crate::engine::loro::find_tree_id(&tree, target) else {
+        return Ok(None);
+    };
+    let attrs = tree.get_meta(node).map_err(|_| CollabError::MissingBase)?;
+    Ok(Some((doc, attrs)))
+}
+
+/// Who wrote the value that an attribute has now, or emptied it. The value alone does not tell:
+/// somebody else may have written the same. `None` if the node or the attribute was never there.
+#[cfg(feature = "loro-engine")]
+pub fn last_writer(head: &Checkpoint, target: EntityId, key: &str) -> Result<Option<PeerId>> {
+    let Some((_doc, attrs)) = attributes_of(head, target)? else {
+        return Ok(None);
+    };
+    Ok(attrs.get_last_editor(&format!("attr:{key}")).map(PeerId))
+}
+
+/// Operations of a writer that are looked through at once.
+#[cfg(feature = "loro-engine")]
+const LOOK_THROUGH: i32 = 1024;
+
+/// The very operation that an attribute has its value from: as [`last_writer`], with its number.
+/// It is read from the history in `head`, which a room keeps when it cuts its log short. `None`
+/// also if that history does not go back far enough.
+#[cfg(feature = "loro-engine")]
+pub fn last_write(head: &Checkpoint, target: EntityId, key: &str) -> Result<Option<(PeerId, i32)>> {
+    use loro::ContainerTrait as _;
+    let Some((doc, attrs)) = attributes_of(head, target)? else {
+        return Ok(None);
+    };
+    let name = format!("attr:{key}");
+    let Some(peer) = attrs.get_last_editor(&name) else {
+        return Ok(None);
+    };
+    let cid = attrs.id();
+    // Of the writes of one writer the last one stands.
+    let mut end = doc.oplog_vv().get(&peer).copied().unwrap_or(0);
+    while end > 0 {
+        let start = (end - LOOK_THROUGH).max(0);
+        let found = doc
+            .export_json_in_id_span(loro::IdSpan::new(peer, start, end))
+            .iter()
+            .flat_map(|change| &change.ops)
+            .filter(|op| {
+                op.container == cid
+                    && matches!(
+                        &op.content,
+                        loro::JsonOpContent::Map(
+                            loro::JsonMapOp::Insert { key, .. } | loro::JsonMapOp::Delete { key }
+                        ) if *key == name
+                    )
+            })
+            .map(|op| op.counter)
+            .max();
+        if let Some(counter) = found {
+            return Ok(Some((PeerId(peer), counter)));
+        }
+        end = start;
+    }
+    Ok(None)
+}
+
 #[cfg(not(feature = "loro-engine"))]
 const DISABLED: CollabError = CollabError::CodecDisabled {
     codec: Codec::LoroV1,
@@ -121,6 +205,28 @@ pub fn without(_vector: &[u8], _raw: &[u8]) -> Result<Vec<u8>> {
 /// Without the engine there is no history to read.
 #[cfg(not(feature = "loro-engine"))]
 pub fn same_vector(_a: &[u8], _b: &[u8]) -> Result<bool> {
+    Err(DISABLED)
+}
+
+/// Without the engine there is no history to read.
+#[cfg(not(feature = "loro-engine"))]
+pub fn clock_in(_vector: &[u8], _peer: PeerId) -> Result<i32> {
+    Err(DISABLED)
+}
+
+/// Without the engine there is no history to read.
+#[cfg(not(feature = "loro-engine"))]
+pub fn last_write(
+    _head: &Checkpoint,
+    _target: EntityId,
+    _key: &str,
+) -> Result<Option<(PeerId, i32)>> {
+    Err(DISABLED)
+}
+
+/// Without the engine there is no history to read.
+#[cfg(not(feature = "loro-engine"))]
+pub fn last_writer(_head: &Checkpoint, _target: EntityId, _key: &str) -> Result<Option<PeerId>> {
     Err(DISABLED)
 }
 
@@ -477,6 +583,11 @@ pub struct Clash {
     pub key: String,
     /// What the later change wanted to write.
     pub mine: Option<String>,
+    /// Both have writers from before [`MIN_MINTED_PEER_ID`], or one of them corrects a cell. At the
+    /// same Lamport time nothing but those numbers decides between them.
+    ///
+    /// [`MIN_MINTED_PEER_ID`]: crate::identity::MIN_MINTED_PEER_ID
+    pub modest: bool,
 }
 
 /// The last write of each attribute in a change.
@@ -520,15 +631,19 @@ pub fn clashes(
                 continue;
             }
             let writers = written.entry((target, key.clone())).or_default();
-            let unseen = writers
+            let unseen: Vec<u64> = writers
                 .iter()
-                .any(|(peer, clock)| seen.get(peer).copied().unwrap_or(0) < *clock);
-            if unseen && row.rev > since {
+                .filter(|&(peer, clock)| seen.get(peer).copied().unwrap_or(0) < *clock)
+                .map(|(peer, _)| *peer)
+                .collect();
+            if !unseen.is_empty() && row.rev > since {
+                let low = |peer: &u64| *peer < crate::identity::MIN_MINTED_PEER_ID;
                 found.push(Clash {
                     rev: row.rev,
                     target,
                     key,
                     mine,
+                    modest: unseen.iter().any(low) && ends.iter().all(|(peer, _)| low(peer)),
                 });
             }
             writers.extend(ends.iter().copied());

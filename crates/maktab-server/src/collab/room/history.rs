@@ -15,7 +15,7 @@ use crate::collab::checkpoint::CheckpointBlobStore;
 use crate::collab::wal::{RoomWalStore, WalChangeRow};
 use maktab_collab::engine::EngineConfig;
 use maktab_collab::history::{self, Logged};
-use maktab_collab::identity::mint_random_peer_id;
+use maktab_collab::identity::{mint_op_id, mint_random_peer_id};
 use maktab_collab::open_engine;
 use maktab_collab::semantic::SemanticDoc;
 use maktab_crypto::SecureRandom;
@@ -32,6 +32,16 @@ use uuid::Uuid;
 /// this may miss a notice; no change is ever lost by it.
 const LOOK_BACK: u64 = 500;
 
+/// What puts a cell right after its writer dismissed a value there. `mends` has whose writes it is
+/// about. Any other change does not have it.
+#[derive(serde::Deserialize)]
+struct Mending {
+    kind: String,
+    id: EntityId,
+    key: String,
+    mends: Vec<(u64, i32, i32)>,
+}
+
 /// A value that does not stand in its cell, since somebody wrote there at the same time.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CellConflict {
@@ -40,6 +50,8 @@ pub struct CellConflict {
     pub actor: ActorId,
     pub target: EntityId,
     pub cell: String,
+    /// Empty if somebody had emptied the cell. That is only told of writers whose numbers were
+    /// minted before they were divided: see `Clash::modest`.
     pub lost: String,
     /// What stands there. `None` when the cell was emptied.
     pub kept: Option<String>,
@@ -117,6 +129,28 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
         Ok(receipt.map(|receipt| (receipt.actor_id, receipt.lsn)))
     }
 
+    /// The writer of a revision. What the server itself writes has one of its own.
+    pub fn writer(&self, rev: u64) -> Result<PeerId, WireErrorCode> {
+        let of = |rows: &[WalChangeRow]| rows.iter().find(|row| row.lsn == rev).map(|row| row.peer);
+        if let Some(peer) = of(&self.cached_tail) {
+            return Ok(peer);
+        }
+        let before = rev.checked_sub(1).ok_or(WireErrorCode::InvalidFrame)?;
+        let rows = self
+            .wal
+            .read_tail(self.scope, before, Some(rev), &self.cipher_key)?;
+        of(&rows).ok_or(WireErrorCode::CorruptCheckpoint)
+    }
+
+    /// Who wrote what an attribute has now, also if it reads the same as before.
+    pub fn attribute_writer(
+        &mut self,
+        target: EntityId,
+        key: &str,
+    ) -> Result<Option<PeerId>, WireErrorCode> {
+        history::last_writer(&self.head_checkpoint()?, target, key).map_err(code)
+    }
+
     /// Make the document read like `then` again and return the new revision. `None` when it
     /// already does. A large difference takes several changes; the last one is `op_id`. After an
     /// error none of them is there, and the same request can be made again.
@@ -136,18 +170,20 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
         self.commit_as(session, peer, op_id, batches, rng).map(Some)
     }
 
-    /// Write one attribute in the name of somebody and return the new revision.
+    /// Write one attribute in the name of somebody and return the new revision. `peer` is a
+    /// fresh writer number. Nothing else is ever written under it, so [`Self::writer`] of a
+    /// revision tells whether it was this very attempt, also if `op_id` was used for another one.
+    /// What the attribute has already is written too, and then it has it from this change.
     pub fn write_attribute(
         &mut self,
         session: AuthenticatedSession,
         op_id: OperationId,
-        id: EntityId,
-        key: &str,
+        peer: PeerId,
+        (id, key): (EntityId, &str),
         value: Option<&str>,
         rng: &dyn SecureRandom,
     ) -> Result<u64, WireErrorCode> {
         let head = self.head_checkpoint()?;
-        let peer = mint_random_peer_id().map_err(code)?;
         let mut engine = open_engine(self.config(peer), self.caps).map_err(code)?;
         engine.restore(&head).map_err(code)?;
         let origin = LocalOrigin {
@@ -158,10 +194,18 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
             source: ActionSource::UserEdit,
             role: DocumentRole::Editor,
         };
-        let intent = Intent::SetAttr {
+        let set = |value: Option<&str>| Intent::SetAttr {
             id,
             key: key.to_owned(),
             value: value.map(str::to_owned),
+        };
+        let doc = engine.project().map_err(code)?;
+        let now = doc.nodes.get(&id).and_then(|node| node.attrs.get(key));
+        // The engine leaves out a value that is there, but never an emptying.
+        let intent = if value.is_some() && now.map(String::as_str) == value {
+            Intent::Compound(vec![set(None), set(value)])
+        } else {
+            set(value)
         };
         let batch = engine.transact(origin, intent).map_err(code)?;
         self.commit_as(session, peer, op_id, vec![batch], rng)
@@ -316,6 +360,63 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
         Ok(changes)
     }
 
+    /// Whether a change is there only to put a cell right, and is not to get there: somebody has
+    /// written there since, or what stands there is not by `actor`. With the same clock a higher
+    /// number would put it on top of that. Nobody gets it either if that cannot be told. `head` is
+    /// what the change would be added to, with nothing in between.
+    pub(super) fn outrun(&self, head: &Checkpoint, offer: &OfferMetadata, actor: ActorId) -> bool {
+        let Ok(asked) = serde_json::from_slice::<serde_json::Value>(&offer.intent_json) else {
+            return false;
+        };
+        if asked.get("mends").is_none() {
+            return false;
+        }
+        // Sent once more, it is answered like any change that is there already.
+        match self.wal.lookup_receipt(self.scope, offer.op_id) {
+            Ok(Some(_)) => return false,
+            Ok(None) => {}
+            Err(_) => return true,
+        }
+        let Ok(Mending {
+            kind,
+            id,
+            key,
+            mends,
+        }) = serde_json::from_value(asked)
+        else {
+            return true;
+        };
+        let Ok(Some((peer, counter))) = history::last_write(head, id, &key) else {
+            return true;
+        };
+        kind != "set_attr"
+            || !mends.iter().any(|&(by, from, to)| {
+                by == peer.0
+                    && (from..to).contains(&counter)
+                    && self.made(actor, peer, from, counter)
+            })
+    }
+
+    /// Whether the change that a writer began with the operation `from` is by `actor`, and has
+    /// `counter` in it. Its receipt says so, which stays when the log is cut short.
+    ///
+    /// Only the web editor makes corrections, and only of its own changes. It names each change by
+    /// the operation that it begins with. The native engine names one by the operation after the
+    /// last one, which is where the next change of a web writer begins: to look there too would take
+    /// the receipt of another change for this one. So a native change is not found, and a correction
+    /// that names it is not taken.
+    fn made(&self, actor: ActorId, peer: PeerId, from: i32, counter: i32) -> bool {
+        let Ok(first) = u64::try_from(from) else {
+            return false;
+        };
+        let op_id = mint_op_id(self.scope.doc_id, peer, first);
+        let Ok(Some(receipt)) = self.wal.lookup_receipt(self.scope, op_id) else {
+            return false;
+        };
+        receipt.actor_id == actor
+            && history::clock_in(&receipt.ack_vector, peer).is_ok_and(|end| counter < end)
+    }
+
     /// The cells whose writers had not seen each other, of the changes after `since`. `watched`
     /// says which attributes are cells.
     pub fn cell_conflicts(
@@ -375,8 +476,10 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
             }
             let won = now == clash.mine;
             let lost = if won { before } else { clash.mine };
-            let Some(lost) = lost.filter(|lost| now.as_ref() != Some(lost)) else {
-                continue;
+            let lost = match lost {
+                Some(lost) if now.as_ref() != Some(&lost) => lost,
+                None if clash.modest && now.is_some() => String::new(),
+                _ => continue,
             };
             found.push(CellConflict {
                 rev: clash.rev,

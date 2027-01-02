@@ -4,6 +4,9 @@
 // is handed in: the page, the Worker and the tests each load it in their own way.
 import { CODEC, EPOCH, GENESIS_PEER, LIMITS as WIRE, SCHEMA_VERSION, entityId, isUuid } from "./live-wire.mjs";
 
+/** No writer has a lower number, other than what puts a cell right and the room itself: see `writer` and `modest`
+    in the session. Versions from before that could take any number. */
+export const MODEST=2**40;
 export const LIMITS={nodes:50000,cells:100000,bytes:25000000,note:4000};
 const PIECE=8192, INTENT=60000;
 const NUMBER="-?\\d{1,7}(\\.\\d{1,4})?";
@@ -115,6 +118,21 @@ export class Outline {
       last.set(parent,node.id);
       return {...node,after};
     })};
+  }
+  /** What a screen that shows `old` has to change to show this. */
+  since(old) {
+    const places=new Map(old.whole().upserts.map(node=>[node.id,node])), upserts=[];
+    for(const node of this.whole().upserts) {
+      const was=places.get(node.id);
+      if(!was){ upserts.push(node); continue; }
+      const patch={id:node.id}, attrs={};
+      if((was.parent??null)!==(node.parent??null) || was.after!==node.after) Object.assign(patch,{parent:node.parent??null,after:node.after});
+      if(was.text!==node.text || JSON.stringify(was.runs)!==JSON.stringify(node.runs)) Object.assign(patch,{text:node.text,...node.runs && {runs:node.runs}});
+      for(const key of new Set([...Object.keys(was.attrs),...Object.keys(node.attrs)])) if(was.attrs[key]!==node.attrs[key]) attrs[key]=node.attrs[key]??null;
+      if(Object.keys(attrs).length) patch.attrs=attrs;
+      if(Object.keys(patch).length>1) upserts.push(patch);
+    }
+    return {upserts,removed:[...places.keys()].filter(id=>!this.nodes.has(id))};
   }
   detach(id) {
     const list=this.children.get(this.nodes.get(id)?.parent??"");
@@ -436,14 +454,18 @@ export class Model {
       for(const write of cellWrites(change)) mine.set(write.name,{...write,seen});
     }
     const cids=new Set([...mine.values()].map(({cid})=>cid)), conflicts=[];
-    for(const {name,cid,key,value,seen} of mine.values()) {
+    for(const {name,cid,key,value,lamport,seen} of mine.values()) {
       const theirs=this.meanwhile(seen,before,cids).get(name);
       const tid=cid.slice(4,-4), target=this.names.get(tid), cell=key.slice(5);
       if(!theirs || !target || this.tree.isNodeDeleted(tid)) continue;
       const was=this.get(target).attrs[cell], now=this.tree.getNodeByID(tid).data.get(key);
       // What stood there can also be something that the writer had seen and replaced.
-      const lost=now!==value?value:theirs.value===was?was:undefined;
-      if(typeof lost==="string" && lost!==now) conflicts.push({target,cell,lost,kept:now??null});
+      if(now===value && theirs.value!==was) continue;
+      const lost=now!==value?value:was;
+      // Somebody who emptied a cell hears of it only if nothing but the numbers of two writers from before
+      // `MODEST` decided, one of which may be what puts a value right. Then `lost` is empty.
+      const chance=theirs.lamport===lamport && Number(peer)<MODEST && Number(theirs.peer)<MODEST;
+      if(lost!==now && (typeof lost==="string" || chance)) conflicts.push({target,cell,lost:lost??"",kept:now??null});
     }
     return conflicts;
   }
@@ -489,6 +511,34 @@ export class Model {
     }
     return names.map(name=>found.get(name)??null);
   }
+  /** If a cell has its value from one of these operations, what would stand there without them: `value` is
+      null if nothing would, and `by` is the operation that it has its value from now. Nothing if somebody else's write stands there, or there is no such cell any
+      more. Each of `spans` is a writer, the number of the first operation and that after the last one. What is in
+      `aside` counts as if it was never written. */
+  without({target,cell},spans,aside=[]) {
+    const tid=this.places.get(target);
+    if(!tid) return;
+    const cid=this.tree.getNodeByID(tid).data.id, name=cid+" attr:"+cell;
+    const later=(one,other)=>!other || (one.lamport-other.lamport || (BigInt(one.peer)>BigInt(other.peer)?1:-1))>0;
+    let last, rest;
+    const among=(list,peer,{counter})=>list.some(([by,from,to])=>String(by)===peer && counter>=from && counter<to);
+    for(const [peer,end] of this.doc.oplogVersion().toJSON()) for(let counter=0;counter<end;counter+=1024) {
+      const length=Math.min(1024,end-counter);
+      if(!this.doc.getChangedContainersIn({peer,counter},length).includes(cid)) continue;
+      for(const change of this.doc.exportJsonInIdSpan({peer,counter,length})) for(const write of cellWrites(change)) {
+        if(write.name!==name || among(aside,peer,write)) continue;
+        const one={...write,peer,out:among(spans,peer,write)};
+        if(later(one,last)) last=one;
+        if(!one.out && later(one,rest)) rest=one;
+      }
+    }
+    if(last?.out) return {value:rest?.value??null,by:[last.peer,last.counter]};
+  }
+  /** Whether anybody wrote this cell after that place in the history, also if it does not show. */
+  rewritten(from,{target,cell}) {
+    const cid=this.tree.getNodeByID(this.places.get(target)).data.id;
+    return this.meanwhile(from,this.doc.frontiers(),new Set([cid])).has(cid+" attr:"+cell);
+  }
   /** Whether it has cells, which several people can write at once. */
   get grid(){ return Object.values(KINDS[this.app]).some(rule=>rule.cells); }
   get full(){ return this.places.size>LIMITS.nodes || this.cells>LIMITS.cells || this.bytes>LIMITS.bytes; }
@@ -508,7 +558,8 @@ export class Model {
         for(const [name,words] of Object.entries(attrs)){ value(node_kind,name,words); bytes+=size(words); }
       } else if(kind==="set_attr" && i.value!==null) {
         value(this.get(id)?.kind??made.get(id),key,i.value);
-        bytes+=size(i.value);
+        // What is there already takes no more room when it is written once more: see `set`.
+        if(this.get(id)?.attrs[key]!==i.value) bytes+=size(i.value);
         if(CELL.test(key) && this.get(id)?.attrs[key]===undefined) cells++;
       } else if(kind==="text_insert") bytes+=size(text);
     }
@@ -536,6 +587,20 @@ export class Model {
         update:this.doc.export({mode:"update",from:before}),changes};
     });
   }
+  /** The same intents once more, in a document that lacks something of the one they were written in. Loro
+      leaves out a value that is there already. Here it counts that somebody wrote it: see `set`. */
+  again(intents) {
+    const now=new Map();
+    return this.run(intents.flatMap(intent=>{
+      const {kind,id,key,value}=intent;
+      if(kind!=="set_attr") return [intent];
+      const name=id+" "+key, had=now.has(name)?now.get(name):this.get(id)?.attrs[key]??null;
+      now.set(name,value);
+      return value!==null && had===value?[{...intent,value:null},intent]:[intent];
+    }));
+  }
+  /** Everything but the attributes: where the nodes stand, and their words. A change of these names places. */
+  shape(){ return JSON.stringify(this.outline.whole().upserts.map(({attrs,...node})=>Object.entries(node).sort())); }
   // `apply_intent` of the Rust engine. A position counts characters, never halves of one.
   write(i) {
     const node=id=>{ const tid=this.places.get(id)??this.made?.get(id); need(tid); return tid; };
@@ -578,11 +643,16 @@ export class Model {
     return this.run([value===false?{kind:"text_unmark",target:id,start,end,key}
       :{kind:"text_mark",target:id,start,end,key,value:String(value)}]);
   }
-  set(id,attrs) {
+  /** With `anew` also what stands there already is written, so that the cell has it from this change
+      and not from the one before. Loro leaves out a value that is there, but never an emptying. */
+  set(id,attrs,anew=false) {
     const now=this.get(id)?.attrs;
     need(now);
-    return this.run(Object.entries(attrs).filter(([key,value])=>(now[key]??null)!==value)
-      .map(([key,value])=>({kind:"set_attr",id,key,value})));
+    return this.run(Object.entries(attrs).flatMap(([key,value])=>{
+      const write={kind:"set_attr",id,key,value};
+      if((now[key]??null)!==value) return [write];
+      return !anew?[]:value===null?[write]:[{...write,value:null},write];
+    }));
   }
   place(parent,after) {
     const list=this.outline.children.get(parent??"")??[];
@@ -697,20 +767,26 @@ export class Model {
   back(frontiers) {
     // The same words can come from other operations. Then there is nothing to bring back.
     if(looks(this.at(frontiers))===looks(this.outline.whole().upserts)) return null;
-    const before=this.doc.oplogVersion();
-    this.doc.applyDiff(this.doc.diff(this.doc.frontiers(),frontiers,false).filter(([cid])=>!KEPT.includes(cid)));
+    const before=this.doc.oplogVersion(), diff=this.doc.diff(this.doc.frontiers(),frontiers,false).filter(([cid])=>!KEPT.includes(cid));
+    // The room has the lowest number of all. So at the same time as anybody else it would lose. This takes
+    // the first moment: what follows is later than all that was made right behind what is here now.
+    this.doc.getMap("settled_cells").set("",before.get(String(GENESIS_PEER))??0);
+    this.doc.commit();
+    this.changes();
+    this.doc.applyDiff(diff);
     this.doc.commit();
     const patch=this.accept(this.changes());
     return {patch,update:this.doc.export({mode:"update",from:before})};
   }
   /** That somebody looked at a conflict and kept the cell as it is, only so that everybody hears.
-      With a `value`, that is what stands in the cell now. */
+      With a `value`, that is what stands in the cell now, and it has it from this change. */
   settle(id,{target,cell,value}) {
     const before=this.doc.oplogVersion();
-    const upserts=value===undefined?[]:this.set(target,{[cell]:value}).flatMap(op=>op.changes.upserts);
+    // First, so that the cell is later than all that was made right behind what is here now: see `back`.
     this.doc.getMap("settled_cells").set(target+" "+cell,id);
     this.doc.commit();
     this.changes();
+    const upserts=value===undefined?[]:this.set(target,{[cell]:value},true).flatMap(op=>op.changes.upserts);
     return {patch:{upserts,removed:[]},update:this.doc.export({mode:"update",from:before})};
   }
 
@@ -739,6 +815,11 @@ export class Model {
     this.doc.commit();
     this.changes();
     return this.doc.export({mode:"update",from:before});
+  }
+  /** The thread as the room wrote it with this operation of its own. Nothing if that was something else. */
+  reviewed(counter) {
+    for(const {ops} of this.doc.exportJsonInIdSpan({peer:String(GENESIS_PEER),counter,length:1}))
+      for(const {container,content} of ops) if(container===THREADS && typeof content.value==="string") return JSON.parse(content.value);
   }
   thread(id){ const raw=this.doc.getMap("review_threads").get(String(id)); return raw && JSON.parse(raw); }
   threads() {
