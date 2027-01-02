@@ -296,6 +296,37 @@ export function mount({loro,wasm,recovery},launch) {
   /** The same with what the refusal has ended on this device: see `entered`. */
   const why=({message:code,left})=>[wrong(code),...left?[tr("Work that was kept on this device until your access ended, and may not have reached the document, can no longer be restored.",
     "ما كان محفوظًا على هذا الجهاز حتى انتهاء صلاحيتك، وربما لم يصل إلى المستند، لم يعد من الممكن استعادته.")]:[]];
+  /** The refusal in the line above, with the account that it was about. An owner can only invite one that they
+      can name. */
+  let named=null;
+  /** Names that account, as long as it is the one that is here. The first answer says whose refusal it was, and
+      the newest one who is here now: asked for again when the window gets the focus or the panel is opened
+      again. Somebody else gets neither the name nor the refusal, in whatever order the answers arrive. */
+  async function identify(one=named) {
+    const still=()=>named===one && message.firstChild===one.line;
+    if(!one || !still()) return;
+    const asked=++one.asked;
+    // A way to sign in stays: it may be what was clicked.
+    if(!one.out) one.part.replaceChildren();
+    const subject=await api("/v1/live").then(answer=>answer.subject,()=>null);
+    if(asked===1) one.first=subject;
+    if(asked===one.asked) Object.assign(one,{now:subject,heard:asked});
+    // Something else may be said by then, and that account may have signed out.
+    if(!still() || one.heard!==one.asked) return;
+    one.out=one.now===null;
+    if(one.out) {
+      signin.hidden=false;
+      one.part.replaceChildren(" ",signin);
+    } else if(one.now===one.first) one.part.replaceChildren(" ",tr("Your account ID: ","معرّف حسابك: "),el("code",one.now));
+    else if(one.first) say();
+    else one.part.replaceChildren();
+  }
+  /** Nobody is named while the panel is closed. An answer that arrives then only says whose refusal it was. */
+  function unname() {
+    if(!named) return;
+    named.asked++;
+    if(!named.out) named.part.replaceChildren();
+  }
   const run=fn=>async()=>{
     try { say(); await fn(); }
     catch(error) {
@@ -303,12 +334,10 @@ export function mount({loro,wasm,recovery},launch) {
       const {message:code}=error;
       if(code==="401") signed(false);
       say(...why(error),...code==="401"?[signin]:[]);
-      // An owner can only invite an account that they can name.
       if(code!=="403") return;
-      // Something else may be said by then, and that account may have signed out.
-      const line=message.firstChild, still=()=>message.firstChild===line;
-      api("/v1/live").then(({subject})=>{ if(still()) message.append(" ",tr("Your account ID: ","معرّف حسابك: "),el("code",subject)); },
-        ()=>{ if(still()) { signin.hidden=false; message.append(" ",signin); } });
+      named={line:message.firstChild,part:el("span"),asked:0};
+      message.append(named.part);
+      void identify();
     }
   };
   // The same for what stands in a window over the panel, where the line above is covered. Once the
@@ -1579,6 +1608,7 @@ export function mount({loro,wasm,recovery},launch) {
     // First of all, and also if nothing is on the screen yet: what is still being asked was about before.
     looks++;
     if(!panel.open) return;
+    void identify();
     void veil?.look();
     void recheck();
     void lift(true);
@@ -1588,6 +1618,7 @@ export function mount({loro,wasm,recovery},launch) {
       and that has to be proven then, also if nobody was refused before. */
   const cover=()=>{
     lapse(true);
+    unname();
     veil?.hide();
     vouching++;
     cells.veil();
@@ -2428,6 +2459,7 @@ export function mount({loro,wasm,recovery},launch) {
       void lift(true);
     }
     if(!session && !leaving) begin();
+    if(closed) void identify();
   }
   launch.onclick=open;
   /** For who signs in with their organization: its name decides where they are sent. */
