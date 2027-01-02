@@ -3614,7 +3614,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await fields(alice).last().fill("Alice goes on");
     await same(server,id,[alice,page]);
     await focus();
-    assert.ok(await suggestion.isVisible());
+    await suggestion.waitFor();
     await discard.click();
     await t.waitFor(async()=>assert.equal(await suggestion.inputValue(),""));
     assert.equal(await warns(page),false);
@@ -5329,6 +5329,228 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       await page.context().close();
     }
     await well(owner);
+  });
+
+  for(const lang of ["en","ar"]) for(const app of ["jadawel","nosos"]) await t.test("the focus covers what was typed before anybody has answered, also if nobody was refused before: "+app+", in "+lang,{timeout:90000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar", sheet=app==="jadawel";
+    const {page:alice,id}=await share(app,fixture(sheet?"sales-ar-light.xlsx":"Loom Yard.docx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,sheet?"editor":"commenter");
+    const page=await person("dave",lang,app,"#live/"+id);
+    await saved(page);
+    const comment=page.getByPlaceholder(ar?"علّق على التحديد":"Comment on the selection",{exact:true}), value=page.locator('.live-tools input[maxlength="10666"]');
+    const show=button(page,ar?"إظهار ما كان يُكتب":"Show what was being written"), line=page.locator(".live-message");
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    /** What can be seen in the very moment that the window has the focus: the document and the comment. */
+    const focus=()=>comment.evaluate(field=>{
+      window.dispatchEvent(new Event("focus"));
+      return [(document.querySelector(".live-content") as HTMLElement).hidden,!!field.getClientRects().length,(document.querySelector(".live-curtain") as HTMLElement).hidden];
+    });
+    await comment.fill("canary comment");
+    if(sheet) {
+      await page.locator('td[data-cell="40,7"]').click();
+      await page.keyboard.press("5");
+    }
+    assert.equal(await line.textContent(),"");
+
+    await beCalled("erin");
+    await holdAnswer(page,"/room");
+    assert.deepEqual(await focus(),[sheet,false,false]);
+    await answerHeld(page);
+    await show.waitFor();
+    await giveAnswer(page);
+    await show.click();
+    await line.filter({hasText:ar?"سجّل الدخول بالحساب الذي كتب هذا":"Sign in with the account that wrote this"}).waitFor();
+    await comment.waitFor({state:"hidden"});
+    if(sheet) await value.waitFor({state:"hidden"});
+    assert.deepEqual([await comment.inputValue(),await warns(page)],["canary comment",true]);
+
+    // Its writer is back, and finds all of it.
+    await beCalled("dave");
+    assert.deepEqual(await focus(),[sheet,false,false]);
+    await show.waitFor({state:"hidden"});
+    await comment.waitFor();
+    assert.equal(await comment.inputValue(),"canary comment");
+    if(sheet) {
+      await t.waitFor(async()=>assert.ok(await value.evaluate(el=>el===document.activeElement)));
+      assert.equal(await value.inputValue(),"5");
+      assert.equal(server.stored(id).list()[0].attrs["c:40:7"],undefined);
+      await page.keyboard.press("Enter");
+      await t.waitFor(()=>assert.equal(server.stored(id).list()[0].attrs["c:40:7"],"5"));
+    }
+    await well(alice,page);
+  });
+
+  for(const lang of ["en","ar"]) for(const leaf of ["room","recovery/key"]) await t.test("an opening that was overtaken changes nothing any more: "+leaf+", in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("jadawel",fixture("sales-ar-light.xlsx"));
+    server.grant(id,"dave","editor");
+    const page=await person("dave",lang,"jadawel"), retry=button(page,ar?"إعادة المحاولة":"Try again"), value=page.locator('.live-tools input[maxlength="10666"]');
+    const here=()=>[...server.rooms.get(id).sockets].filter((s:any)=>s.who==="dave");
+    /** The next answer is there, and arrives when the test says so. */
+    const hold=async()=>{
+      const there=Promise.withResolvers<void>(), gate=Promise.withResolvers<void>(), through=Promise.withResolvers<void>();
+      await page.route("**/v1/live/"+id+"/"+leaf,async route=>{
+        const response=await route.fetch();
+        there.resolve();
+        await gate.promise;
+        await route.fulfill({response});
+        through.resolve();
+      },{times:1});
+      return {there:there.promise,give:async()=>{ gate.resolve(); await through.promise; }};
+    };
+    const url=server.origin+"/"+lang+"/jadawel#live/"+id;
+
+    let old=await hold();
+    await anew(page,url);
+    await old.there;
+    await retry.click();
+    await saved(page);
+    await page.locator('td[data-cell="40,7"]').click();
+    await page.keyboard.press("5");
+    const [socket]=here(), field=await value.elementHandle();
+    await old.give();
+    await page.waitForTimeout(500);
+    assert.ok(await field!.evaluate(el=>el.isConnected && el===document.activeElement));
+    assert.deepEqual([await value.inputValue(),await page.locator(".live-message").textContent(),here().length],["5","",1]);
+    assert.equal(here()[0],socket);
+    await page.keyboard.press("Enter");
+    await t.waitFor(()=>assert.equal(server.stored(id).list()[0].attrs["c:40:7"],"5"));
+    await saved(page);
+
+    // The older one waits for the newer one, also if it is there first.
+    old=await hold();
+    await anew(page,url);
+    await old.there;
+    const next=await hold();
+    await retry.click();
+    await next.there;
+    await old.give();
+    await page.waitForTimeout(500);
+    assert.deepEqual([await retry.count(),await page.locator(".live-tools").count()],[1,0]);
+    await next.give();
+    await saved(page);
+    await t.waitFor(()=>assert.equal(here().length,1));
+
+    // If the newer one comes to nothing, the older one still opens the document.
+    old=await hold();
+    await anew(page,url);
+    await old.there;
+    await page.route("**/v1/live/"+id+"/"+leaf,route=>route.fulfill({status:503,json:{}}),{times:1});
+    await retry.click();
+    await page.waitForFunction(()=>document.querySelector(".live-message")?.textContent);
+    await old.give();
+    await saved(page);
+    await page.locator('td[data-cell="40,7"]').filter({hasText:/^5$/}).waitFor();
+    await well(alice,page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("work that waits in the tab stays if nobody can say whose it is once the copy is there, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,"commenter");
+    const page=await person("dave",lang,"nosos","#live/"+id);
+    await same(server,id,[alice,page]);
+    const comment=page.getByPlaceholder(ar?"علّق على التحديد":"Comment on the selection",{exact:true});
+    const card=page.getByRole("region",{name:ar?"عمل لم يُرسل في علامة التبويب هذه":"Unsent work in this tab"}), save=card.getByRole("button",{name:ar?"حفظ نسخة مستقلة":"Save a separate copy"});
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    await page.evaluate(()=>{
+      const state=globalThis as any;
+      Object.assign(state,{at:"",text:"",go:null});
+      const stop=(step:string)=>state.at===step?new Promise<void>(go=>{ state.go=go; }):undefined;
+      state.showSaveFilePicker=async()=>{
+        let bytes=new Uint8Array();
+        return {createWritable:async()=>({write:async(data:Uint8Array)=>{ bytes=data.slice(); },
+          close:async()=>{ state.text=new TextDecoder().decode(bytes); await stop("close"); },abort:async()=>{}}),
+          getFile:async()=>({arrayBuffer:async()=>{ await stop("read"); return bytes.buffer; }})};
+      };
+    });
+    await noRetry(page);
+    server.offline("dave");
+    await page.locator('output[data-state="offline"]').waitFor();
+    await fields(page).nth(1).evaluate((area:HTMLTextAreaElement)=>{ area.focus(); area.setSelectionRange(0,4); area.dispatchEvent(new Event("select")); });
+    await comment.fill("canary of dave");
+    await button(page,ar?"تعليق":"Comment").click();
+    await t.waitFor(async()=>assert.equal(await comment.inputValue(),""));
+    server.signOut("dave");
+    server.online("dave");
+    await page.evaluate(()=>window.dispatchEvent(new Event("online")));
+    await card.getByText(ar?"لم تُرسل: 1.":"were not sent: 1.").waitFor();
+    server.signIn("dave");
+
+    for(const step of ["close","read"]) for(const how of ["reopened","another"]) {
+      await page.evaluate(step=>{ Object.assign(globalThis as any,{at:step,go:null,text:""}); },step);
+      await save.click();
+      await page.waitForFunction(()=>(globalThis as any).go);
+      if(how==="reopened") {
+        await page.evaluate(()=>{ document.querySelector(".live-content")!.closest("dialog")!.close(); });
+        await page.locator("#liveShare").click();
+      } else await beCalled("erin");
+      await page.evaluate(()=>{ const state=globalThis as any; state.at=""; state.go(); });
+      await card.locator('output[data-state="error"]').waitFor();
+      await card.getByText(ar?"لم تُرسل: 1.":"were not sent: 1.").waitFor();
+      assert.deepEqual([await warns(page),await page.evaluate(()=>(globalThis as any).text.includes("canary of dave"))],[true,true],step+", "+how);
+      await concealed(page);
+      await beCalled("dave");
+    }
+    // Its writer saves it, and then it is not needed here any more.
+    await save.click();
+    await card.waitFor({state:"detached"});
+    assert.deepEqual([await warns(page),server.stored(id).threads().length],[false,0]);
+    await well(alice,page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("consent to send the original file ends with the sign-in that gave it, in "+lang,{timeout:90000},async t=>{
+    const {server,person,well}=await setup(t,browser), ar=lang==="ar", uploads:string[]=[];
+    // Two providers call them the same, so the subject does not tell them apart.
+    server.namesakes("alice","erin");
+    const page=await person("alice",lang), file=fixture("Loom Yard.docx");
+    page.on("request",req=>{ if(req.url()===server.origin+"/v1/live" && req.method()==="POST") uploads.push(req.headers()["content-type"]); });
+    const original=page.getByRole("checkbox",{name:ar?/مشاركة الملف الأصلي/:/original file/i}), input=page.locator('dialog input[type="file"]');
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const focus=()=>page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+    const withdrawn=()=>t.waitFor(async()=>assert.equal(await original.isChecked(),false));
+    const line=page.locator(".live-message");
+    await page.locator("#liveShare").click();
+    await original.check();
+
+    await beCalled("erin");
+    await focus();
+    await withdrawn();
+    // The browser changes hands, and the window has not noticed.
+    await original.check();
+    await beCalled("alice");
+    await input.setInputFiles(file);
+    await line.filter({hasText:ar?"لم يُرفع أي شيء.":"Nothing was uploaded."}).waitFor();
+    await withdrawn();
+    // The same account has signed in again elsewhere.
+    await original.check();
+    server.renew("alice");
+    await focus();
+    await withdrawn();
+    // While the last check before the upload is on its way.
+    await original.check();
+    await line.evaluate(el=>{ el.replaceChildren(); });
+    await holdAnswer(page,"/v1/live");
+    await input.setInputFiles(file);
+    await answerHeld(page);
+    await beCalled("erin");
+    await focus();
+    await withdrawn();
+    await giveAnswer(page);
+    await line.filter({hasText:ar?"لم يُرفع أي شيء.":"Nothing was uploaded."}).waitFor();
+    assert.deepEqual([uploads,server.rooms.size],[[],0]);
+
+    // Whoever is here can still say yes.
+    await original.check();
+    server.namesakes();
+    await beCalled("alice");
+    await focus();
+    await withdrawn();
+    await original.check();
+    await input.setInputFiles(file);
+    await saved(page);
+    assert.deepEqual(uploads,["application/octet-stream"]);
+    await well(page);
   });
 
   for(const lang of ["en","ar"]) await t.test("a refusal is hidden until the one who was refused is known to be here, in "+lang,{timeout:120000},async t=>{

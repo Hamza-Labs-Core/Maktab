@@ -672,7 +672,8 @@ export function mount({loro,wasm,recovery},launch) {
       const suggestedName="unsent-"+info.app+".json";
       const fileHandle=await window.showSaveFilePicker?.({suggestedName});
       // The window for it may have been open for long.
-      if(await deliver(fileHandle,suggestedName,text,prove)) return drop(hold,items);
+      // Reading it back takes a while as well. The work stays if nobody can say any more whose it is.
+      if(await deliver(fileHandle,suggestedName,text,prove)) { await prove(); return drop(hold,items); }
       result.dataset.state="warning";
       result.textContent=tr("Download offered","التنزيل متاح");
       confirmCopy?.remove();
@@ -871,12 +872,14 @@ export function mount({loro,wasm,recovery},launch) {
   // it is not known who that is. `sight` is when it was shown last.
   let offeredWords="", spot=null, covered=null, sight={}, choiceless=false;
   const suggesting=()=>change.value!==offeredWords && (suggest.checked || !!change.value);
-  const veiled=()=>!!masked || prompt?.field!==change && (!!covered || !suggest.checked);
+  const veiled=()=>!!masked || (prompt?.field===change?!!prompt.unsure:!!covered || !suggest.checked);
   // `masked` while the fields are hidden with what is in them, because a check failed when it was on
   // the screen. `doubted` from a failed check until one that succeeds: what comes back is hidden too.
   // `shrouded` while the whole document is covered: what was typed there and not entered or not sent is
   // also in its cells, in quotes of them and in every copy of it.
-  let masked=null, shrouded=null, doubted=false;
+  // `left` is where somebody was when it was covered, and `late` is set if the window got the focus while the
+  // panel was `locked`.
+  let masked=null, shrouded=null, doubted=false, left=null, late=false;
   const curtain=el("div",null,"live-curtain");
   curtain.hidden=true;
   curtain.append(el("p",tr("What was being written here is hidden, because nobody could confirm that its writer is still signed in.","أُخفي ما كان يُكتب هنا لأنه تعذّر التأكد من أن كاتبه لا يزال مسجّل الدخول.")),
@@ -912,7 +915,17 @@ export function mount({loro,wasm,recovery},launch) {
       for(const box of panel.querySelectorAll("dialog.juice")) box.close();
     }
     drape();
-    if(inside) curtain.lastChild.focus();
+    if(!inside) return;
+    if(!curtain.contains(at)) left=at;
+    curtain.lastChild.focus();
+  }
+  /** Somebody else may be looking. What only its writer may see is covered, and so is what comes back before
+      there is a proof. True if something is on its way. */
+  function screen() {
+    const waits=!!session && !session.over && !!(session.unsaved || session.outbox.length || session.withheld.length);
+    if(waits) doubted=true;
+    mask();
+    return waits;
   }
   /** Only after a proof that its writer is here. */
   function unmask() {
@@ -927,20 +940,25 @@ export function mount({loro,wasm,recovery},launch) {
     shrouded=null;
     drape();
   }
-  /** Shows it again if its writer is here. `quiet` if nobody asked for it. */
-  async function lift(quiet=false) {
+  /** Shows it again if its writer is here. `quiet` if nobody asked for it. `asked` is the answer that it goes
+      by, if that is on its way already. Without a word, a connection that has changed meanwhile is asked about again. */
+  async function lift(quiet=false,asked,tries=2) {
     if(locked()) return;
     const mine=masked, all=shrouded, room=session, page=writer, link=room?.link, {visit}=turn;
-    if(!mine && !all || !room) return;
-    let why=await doubt(room);
+    if(!mine && !all && !asked || !room) return;
+    let why=await (asked??doubt(room));
     // Another check may have shown it already.
     if(room!==session || visit.over || mine && !masked || all && !shrouded) return;
     if(!why && (masked!==mine || shrouded!==all || page!==writer || link!==room.link || locked())) why="409";
     if(!why) {
       const inside=curtain.contains(document.activeElement);
+      const back=left?.isConnected && !left.disabled?left:null;
       unmask();
-      if(inside || !quiet) (all && shown?.pending() || fresh).focus();
-    } else if(!quiet && !locked()) {
+      left=null;
+      if(inside || !quiet) (all && shown?.pending() || (back?.getClientRects().length?back:fresh)).focus();
+    } else if(quiet) {
+      if(why==="409" && tries && !locked()) return lift(true,doubt(room),tries-1);
+    } else if(!locked()) {
       // The way back to a document that has ended stays.
       if(room.status==="revoked") again(room.id,wrong(why)); else say(wrong(why),...foreign(why) && !room.over?[behind(room)]:[]);
     }
@@ -1531,10 +1549,20 @@ export function mount({loro,wasm,recovery},launch) {
     // First of all, and also if nothing is on the screen yet: what is still being asked was about before.
     looks++;
     if(!panel.open) return;
+    // It is covered before anybody has answered, also if nobody was refused or asked about it.
+    const waits=screen();
+    if(prompt) {
+      prompt.unsure=true;
+      change.hidden=veiled();
+    }
     void identify();
     void veil?.look();
-    void recheck();
-    void lift(true);
+    if(locked()) return void (late=true);
+    // That look is the proof for all that a recovery copy shows.
+    if(session?.branch) return void recheck();
+    const covers=!!masked || !!shrouded || waits, asked=session && (covers || prompt)?doubt(session):undefined;
+    void recheck(asked);
+    void lift(true,covers?asked:undefined);
   });
   window.addEventListener("focus",()=>{ if(!panel.open || !content.querySelector(".live-begin")) void survey(); });
   /** Whoever opens the panel again may be somebody else. What is not sent is only shown to its writer,
@@ -1544,8 +1572,7 @@ export function mount({loro,wasm,recovery},launch) {
     unname();
     veil?.hide();
     // What is on its way may come back.
-    if(session && !session.over && (session.unsaved || session.outbox.length || session.withheld.length)) doubted=true;
-    mask();
+    screen();
   };
   // It may be open again by then, and `open` has done this already.
   panel.addEventListener("close",()=>{ if(!panel.open) cover(); });
@@ -1735,7 +1762,11 @@ export function mount({loro,wasm,recovery},launch) {
   }
   /** What was typed for the discussion and not sent. The words that a suggestion starts with are not. */
   const drafts=()=>[fresh,...[...entries.values()].map(answerOf)].filter(field=>field.value.trim()).concat(suggesting()?[change]:[]);
-  window.addEventListener("online",()=>session?.wake());
+  window.addEventListener("online",()=>{
+    session?.wake();
+    // Nobody could tell before who is here.
+    if(panel.open && !session?.branch) void lift(true);
+  });
   // Edits wait on this device and come back. What only this page has does not.
   window.addEventListener("beforeunload",event=>{ if(handing || !kept || session && !session.over && (session.unsaved || shown?.pending()) || holding() || drafts().length || replies.size){ event.preventDefault(); event.returnValue=true; } });
 
@@ -1829,8 +1860,12 @@ export function mount({loro,wasm,recovery},launch) {
   /** Whether that was an answer. Without one nobody can tell, and it has to be asked again. */
   const foreign=whose=>whose==="owner" || whose==="unproven";
   /** A question about a draft is still there, and somebody may have signed in elsewhere meanwhile. */
-  async function recheck() {
-    const mine=prompt, room=session, whose=mine && await doubt(room);
+  async function recheck(asked) {
+    const mine=prompt, room=session, whose=mine && await (asked??doubt(room));
+    if(mine && !whose && mine===prompt) {
+      mine.unsure=false;
+      change.hidden=veiled();
+    }
     // Without a proof the question is gone. Why is said where nothing else is.
     if(whose && room===session && !room.over && !mine.turn.visit.over && !leaving && !message.firstChild) say(wrong(whose),...foreign(whose)?[behind(room)]:[]);
   }
@@ -2048,7 +2083,15 @@ export function mount({loro,wasm,recovery},launch) {
       // The document was left already, and the way back has to stay.
       if(!paused || session && !session.over) throw error;
       next=()=>again(paused,wrong(error.message));
-    } finally { leaving=false; hush(); }
+    } finally {
+      leaving=false;
+      hush();
+      if(late) {
+        late=false;
+        void recheck();
+        void lift(true);
+      }
+    }
     await next();
   })();
 
@@ -2072,14 +2115,21 @@ export function mount({loro,wasm,recovery},launch) {
   };
   // An answer with a name and one without cannot be compared, so that counts as a change.
   const sameAccount=(a,b)=>!!a && !!b && a.subject===b.subject && a.name===b.name;
+  /** The account of this browser with the name of the sign-in: see `signedAs`. */
+  async function aboutAccount() {
+    const response=await request("/v1/live");
+    if(!response.ok) throw Error(String(response.status));
+    return {...await response.json(),sitting:response.headers.get("live-session")??""};
+  }
+  /** An offer is also about the sign-in that it was made to. Older servers do not tell accounts with one subject apart. */
   function offered(account) {
-    const {subject,originalUploadFormats:allowed}=account??{};
+    const {subject,sitting="",originalUploadFormats:allowed}=account??{};
     if(typeof subject!=="string" || !subject.trim() || !Array.isArray(allowed) || !allowed.length ||
       allowed.length>nativeExtensions.length || new Set(allowed).size!==allowed.length ||
       !allowed.every(ext=>nativeExtensions.includes(ext))) return null;
-    return {allowed};
+    return {sitting,allowed};
   }
-  const sameOffer=(a,b)=>!!a && !!b && a.allowed.length===b.allowed.length && a.allowed.every(ext=>b.allowed.includes(ext));
+  const sameOffer=(a,b)=>!!a && !!b && a.sitting===b.sitting && a.allowed.length===b.allowed.length && a.allowed.every(ext=>b.allowed.includes(ext));
   async function prepareOriginal({bytes,ending},offer) {
     if(!bytes || !nativeExtensions.includes(ending)) throw Error("unsupported");
     if(!offer?.allowed.includes(ending)) throw Error("noOriginal");
@@ -2103,7 +2153,7 @@ export function mount({loro,wasm,recovery},launch) {
       for(;;) {
         const look=looks;
         asks();
-        try { answer=await api("/v1/live"); }
+        try { answer=await aboutAccount(); }
         catch(error) {
           if(look===looks) throw error;
           continue;
@@ -2195,7 +2245,7 @@ export function mount({loro,wasm,recovery},launch) {
     /** What the answer to question `mine` says: who is here and what they may share, or with `out` that
         nobody is signed in. False if a later question has its answer already, or if the panel was opened
         again, and then nothing changes.
-        Consent stays only with the account that gave it and with what was offered. */
+        Consent stays only with the account and the sign-in that gave it, and with what was offered. */
     function learn(mine,answer,out=false) {
       if(!start.isConnected || !latest(mine)) return false;
       if(leaving) return true;
@@ -2245,7 +2295,7 @@ export function mount({loro,wasm,recovery},launch) {
     }
     /** Somebody began to share before the panel knew who they are. This finds out, and no more. */
     async function meet() {
-      const mine=++question, answer=await api("/v1/live").catch(error=>{
+      const mine=++question, answer=await aboutAccount().catch(error=>{
         // Nothing was begun, and this page is gone.
         if(!start.isConnected) throw superseded();
         // Whoever asked later has heard otherwise.
@@ -2291,7 +2341,7 @@ export function mount({loro,wasm,recovery},launch) {
           if(code==="401") { passed("whose"); throw Error("whose"); }
           const mine=++question;
           let out=false;
-          const answer=await api("/v1/live").catch(({message})=>{ out=message==="401"; });
+          const answer=await aboutAccount().catch(({message})=>{ out=message==="401"; });
           // That took a while. All that is there by now belongs to whoever opened the panel again.
           if(!start.isConnected) passed(code);
           if(out || accountOf(answer)) {
@@ -2416,7 +2466,7 @@ export function mount({loro,wasm,recovery},launch) {
       goal.id=id;
       pass.value="";
       await join(id,undefined,undefined,goal);
-      if(more) say(more==="editor"?tr("To edit, sign in and open the link again.","للتعديل، سجّل الدخول ثم افتح الرابط من جديد."):
+      if(more && goal===aim) say(more==="editor"?tr("To edit, sign in and open the link again.","للتعديل، سجّل الدخول ثم افتح الرابط من جديد."):
         tr("To comment, sign in and open the link again.","للتعليق، سجّل الدخول ثم افتح الرابط من جديد."),signin);
     })));
   } else if(invited) {
