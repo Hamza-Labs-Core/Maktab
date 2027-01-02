@@ -5170,7 +5170,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     // Consent for the original belongs to the account that saw the offer.
     const original=alice.getByRole("checkbox",{name:/original file/i});
     await original.check();
-    await alice.route("**/v1/live",route=>route.fulfill({json:{subject:"bob",originalUploadFormats:["docx"]}}),{times:1});
+    await alice.route("**/v1/live",route=>route.fulfill({json:{subject:"bob",originalUploadFormats:["docx"]},headers:{"live-session":"canary"}}),{times:1});
     await button(alice,"Share the open document").click();
     await says("Nothing was uploaded.");
     assert.equal(server.rooms.size,0);
