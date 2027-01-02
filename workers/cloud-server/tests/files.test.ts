@@ -155,11 +155,34 @@ test("a protected workbook that leaves open what it hides is not shared",async()
     ...["+1","0","1.0"," 1",""].map(number=>["below a row with the number "+JSON.stringify(number),`<row r="${number}"/><row>${cell("")}</row>`,""]),
     ["columns that overlap",row,`<cols>${col('min="1" max="3" style="1"')}${col('min="1" max="1" style="0"')}</cols>`],
     ["a column without an end",row,`<cols>${col('min="1" style="1"')}</cols>`],
+    ...[["1","0"],["0","0"],["0","1"],["2","1"],["3","2"],["-1","1"],["1","-1"],["x","1"],["1","x"],["","1"],["1",""],["1.0","1"],["1","16385"],["16385","16385"],["1","99999999999"]]
+      .map(([min,max])=>["columns from "+JSON.stringify(min)+" to "+JSON.stringify(max),row,`<cols>${col(`min="${min}" max="${max}" style="1"`)}</cols>`]),
+    ["a damaged column behind a whole one",row,`<cols>${col('min="1" max="1" style="0"')}${col('min="1" max="0" style="1"')}</cols>`],
   ]) {
     await assert.rejects(read(guarded(rows,protection,columns),"xlsx"),{message:"unclear"},name);
     // Without protection there is nothing to decide.
     assert.ok(JSON.stringify((await read(guarded(rows,"",columns),"xlsx")).nodes).includes("SECRET"),name);
   }
+});
+
+test("only a formula that takes its format from a column needs columns that are in order",async()=>{
+  const {inspectSource}=await import("../../../crates/maktab-web/js/live-files.mjs"), {createHash}=await import("node:crypto");
+  const row=(line="",look="")=>`<row r="1" ${line}><c r="A1" ${look}><f>SECRET(1)</f><v>7</v></c></row>`, protection='<sheetProtection sheet="1"/>';
+  const cols=(min:number,max:number,style=1)=>`<cols><col min="${min}" max="${max}" style="${style}"/></cols>`, damaged=cols(1,0);
+  for(const [name,rows,columns,expected] of [
+    ["the first column",row(),cols(1,1),"7"],["an open first column",row(),cols(1,1,0),"=SECRET(1)"],["all columns",row(),cols(1,16384),"7"],
+    ["only the last column",row(),cols(16384,16384),"=SECRET(1)"],["no columns",row(),"","=SECRET(1)"],
+    ["a cell with a format of its own",row("",'s="1"'),damaged,"7"],["an open cell with a format of its own",row("",'s="0"'),damaged,"=SECRET(1)"],
+    ["a row with a format",row('s="1"'),damaged,"7"],["no formula",'<row r="1"><c r="A1"><v>7</v></c></row>',damaged,"7"],
+  ]) assert.equal((await read(guarded(rows,protection,columns),"xlsx")).nodes[0].attrs["c:0:0"],expected,name);
+  // One that was shared before this was looked at is still told from a damaged one.
+  let parts:Record<string,string>={};
+  const bytes=guarded(row(),protection,damaged,0,all=>parts=all), digest=manifestDigest(bytes,"xlsx",Object.keys(parts),
+    {app:"jadawel",nodes:[{ref:"1",kind:"sheet",attrs:{name:"S","c:0:0":"=SECRET(1)"}}]});
+  const check=(manifest:string)=>inspectSource(bytes,new Headers({"source-format":"xlsx","import-profile":"native-review",
+    "source-sha256":createHash("sha256").update(bytes).digest("hex"),"manifest-digest":manifest}));
+  await assert.rejects(check(digest),{message:"outdated"});
+  await assert.rejects(check("0".repeat(64)),{message:"integrity"});
 });
 
 test("a cell without a place is behind the one before it, and hides its formula as its column does",async()=>{

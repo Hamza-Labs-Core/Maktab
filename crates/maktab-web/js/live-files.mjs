@@ -237,7 +237,8 @@ function duration(value="") {
 }
 const flag=value=>/^(?:1|true)$/i.test(value??"");
 const literal=value=>/^[=']/.test(value)?"'"+value:value;
-/** The format that a column gives to its cells. Damaged columns leave open which one that is. */
+/** The format that a column gives to its cells. Damaged columns leave open which one that is: Jadawel takes a column
+ * zero, and an end before the first column, for the first column. */
 function columnFormats(page) {
   const known=new Map();
   let columns;
@@ -245,7 +246,9 @@ function columnFormats(page) {
     if(known.has(col)) return known.get(col);
     columns??=page.all("cols").flatMap(cols=>cols.all("col")).map(({attrs})=>{
       need(/^\d+$/.test(attrs.min??"") && /^\d+$/.test(attrs.max??""),"unclear");
-      return {from:Number(attrs.min)-1,to:Number(attrs.max),style:attrs.style};
+      const first=Number(attrs.min), last=Number(attrs.max);
+      need(first>=1 && first<=last && last<=16384,"unclear");
+      return {from:first-1,to:last,style:attrs.style};
     });
     need(columns.length<=16384,"unclear");
     const found=columns.filter(({from,to})=>from<=col && col<to);
