@@ -331,6 +331,107 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     }
   });
 
+  for(const lang of ["en","ar"]) await t.test("a formula that a protected sheet hides never leaves the device in "+lang,async t=>{
+    const {pack}=await import("../../workers/cloud-server/tests/office.ts");
+    const {server,person,well}=await setup(t,browser), ar=lang==="ar";
+    const rel=(id:string,type:string,target:string)=>`<Relationship Id="${id}" Type="http://x/${type}" Target="${target}"/>`;
+    const book=(result:string)=>({name:"book.xlsx",mimeType:"application/octet-stream",buffer:Buffer.from(pack({
+      "xl/workbook.xml":'<workbook><sheets><sheet name="S" sheetId="1" r:id="a"/></sheets></workbook>',
+      "xl/_rels/workbook.xml.rels":"<Relationships>"+rel("a","worksheet","worksheets/sheet1.xml")+rel("b","styles","styles.xml")+"</Relationships>",
+      "xl/styles.xml":'<styleSheet><cellXfs><xf/><xf><protection hidden="1"/></xf></cellXfs></styleSheet>',
+      "xl/worksheets/sheet1.xml":`<worksheet><sheetData><row r="1"><c r="A1" s="1"><f>SECRET(1)</f>${result}</c><c r="B1"><f>SUM(1,2)</f><v>3</v></c></row></sheetData><sheetProtection sheet="1"/></worksheet>`}))});
+    const page=await person("alice",lang,"jadawel"), input=page.locator('dialog input[type="file"]'), sent:string[]=[];
+    page.on("request",req=>{ if(req.url()===server.origin+"/v1/live" && req.method()==="POST") sent.push(req.postData()??""); });
+    await page.locator("#liveShare").click();
+    await input.setInputFiles(book(""));
+    await page.getByText(ar?/يخفي هذا المصنف صيغة ليست لها نتيجة محفوظة/:/hides a formula that has no saved result\. Nothing was uploaded/).waitFor();
+    assert.deepEqual([sent.length,server.rooms.size],[0,0]);
+    await input.setInputFiles(book("<v>7</v>"));
+    await saved(page);
+    assert.equal(await page.locator('[data-cell="0,0"]').textContent(),"7");
+    assert.equal(await page.locator('[data-cell="0,1"]').textContent(),"=SUM(1,2)");
+    assert.equal(sent.length,1);
+    assert.match(sent[0],/SUM\(1,2\)/);
+    assert.doesNotMatch(sent[0],/SECRET/);
+    await well(page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("an original from before hidden formulas were protected leads to a clean copy in "+lang,async t=>{
+    const {pack,manifestDigest}=await import("../../workers/cloud-server/tests/office.ts");
+    const {person,well}=await setup(t,browser), ar=lang==="ar", sheet="application/vnd.openxmlformats-officedocument.spreadsheetml.";
+    const rel=(id:string,type:string,target:string)=>`<Relationship Id="${id}" Type="http://x/${type}" Target="${target}"/>`;
+    const part=(name:string,type:string)=>`<Override PartName="/xl/${name}.xml" ContentType="${sheet}${type}+xml"/>`;
+    const page=await person("alice",lang,"jadawel");
+    await page.locator("#liveShare").click();
+    await allowDownloads(page);
+    await page.evaluate(()=>{
+      const g=globalThis as any, manifest=JSON.parse(g.maktabManifest.json);
+      manifest.workers.jadawel="/unused.js";
+      g.maktabManifest={json:JSON.stringify(manifest)};
+    });
+    // The introduction tells the shared view from the original file.
+    await page.getByText(ar?/لا يُظهر هذا العرض المشترك إلا نتائج الصيغ.*أما الملف الأصلي/:/shared view shows only the results of formulas.*An original file that you choose to share still contains them/).waitFor();
+    await page.getByRole("checkbox",{name:ar?/الملف الأصلي/:/original file/i}).check();
+    const parts={
+      "[Content_Types].xml":`<Types><Default Extension="rels" ContentType="r"/>${part("workbook","sheet.main")}${part("styles","styles")}${part("worksheets/sheet1","worksheet")}</Types>`,
+      "_rels/.rels":"<Relationships>"+rel("r","officeDocument","xl/workbook.xml")+"</Relationships>",
+      "xl/workbook.xml":'<workbook><sheets><sheet name="S" sheetId="1" r:id="a"/></sheets></workbook>',
+      "xl/_rels/workbook.xml.rels":"<Relationships>"+rel("a","worksheet","worksheets/sheet1.xml")+rel("b","styles","styles.xml")+"</Relationships>",
+      "xl/styles.xml":'<styleSheet><cellXfs><xf/><xf><protection hidden="1"/></xf></cellXfs></styleSheet>',
+      "xl/worksheets/sheet1.xml":'<worksheet><sheetData><row r="1"><c r="A1" s="1"><f>SECRET(1)</f><v>7</v></c></row></sheetData><sheetProtection sheet="1"/></worksheet>'}, book=Buffer.from(pack(parts));
+    await page.locator('dialog input[type="file"]').setInputFiles({name:"book.xlsx",mimeType:"application/octet-stream",buffer:book});
+    await saved(page);
+    await page.locator("aside").getByText(ar?"الملف الأصلي":"Original file",{exact:true}).waitFor();
+    await radio(page,"XLSX").click();
+    let wrong:Record<string,string>={"manifest-digest":"0".repeat(64)};
+    await page.route(/\/source$/,async route=>{
+      const response=await route.fetch();
+      await route.fulfill({response,headers:{...response.headers(),...wrong}});
+    });
+    const save=button(page,ar?"تصدير XLSX":"Export XLSX");
+    const unverified=page.getByText(ar?"تعذّر التحقق من الملف الأصلي.":"The original file could not be verified.",{exact:true});
+    // Hidden formulas alone do not explain a digest that matches nothing.
+    await save.click();
+    await unverified.waitFor();
+    // This is the one that the file got while its formula was still shared.
+    wrong={"manifest-digest":manifestDigest(book,"xlsx",Object.keys(parts),{app:"jadawel",nodes:[{ref:"1",kind:"sheet",attrs:{name:"S","c:0:0":"=SECRET(1)"}}]})};
+    await save.click();
+    await page.getByText(ar?/قبل حماية الصيغ المخفية.*احفظ نسخة بدون سجلّ.*وتلك النسخة محتويين على تلك الصيغ/:
+      /shared before hidden formulas were protected.*Save a copy without history instead\. The shared document and that copy may still contain those formulas/).waitFor();
+    await page.locator("#live-risk").getByText(ar?/بإصدار أقدم من مكتب.*أي نسخة منه/:/shared with an older version of Maktab.*any copy of it/).waitFor();
+    assert.equal(await button(page,ar?"حفظ نسخة بدون سجلّ":"Save a copy without history").isEnabled(),true);
+    // A file that is not the one that was shared is still refused as such.
+    wrong={"source-sha256":"0".repeat(64)};
+    await save.click();
+    await unverified.waitFor();
+    await well(page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("a local copy says what it does with hidden formulas in "+lang,async t=>{
+    const {pack}=await import("../../workers/cloud-server/tests/office.ts");
+    const {server,person,well}=await setup(t,browser), ar=lang==="ar", page=await person("alice",lang,"jadawel");
+    const book=Buffer.from(pack({"content.xml":`<office:document-content><office:automatic-styles><style:style style:name="h" style:family="table-cell"><style:table-cell-properties style:cell-protect="hidden-and-protected"/></style:style></office:automatic-styles>
+      <office:body><office:spreadsheet><table:table table:name="S" table:protected="true"><table:table-row><table:table-cell table:style-name="h" table:formula="of:=SECRET()" office:value-type="float" office:value="7"/></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>`}));
+    await allowDownloads(page);
+    await page.evaluate(data=>{
+      const original=Uint8Array.from(atob(data),char=>char.charCodeAt(0));
+      const head=new TextEncoder().encode(JSON.stringify({version:2,format:"ods",originalBytes:original.length,acknowledged:0,pending:0})+"\n");
+      Object.assign(globalThis,{maktabLocalCopy:()=>new Uint8Array([...head,...original])});
+    },book.toString("base64"));
+    await page.locator("#liveShare").click();
+    await page.getByText(ar?/الصيغة المختلفة.*فتحل النتائج محل الصيغ المخفية.*صيغة الملف المفتوح نفسها فتعطي الملف كاملًا، بما فيه صيغه المخفية/:
+      /Another format.*Hidden formulas become their results.*already has gives the whole file, including its hidden formulas/).waitFor();
+    const download=async(ext:string)=>{
+      await page.getByLabel(ar?"صيغة التنزيل":"Download format",{exact:true}).selectOption(ext);
+      const [file]=await Promise.all([page.waitForEvent("download"),button(page,ar?"تنزيل محلي":"Download locally").click()]);
+      return readFileSync(await file.path());
+    };
+    assert.deepEqual(await download("ods"),book);
+    assert.match((await download("csv")).toString(),/^"?7"?$/);
+    assert.equal(server.rooms.size,0);
+    await well(page);
+  });
+
   await t.test("original sharing refuses non-native and unreadable files before upload",async t=>{
     const {person,well}=await setup(t,browser);
     const page=await person("alice");
