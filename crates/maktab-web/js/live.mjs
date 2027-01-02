@@ -1025,8 +1025,8 @@ export function mount({loro,wasm,recovery},launch) {
     }
     return deliver(fileHandle,suggestedName,text,check,async()=>{ await prove?.(); check(); });
   }
-  /** What somebody did, as it can be read in a file. */
-  const intended=item=>item.op?JSON.parse(new TextDecoder().decode(item.op.intent)):item.note??item;
+  /** What somebody did, as it can be read in a file. What they have dismissed of it since is named as that. */
+  const intended=({op,gone,note,...item})=>op?{...JSON.parse(new TextDecoder().decode(op.intent)),...gone?.length && {dismissed:gone.map(one=>{ const [target,cell]=JSON.parse(one); return {target,cell}; })}}:note??item;
   /** True if the file is known to be there, with just these bytes. `prove` asks right before anything
       gets out whether it still may, and `check` once more before the file counts. Both throw. */
   async function deliver(fileHandle,suggestedName,text,check,prove) {

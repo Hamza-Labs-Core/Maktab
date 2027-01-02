@@ -1076,6 +1076,9 @@ test("a dismissal counts only once the device can keep what is left",async t=>{
   await net.settle(()=>b.status==="conflict");
   // Nothing went out, and the copy has all of it.
   assert.deepEqual([b.reason,net.store.row.rev,b.branch.entries.length],["journal",rev,1]);
+  // And it says which of that was dismissed. None of it is in the document there, so a saved copy lists it.
+  const [{op,gone,fresh}]=b.branch.entries, said=JSON.parse(new TextDecoder().decode(op.intent));
+  assert.deepEqual([(said.intents??[said]).map(({key,value}:any)=>[key,value]).sort(),gone,fresh],[[["c:5:0","=2"],["c:7:0","=2"]],[JSON.stringify([target,"c:5:0"])],false]);
   assert.deepEqual([got("c:5:0"),got("c:7:0")],[["=1"],[]]);
   assert.deepEqual(await stands(net,target,"c:5:0","c:7:0"),["=1",undefined]);
 });
