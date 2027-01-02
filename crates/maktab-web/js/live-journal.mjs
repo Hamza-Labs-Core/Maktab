@@ -1,6 +1,6 @@
 // IndexedDB holds a non-exportable device key. The other input to the document
 // key is available only to the current writer, for the lifetime of their grant.
-const encoder=new TextEncoder(), DAYS=30*864e5, GONE="gone:", OPEN="open", OPENING=30000, TRIES=3;
+const encoder=new TextEncoder(), DAYS=30*864e5, GONE="gone:", OPEN="open", VISITS="visits", OPENING=30000, TRIES=3;
 const done=request=>new Promise((ok,fail)=>{ request.onsuccess=()=>ok(request.result); request.onerror=()=>fail(request.error); });
 const kept=transaction=>new Promise((ok,fail)=>{ transaction.oncomplete=()=>ok(); transaction.onabort=transaction.onerror=()=>fail(transaction.error); });
 const digest=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
@@ -33,6 +33,8 @@ const waiting=async room=>"opening-"+await digest(encoder.encode(room));
 const soon=until=>until>Date.now() && until<=Date.now()+OPENING;
 /** `come` is for before the server is asked for the right to a journal. Until `enter` or `leave` no other tab
     deletes one of this document: the answer may be on its way. `enter` notes the visit in the journal itself.
+    `come` also leaves a mark that outlasts the visit, in the same step: a tab that gave up, or took too long, may
+    have been given the right all the same, and an older answer of another tab must not pass over that.
     Each gives false if the database has not taken that, and `enter` also if this took so long that the others
     did not wait any more. Then nobody knows of this visit, so nothing of the journal may be used, and all of it
     has to be asked for again. */
@@ -44,13 +46,20 @@ async function arriving(room) {
   };
   let noted=false, failed=false;
   return {
-    async come() {
+    branchId,
+    /** With `seen`, which was observed right before, this visit itself does not count as one of another tab. */
+    async come(seen=[]) {
       try {
+        const mark=crypto.randomUUID();
+        let before;
         await write(store=>{
+          const last=store.get([name,VISITS]);
+          last.onsuccess=()=>{ before=last.result?.mark; store.put({name,branchId:VISITS,mark}); };
           // What a tab has left that was closed in between.
-          store.index("name").openCursor(name).onsuccess=({target:{result:cursor}})=>{ if(cursor){ if(!soon(cursor.value.until)) cursor.delete(); cursor.continue(); } };
+          store.index("name").openCursor(name).onsuccess=({target:{result:cursor}})=>{ if(cursor){ if(cursor.value.branchId!==VISITS && !soon(cursor.value.until)) cursor.delete(); cursor.continue(); } };
           store.put({name,branchId,until:Date.now()+OPENING});
         });
+        for(const one of seen) if(one.mark===before) one.mark=mark;
         return noted=true;
       } catch { console.debug("live.journal.visit"); return false; }
     },
@@ -95,20 +104,23 @@ function local(db,room,name,key) {
   const stores=["edits","branches","meta"];
   // Invalidate seals still encrypting when access ends, before they can open a transaction.
   let generation=0;
-  /** What a journal is at this moment: who has opened it last, and all work in it. A finished row is none. Each
-      time that a row is written it gets another number. */
-  const sight=(tx,tag)=>{
+  /** What a journal is at this moment: who has opened it last, who has begun to open the document last, whether
+      anybody but `own` is about to, and all work in it. A finished row is none. Each time that a row is written
+      it gets another number. */
+  const sight=(tx,tag,own)=>{
     const at=store=>tx.objectStore(store).index("name"), rows=[at("edits").getAll(name),at("branches").getAll(name)];
     const mark=tx.objectStore("meta").get([name,OPEN]), last=at("meta").getAll(tag);
     // They are answered in their order, so with `last` all are there.
-    return {last,read:()=>({visit:mark.result?.visit,opening:last.result.some(({until})=>soon(until)),
+    return {last,read:()=>({visit:mark.result?.visit,opening:last.result.some(({branchId,until})=>branchId!==own && soon(until)),
+      mark:last.result.find(({branchId})=>branchId===VISITS)?.mark,
       rows:new Set(rows.flatMap(({result})=>result).filter(({idle})=>!idle).map(({iv})=>iv.join()))})};
   };
   /** Takes everything out. With `seen`, which `observe` has given, only if it is still that: no tab has opened it
-      since or is about to, and there is nothing but what was there then. What this tab itself has written since is
-      no exception: the answer that this goes by can be older. That is looked at in the very step that deletes,
-      so nothing can come in between, with or without locks. Otherwise all of it stays as it is, and `stays`
-      says so. */
+      since, has begun to or was about to then, and there is nothing but what was there then. It does not count
+      how long ago that began: a tab that gave up does not wait any more, but the right that it was given holds.
+      What this tab itself has written since is no exception: the answer that this goes by can be older. That is
+      looked at in the very step that deletes, so nothing can come in between, with or without locks. Otherwise
+      all of it stays as it is, and `stays` says so. */
   async function empty({activeOnly=false,seen}={}) {
     const tag=seen && await waiting(room);
     generation++;
@@ -119,8 +131,8 @@ function local(db,room,name,key) {
     if(seen) {
       const now=sight(tx,tag);
       now.last.onsuccess=()=>{
-        const {visit,opening,rows}=now.read();
-        stays=opening || visit!==undefined && visit!==seen.visit || [...rows].some(iv=>!seen.rows.has(iv));
+        const {visit,opening,mark,rows}=now.read();
+        stays=opening || seen.opening || mark!==seen.mark || visit!==undefined && visit!==seen.visit || [...rows].some(iv=>!seen.rows.has(iv));
         if(!stays) go();
       };
     } else go();
@@ -327,8 +339,8 @@ function local(db,room,name,key) {
       await kept(tx);
     },
     /** What is here before the server is asked whether it may go: see `empty`. */
-    async observe() {
-      const tag=await waiting(room), tx=db.transaction(stores), now=sight(tx,tag);
+    async observe(own) {
+      const tag=await waiting(room), tx=db.transaction(stores), now=sight(tx,tag,own);
       await kept(tx);
       return now.read();
     },
@@ -392,12 +404,13 @@ export function noted(room) {
   const at=opens;
   try { return {at,entries:entriesOf(indexed(room))}; } catch { return {at,entries:[]}; }
 }
-/** What the journals of these entries are before the server is asked about them, by their names. */
-async function observed(room,entries) {
+/** What the journals of these entries are before the server is asked about them, by their names. `own` is the
+    visit of this tab, if it has one. */
+async function observed(room,entries,own) {
   const seen=new Map();
   if(entries.length) try {
     const db=await database();
-    try { for(const {name} of entries) seen.set(name,await local(db,room,name).observe()); } finally { db.close(); }
+    try { for(const {name} of entries) seen.set(name,await local(db,room,name).observe(own)); } finally { db.close(); }
   } catch { console.debug("live.journal.stale"); }
   return seen;
 }
@@ -612,8 +625,8 @@ async function opening(room,info,current,visit) {
   // Read before the server is asked. If its answer has another number, the grant of these has ended.
   // The name of the rows alone says nothing: it is also another one on another device.
   const {at,entries}=noted(room), before=pointers({older:entries}).filter(one=>!!bound && one.actor===bound);
-  const seen=await observed(room,current?.generation?[]:before);
-  if(!await visit.come()) return;
+  const seen=await observed(room,current?.generation?[]:before,visit.branchId);
+  if(!await visit.come(seen.values())) return;
   const path="/v1/live/"+room+"/recovery", envelope=await envelopeOf(room,actor,bound);
   const {generation,material}=envelope;
   if(current?.generation) {

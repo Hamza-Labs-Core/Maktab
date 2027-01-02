@@ -360,6 +360,81 @@ test("what a tab opens is not deleted by an older answer of another one although
   assert.deepEqual(await stands(net,target,B),["=5"]);
 });
 
+/** The server's copy of the journal takes nothing, so only the device has what was not sent. `gate` holds the answer
+    with the key, and `later` is how far the clock has gone on. */
+function cutoff(t:any) {
+  const real=globalThis.fetch, now=Date.now.bind(Date), own:any={gate:null,later:0,uploads:0};
+  t.mock.method(Date,"now",()=>now()+own.later);
+  t.mock.method(globalThis,"fetch",async(path:any,init:any={})=>{
+    if(init.method==="PUT") { own.uploads++; throw TypeError("network"); }
+    const answer=await real(path,init);
+    if(String(path).endsWith("/recovery/key")) await own.gate;
+    return answer;
+  });
+  return own;
+}
+const reserved=(store:any)=>store.tables.get("meta").all().filter(({value}:any)=>value.until>Date.now()).length;
+
+for(const locks of [true,false]) for(const when of ["after","before"])
+test("an answer that comes after a visit has expired deletes nothing, if that began "+when+" the question, "+(locks?"with":"without")+" locks",async t=>{
+  const own=await attended(t,locks), {store,net,tab,target}=own, line=cutoff(t);
+  own.mute=true;
+  tab.edit((m:any)=>m.set(target,{[B]:"=5"}));
+  await tab.writing;
+  assert.equal(own.rows(),1);
+  const open=()=>assert.rejects(visit(net),/^Error: journal$/);
+  let other:any, go=()=>{};
+  if(when==="before") {
+    line.gate=new Promise<void>(done=>{ go=done; });
+    other=open();
+    await net.settle(()=>reserved(store)===1);
+  }
+  own.hold=[3];
+  net.grant("bob","commenter");
+  own.end.close(1006);
+  await net.settle(()=>own.held.length===1);
+  // The same right holds again. The other tab gets its key, and cannot note the visit in the journal.
+  net.grant("bob","editor");
+  store.breaks=(_:string,value:any)=>value?.branchId==="open" || when==="before" && !!value?.branchId?.startsWith("open:");
+  other??=open();
+  go();
+  await other;
+  // So long that nobody waits for that tab any more.
+  assert.equal(reserved(store),1);
+  line.later=31000;
+  assert.equal(reserved(store),0);
+  own.held.shift()();
+  await net.settle(()=>own.opened>=2);
+  assert.equal(own.rows(),1);
+  tab.stop();
+  store.breaks=null;
+  assert.equal(net.store.row.rev,0);
+  const next=net.join("bob",{journal:await visit(net)});
+  await net.settle(()=>calm(next) && net.store.row.rev===1);
+  assert.deepEqual(await stands(net,target,B),["=5"]);
+});
+
+for(const locks of [true,false])
+test("a visit that was given up before does not keep what ends with the right, however late the answer, "+(locks?"with":"without")+" locks",async t=>{
+  const own=await attended(t,locks), {store,net,tab,target}=own, line=cutoff(t);
+  own.mute=true;
+  tab.edit((m:any)=>m.set(target,{[B]:"=5"}));
+  await tab.writing;
+  store.breaks=(_:string,value:any)=>value?.branchId==="open";
+  await assert.rejects(visit(net),/^Error: journal$/);
+  store.breaks=null;
+  line.later=31000;
+  assert.deepEqual([own.rows(),reserved(store)],[1,0]);
+  own.hold=[3];
+  net.grant("bob","commenter");
+  own.end.close(1006);
+  await net.settle(()=>own.held.length===1);
+  line.later=62000;
+  own.held.shift()();
+  await net.settle(()=>tab.synced && own.opened===2);
+  assert.deepEqual([tab.role,own.rows(),unsent(tab),net.store.row.rev],["commenter",0,[1],0]);
+});
+
 test("no right to a journal is asked for before the other tabs can know of the visit",async t=>{
   const own=await attended(t,false), {store,net,tab,target}=own, key=net.store.envelopes.get("bob");
   net.store.envelopes.delete("bob");

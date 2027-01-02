@@ -4147,8 +4147,9 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
 
     await draft(copy);
     const before=await counts();
-    // Of a sealed branch there is also when to look at it again, and of each journal who has opened it last.
-    assert.ok(sealed?before[1]===1 && before[2]===2:before[0]>0 && before[2]===1);
+    // Of a sealed branch there is also when to look at it again, and of each journal who has opened it last. Of
+    // the document there is a mark that somebody began to open it.
+    assert.ok(sealed?before[1]===1 && before[2]===3:before[0]>0 && before[2]===2);
     await deny(401);
     assert.match(await alert.innerText(),/Sign in to recover your edits/);
     assert.deepEqual(await counts(),before);
@@ -4180,7 +4181,8 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     }
     await deny(403,actor);
     assert.match(await alert.innerText(),/no access/);
-    assert.deepEqual(await counts(),[0,0,0]);
+    // Only that mark stays, and it says nothing.
+    assert.deepEqual(await counts(),[0,0,1]);
     await deny(401);
     assert.match(await alert.innerText(),/Sign in, then try again/);
     await page.addInitScript(()=>{ IDBFactory.prototype.open=()=>{ throw new DOMException("unavailable","SecurityError"); }; });
