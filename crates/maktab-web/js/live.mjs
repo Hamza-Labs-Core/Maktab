@@ -305,7 +305,10 @@ export function mount({loro,wasm,recovery},launch) {
     } else if(one.line.data && (!known || !one.now.sitting && one.now.subject===one.first.subject)) {
       // This cannot be proven, and nobody has come or gone. So the words stay, and nobody is named.
       one.part.replaceChildren();
-    } else say(known?"":wrong("409"));
+    } else {
+      // Somebody else may be here now, or nobody knows who was refused. The document has nothing to do with that.
+      say();
+    }
   }
   /** Nobody is named while the panel is closed, and what was refused is not there for whoever opens it next. */
   function unname() {
