@@ -17,7 +17,7 @@
 }
 .live-panel::backdrop { background: rgb(0 0 0 / .5); }
 .live-panel [hidden] { display: none !important; }
-.live-panel > header, .live-message { grid-column: 1 / -1; }
+.live-panel > header, .live-top { grid-column: 1 / -1; }
 .live-panel > header {
   display: flex;
   flex-wrap: wrap;
@@ -33,6 +33,8 @@
 .live-panel output[data-state="saved"] { color: var(--status-valid-ink); }
 .live-panel output:is([data-state="offline"], [data-state="local"]) { color: var(--status-warn-ink); }
 .live-panel output:is([data-state="conflict"], [data-state="revoked"]) { color: var(--status-err-ink); }
+.live-top { max-block-size: 45dvh; overflow: auto; }
+.live-held > .recovery-prompt { margin: 12px auto; box-sizing: border-box; }
 .live-message { margin: 0; }
 .live-message:not(:empty) { padding: 8px 14px; background: var(--status-warn-bg); }
 .live-message code { user-select: all; overflow-wrap: anywhere; }

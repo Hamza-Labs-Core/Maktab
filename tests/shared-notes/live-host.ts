@@ -139,6 +139,8 @@ export async function host(out:string) {
     /** A sign-out whose answer never reached the browser: its cookie is still there, and worth nothing. */
     signOut(name:string){ endSession(name); ended.add(name); },
     signIn(name:string){ ended.delete(name); },
+    /** Out and in again elsewhere in the same browser: what was opened before belongs to the old session. */
+    renew(name:string){ endSession(name); },
     /** The document as the database has it: the first version and every change after it. */
     stored(id:string) {
       const {store}=rooms.get(id), model=new Model(loro,{id,peer:7,bytes:store.blobs.get(0)});
