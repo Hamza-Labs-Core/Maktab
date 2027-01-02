@@ -223,6 +223,77 @@ test("a tab that is open does not send what another tab has set aside in a recov
   assert.deepEqual([first.branch.branchId,first.frozen,net.store.row.rev],[second.branch.branchId,true,0]);
 });
 
+for(const sealer of ["the tab that wrote it","the tab that replaced it"])
+test("an edit that was replaced in one tab and set aside in another one is only in the copy, made by "+sealer,async t=>{
+  const {net,first,second,target,dismiss,linger}=await underway(t,[]);
+  first.edit((m:any)=>m.set(target,{[B]:"kept"}));
+  await net.settle(()=>!first.unsaved && first.outbox.length===2);
+  await dismiss();
+  second.stop();
+  // This one drops the first edit, and writes the second one anew. The room hears nothing of that.
+  let end:any, hears=false;
+  const third=net.join("bob",{journal:await visit(net),open:(path:string,protocol:string)=>{
+    end=net.open("bob",path,protocol);
+    if(hears) return end;
+    const send=end.send.bind(end);
+    let greeted=false;
+    end.send=(data:Uint8Array)=>{ if(!greeted) send(data); greeted=true; };
+    return end;
+  }});
+  await net.settle(()=>third.synced && third.outbox.length===1 && !!third.outbox[0].was && third.peer===third.outbox[0].op.peer);
+  const number=({op}:any)=>op.peer+":"+op.counter, [,old]=first.outbox, [anew]=third.outbox;
+  assert.notEqual(number(anew),number(old));
+  assert.deepEqual([anew.was,anew.over,anew.gone],[[number(old)],undefined,undefined]);
+  const [maker,other]=sealer==="the tab that wrote it"?[first,third]:[third,first];
+  if(maker===first) linger();
+  await maker.sealConflict("aside");
+  assert.ok(maker.branch.entries.some((item:any)=>number(item)===number(maker===first?old:anew)));
+  // The other one comes back with what it has in its memory, and nothing holds it up any more.
+  hears=true;
+  (other===first?first.socketEnd:end).close(1006);
+  await net.settle(()=>!!other.branch || net.store.row.rev>1);
+  assert.deepEqual([other.branch?.branchId,other.frozen,net.store.row.rev],[maker.branch.branchId,true,1]);
+  assert.deepEqual(await stands(net,target,A,B),["=1",undefined]);
+});
+
+for(const how of ["becomes a viewer","is refused"]) for(const left of ["nothing else","an edit that is missed"])
+test("what was dismissed on its way is still only for its writer when the right ends, who "+how+" and has "+left,async t=>{
+  const {net,second,target,newest,shut}=await underway(t,[]);
+  shut();
+  second.stop();
+  let end:any;
+  const tab=net.join("bob",{journal:await visit(net),open:(path:string,protocol:string)=>{
+    end=net.open("bob",path,protocol);
+    const send=end.send.bind(end);
+    let greeted=false;
+    end.send=(data:Uint8Array)=>{ if(!greeted) send(data); greeted=true; };
+    return end;
+  }});
+  await net.settle(()=>tab.synced && tab.refused.size===1 && !!tab.outbox[0]?.sent);
+  await tab.dismiss(newest.again);
+  // It is on its way, so it stays on the screen. Nothing else says that anything is open.
+  assert.deepEqual([tab.outbox.length,tab.owed.length,tab.claims.size,tab.refused.size,tab.view.get(target).attrs[A]],[1,0,0,0,"=2"]);
+  const more=left!=="nothing else";
+  if(more) { tab.edit((m:any)=>m.set(target,{[B]:"missed"})); await net.settle(()=>!tab.unsaved && tab.outbox.length===2); }
+  if(how==="is refused") {
+    tab.revoke();
+    assert.equal(tab.unsent,true);
+    return;
+  }
+  // The room's own document takes a while.
+  const gate=Promise.withResolvers<void>(), asked=Promise.withResolvers<void>(), request=tab.request;
+  tab.request=async(path:string,...rest:any[])=>{ if(path.endsWith("projection")) { asked.resolve(); await gate.promise; } return request(path,...rest); };
+  net.grant("bob","viewer");
+  end.close(1006);
+  await asked.promise;
+  assert.deepEqual([tab.role,tab.outbox.length,tab.outdated],["viewer",0,true]);
+  // Nobody misses what they have dismissed.
+  assert.deepEqual(tab.events.filter((e:any)=>e.kind==="unsent").map(({count}:any)=>count),more?[1]:[]);
+  gate.resolve();
+  await net.settle(()=>tab.synced);
+  assert.deepEqual([tab.outdated,tab.view.get(target).attrs[A],tab.view.get(target).attrs[B],net.store.row.rev],[false,"=1",undefined,1]);
+});
+
 for(const copy of ["the device has the copy","only the server has the copy"])
 test("a tab that has not heard what others dismissed and took out says so in its recovery copy, and "+copy,async t=>{
   const {net,store,first,second,target,dismiss,linger,deliver}=await underway(t,[],["=2","=3"]), gone=[JSON.stringify([target,A])];
