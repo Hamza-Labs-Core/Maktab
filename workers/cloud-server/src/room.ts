@@ -87,7 +87,7 @@ const LABEL=120;
 /** In a request, whom it is meant for. In an answer, the account that it was given to. So a browser
     whose account changes meanwhile writes nothing in another name, and knows whom a refusal was
     about. A browser cannot give a socket the header, so there it is `?actor=`. */
-const ACTOR="live-actor";
+export const ACTOR="live-actor";
 const TAIL=500, CHECKPOINT=200, REMEMBERED=1000, LIGHT=5000;
 const ROLE=4001, REFUSED=4002, REVOKED=4003;
 const encoder=new TextEncoder(), strict=new TextDecoder("utf-8",{fatal:true,ignoreBOM:false});

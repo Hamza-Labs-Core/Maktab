@@ -159,6 +159,78 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(page);
   });
 
+  for(const lang of ["en","ar"]) await t.test("a document is shared for the account that began it, in "+lang,{timeout:90000},async t=>{
+    const {server,person,well}=await setup(t,browser), ar=lang==="ar";
+    // Two people with one subject, each from another provider.
+    server.call("bella","alice");
+    const page=await person("alice",lang), file=fixture("Loom Yard.docx"), input=page.locator('dialog input[type="file"]');
+    const original=page.getByRole("checkbox",{name:ar?/الملف الأصلي/:/original file/i}), names:(string|undefined)[]=[];
+    page.on("request",req=>{ if(req.url()===server.origin+"/v1/live" && req.method()==="POST") names.push(req.headers()["live-actor"]); });
+    const said=(en:string,arabic:string)=>page.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const become=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const owners=()=>[...server.rooms.values()].map(({store})=>store.row.policy.owner);
+    const begin=async()=>{ await page.goto(server.origin+"/"+lang+"/nosos?again="+Math.random()); await page.locator("#liveShare").click(); await original.waitFor(); };
+    const nothing=()=>said("Nothing was shared.","لم تتم مشاركة أي شيء.");
+    const empty=button(page,ar?"بدء مستند فارغ":"Start an empty one");
+
+    // The browser changes hands when the upload is on its way. Whoever has it then is asked anew.
+    for(const how of ["visible","original","empty"]) {
+      await become("alice");
+      await begin();
+      if(how==="original") await original.check();
+      const before=owners().length, send=()=>how==="empty"?empty.click():input.setInputFiles(file);
+      server.beforeCreate(async()=>{ await become("bella"); return "bella"; });
+      await send();
+      await nothing();
+      assert.equal(owners().length,before);
+      assert.doesNotMatch(page.url(),/#live/);
+      assert.equal(await original.isChecked(),false);
+      await send();
+      await saved(page);
+      assert.deepEqual(owners().slice(before),["bella"]);
+      assert.notEqual(names.at(-1),names.at(-2));
+    }
+
+    // Noticed before anything is shared: consent is gone, and the panel says whose it will be.
+    await become("alice");
+    await begin();
+    await original.check();
+    await become("bella");
+    await page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+    await said("Another account is signed in now.","سُجّل الدخول الآن بحساب آخر.");
+    assert.equal(await original.isChecked(),false);
+
+    // It exists, and somebody else signs in before it opens. It is not lost, and not made twice.
+    await become("alice");
+    await begin();
+    const before=owners().length;
+    server.afterCreate(()=>become("bella"));
+    await input.setInputFiles(file);
+    await said("The document was shared, but","تمت مشاركة المستند، لكن");
+    assert.match(page.url(),/#live\//);
+    await become("alice");
+    await button(page,ar?"فتح المستند من جديد":"Open the document again").click();
+    await saved(page);
+    assert.deepEqual(owners().slice(before),["alice"]);
+
+    // A server from before this. Another subject is noticed, and the same one shares as always.
+    server.older(true);
+    const count=owners().length;
+    await begin();
+    await become("carol");
+    await input.setInputFiles(file);
+    await nothing();
+    assert.equal(owners().length,count);
+    await become("alice");
+    await begin();
+    await input.setInputFiles(file);
+    await saved(page);
+    assert.deepEqual(owners().slice(count),["alice"]);
+    assert.equal(names.at(-1),undefined);
+    assert.ok(names.slice(0,-1).every(name=>/^[0-9a-f]{12}$/.test(name!)));
+    await well(page);
+  });
+
   await t.test("unknown, malformed and legacy capabilities leave visible sharing available",async t=>{
     const {person,well}=await setup(t,browser);
     const page=await person("alice");
@@ -169,6 +241,8 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       assert.equal(await page.getByRole("checkbox",{name:/original file/i}).count(),0);
       if(originalUploadFormats!==undefined) await page.keyboard.press("Escape");
     }
+    // Such a server gives no name of the account, so it is asked once more before the upload.
+    await page.route("**/v1/live",route=>route.fulfill({json:{subject:"alice"}}),{times:1});
     const sent=uploadRequest(page);
     await page.locator('dialog input[type="file"]').setInputFiles(fixture("Loom Yard.docx"));
     await saved(page);
@@ -1873,6 +1947,9 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await says("Nothing was uploaded.");
     assert.equal(server.rooms.size,0);
     assert.equal(await original.isChecked(),false);
+    // Alice is back, and is told so before anything is shared in her name.
+    await alice.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+    await says("Another account is signed in now.");
     await button(alice,"Share the open document").click();
     await saved(alice);
     const id=/#live\/(.*)/.exec(alice.url())![1];

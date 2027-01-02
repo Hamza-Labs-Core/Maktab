@@ -58,6 +58,8 @@ const WRONG={
   noOriginal:["The original file cannot be shared here. Nothing was uploaded.","لا يمكن مشاركة الملف الأصلي هنا. لم يُرفع أي شيء."],
   offerChanged:["Your account or sharing options changed. Nothing was uploaded. Review the options and try again.",
     "تغيّر حسابك أو تغيّرت خيارات المشاركة. لم يُرفع أي شيء. راجع الخيارات وأعد المحاولة."],
+  accountChanged:["Another account is signed in now. Nothing was shared. Check the account, then try again.",
+    "سُجّل الدخول الآن بحساب آخر. لم تتم مشاركة أي شيء. تحقق من الحساب ثم أعد المحاولة."],
   unsent:["The document is not fully saved yet. Wait until it says “Saved”, then sign out.","لم يكتمل حفظ المستند بعد. انتظر حتى تظهر «تم الحفظ» ثم سجّل الخروج."],
   copy:["Save or discard your unsent edits first, then sign out.","احفظ تعديلاتك التي لم تُرسل أو تجاهلها أولًا، ثم سجّل الخروج."],
   draft:["Send or clear the comment you are writing, then sign out.","أرسل التعليق الذي تكتبه أو امسحه، ثم سجّل الخروج."],
@@ -1231,13 +1233,20 @@ export function mount({loro,wasm,recovery},launch) {
   }
   // Older hosts only return the account. Never infer upload support from the page or a room.
   const nativeExtensions=Object.values(nativeFormats);
-  const originalUploads=async()=>offered(await api("/v1/live"));
+  /** Whom an answer is about. `name` is of one account, also if others have the same subject. Older
+      servers do not give it. */
+  const accountOf=answer=>{
+    const {subject,account:name}=answer??{};
+    return typeof subject==="string" && subject.trim()?{subject,name:typeof name==="string" && name || undefined}:null;
+  };
+  // An answer with a name and one without cannot be compared, so that counts as a change.
+  const sameAccount=(a,b)=>!!a && !!b && a.subject===b.subject && a.name===b.name;
   function offered(account) {
     const {subject,originalUploadFormats:allowed}=account??{};
     if(typeof subject!=="string" || !subject.trim() || !Array.isArray(allowed) || !allowed.length ||
       allowed.length>nativeExtensions.length || new Set(allowed).size!==allowed.length ||
       !allowed.every(ext=>nativeExtensions.includes(ext))) return null;
-    return {subject,allowed};
+    return {allowed};
   }
   async function prepareOriginal({bytes,ending},offer) {
     if(!bytes || !nativeExtensions.includes(ending)) throw Error("unsupported");
@@ -1247,13 +1256,34 @@ export function mount({loro,wasm,recovery},launch) {
       throw error;
     });
   }
-  async function shareVisible(found) {
+  /** `who` began this, and it is created for nobody else. */
+  async function create(upload,who) {
+    // An older server takes no name. Then this is as close as it gets.
+    if(!who.name && !sameAccount(accountOf(await api("/v1/live")),who)) throw Error("accountChanged");
+    const res=await fetch("/v1/live",{...upload,method:"POST",headers:{...upload.headers,...who.name && {"live-actor":who.name}},
+      credentials:"same-origin",cache:"no-store",redirect:"error"});
+    if(res.status===412) throw Error("accountChanged");
+    if(!res.ok) throw Error(String(res.status));
+    const {id}=await res.json();
+    // It exists from here on. Whatever happens now, there is a way to it.
+    history.replaceState(null,"","#live/"+id);
+    try { await join(id); }
+    catch(error) {
+      const foreign=["403","404"].includes(error.message);
+      if(error.message==="401") signed(false);
+      if(foreign) signin.hidden=false;
+      content.replaceChildren();
+      again(id,foreign?tr("The document was shared, but the account that is signed in now cannot open it. Sign in with the account that shared it.",
+        "تمت مشاركة المستند، لكن الحساب المسجّل الآن لا يستطيع فتحه. سجّل الدخول بالحساب الذي شاركه."):wrong(error.message));
+    }
+  }
+  async function shareVisible(found,who) {
     let made;
     if(found.nodes) made=found;
     else try { made=await read(found.bytes,found.ending); }
     catch(error){ throw Error(error.message==="budget_exceeded"?"413":"unsupported"); }
     const {threads,...visible}=made;
-    await join((await api("/v1/live",visible)).id);
+    await create({headers:{"content-type":"application/json"},body:JSON.stringify(visible)},who);
   }
   function localDownloads(app) {
     downloads.replaceChildren();
@@ -1278,7 +1308,8 @@ export function mount({loro,wasm,recovery},launch) {
     const byDefault=historyNotice()+" "+tr("By default only visible content is uploaded.","افتراضيًا يُرفع المحتوى المرئي فقط.");
     const start=el("div",null,"live-begin"), notice=el("p",byDefault), review=el("label"), original=el("input");
     original.type="checkbox";
-    let offer, loading=false;
+    // `owner` is the account that was last seen here, also while nobody is signed in.
+    let offer, owner, loading=false;
     function showOffer(found) {
       offer=found;
       original.checked=false;
@@ -1298,36 +1329,57 @@ export function mount({loro,wasm,recovery},launch) {
       const account=await api("/v1/live").catch(error=>{ out=error.message==="401"; });
       loading=false;
       if(!start.isConnected || !panel.open || leaving) return;
+      const now=accountOf(account), moved=!!owner && !!now && !sameAccount(now,owner);
       // Consent stays with the account that gave it, also when this asks again.
-      if(!offer || out || account && account.subject!==offer.subject) showOffer(offered(account));
-      if(!out && !account?.subject) return;
+      if(!offer || out || moved || account && !now) showOffer(offered(account));
+      owner=now??owner;
+      if(!out && !now) return;
       // What was said about the account before is no longer true.
       if(signedIn===out) say();
+      if(moved) say(tr("Another account is signed in now. What you share from here on belongs to it.","سُجّل الدخول الآن بحساب آخر. ما تشاركه من الآن سيكون تابعًا له."));
       signed(!out);
     }
-    const sharing=fn=>run(()=>inside(fn));
-    const share=source=>sharing(async()=>{
+    /** Whoever is here when it begins is whom it is for, however long it takes. */
+    const sharing=fn=>()=>{
+      const begun=owner;
+      return run(()=>inside(async()=>{
+        const who=begun??accountOf(await api("/v1/live"));
+        if(!who) throw Error("unavailable");
+        owner??=who;
+        try { return await fn(who); }
+        catch(error) {
+          if(error.message!=="accountChanged") throw error;
+          // They are told, and the next try is a new decision.
+          const answer=await api("/v1/live").catch(()=>null);
+          owner=accountOf(answer)??undefined;
+          showOffer(offered(answer));
+          throw error;
+        }
+      }))();
+    };
+    const share=source=>sharing(async who=>{
       const requested=original.checked, expected=offer;
       const found=await source();
       if(!found) return;
-      if(!requested) return shareVisible(found);
+      if(!requested) return shareVisible(found,who);
       const upload=await prepareOriginal(found,expected);
       // Recheck consent and the complete offer after reading the file. Only passive discovery
       // swallows request errors. A failed upload check must still prompt sign-in or retry.
-      const fresh=await originalUploads().catch(error=>{
+      const answer=await api("/v1/live").catch(error=>{
         if(error.message==="401" && expected===offer) showOffer(null);
         throw error;
-      });
+      }), fresh=offered(answer), now=accountOf(answer);
       if(!panel.open || !start.isConnected || !original.checked || expected!==offer) throw Error("noOriginal");
-      if(!fresh || fresh.subject!==expected.subject || fresh.allowed.length!==expected.allowed.length ||
+      if(!fresh || !sameAccount(now,who) || fresh.allowed.length!==expected.allowed.length ||
         !expected.allowed.every(ext=>fresh.allowed.includes(ext))) {
+        owner=now??owner;
         showOffer(fresh);
         throw Error(fresh?"offerChanged":"noOriginal");
       }
-      const res=await fetch("/v1/live",{...upload,credentials:"same-origin",cache:"no-store",redirect:"error"});
-      if(res.status===401) showOffer(null);
-      if(!res.ok) throw Error(String(res.status));
-      await join((await res.json()).id);
+      await create(upload,who).catch(error=>{
+        if(error.message==="401") showOffer(null);
+        throw error;
+      });
     });
     title.textContent=label();
     localDownloads(app);
@@ -1345,7 +1397,7 @@ export function mount({loro,wasm,recovery},launch) {
         "تتم مشاركة نصوص المستند كله وخلاياه وأشكاله وملاحظاته. يمكن لكل من يحق له التعديل عرض سجله أيضًا.")),
       notice,
       ...globalThis.maktabLocalCopy?[action(tr("Share the open document","مشاركة المستند المفتوح"),share(current))]:[],
-      pick,...["nosos","jadawel","shara2e7","rosoom"].includes(app)?[action(tr("Start an empty one","بدء مستند فارغ"),sharing(()=>shareVisible(blank(app))))]:[],signin,companyRow=companyLogin());
+      pick,...["nosos","jadawel","shara2e7","rosoom"].includes(app)?[action(tr("Start an empty one","بدء مستند فارغ"),sharing(who=>shareVisible(blank(app),who)))]:[],signin,companyRow=companyLogin());
     companyRow.hidden=!!signedIn;
     discover();
     window.addEventListener("focus",discover);

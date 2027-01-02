@@ -109,7 +109,7 @@ pub(super) fn former(id: Uuid, who: &auth::Account) -> String {
     handle(id, None, &who.subject)
 }
 /// Whom a request is meant for, if it says so.
-fn meant(head: &RequestHead) -> Result<Option<&str>> {
+pub(super) fn meant(head: &RequestHead) -> Result<Option<&str>> {
     let named = head.single_header(ACTOR).map_err(|_| INVALID)?;
     Ok(named.or_else(|| head.query()?.strip_prefix("actor=")))
 }

@@ -75,7 +75,7 @@ Restoring a version that takes several changes writes all of them in one transac
 
 The server can have the editor on its own address, so that pages, API and sockets are one origin. The browser asks only the address it was loaded from, so there is nothing else to configure, and no other origin is allowed in. The anonymous preview at `app.maktab.hamzalabs.dev` stays as it is, without sharing.
 
-For a signed-in account, `GET /v1/live` returns `subject` and `originalUploadFormats`. Regional servers return an empty list and accept only the visible document as JSON. The staging Worker lists the original formats it accepts. The editor shares visible content by default and offers the original only for a recognized list. An older server that omits the list still supports visible sharing. If support changes after someone chooses the original, the editor stops the upload.
+For a signed-in account, `GET /v1/live` returns `subject`, `account` and `originalUploadFormats`. `account` is an opaque name of the provider and the subject together. With it in the header `live-actor`, `POST /v1/live` creates a document for that account only, and otherwise answers `412`. Regional servers return an empty list and accept only the visible document as JSON. The staging Worker lists the original formats it accepts. The editor shares visible content by default and offers the original only for a recognized list. An older server that omits the list still supports visible sharing. If support changes after someone chooses the original, the editor stops the upload.
 
 CI makes an archive for each host that it tests. The `regional-archives` job of [`web.yml`](../../.github/workflows/web.yml) keeps them for 30 days, for commits on `main` whose tests passed:
 
