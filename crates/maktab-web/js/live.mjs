@@ -2,7 +2,7 @@
 // opens a shared one, so the cold start carries nothing of it.
 import { cellPlace } from "./live-document.mjs";
 import { Session, edits, isOf } from "./live-session.mjs";
-import { clearEnded, clearRevoked, generationOf, held, holding, holds, previous, provision, projectionJournal } from "./live-journal.mjs";
+import { clearEnded, clearRevoked, generationOf, held, holding, holds, noted, previous, provision, projectionJournal } from "./live-journal.mjs";
 import { blank, read, formats, exportFile, convertLocal, nativeSource, nativeFormats, exportNative } from "./live-files.mjs";
 import { openAccess } from "./live-access.mjs";
 import { openCompany, openOrganizations } from "./live-company.mjs";
@@ -333,6 +333,7 @@ export function mount({loro,wasm,recovery},launch) {
     },
     unsure:()=>unsure(),
     vouch:loud=>vouch(loud),
+    attest:room=>attest(room),
     outlasts:(...write)=>cells.outlasts(...write),
     look(anchor) {
       // Also if it is selected again later: the question was about what was there when it was asked.
@@ -1510,6 +1511,20 @@ export function mount({loro,wasm,recovery},launch) {
     if(foreign(code)) unproven();
     if(loud && code!=="ended") say(wrong(code),...foreign(code)?[behind(room)]:[]);
   }
+  /** The same proof for what follows by itself from an edit, and says nothing. Gives a function that tells
+      whether it still holds, or nothing if there is no proof. */
+  async function attest(room) {
+    for(let turn=0;turn<3 && room===session && !room.over;turn++) {
+      const look=looks, still=()=>look===looks && room===session && !room.over;
+      const code=await granted(room,work=>proof(work,true)).then(()=>"",({message})=>message);
+      // Somebody came back to the window meanwhile. That was asked before, so it is asked again.
+      if(!still()) continue;
+      if(!code) return still;
+      if(foreign(code)) unproven();
+      return null;
+    }
+    return null;
+  }
   document.addEventListener("visibilitychange",()=>{ void vouch(); });
   const workOf=({id,actor,bound,journal})=>({room:id,actor,bound,generation:journal.generation,doubt:journal.page?.doubt});
   // Somebody may have signed in elsewhere while this window was in the background or the panel closed.
@@ -1775,11 +1790,16 @@ export function mount({loro,wasm,recovery},launch) {
     } catch { return undefined; }
   };
   /** Asks the room who is here. If it refuses the very account that has written here before, all that this
-      account has left on the device goes, and `left` in the error says so. */
-  const entered=id=>roomInfo(id).catch(async error=>{
-    if(error.message==="403" && error.actor && await clearRevoked(id,error.actor)) error.left=true;
-    throw error;
-  });
+      account has left on the device goes, and `left` in the error says so. That is only what was there when
+      the room was asked, and only if it says the same once more: the answer may be older than a new grant. */
+  const entered=id=>{
+    const seen=noted(id);
+    return roomInfo(id).catch(async error=>{
+      const same=async()=>roomInfo(id,error.actor).then(()=>false,({message,actor})=>message==="403" && actor===error.actor);
+      if(error.message==="403" && error.actor && await clearRevoked(id,error.actor,seen,same)) error.left=true;
+      throw error;
+    });
+  };
   const join=async(id,...known)=>{
     joining.set(id,(joining.get(id)??0)+1);
     try { return await inside(()=>enterRoom(id,...known)); }
@@ -2394,8 +2414,10 @@ export function mount({loro,wasm,recovery},launch) {
   } else if(invited) {
     show();
     title.textContent=label();
+    let latest;
     const enter=run(()=>inside(async()=>{
-      const id=invited[1], before=whoami();
+      // Somebody may press again before there is an answer. Once that has opened it, an older answer counts for nothing.
+      const id=invited[1], before=whoami(), mine=latest={}, late=()=>mine!==latest && session?.id===id && !session.over;
       let store, pending=false;
       try {
         store=await previous(id);
@@ -2409,6 +2431,7 @@ export function mount({loro,wasm,recovery},launch) {
         info=await entered(id);
       }
       catch(error) {
+        if(late()) return;
         if(error.message==="401" && pending) return recoverLogin();
         // It is a revocation only if the answer names whoever wrote these rows. Otherwise it may
         // be about somebody else, or about nobody who is signed in.
@@ -2416,6 +2439,7 @@ export function mount({loro,wasm,recovery},launch) {
         throw error;
       }
       finally { store?.close(); }
+      if(late()) return;
       await join(id,info,before);
     }));
     content.append(action(tr("Try again","إعادة المحاولة"),enter));
