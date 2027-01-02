@@ -8,22 +8,25 @@ import { request as ask } from "node:http";
 import { createServer } from "node:https";
 import { join } from "node:path";
 import { chromium } from "playwright";
-import type { BrowserContext, Page, Request, Response } from "playwright";
+import type { BrowserContext, ConsoleMessage, Page, Request, Response } from "playwright";
 import { STRICT_CSP } from "../../../../workers/edge-gateway/src/shell.ts";
 import { region, session, type Name } from "./editor-seed.ts";
 
 const HOST = `${region}.maktab.qa.hamzalabs.dev`, ORIGIN = "https://" + HOST;
+const POLICY = /Content.Security.Policy|refused to/i;
 const SAVED = ["Saved", "تم الحفظ"];
 
 /** The proxy that a region has in front: TLS ends here, and nothing else is changed. */
 async function front() {
   const certs = process.env.MAKTAB_TEST_CERTS;
   if (!certs) throw Error("Started by crates/maktab-server/tests/image/editor.sh");
+  // Only counted. What a region cuts off here would otherwise look like a page that loads forever.
+  const trouble = { upstreamErrors: 0, cutShort: 0 };
   const to = (req: any) => ask({ host: "127.0.0.1", port: 8080, method: req.method, path: req.url, headers: req.headers });
   const server = createServer({ key: readFileSync(join(certs, "front.key")), cert: readFileSync(join(certs, "front.crt")) }, (req, res) => {
     const up = to(req);
-    up.on("response", answer => { res.writeHead(answer.statusCode!, answer.rawHeaders); answer.pipe(res); });
-    up.on("error", () => res.destroy());
+    up.on("response", answer => { res.writeHead(answer.statusCode!, answer.rawHeaders); answer.pipe(res); answer.on("close", () => { if (!answer.complete) trouble.cutShort++; }); });
+    up.on("error", () => { trouble.upstreamErrors++; res.destroy(); });
     req.pipe(up);
   });
   server.on("upgrade", (req, socket) => {
@@ -44,7 +47,7 @@ async function front() {
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  return { port: (server.address() as any).port as number, close: () => { server.closeAllConnections(); server.close(); } };
+  return { trouble, port: (server.address() as any).port as number, close: () => { server.closeAllConnections(); server.close(); } };
 }
 
 const fields = (page: Page) => page.locator(".live-text > .live-words > textarea");
@@ -86,6 +89,60 @@ async function bestEffort<T>(operation: Promise<T>): Promise<T | null> {
     return null;
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/** Opens a page and waits for the editor in it. The workspace is only there once the launcher, the
+ * manifest and the WASM have arrived and run, and nothing of that is tried twice. So a wait that
+ * fails says how far it came, in counts and fixed words: no address, header, text or error message. */
+async function start(page: Page, path: string, t: TestContext, trouble: object) {
+  const tally = () => ({ asked: 0, finished: 0, failed: 0, ok: 0, redirect: 0, clientError: 0, serverError: 0 });
+  const seen = { page: tally(), manifest: tally(), script: tally(), wasm: tally(), style: tally() };
+  const state = { mainStatus: null as number | null, navigated: false, crashed: false, policyMessages: 0 };
+  const errors = { TypeError: 0, SyntaxError: 0, CompileError: 0, LinkError: 0, RuntimeError: 0, other: 0 };
+  const of = (req: Request) => {
+    const { origin, pathname } = new URL(req.url()), type = req.resourceType();
+    if (origin !== ORIGIN) return;
+    if (type === "document") return seen.page;
+    if (type === "script") return seen.script;
+    if (type === "stylesheet") return seen.style;
+    return pathname === "/manifest.json" ? seen.manifest : pathname.endsWith(".wasm") ? seen.wasm : undefined;
+  };
+  const requested = (req: Request) => { const one = of(req); if (one) one.asked++; };
+  const finished = (req: Request) => { const one = of(req); if (one) one.finished++; };
+  const failed = (req: Request) => { const one = of(req); if (one) one.failed++; };
+  const answered = (res: Response) => {
+    const one = of(res.request()), code = res.status();
+    if (one) one[code < 300 ? "ok" : code < 400 ? "redirect" : code < 500 ? "clientError" : "serverError"]++;
+  };
+  const pageError = (error: Error) => { errors[Object.hasOwn(errors, error.name) ? error.name as keyof typeof errors : "other"]++; };
+  const said = (message: ConsoleMessage) => { if (POLICY.test(message.text())) state.policyMessages++; };
+  const crashed = () => { state.crashed = true; };
+  page.on("request", requested).on("requestfinished", finished).on("requestfailed", failed).on("response", answered);
+  page.on("pageerror", pageError).on("console", said).on("crash", crashed);
+  try {
+    const response = await page.goto(ORIGIN + path);
+    state.navigated = true;
+    state.mainStatus = response?.status() ?? null;
+    await page.locator("#main-workspace").waitFor();
+    return response!;
+  } catch (error) {
+    t.diagnostic("Editor start " + JSON.stringify({ ...state, errors }));
+    t.diagnostic("Editor files " + JSON.stringify(seen));
+    t.diagnostic("Test proxy since its start " + JSON.stringify(trouble));
+    // Nothing here if the page does not answer within a second.
+    t.diagnostic("Editor page " + JSON.stringify(await bestEffort(page.evaluate(() => {
+      const all = document.querySelectorAll("#main-workspace"), box = all[0]?.getBoundingClientRect();
+      return {
+        ready: document.readyState, manifestRead: "maktabManifest" in globalThis, shareButton: !!document.querySelector("#liveShare"),
+        workspaces: all.length, hasSize: !!box && box.width > 0 && box.height > 0,
+        shown: !!all[0] && getComputedStyle(all[0]).visibility === "visible",
+      };
+    }))));
+    throw error;
+  } finally {
+    page.off("request", requested).off("requestfinished", finished).off("requestfailed", failed).off("response", answered);
+    page.off("pageerror", pageError).off("console", said).off("crash", crashed);
   }
 }
 
@@ -159,7 +216,7 @@ test("chromium: the editor of a region, its API and its sockets are one origin",
     const page = await context.newPage();
     page.setDefaultTimeout(30000);
     page.on("pageerror", error => wrong.push(error.message));
-    page.on("console", message => { if (/Content.Security.Policy|refused to/i.test(message.text())) wrong.push(message.text()); });
+    page.on("console", message => { if (POLICY.test(message.text())) wrong.push(message.text()); });
     page.on("request", req => { if (/^(https?|wss?):/.test(req.url()) && new URL(req.url()).origin !== ORIGIN) wrong.push("another origin: " + req.url()); });
     page.on("websocket", ws => sockets.push(ws.url()));
     return page;
@@ -169,11 +226,7 @@ test("chromium: the editor of a region, its API and its sockets are one origin",
     if (name) await context.addCookies([{ name: "__Host-maktab_session", value: session(name), url: ORIGIN, secure: true, httpOnly: true, sameSite: "Lax" }]);
     return tab(context);
   };
-  const open = async (page: Page, path: string) => {
-    const response = await page.goto(ORIGIN + path);
-    await page.locator("#main-workspace").waitFor();
-    return response!;
-  };
+  const open = (page: Page, path: string) => start(page, path, t, proxy.trouble);
 
   // Nobody has to sign in for the editor itself, and it keeps the policy of the preview.
   const guest = await person();
@@ -216,7 +269,26 @@ test("chromium: the editor of a region, its API and its sockets are one origin",
   await fields(alice).nth(1).fill("canary from alice");
   await shows(bob, ["canary from bob", "canary from alice"]);
   await Promise.all([saved(alice), saved(bob)]);
-  assert.ok(sockets.length >= 2 && sockets.every(url => url === `wss://${HOST}/v1/live/${id}/room`), sockets.join());
+  assert.ok(sockets.length >= 2 && sockets.every(url => /^[0-9a-f]{12}$/.test(url.split(`wss://${HOST}/v1/live/${id}/room?actor=`)[1])), sockets.join());
+
+  // A request can say whom it is meant for. Nobody else is answered, and nothing is written.
+  const meant = (page: Page, leaf: string, actor?: string, body?: unknown) => page.evaluate(async ([path, actor, body]) => {
+    const res = await fetch(path as string, { method: body ? "POST" : "GET", body: body ? JSON.stringify(body) : undefined,
+      headers: { "content-type": "application/json", ...actor ? { "live-actor": actor as string } : {} } });
+    return { status: res.status, actor: res.headers.get("live-actor"), body: await res.json() };
+  }, [`/v1/live/${id}/${leaf}`, actor, body] as const);
+  const [hers, his] = [await meant(alice, "room"), await meant(bob, "room")];
+  assert.deepEqual([hers.body.bound, hers.body.actor, his.body.bound], [hers.actor, hers.actor, his.actor]);
+  assert.notEqual(hers.actor, his.actor);
+  const target = (await meant(alice, "projection")).body.nodes[0].id;
+  const note = { id: crypto.randomUUID(), kind: "comment", text: "canary note", anchor: { target, start: 0, end: 3 } };
+  const other = await meant(bob, "comments", hers.actor!, note);
+  assert.deepEqual([other.status, other.body.error, other.actor], [412, "actor", his.actor]);
+  assert.equal((await meant(guest, "comments", hers.actor!, note)).status, 401);
+  assert.deepEqual((await meant(alice, "projection")).body.threads, []);
+  const nobody = await meant(guest, "room");
+  assert.deepEqual([nobody.status, nobody.actor], [403, null]);
+  assert.equal((await meant(bob, "room", his.actor!)).status, 200);
 
   // An edit that could not be sent is kept on the server. Nothing of the edits before is left
   // there, so the next copy that arrives is the one of this edit.
@@ -282,5 +354,7 @@ test("chromium: the editor of a region, its API and its sockets are one origin",
   // Taking the right back closes the document at once.
   assert.equal((await post(alice, `/v1/live/${id}/revoke`, { subject: "bob" })).status, 200);
   await bob.waitForFunction(() => document.querySelector("dialog output")?.textContent === "No longer shared");
+  const gone = await meant(bob, "room", his.actor!);
+  assert.deepEqual([gone.status, gone.actor], [403, his.actor]);
   assert.deepEqual(wrong, []);
 });

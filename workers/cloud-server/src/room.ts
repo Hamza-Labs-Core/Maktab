@@ -84,6 +84,10 @@ type Options = {id:string,loro:any,store:Store,storage:Storage,origin:string,soc
 // What one change may leave behind of what it replaced. The history of the document has the rest.
 const CONFLICTS=1000, CONFLICT_BYTES=1000000, SHOWN=100;
 const LABEL=120;
+/** In a request, whom it is meant for. In an answer, the account that it was given to. So a browser
+    whose account changes meanwhile writes nothing in another name, and knows whom a refusal was
+    about. A browser cannot give a socket the header, so there it is `?actor=`. */
+const ACTOR="live-actor";
 const TAIL=500, CHECKPOINT=200, REMEMBERED=1000, LIGHT=5000;
 const ROLE=4001, REFUSED=4002, REVOKED=4003;
 const encoder=new TextEncoder(), strict=new TextDecoder("utf-8",{fatal:true,ignoreBOM:false});
@@ -801,7 +805,7 @@ export class Room {
     if(!await active()) return denied();
     if(leaf==="key" && method==="POST") {
       const envelope=await store.envelope(subject,crypto.randomUUID(),hex(crypto.getRandomValues(new Uint8Array(32))));
-      return respond({...envelope,actor:(await identify(id+subject)).slice(0,12)});
+      return respond({...envelope,actor:(await identify(id+subject)).slice(0,12),sole:true});
     }
     if(!leaf && method==="GET") return respond({branches:await store.recoveryList(subject)});
     if(!leaf || !isUuid(leaf)) return denied();
@@ -827,71 +831,86 @@ export class Room {
     return respond({ok:true});
   }
   async fetch(req:Request):Promise<Response> {
-    const {id,store,storage,origin,allows,account}=this.o;
+    const {id,account}=this.o;
     return this.ordered(async()=>{
-      const path=new URL(req.url).pathname, token=TOKEN.exec(path), route=ROUTE.exec(path), action=route?.[2];
+      const path=new URL(req.url).pathname, token=TOKEN.exec(path);
       const row=await this.read();
-      if(!row || roomOf(path)!==id) return denied();
-      if(token) return req.method==="POST"?this.enter(token[1]+token[2],row,req):denied();
-      const ticket=req.headers.get("cookie")?.split(";").map(v=>v.trim()).find(s=>s.startsWith("__Host-live_"+id+"="))?.split("=")[1];
-      const who=await account(req);
-      if(action?.startsWith("recovery")) return this.recovery(req,row,who,route?.[3]);
-      const link=ticket && await storage.get<Identity>("ticket/"+await identify(ticket));
-      const identity=who && authorize(row.policy,who,Date.now())?who:link;
-      const role=identity && authorize(row.policy,identity,Date.now());
-      // The content routes are those of the Rust policy: a whole copy with its history is for
-      // whoever may be in the room, what is on the page now is for all.
-      const upgrade=req.headers.has("upgrade") && validateUpgrade(req.headers,origin,[COLLAB,LIVE]);
-      const leaf=action==="source" || action==="checkpoint" || action==="room" && upgrade===COLLAB?"room":action==="room"?"projection":action;
-      // A link is no account, whatever it lets somebody read.
-      if(!identity || !role || !allows(identity.sub?role:"link",req.method,"/v1/live/"+id+"/"+leaf)) return denied();
-      if(action==="source") {
-        // A link ticket can never authorize access to the original.
-        if(req.method!=="GET" || !who?.sub || identity!==who || !edits(role)) return denied();
-        if(!row.source) return respond({error:"missing"},404);
-        const bytes=await store.source();
-        if(hex(await sha256(bytes))!==row.source.sha256) return respond({error:"integrity"},503);
-        if(!edits(authorize(row.policy,who,Date.now()))) return denied();
-        return new Response(bytes as BodyInit,{headers:{"content-type":"application/octet-stream",
-          "source-format":row.source.format,"source-sha256":row.source.sha256,"manifest-digest":row.source.manifest,
-          "import-profile":"native-review","cache-control":"no-store","x-content-type-options":"nosniff"}});
-      }
-      const actor=(await identify(id+("sub" in identity?identity.sub:ticket))).slice(0,12);
-      if(action==="room") {
-        const place=seat(role,this.peers().filter(({peer})=>peer.mode==="collab").length), waiting=place!==role;
-        if(!req.headers.has("upgrade")) return respond({role:place,waiting,rev:row.rev,app:(await this.load(row)).app,
-          ...edits(place) && row.source && {sourceFormat:row.source.format},policy_rev:row.policy.rev??0,actor,
-          history:remembers(row.policy,identity,role),account:!!identity.sub});
-        if(!upgrade || upgrade===COLLAB && !edits(place)) return denied();
-        const session=uuid(actor+hex(crypto.getRandomValues(new Uint8Array(10))));
-        const {sub,link,expires,digest}=identity;
-        const peer:Peer={room:id,sub,link,expires,digest,session,actor,role:place,waiting,history:remembers(row.policy,identity,role),mode:upgrade===COLLAB?"collab":"live",joined:Date.now(),
-          heard:0,said:0,open:true};
-        return this.o.upgrade(peer,upgrade);
-      }
-      if(action==="checkpoint") return new Response(await store.base(row.checkpoint.rev) as BodyInit,{headers:{"content-type":"application/octet-stream",
-        "cache-control":"no-store","x-content-type-options":"nosniff"}});
-      if(action==="conflicts") return respond({cellConflicts:await this.open(row)});
-      if(action==="mentions") return this.noticed(req,identity.sub);
-      if(action==="people") return this.people(row,identity.sub);
-      if(action==="access" && req.method==="GET") return role==="owner"?this.access(row):denied();
-      const person={...identity,actor};
-      // The right to write may be gone by the time that it is written.
-      const asked=(work:Promise<Response>)=>work.catch(async error=>{
-        if(error?.code!=="MK401") throw error;
-        await this.withdrawn();
-        return denied();
-      });
-      if(action==="versions") return this.history(req,row,person,role);
-      if(action==="restore") return asked(this.restore(req,row,person));
-      if(action==="settle") return asked(this.settle(req,row,person));
-      if(req.method==="GET") {
-        const model=await this.load(row);
-        return respond({rev:row.rev,role,app:model.app,revision:model.revision,nodes:model.outline.whole().upserts,threads:model.threads()});
-      }
-      const body=await payload(req);
-      if(action==="comments") return asked(this.remark(person,role,row,body));
-      return role==="owner"?this.manage(action!,row,identity,body):denied();
+      if(roomOf(path)!==id) return denied();
+      if(token) return row && req.method==="POST"?this.enter(token[1]+token[2],row,req):denied();
+      // Looked up once: the same account is compared, answered and written for.
+      const who=await account(req), name=who?.sub?(await identify(id+who.sub)).slice(0,12):null;
+      const meant=req.headers.get(ACTOR) ?? (req.headers.has("upgrade")?new URL(req.url).searchParams.get("actor"):null);
+      if(meant!==null && name===null) return respond({error:"login"},401);
+      const answer=meant!==null && meant!==name?respond({error:"actor"},412):await this.answer(req,row,who,path,meant!==null);
+      // A session that ran out meanwhile is refused as well, and that says nothing about the account.
+      const over=who?.expires!==undefined && who.expires<=Date.now();
+      if(name!==null && !over && !req.headers.has("upgrade")) answer.headers.set(ACTOR,name);
+      return answer;
     }).catch(error=>{ this.broken(); return fault(error); });
+  }
+  /** `bound` if it is for that account only, and not for a link that the browser has as well. */
+  private async answer(req:Request,row:Row|null,who:Identity|null,path:string,bound:boolean):Promise<Response> {
+    const {id,store,storage,origin,allows}=this.o, route=ROUTE.exec(path), action=route?.[2];
+    if(!row) return denied();
+    const ticket=bound?undefined:req.headers.get("cookie")?.split(";").map(v=>v.trim()).find(s=>s.startsWith("__Host-live_"+id+"="))?.split("=")[1];
+    if(action?.startsWith("recovery")) return this.recovery(req,row,who,route?.[3]);
+    const link=ticket && await storage.get<Identity>("ticket/"+await identify(ticket));
+    const identity=who && authorize(row.policy,who,Date.now())?who:link;
+    const role=identity && authorize(row.policy,identity,Date.now());
+    // The content routes are those of the Rust policy: a whole copy with its history is for
+    // whoever may be in the room, what is on the page now is for all.
+    const upgrade=req.headers.has("upgrade") && validateUpgrade(req.headers,origin,[COLLAB,LIVE]);
+    const leaf=action==="source" || action==="checkpoint" || action==="room" && upgrade===COLLAB?"room":action==="room"?"projection":action;
+    // A link is no account, whatever it lets somebody read.
+    if(!identity || !role || !allows(identity.sub?role:"link",req.method,"/v1/live/"+id+"/"+leaf)) return denied();
+    if(action==="source") {
+      // A link ticket can never authorize access to the original.
+      if(req.method!=="GET" || !who?.sub || identity!==who || !edits(role)) return denied();
+      if(!row.source) return respond({error:"missing"},404);
+      const bytes=await store.source();
+      if(hex(await sha256(bytes))!==row.source.sha256) return respond({error:"integrity"},503);
+      if(!edits(authorize(row.policy,who,Date.now()))) return denied();
+      return new Response(bytes as BodyInit,{headers:{"content-type":"application/octet-stream",
+        "source-format":row.source.format,"source-sha256":row.source.sha256,"manifest-digest":row.source.manifest,
+        "import-profile":"native-review","cache-control":"no-store","x-content-type-options":"nosniff"}});
+    }
+    const actor=(await identify(id+("sub" in identity?identity.sub:ticket))).slice(0,12);
+    if(action==="room") {
+      const place=seat(role,this.peers().filter(({peer})=>peer.mode==="collab").length), waiting=place!==role;
+      if(!req.headers.has("upgrade")) return respond({role:place,waiting,rev:row.rev,app:(await this.load(row)).app,
+        ...edits(place) && row.source && {sourceFormat:row.source.format},policy_rev:row.policy.rev??0,actor,
+        history:remembers(row.policy,identity,role),account:!!identity.sub,
+        // A subject here names its tenant as well, so no two accounts have the same name.
+        ...identity.sub && {bound:actor,sole:true}});
+      if(!upgrade || upgrade===COLLAB && !edits(place)) return denied();
+      const session=uuid(actor+hex(crypto.getRandomValues(new Uint8Array(10))));
+      const {sub,link,expires,digest}=identity;
+      const peer:Peer={room:id,sub,link,expires,digest,session,actor,role:place,waiting,history:remembers(row.policy,identity,role),mode:upgrade===COLLAB?"collab":"live",joined:Date.now(),
+        heard:0,said:0,open:true};
+      return this.o.upgrade(peer,upgrade);
+    }
+    if(action==="checkpoint") return new Response(await store.base(row.checkpoint.rev) as BodyInit,{headers:{"content-type":"application/octet-stream",
+      "cache-control":"no-store","x-content-type-options":"nosniff"}});
+    if(action==="conflicts") return respond({cellConflicts:await this.open(row)});
+    if(action==="mentions") return this.noticed(req,identity.sub);
+    if(action==="people") return this.people(row,identity.sub);
+    if(action==="access" && req.method==="GET") return role==="owner"?this.access(row):denied();
+    const person={...identity,actor};
+    // The right to write may be gone by the time that it is written.
+    const asked=(work:Promise<Response>)=>work.catch(async error=>{
+      if(error?.code!=="MK401") throw error;
+      await this.withdrawn();
+      return denied();
+    });
+    if(action==="versions") return this.history(req,row,person,role);
+    if(action==="restore") return asked(this.restore(req,row,person));
+    if(action==="settle") return asked(this.settle(req,row,person));
+    if(req.method==="GET") {
+      const model=await this.load(row);
+      return respond({rev:row.rev,role,app:model.app,revision:model.revision,nodes:model.outline.whole().upserts,threads:model.threads()});
+    }
+    const body=await payload(req);
+    if(action==="comments") return asked(this.remark(person,role,row,body));
+    return role==="owner"?this.manage(action!,row,identity,body):denied();
   }
 }

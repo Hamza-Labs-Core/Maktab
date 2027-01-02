@@ -181,10 +181,10 @@ export class Net {
   }
   pending(work:Promise<any>){ this.busy.add(work); work.finally(()=>this.busy.delete(work)).catch(()=>{}); return work; }
   grant(sub:string,role:string|null){ if(role) this.store.row.policy.grants[sub]={role,expires:Date.now()+3600000}; else delete this.store.row.policy.grants[sub]; }
-  async http(who:string,path:string,body?:any) {
+  async http(who:string,path:string,body?:any,actor?:string) {
     if(this.down.has(who)) throw TypeError("network");
     return this.room.fetch(new Request(origin+path,{method:body?"POST":"GET",body:body && JSON.stringify(body),
-      headers:{"content-type":"application/json",origin,"x-who":who}}));
+      headers:{"content-type":"application/json",origin,"x-who":who,...actor && {"live-actor":actor}}}));
   }
   open(who:string,path:string,protocol:string) {
     const client=new ClientEnd(this,who);
@@ -202,7 +202,7 @@ export class Net {
   }
   join(who:string,{journal=new MemoryJournal(),...rest}:any={}) {
     const events:any[]=[];
-    const session:any=new Session({id:this.id,journal,load:async()=>loro,request:(path:string,body?:any)=>this.http(who,path,body),
+    const session:any=new Session({id:this.id,journal,load:async()=>loro,request:(path:string,body?:any,_signal?:any,actor?:string)=>this.http(who,path,body,actor),
       open:(path:string,protocol:string)=>session.socketEnd=this.open(who,path,protocol),
       // The tests do not wait for a heartbeat.
       later:(fn:any,ms:number)=>ms!==30000 && setTimeout(fn,Math.min(ms,4)),emit:(e:any)=>events.push(e),...rest});
@@ -234,5 +234,6 @@ export class MemoryJournal {
   async list(){ return [...this.entries].map(([key,value])=>({key,value:structuredClone(value)})); }
   async add(value:any){ if(this.fail) throw Error("full"); this.entries.set(this.next,structuredClone(value)); return this.next++; }
   async remove(key:number){ this.entries.delete(key); }
+  async change(key:number,value:any){ if(this.fail) throw Error("full"); if(this.entries.has(key)) this.entries.set(key,structuredClone(value)); }
   async clear(){ this.entries.clear(); }
 }

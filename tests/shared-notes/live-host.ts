@@ -1,12 +1,14 @@
 // The real room, the staged release and its Content Security Policy, on this computer only. The
 // database, the blob store and sign-in are the ones in memory of the room's own tests.
 import { createServer } from "node:http";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { WebSocketServer } from "ws";
 import { STRICT_CSP } from "../../workers/edge-gateway/src/shell.ts";
 import { stageRelease } from "../../workers/edge-gateway/scripts/stage-release.ts";
+import { SESSION, nameOf } from "../../workers/cloud-server/src/live.ts";
 import { Room, denied, fault, respond, roomOf } from "../../workers/cloud-server/src/room.ts";
 import { genesis } from "../../workers/cloud-server/src/genesis.ts";
 import { MemoryStore, allows, loro } from "../../workers/cloud-server/tests/harness.ts";
@@ -48,7 +50,17 @@ export async function host(out:string) {
   const incoming=(req:any,body?:Buffer)=>new Request(origin+req.url,{method:req.method,body:body?.length?body:undefined,
     headers:Object.entries(req.headers).filter(([name])=>!/^(connection|keep-alive|transfer-encoding|content-length|host)$/.test(name))
       .map(([name,value])=>[name,name==="cookie"?String(value).replaceAll("live_","__Host-live_"):String(value)] as [string,string])});
-  const account=async(req:Request)=>{ const sub=/(?:^|; )who=([a-z]+)/.exec(req.headers.get("cookie")??"")?.[1]; return sub?{sub,digest:"d-"+sub,expires:Date.now()+3600000}:null; };
+  // As with the real ones, the end of a session also ends what was opened with it: a room that
+  // asks the database again finds that its digest is no longer signed in.
+  let older=false, alike:string[]=[], comment:null|(()=>Promise<string>)=null, fate:""|"refused"|"lost"="", posts=0, creating:null|(()=>Promise<string>)=null;
+  let unnamed=false, ending:null|(()=>Promise<string>)=null, over:null|(()=>Promise<unknown>)=null;
+  const turns=new Map<string,number>(), ended=new Set<string>();
+  const digest=(sub:string)=>"d-"+sub+"-"+(turns.get(sub)??0);
+  const account=async(req:Request)=>{ const sub=/(?:^|; )who=([a-z]+)/.exec(req.headers.get("cookie")??"")?.[1]; return sub && !ended.has(sub)?{sub,digest:digest(sub),expires:Date.now()+3600000}:null; };
+  function endSession(sub:string) {
+    for(const {store} of rooms.values()) store.signedOut.add(digest(sub));
+    turns.set(sub,(turns.get(sub)??0)+1);
+  }
   function open(id:string,store:MemoryStore) {
     const storage=new Map<string,any>(), sockets=new Set<any>();
     const room=new Room({id,loro,store:store as any,origin,allows,account,sockets:()=>[...sockets] as any,
@@ -65,8 +77,27 @@ export async function host(out:string) {
       if(!pages.has(path)) pages.set(path,readFileSync(join(out,path)));
       return void res.writeHead(200,{"Content-Type":TYPES[path.split(".").at(-1)!]??"application/octet-stream","Content-Security-Policy":STRICT_CSP,"X-Content-Type-Options":"nosniff"}).end(pages.get(path));
     }
+    if(older) delete req.headers["live-actor"];
+    if(comment && req.method==="POST" && url.pathname.endsWith("/comments")) {
+      const turn=comment;
+      comment=null;
+      req.headers.cookie="who="+await turn();
+    }
+    if(creating && req.method==="POST" && url.pathname==="/v1/live") {
+      const turn=creating;
+      creating=null;
+      req.headers.cookie="who="+await turn();
+    }
+    if(ending && url.pathname==="/v1/live/signout") {
+      const turn=ending;
+      ending=null;
+      req.headers.cookie="who="+await turn();
+    }
     const chunks:Buffer[]=[];
     for await(const chunk of req) chunks.push(chunk);
+    const end=req.method==="POST" && url.pathname.endsWith("/comments")?fate:null;
+    if(end!==null) posts++;
+    if(end==="refused") return void res.writeHead(503,{"Content-Type":"application/json"}).end("{}");
     const request=incoming(req,Buffer.concat(chunks));
     let reply:Response;
     if(url.pathname==="/v1/live") {
@@ -74,7 +105,11 @@ export async function host(out:string) {
       if(req.method!=="GET" && request.headers.get("origin")!==origin) reply=denied();
       else if(!["GET","POST"].includes(req.method)) reply=respond({error:"missing"},404);
       else if(!owner) reply=respond({error:"login"},401);
-      else if(req.method==="GET") reply=respond({subject:owner.sub,originalUploadFormats:Object.values(nativeFormats)});
+      else if(req.method==="POST" && request.headers.has(SESSION) && request.headers.get(SESSION)!==await nameOf(owner.digest)) reply=respond({error:"session"},412);
+      else if(req.method==="GET") {
+        reply=respond({subject:alike.includes(owner.sub)?alike[0]:owner.sub,originalUploadFormats:Object.values(nativeFormats)});
+        if(!unnamed) reply.headers.set(SESSION,await nameOf(owner.digest));
+      }
       else try {
         const {id,model,copy,source}=await genesis(request,loro), store=new MemoryStore();
         store.blobs.set(0,copy);
@@ -87,6 +122,26 @@ export async function host(out:string) {
         open(id,store);
         reply=respond({id},201);
       } catch(error) { reply=fault(error); }
+    } else if(url.pathname==="/v1/live/signout" && !unnamed) {
+      const sub=who(req), meant=request.headers.get(SESSION);
+      if(req.method!=="POST" || request.headers.get("origin")!==origin) reply=denied();
+      else if(!meant) reply=respond({error:"invalid"},400);
+      else if(!sub) reply=respond({error:"login"},401);
+      else if(meant!==await nameOf(digest(sub))) reply=respond({error:"session"},412);
+      else {
+        // The cookie stays where it is, and is worth nothing until `signIn`.
+        endSession(sub);
+        ended.add(sub);
+        const turn=over;
+        over=null;
+        await turn?.();
+        reply=new Response(null,{status:204,headers:{"Cache-Control":"no-store"}});
+      }
+    } else if(url.pathname==="/v1/live/logout") {
+      const allowed=req.method==="POST" && request.headers.get("origin")===origin;
+      if(allowed && name) endSession(name);
+      reply=!allowed?denied():
+        new Response(null,{status:204,headers:{"Set-Cookie":"who=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0"}});
     } else if(url.pathname==="/v1/live/organization") {
       const company=name?companies.get(name):undefined, handle=url.searchParams.get("handle"), asked=req.method==="POST" || handle!==null;
       const [status,body]=asked?company?.ask?.(handle,req.method==="POST"?await request.json():undefined)??[403,{error:"denied"}]:[200,company?.about??{handle:null}];
@@ -97,8 +152,19 @@ export async function host(out:string) {
     }
     else {
       const found=rooms.get(roomOf(url.pathname)??"");
-      reply=found?await found.room.fetch(request):Response.json({},{status:404});
+      const leaf=url.pathname.split("/").slice(4).join("/"), shared=!!name && alike.includes(name);
+      // Like a regional server: whoever names nobody gets no key if others have the same name.
+      if(found && shared && !older && leaf==="recovery/key" && !request.headers.has("live-actor")) reply=respond({error:"writer"},409);
+      else reply=found?await found.room.fetch(request):Response.json({},{status:404});
+      if(reply.ok && ["room","recovery/key"].includes(leaf)) {
+        const {bound,sole,...told}=await reply.json();
+        if(shared) told.actor=createHash("sha256").update(roomOf(url.pathname)+alike[0]).digest("hex").slice(0,12);
+        reply=new Response(JSON.stringify({...told,...!older && {bound,sole:sole && !shared}}),{status:reply.status,headers:reply.headers});
+      }
+      if(older) reply.headers.delete("live-actor");
     }
+    // Not a connection that ends: a browser may repeat such a request by itself.
+    if(end==="lost") return void res.writeHead(503,{"Content-Type":"application/json"}).end("{}");
     const headers=Object.fromEntries(reply.headers);
     if(headers["set-cookie"]) headers["set-cookie"]=headers["set-cookie"].replace("__Host-","").replace(" Secure;","");
     res.writeHead(reply.status,headers).end(Buffer.from(await reply.arrayBuffer()));
@@ -123,6 +189,28 @@ export async function host(out:string) {
     grant(id:string,sub:string,role:string){ rooms.get(id).store.row.policy.grants[sub]={role,expires:Date.now()+3600000}; },
     offline(name:string){ away.add(name); for(const {sockets} of rooms.values()) for(const end of sockets) if(end.who===name) end.ws.terminate(); },
     online(name:string){ away.delete(name); },
+    /** A sign-out whose answer never reached the browser: its cookie is still there, and worth nothing. */
+    signOut(name:string){ endSession(name); ended.add(name); },
+    signIn(name:string){ ended.delete(name); },
+    /** Out and in again elsewhere in the same browser: what was opened before belongs to the old session. */
+    renew(name:string){ endSession(name); },
+    /** A server from before requests could say whom they are meant for. */
+    older(now:boolean){ older=now; },
+    /** Accounts of different providers that are called the same there. The first is one of ours. */
+    namesakes(...names:string[]){ alike=names; },
+    /** Comments fail before the room has them, or after. And how many were sent. */
+    comments(now:""|"refused"|"lost"){ fate=now; },
+    posts:()=>posts,
+    /** Right before the next document is created, the browser belongs to somebody else. */
+    beforeCreate(turn:()=>Promise<string>){ creating=turn; },
+    /** A server from before sessions had names, which cannot end one of them alone. */
+    unnamed(now:boolean){ unnamed=now; },
+    /** Right before the next request to sign out is looked at, the browser belongs to somebody else. */
+    beforeSignOut(turn:()=>Promise<string>){ ending=turn; },
+    /** A session has just ended, and the browser has not heard of it. */
+    afterSignOut(turn:()=>Promise<unknown>){ over=turn; },
+    /** Right before the next comment is taken, the browser belongs to somebody else. */
+    beforeComment(turn:()=>Promise<string>){ comment=turn; },
     /** The document as the database has it: the first version and every change after it. */
     stored(id:string) {
       const {store}=rooms.get(id), model=new Model(loro,{id,peer:7,bytes:store.blobs.get(0)});

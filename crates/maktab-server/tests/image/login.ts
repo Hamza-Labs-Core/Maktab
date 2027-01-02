@@ -120,10 +120,28 @@ test("a sign-in belongs to the browser that began it, and works once", async () 
   assert.equal(sessions(), had + 1);
 
   // Another site cannot sign somebody out. The region itself can, and the handle is then worth nothing.
-  const logout = ORIGIN + "/v1/live/logout";
+  const logout = ORIGIN + "/v1/live/logout", signout = ORIGIN + "/v1/live/signout";
+  const name = me.headers["live-session"] as string;
+  assert.match(name, /^[\w-]{43}$/);
+  assert.ok(!session.includes(name));
   for (const origin of [{}, { origin: `https://${other}.maktab.qa.hamzalabs.dev` }]) {
     assert.equal((await wire(logout, session, "POST", origin)).status, 403);
+    assert.equal((await wire(signout, session, "POST", { "live-session": name, ...origin })).status, 403);
   }
+  // The request of the panel names one session, and ends that or none. Another sign-in of the same
+  // account stays, and no answer takes a cookie from the browser.
+  const later = await begin("alice"), newer = given(await wire(later.back, later.flow), SESSION_COOKIE);
+  const newest = (await account(newer)).headers["live-session"] as string;
+  assert.notEqual(newest, name);
+  const ends = (cookie: string | undefined, named: Record<string, string>) => wire(signout, cookie, "POST", { origin: ORIGIN, ...named });
+  for (const [cookie, named, status] of [[session, {}, 400], [undefined, { "live-session": name }, 401], [newer, { "live-session": name }, 412]] as const) {
+    const answer = await ends(cookie, named);
+    assert.deepEqual([answer.status, answer.cookies], [status, []]);
+  }
+  assert.deepEqual([(await account(session)).status, (await account(newer)).status], [200, 200]);
+  const gone = await ends(newer, { "live-session": newest });
+  assert.deepEqual([gone.status, gone.cookies], [204, []]);
+  assert.equal((await account(newer)).status, 401);
   assert.equal((await account(session)).status, 200);
   const signedOut = await wire(logout, session, "POST", { origin: ORIGIN });
   assert.equal(signedOut.status, 204);
@@ -174,8 +192,7 @@ async function shows(page: Page, want: string[]) {
   }
   assert.deepEqual(seen, want);
 }
-const status = (page: Page, path: string, method = "GET") =>
-  page.evaluate(async ([path, method]) => (await fetch(path, { method })).status, [path, method] as const);
+const status = (page: Page, path: string) => page.evaluate(async path => (await fetch(path)).status, path);
 
 test("chromium: people sign in from the editor, write together, lose their membership and sign out", async t => {
   // Any other name does not exist for this browser.
@@ -209,7 +226,8 @@ test("chromium: people sign in from the editor, write together, lose their membe
   const signIn = async (context: BrowserContext, name: string) => {
     const page = await visit(context);
     assert.equal(await status(page, "/v1/live"), 401);
-    assert.equal(await session(context), undefined);
+    // One of a session that has ended may still be there.
+    const before = await session(context);
     await panel(page);
     const [tab] = await Promise.all([context.waitForEvent("page"), page.getByRole("link", { name: "Sign in", exact: true }).click()]);
     await tab.getByRole("link", { name, exact: true }).click();
@@ -217,6 +235,7 @@ test("chromium: people sign in from the editor, write together, lose their membe
     assert.equal(tab.url(), ORIGIN + "/");
     const cookie = await session(context);
     assert.ok(cookie);
+    assert.notEqual(cookie.value, before?.value);
     assert.deepEqual([cookie.domain, cookie.path, cookie.secure, cookie.httpOnly, cookie.sameSite], [HOST, "/", true, true, "Lax"]);
     assert.ok(!(await context.cookies(ORIGIN)).some(left => left.name === FLOW_COOKIE));
     assert.equal(await tab.evaluate(() => document.cookie), "");
@@ -263,10 +282,23 @@ test("chromium: people sign in from the editor, write together, lose their membe
   assert.equal(sessions(), had);
   assert.equal(await status(alice, "/v1/live"), 200, "nobody else is out");
 
-  // Signing out takes the handle from the browser, and a copy of it is worth nothing.
+  // Signing out ends the session. Its handle stays in the browser and is worth nothing, there or
+  // elsewhere: when the answer arrives, a newer one could be in its place.
   const kept = (await session(aliceBrowser))!;
-  assert.equal(await status(alice, "/v1/live/logout", "POST"), 204);
-  assert.equal(await session(aliceBrowser), undefined);
+  const beside = await visit(aliceBrowser, "/#live/" + id);
+  await saved(beside);
+  const signOut = alice.getByRole("button", { name: "Sign out", exact: true });
+  await signOut.click();
+  await alice.getByText("A shared document is open in another tab.").waitFor();
+  assert.equal(await status(alice, "/v1/live"), 200);
+  await beside.close();
+  await alice.waitForFunction(async () => (await navigator.locks.query()).held!.filter(({ name }) => name === "live-room").length === 1);
+  const [ended] = await Promise.all([alice.waitForResponse(ORIGIN + "/v1/live/signout"), signOut.click()]);
+  assert.equal(ended.status(), 204);
+  await alice.getByText("You are signed out of Maktab in this browser. You may still be signed in with your identity provider.").waitFor();
+  assert.equal(new URL(alice.url()).hash, "");
+  assert.equal(await fields(alice).count(), 0);
+  assert.equal((await session(aliceBrowser))!.value, kept.value);
   await alice.close();
   assert.equal((await account(`${SESSION_COOKIE}=${kept.value}`)).status, 401);
   const out = await visit(aliceBrowser);
@@ -276,5 +308,12 @@ test("chromium: people sign in from the editor, write together, lose their membe
   await out.locator('dialog input[type="file"]').setInputFiles(upload);
   await out.getByText("Sign in, then try again.").waitFor();
   await out.getByRole("link", { name: "Sign in", exact: true }).waitFor();
+  await out.close();
+
+  // It ended no sharing: after another sign-in the document is there, as it was left.
+  await (await signIn(aliceBrowser, "alice")).close();
+  const again = await visit(aliceBrowser, "/#live/" + id);
+  await saved(again);
+  await shows(again, ["canary from bob", "canary two"]);
   assert.deepEqual(wrong, []);
 });

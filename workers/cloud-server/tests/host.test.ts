@@ -16,7 +16,7 @@ const imports=new Map([
   ["@neondatabase/serverless","export const neon=()=>globalThis.sql"],
   ["./auth.ts",`export const account=async req=>req.headers.get('x-fixture')?{sub:req.headers.get('x-fixture'),digest:'session',mfa:req.headers.has('x-mfa')}:null;
     export const organization=async(env,sub)=>globalThis.org;export const auth=()=>{throw Error()};
-    export const HANDLE=/^$/, discover=auth, secretOf=auth`],
+    export const HANDLE=/^$/, discover=auth, secretOf=auth, signOut=auth`],
   ["./policy.ts","export const allows=globalThis.allows"],
 ]);
 const hooks=registerHooks({resolve(specifier,ctx,next) {
@@ -265,6 +265,7 @@ test("recovery keys require an enabled host, origin and signed-in writer and sta
   assert.equal(response.headers.get("cache-control"),"no-store");
   const key=await response.json();
   assert.match(key.material,/^[a-f0-9]{64}$/);
+  assert.equal(key.sole,true);
   assert.deepEqual(await (await post("alice")).json(),key);
   assert.notEqual((await (await post("editor")).json()).material,key.material);
   assert.ok(!(await (await host.fetch(request("/v1/live/"+id+"/projection"),f.env)).text()).includes(key.material));

@@ -82,8 +82,9 @@ function words(ctx,id,label) {
   };
   return {root,area,update,range,select(start,end){ area.focus(); area.setSelectionRange(units(area.value,start),units(area.value,end)); }};
 }
-/** Other words in the same place. A click that has begun on a text is lost in Safari when the text is replaced. */
-export const reword=(node,words)=>{ if(node.firstChild) node.firstChild.data=words; else if(words) node.append(words); };
+/** Other words in the same place. A click that has begun on a text is lost in Safari when the text is replaced.
+    `nodeValue` is only ever text, where `data` is an address on some elements. */
+export const reword=(node,words)=>{ if(node.firstChild) node.firstChild.nodeValue=words; else if(words) node.append(words); };
 /** Give `box` exactly these children. An element that is moved loses the focus and a click that has
     begun, so what is gone goes first, and the others are put around the one with the focus. */
 export function arrange(box,children) {
@@ -223,7 +224,7 @@ function text(ctx) {
 // ---- Sheets ----
 const ROWS=60, COLS=20;
 export const cellName=(row,col)=>letters(col)+(row+1);
-function sheet(ctx) {
+function sheet(ctx,busy) {
   const root=el("div",null,"live-doc live-sheet"), tabs=el("div",null,"live-tabs"), tools=el("div",null,"live-tools"), grid=el("table",null,"live-grid");
   tabs.setAttribute("role","tablist");
   grid.setAttribute("role","grid");
@@ -256,7 +257,8 @@ function sheet(ctx) {
     where.value=cellName(row,col);
   }
   const commit=()=>{
-    if(!typing) return;
+    // A document that has ended takes nothing any more. What was typed stays, for its writer.
+    if(!typing || ctx.frozen) return;
     typing=false;
     if(value.value!==at(row,col)) ctx.write(model=>model.set(id,{["c:"+row+":"+col]:value.value===""?null:value.value}));
   };
@@ -271,6 +273,7 @@ function sheet(ctx) {
     const found=event.key==="Enter" && /^\s*([a-z]{1,3})(\d{1,7})\s*$/i.exec(where.value);
     if(!found) return;
     event.preventDefault();
+    commit();
     go(Number(found[2])-1,[...found[1].toUpperCase()].reduce((n,c)=>n*26+c.charCodeAt(0)-64,0)-1);
     grid.focus();
   });
@@ -279,7 +282,7 @@ function sheet(ctx) {
   grid.addEventListener("keydown",event=>{
     const rtl=getComputedStyle(grid).direction==="rtl"?-1:1;
     const step={ArrowUp:[-1,0],ArrowDown:[1,0],ArrowLeft:[0,-rtl],ArrowRight:[0,rtl],PageUp:[-ROWS,0],PageDown:[ROWS,0],Enter:[0,0]}[event.key];
-    if(step){ event.preventDefault(); if(event.key==="Enter") value.focus(); else go(row+step[0],col+step[1]); return; }
+    if(step){ event.preventDefault(); if(event.key==="Enter") value.focus(); else { commit(); go(row+step[0],col+step[1]); } return; }
     if(!ctx.edits() || event.ctrlKey || event.metaKey || event.altKey) return;
     if(event.key==="Delete" || event.key==="Backspace"){ event.preventDefault(); if(at(row,col)) ctx.write(model=>model.set(id,{["c:"+row+":"+col]:null})); }
     // Typing starts the cell over, in the field above.
@@ -309,7 +312,7 @@ function sheet(ctx) {
     // Not under the hands of somebody who writes where to go.
     if(document.activeElement!==where) where.value=cellName(row,col);
     if(!typing) value.value=at(row,col);
-    if(document.activeElement!==name) name.value=cells().name??"";
+    if(!busy(name)) name.value=cells().name??"";
     value.readOnly=!ctx.edits();
     ctx.marks();
   }
@@ -324,15 +327,17 @@ function sheet(ctx) {
     name,more,drop);
   name.addEventListener("change",()=>{ if(name.value.trim()) ctx.write(model=>model.set(id,{name:name.value.trim()})); draw(); });
   draw();
-  return {root,editing:[name,more,drop],patch:draw,all:draw,
-    show({target,start}){ if(ctx.node(target)){ id=target; go(...cellPlace(start)); grid.focus(); } },
+  return {root,editing:[name,more,drop],patch:draw,all:draw,own:[where,value],enter:commit,
+    // The first character starts a cell over without an event, and no browser reports it as a change.
+    typed:()=>typing && value.value!==at(row,col)?value:null,
+    show({target,start}){ if(ctx.node(target)){ commit(); id=target; go(...cellPlace(start)); grid.focus(); } },
     boxes:(target,start)=>target===id?[grid.querySelector('[data-cell="'+cellPlace(start).join(",")+'"]')].filter(Boolean):[]};
 }
 
 // ---- Slides, diagrams and PDF pages ----
 const near=n=>String(Math.round(n*100)/100);
 const SVG="http://www.w3.org/2000/svg";
-function stage(ctx) {
+function stage(ctx,busy) {
   const {app}=ctx.view(), root=el("div",null,"live-doc"), pages=el("div",null,"live-tabs"), tools=el("div",null,"live-tools"), page=el("div",null,"live-stage"), side=el("div",null,"live-side");
   pages.setAttribute("role","tablist");
   tools.setAttribute("role","toolbar");
@@ -462,7 +467,7 @@ function stage(ctx) {
     field.update();
     for(const box of side.querySelectorAll("input")) {
       box.disabled=!ctx.edits();
-      if(document.activeElement!==box) box.value=box.type==="color"?node.attrs[box.name]??"#ffffff":near(values(node,box.name)[box.part]);
+      if(!busy(box)) box.value=box.type==="color"?node.attrs[box.name]??"#ffffff":near(values(node,box.name)[box.part]);
     }
     side.querySelector("button").disabled=!ctx.edits();
   }
@@ -551,8 +556,42 @@ function stage(ctx) {
 
 /** The view of an application. */
 export function view(ctx) {
-  const {editing,all,...out}=({nosos:text,jadawel:sheet}[ctx.view().app]??stage)(ctx);
-  return {...out,freeze:()=>freeze(out.root),
+  // A field of one line counts when it is left, and a word that is composed when it is complete.
+  // The fields in `own` are looked after by their view. `before` is what such a field began with.
+  let draft=null, before="";
+  const busy=field=>document.activeElement===field || draft===field;
+  const {editing,all,own=[],typed,enter,...out}=({nosos:text,jadawel:sheet}[ctx.view().app]??stage)(ctx,busy), {root}=out;
+  const single=field=>field.localName==="input" && !own.includes(field);
+  root.addEventListener("compositionstart",({target})=>{ draft=target; });
+  root.addEventListener("compositionend",({target})=>{ if(!single(target)) draft=null; });
+  root.addEventListener("input",({target})=>{ if(single(target)) draft=target; });
+  // Before the field itself hears of it, which may draw it again.
+  root.addEventListener("change",event=>{
+    const {target}=event;
+    // Some browsers report a change when the page is paused. Nobody has left the field, and nothing
+    // can be written now. Nor can it once the document has ended, and what is said about that stays.
+    if(target.localName==="input" && (ctx.frozen || target.closest("[inert]"))) {
+      event.stopPropagation();
+      if(single(target)) draft=target;
+      return;
+    }
+    draft=null;
+    before=target.value;
+  },true);
+  /** A browser that took the focus away in between may not report a change any more. */
+  const settle=()=>{
+    const field=draft;
+    if(field?.isConnected && single(field) && field.value!==before && ctx.edits()) field.dispatchEvent(new Event("change",{bubbles:true}));
+    draft=null;
+  };
+  root.addEventListener("focusin",({target})=>{ if(draft===target) return; settle(); before=target.value; });
+  // While the page is paused the focus goes, and nobody has left the field.
+  root.addEventListener("focusout",({target})=>{ if(!(draft===target && single(target) && target.closest("[inert]"))) settle(); });
+  return {...out,freeze:()=>freeze(root),
+    /** The field where something was typed that is not in the document yet, or null. */
+    pending:()=>draft?.isConnected?draft:typed?.()??null,
+    /** Takes that into the document, as if the field had been left. */
+    enter(){ draft?.blur(); settle(); enter?.(); },
     /** What this person may do has changed. */
     role(){ for(const part of editing) part.hidden=!ctx.edits(); all(); }};
 }

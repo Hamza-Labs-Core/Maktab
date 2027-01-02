@@ -30,8 +30,8 @@ async function device(db) {
 // A tab can count or purge its own rows after a refused room request. This
 // opaque index name is not sufficient to decrypt them.
 export async function previous(room) {
-  const name=sessionStorage.getItem("maktab-live-index-"+room);
-  if(name) return local(await database(),room,name);
+  const index=indexed(room);
+  if(index) return local(await database(),room,index.name);
   const old=sessionStorage.getItem("maktab-live-"+room);
   if(old) return journal(room,new Uint8Array(JSON.parse(old)));
 }
@@ -92,6 +92,12 @@ function local(db,room,name,key) {
       return at;
     },
     async remove(at) { const store=edits("readwrite"); store.delete(at); await kept(store.transaction); },
+    /** Another tab may have sent or removed it by now. Then it does not come back. */
+    async change(at,value) {
+      const row=await encrypt(value,"edit"), store=edits("readwrite"), request=store.get(at);
+      request.onsuccess=()=>{ if(request.result) store.put(row,at); };
+      await kept(store.transaction);
+    },
     async sealBranch(branch,restoring=false) {
       const {branchId,entries,createdAt}=branch, turn=generation;
       const row=await encrypt(branch,"branch",branchId);
@@ -132,9 +138,98 @@ function local(db,room,name,key) {
   };
 }
 
-const identity=item=>item.op?.op_id??item.note?.id;
+// An edit that the device could not take may not have its number yet. It is of one place all the same.
+const identity=({op,note})=>op?op.op_id??op.peer+":"+op.counter:note?.id;
 const indexName=room=>"maktab-live-index-"+room;
 const options={credentials:"same-origin",cache:"no-store",redirect:"error"};
+// Which rows this tab wrote last, and as whom: one entry, so that the two cannot come apart. A
+// server that cannot tell accounts apart gives no name, and then no refusal purges these rows.
+function indexed(room) {
+  const raw=sessionStorage.getItem(indexName(room));
+  if(!raw) return null;
+  try { const index=JSON.parse(raw); if(typeof index?.name==="string") return index; } catch { /* Older tabs kept the name alone. */ }
+  return {name:raw};
+}
+/** Whose rows this tab wrote last. Only a refusal that names the same account may purge them. */
+export const writerOf=room=>{ try { return indexed(room)?.actor; } catch { return undefined; } };
+
+// What only this page has, for each writer of each document: comments of people who may not edit,
+// and what the device could not store. It outlives a session, so that the same writer can send it
+// later. Nobody else is shown it. `refused` and `drafts` are never sent on their own.
+// Work from a server that cannot tell accounts apart has only the older name, and somebody else may
+// have that as well. `generation` is of one account, so it proves whose the work of an editor is.
+// `doubt` if some of it was there before that proof.
+const pages=new Set();
+/** What this account has in this page. `page` is that of the session that goes on. Without `bound`
+    only the same `generation` leads back to what was left here, and somebody who has none starts with
+    nothing. Work under the older name becomes the account's own once the server says that no other
+    one has that name. Until then it stays where it is. */
+export function held(room,{actor,bound:account,sole},{page,generation}={}) {
+  const bound=account||undefined, found=holds().filter(hold=>hold.room===room && (bound?
+    hold.bound===bound || sole===true && !hold.bound && hold.actor===actor:
+    hold===page || generation!==undefined && !hold.bound && !hold.doubt && hold.actor===actor && hold.generation===generation));
+  let mine=found.includes(page)?page:found.find(hold=>!hold.bound)??found[0];
+  if(!mine) pages.add(mine={room,actor,bound,generation:undefined,doubt:false,pending:new Map(),refused:new Map(),drafts:[]});
+  if(!bound) {
+    if(generation!==undefined && mine===page && page.generation===undefined) mine.doubt=true;
+    return mine;
+  }
+  // Somebody may have tried to send these already.
+  for(const hold of found) if(!hold.bound) for(const value of hold.pending.values()) if(value.note) value.unsure=true;
+  Object.assign(mine,{bound,doubt:false});
+  for(const hold of found) if(hold!==mine) {
+    const ended=mine.generation!==undefined && hold.generation!==undefined && mine.generation!==hold.generation;
+    for(const [from,to] of [[hold.pending,ended?mine.refused:mine.pending],[hold.refused,mine.refused]])
+      for(const [id,value] of from) if(!to.has(id)) to.set(id,value);
+    mine.generation??=hold.generation;
+    mine.drafts.push(...hold.drafts);
+    pages.delete(hold);
+  }
+  return mine;
+}
+export const holds=()=>[...pages];
+export const holding=()=>holds().some(({pending,refused,drafts})=>pending.size || refused.size || drafts.length);
+/** An edit builds on those that the same writer made before it. */
+function place(rows,item) {
+  const {op}=item.value, at=op?rows.findIndex(({value})=>value.op?.peer===op.peer && value.op.counter>op.counter):-1;
+  rows.splice(at<0?rows.length:at,0,item);
+}
+/** The journal on this device, together with what it could not take. */
+async function together(store,hold) {
+  if(hold.generation!==undefined && hold.generation!==store.generation) {
+    // Written under a right that has ended since. It is not replayed into the new one.
+    for(const [id,value] of hold.pending) hold.refused.set(id,value);
+    hold.pending.clear();
+  }
+  hold.generation=store.generation;
+  if(hold.pending.size) {
+    const known=[...(await store.list()).map(({value})=>value),...(await store.listBranches()).flatMap(({entries})=>entries)];
+    for(const value of known) hold.pending.delete(identity(value));
+  }
+  return {
+    ...store,page:hold,
+    async change(key,value){ if(hold.pending.has(key)) hold.pending.set(key,value); else await store.change(key,value); },
+    async list() {
+      const rows=await store.list();
+      for(const [key,value] of hold.pending) place(rows,{key,value});
+      return rows;
+    },
+    hold(items){ for(const {key,fresh,sent,...value} of items) hold.pending.set(identity(value),value); },
+    async remove(key){ if(!hold.pending.delete(key)) await store.remove(key); },
+    async sealBranch(branch) {
+      await store.sealBranch(branch);
+      for(const {key} of branch.entries) hold.pending.delete(key);
+    },
+    async deleteBranch(id,entries=[]) {
+      await store.deleteBranch(id,entries);
+      for(const {key} of entries) hold.pending.delete(key);
+    },
+    async clear(options) {
+      hold.pending.clear();
+      await store.clear(options);
+    },
+  };
+}
 
 // A v3 tab may still hold its old seed. Re-encrypt matching rows before
 // retiring the seed. An unbound or different writer's row is never replayed.
@@ -159,13 +254,24 @@ async function migrate(room,actor,store) {
   } finally { old.close(); }
 }
 
-/** One authenticated account on one device. Neither input alone opens a draft. */
-export async function provision(room,actor,current) {
-  const path="/v1/live/"+room+"/recovery";
-  const response=await fetch(path+"/key",{...options,method:"POST"});
-  if(!response.ok) throw Error(String(response.status));
+const meant=bound=>bound?{"live-actor":bound}:{};
+/** That somebody else is signed in by now is no more than a refusal here. */
+const refusal=({status})=>Error(String(status===412?403:status));
+/** What the server gives whoever may edit now. `actor` is the name that rows are kept under. Two
+    accounts may share it, but not the key. `bound` is the account itself, where the server tells. */
+async function envelopeOf(room,actor,bound) {
+  const response=await fetch("/v1/live/"+room+"/recovery/key",{...options,method:"POST",headers:meant(bound),signal:AbortSignal.timeout(20000)});
+  if(!response.ok) throw refusal(response);
   const envelope=await response.json();
   if(envelope.actor!==actor) throw Error("403");
+  return envelope;
+}
+/** The number of the grant that this account has now. Another one is another right. */
+export const generationOf=async(room,actor,bound)=>(await envelopeOf(room,actor,bound)).generation;
+/** One authenticated account on one device. Neither input alone opens a draft. */
+export async function provision(room,info,current) {
+  const {actor}=info, bound=info.bound||undefined;
+  const path="/v1/live/"+room+"/recovery", envelope=await envelopeOf(room,actor,bound);
   const {generation,material}=envelope;
   if(current?.generation) {
     if(current.generation!==generation) throw Error("403");
@@ -173,33 +279,37 @@ export async function provision(room,actor,current) {
     return current;
   }
   const db=await database(), root=await device(db);
-  const info=encoder.encode(JSON.stringify(["maktab-live-v4",room,actor,generation,root.id]));
-  const key=await crypto.subtle.deriveKey({name:"HKDF",hash:"SHA-256",salt:encoder.encode(material),info},
+  const label=encoder.encode(JSON.stringify(["maktab-live-v4",room,actor,generation,root.id]));
+  const key=await crypto.subtle.deriveKey({name:"HKDF",hash:"SHA-256",salt:encoder.encode(material),info:label},
     root.key,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
-  const name=await digest(info), store=local(db,room,name,key);
-  await migrate(room,actor,store);
-  try { sessionStorage.setItem(indexName(room),name); } catch { /* Optional sign-in hint only. */ }
-  return checkpoints(store,path,generation,name,actor);
+  const name=await digest(label), store=local(db,room,name,key);
+  // Those rows know their writer only by a name. Unless the server says that nobody else has it,
+  // they stay where they are.
+  if(envelope.sole===true) await migrate(room,actor,store);
+  try { const last=indexed(room); if(last?.name!==name || last.actor!==bound) sessionStorage.setItem(indexName(room),JSON.stringify({name,actor:bound})); } catch { /* Optional sign-in hint only. */ }
+  return together(await checkpoints(store,path,generation,name,actor,bound),held(room,info,{page:current?.page,generation}));
 }
 
 // Projections have no right to the writer's key. Comments can queue in the
 // open page, without leaving a readable copy for another account.
-export function projectionJournal() {
-  const pending=new Map();
+export function projectionJournal(room,info,current) {
+  const page=held(room,info,{page:current?.page}), {pending}=page;
   return {
-    async list(){ return []; },
+    page,
+    async change(id,value){ if(pending.has(id)) pending.set(id,value); },
+    async list(){ return [...pending].map(([key,value])=>({key,value})); },
     async add(value){ const id=identity(value); pending.set(id,value); return id; },
     async remove(id){ pending.delete(id); },
     async clear(){ pending.clear(); },
-    async deleteBranch(){ pending.clear(); },
+    async deleteBranch(_,entries=[]){ for(const {key} of entries) pending.delete(key); },
   };
 }
 
-async function checkpoints(store,path,generation,name,actor) {
-  const headers={"recovery-generation":generation,"content-type":"application/octet-stream"};
+async function checkpoints(store,path,generation,name,actor,bound) {
+  const headers={...meant(bound),"recovery-generation":generation,"content-type":"application/octet-stream"};
   const remote=async(method,id,body)=>{
     const response=await fetch(path+(id?"/"+id:""),{...options,method,headers,body,signal:AbortSignal.timeout(10000)});
-    if(!response.ok) throw Error(String(response.status));
+    if(!response.ok) throw refusal(response);
     return response;
   };
   // One pending checkpoint per device, even with several tabs. Opaque device
@@ -281,9 +391,10 @@ async function checkpoints(store,path,generation,name,actor) {
     // A missing checkpoint service must not strand verified local rows.
   }
   return {
-    ...store,generation,schedule,
+    ...store,generation,schedule,name,actor,
     async add(value){ const id=await store.add(value); schedule(); return id; },
     async remove(id){ await store.remove(id); schedule(); },
+    async change(id,value){ await store.change(id,value); schedule(); },
     async sealBranch(branch) {
       const row=await store.sealBranch(branch);
       if(!row || stopped) return;

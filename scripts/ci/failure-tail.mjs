@@ -20,6 +20,24 @@ const engines = ["chromium", "firefox", "webkit"];
 const number = value => Number.isSafeInteger(value) && value >= 0 ? value : "?";
 const limit = 32;
 
+// Where in the suite itself it stopped, innermost first: numbers that error-sites.mjs took from the engine in
+// the process of the suite, and one of three words. Node also names the place where the test is `declared`,
+// which the row has already. The text of a stack is never read: a message can look just like frames, and no
+// parser can tell them apart once it was cut. Without that evidence the row has no place.
+function site(error, declared) {
+  const at = [];
+  let kind = "error";
+  for (let depth = 0; depth < 4 && error && typeof error === "object"; depth++, error = error.cause) {
+    if (error.code === "ERR_ASSERTION") kind = "assert";
+    else if (kind === "error" && (error.name === "TimeoutError" || error.failureType === "testTimeoutFailure")) kind = "timeout";
+    const places = Object.hasOwn(error, "suiteSites") ? error.suiteSites : [];
+    if (!Array.isArray(places) || !places.every(place => Array.isArray(place) && place.length === 2 && place.every(value => Number.isSafeInteger(value) && value > 0))) continue;
+    for (const place of places.map(([line, column]) => line + ":" + column))
+      if (at.length < 4 && place !== declared && !at.includes(place)) at.push(place);
+  }
+  return at.length ? ` ${kind} at ${at.join(" ")}` : "";
+}
+
 export default async function* failureTail(events) {
   const rows = [];
   let browser, counts;
@@ -44,7 +62,8 @@ export default async function* failureTail(events) {
     // The ordinal distinguishes parameterized cases declared on the same line.
     const location = file ? `${file}:${number(data.line)}:${number(data.column)}` : "unknown";
     const kind = data.details?.error?.failureType === "subtestsFailed" ? "group" : "case";
-    rows.push(`FAIL ${engine ? engine + " " : ""}${kind} #${number(data.testNumber)} ${location}\n`);
+    const where = file && kind === "case" ? site(data.details?.error, `${data.line}:${data.column}`) : "";
+    rows.push(`FAIL ${engine ? engine + " " : ""}${kind} #${number(data.testNumber)} ${location}${where}\n`);
   }
   if (counts) {
     const fields = ["tests", "passed", "failed", "cancelled", "skipped", "todo"];

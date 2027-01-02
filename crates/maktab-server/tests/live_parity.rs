@@ -58,6 +58,8 @@ const VIEWER: u8 = 13;
 const COMMENTER: u8 = 14;
 /// Signs in with the provider of the organization, once there is one.
 const EMPLOYEE: u8 = 15;
+/// Signs in there as well, and is called what the commenter is called at our provider.
+const NAMESAKE: u8 = 16;
 const PROVIDER: &str = "https://login.example.org/tenant";
 /// A browser that nobody has signed in with.
 const NOBODY: u8 = 99;
@@ -141,10 +143,22 @@ fn talk(
     body: Option<Value>,
     protocol: &str,
 ) -> (u16, String, Stream) {
+    talk_as(addr, actor, path, body, protocol, None)
+}
+/// The same for a request that is meant for one account.
+fn talk_as(
+    addr: &Server,
+    actor: u8,
+    path: &str,
+    body: Option<Value>,
+    protocol: &str,
+    meant: Option<&str>,
+) -> (u16, String, Stream) {
     let method = if body.is_some() { "POST" } else { "GET" };
     let data = body.map(|v| v.to_string()).unwrap_or_default();
+    let meant = meant.map_or_else(String::new, |name| format!("live-actor: {name}\r\n"));
     let headers = if protocol.is_empty() {
-        "Connection: close".to_string()
+        format!("{meant}Connection: close")
     } else {
         format!("Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: {protocol}")
     };
@@ -453,6 +467,261 @@ fn mentions_and_downgrades(
 fn handle(id: Uuid, actor: u8) -> String {
     let hash = maktab_crypto::sha256(format!("{id}user{actor}").as_bytes());
     hash[..6].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Asks to end the session that `name` names, with the cookie of `actor`.
+fn sign_out(addr: &Server, actor: Option<u8>, name: Option<&str>) -> (u16, String) {
+    let cookie = actor.map_or_else(String::new, |actor| {
+        let token = base64url_encode(&[actor; 32]);
+        format!("Cookie: __Host-maktab_session={token}\r\n")
+    });
+    let name = name.map_or_else(String::new, |name| format!("live-session: {name}\r\n"));
+    let mut io = addr.connect();
+    write!(io.get_mut(), "POST /v1/live/signout HTTP/1.1\r\nHost: {HOST}\r\nOrigin: https://{HOST}\r\n{cookie}{name}Connection: close\r\nContent-Length: 0\r\n\r\n").unwrap();
+    let mut answer = String::new();
+    io.read_to_string(&mut answer).unwrap();
+    let status = answer.split_whitespace().nth(1).unwrap().parse().unwrap();
+    (status, answer.to_ascii_lowercase())
+}
+
+/// Two accounts that their providers call the same are two people: in their names, their
+/// comments and their drafts. The older name of one is worth something only while nobody shares it.
+fn namesakes_are_separate(addr: &Server, owner: &mut Client, keys: &RegionalKeyring) {
+    let tenant = Uuid::from_u128(1);
+    let actor = Uuid::from_u128(u128::from(NAMESAKE));
+    let mac = keys.mac(KeyPurpose::SessionHandle, &[&[NAMESAKE; 32]]);
+    owner
+        .batch_execute(&format!(
+            "INSERT INTO identities(id,iss,sub) VALUES ('{actor}','{PROVIDER}','user{COMMENTER}');
+             INSERT INTO org_members(tenant_id,actor_id,role,status)
+                VALUES ('{tenant}','{actor}','member','active');
+             INSERT INTO workspace_members(tenant_id,workspace_id,principal_id,kind)
+                VALUES ('{tenant}','{}','{actor}','member');
+             INSERT INTO organization_logins(tenant_id,issuer,client_id,enabled)
+                VALUES ('{tenant}','{PROVIDER}','maktab',true)",
+            Uuid::from_u128(2)
+        ))
+        .unwrap();
+    owner
+        .execute(
+            "INSERT INTO web_sessions(handle_mac,session_id,tenant_id,actor_id,issuer,sid_mac,csrf_mac,assurance,auth_time,binding_ver,idle_until,absolute_until)
+             VALUES ($1,$2,$3,$4,$5,$1,$1,2,now(),1,now()+interval '30 minutes',now()+interval '1 hour')",
+            &[
+                &mac.as_bytes().as_slice(),
+                &Uuid::from_u128(100 + u128::from(NAMESAKE)),
+                &tenant,
+                &actor,
+                &PROVIDER,
+            ],
+        )
+        .unwrap();
+
+    // With a provider of the organization, only the operator is left of our accounts.
+    let create = json!({"app":"nosos","nodes":[{"ref":"p","kind":"paragraph","text":"canary"}]});
+    let created = http(addr, COMMENTER, "/v1/live", Some(create), 201);
+    let id = response_uuid(&created, r#""id":""#);
+    let path = |leaf: &str| format!("/v1/live/{id}/{leaf}");
+    let invite = |person: u8, role: &str| {
+        let body =
+            json!({"subject":format!("user{person}"),"role":role,"expires":4102444800000_i64});
+        http(addr, COMMENTER, &path("invite"), Some(body), 200);
+    };
+    invite(COMMENTER, "commenter");
+    invite(EMPLOYEE, "commenter");
+    // The status, the account that the answer names, and what it says.
+    let meant = |actor: u8, leaf: &str, body: Option<Value>, name: Option<&str>| {
+        let (status, head, mut io) = talk_as(addr, actor, &path(leaf), body, "", name);
+        let named = head
+            .lines()
+            .find_map(|line| line.strip_prefix("live-actor: "))
+            .map(str::to_owned);
+        let mut bytes = Vec::new();
+        io.read_to_end(&mut bytes).unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        (status, named, body)
+    };
+    let name = |actor: u8| {
+        let (status, named, room) = meant(actor, "room", None, None);
+        assert_eq!(status, 200);
+        assert_eq!(room["bound"], json!(named));
+        // What browsers from before go by is as it was.
+        let person = if actor == NAMESAKE { COMMENTER } else { actor };
+        assert_eq!(room["actor"], handle(id, person));
+        // Only of the employee does that name say who it is.
+        assert_eq!(room["sole"], json!(actor == EMPLOYEE));
+        named.unwrap()
+    };
+    let (ours, theirs, employee) = (name(COMMENTER), name(NAMESAKE), name(EMPLOYEE));
+    assert_eq!(ours, handle(id, COMMENTER));
+    assert_ne!(ours, theirs);
+    assert_ne!(employee, handle(id, EMPLOYEE));
+
+    // Nobody is taken for the other, in either direction, nor by the name that both had.
+    let target = meant(COMMENTER, "projection", None, None).2["nodes"][0]["id"].clone();
+    let note = |op: u128, text: &str| {
+        json!({"id":Uuid::from_u128(op),"kind":"comment","text":text,
+            "anchor":{"target":target,"start":0,"end":0}})
+    };
+    for (actor, wrong) in [(NAMESAKE, &ours), (COMMENTER, &theirs)] {
+        for body in [None, Some(note(3000, "not in another name"))] {
+            let leaf = if body.is_some() { "comments" } else { "room" };
+            let (status, named, answer) = meant(actor, leaf, body, Some(wrong));
+            assert_eq!((status, &answer["error"]), (412, &json!("actor")));
+            assert_ne!(named.as_ref(), Some(wrong));
+        }
+    }
+    let room = |name: &str| path(&format!("room?actor={name}"));
+    assert_eq!(
+        request(addr, NAMESAKE, &room(&ours), None, "maktab.live.v1").0,
+        412
+    );
+    assert_eq!(
+        request(addr, NAMESAKE, &room(&theirs), None, "maktab.live.v1").0,
+        101
+    );
+
+    // A comment belongs to the one who wrote it. The other gets no receipt for it, and cannot
+    // settle it without the right to edit.
+    let first = note(3001, "of ours");
+    let sent = meant(COMMENTER, "comments", Some(first.clone()), Some(&ours));
+    assert_eq!(sent.0, 200);
+    assert_eq!(
+        meant(COMMENTER, "comments", Some(first.clone()), Some(&ours)),
+        sent
+    );
+    assert_eq!(
+        meant(NAMESAKE, "comments", Some(first), Some(&theirs)).0,
+        403
+    );
+    let second = note(3002, "of theirs");
+    assert_eq!(
+        meant(NAMESAKE, "comments", Some(second.clone()), Some(&theirs)).0,
+        200
+    );
+    assert_eq!(
+        meant(NAMESAKE, "comments", Some(second.clone()), Some(&theirs)).0,
+        200
+    );
+    let settle = |op: u128, thread: u128| json!({"id":Uuid::from_u128(op),"kind":"resolve","thread":Uuid::from_u128(thread),"resolved":true});
+    assert_eq!(
+        meant(NAMESAKE, "comments", Some(settle(3003, 3001)), None).0,
+        403
+    );
+    assert_eq!(
+        meant(NAMESAKE, "comments", Some(settle(3004, 3002)), None).0,
+        200
+    );
+    let shown = meant(COMMENTER, "projection", None, None).2;
+    let threads = shown["threads"].as_array().unwrap();
+    let by: Vec<&Value> = threads.iter().map(|thread| &thread["actor"]).collect();
+    assert_eq!(by, [&json!(ours), &json!(theirs)]);
+    // The number of an account stays on the server.
+    assert!(!shown.to_string().contains(&actor.to_string()));
+
+    // A comment from before, when only the name was kept. Whoever has it alone is its writer.
+    // Otherwise nobody can tell: that is no receipt, and no loss of the right to be here.
+    let older = note(3005, "of the employee");
+    assert_eq!(
+        meant(EMPLOYEE, "comments", Some(older.clone()), None).0,
+        200
+    );
+    for (op, person) in [(3005_u128, EMPLOYEE), (3002, COMMENTER)] {
+        let op = Uuid::from_u128(op).to_string();
+        let changed = owner
+            .execute(
+                "UPDATE live_documents SET policy=jsonb_set(policy,ARRAY['remarks',$2::text],to_jsonb($3::text))
+                 WHERE doc_id=$1",
+                &[&id, &op, &handle(id, person)],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+    assert_eq!(meant(EMPLOYEE, "comments", Some(older), None).0, 200);
+    for who in [NAMESAKE, COMMENTER] {
+        let (status, _, answer) = meant(who, "comments", Some(second.clone()), None);
+        assert_eq!((status, &answer["error"]), (409, &json!("writer")));
+    }
+    // So is the older name in a request: of the employee it is taken, and of no one else.
+    let former = handle(id, EMPLOYEE);
+    let (status, named, _) = meant(EMPLOYEE, "room", None, Some(&former));
+    assert_eq!((status, named), (200, Some(employee)));
+
+    // Drafts: each has a key of their own, and a request for the other's gets none.
+    invite(COMMENTER, "editor");
+    let key = |actor: u8, name: &str| meant(actor, "recovery/key", Some(json!({})), Some(name));
+    let (mine, other) = (key(COMMENTER, &ours), key(NAMESAKE, &theirs));
+    assert_eq!((mine.0, other.0), (200, 200));
+    for part in ["generation", "material"] {
+        assert_ne!(mine.2[part], other.2[part]);
+    }
+    assert_eq!(
+        (&mine.2["sole"], &other.2["sole"]),
+        (&json!(false), &json!(false))
+    );
+    assert_eq!(key(NAMESAKE, &ours).0, 412);
+    assert_eq!(key(COMMENTER, &theirs).0, 412);
+    // A browser from before those keys names nobody, and would take what was kept under the name
+    // that both have for its own. It gets none, with an answer that makes it try again later and
+    // delete nothing. The keys that others have got stay as they are.
+    for who in [COMMENTER, NAMESAKE] {
+        let (status, _, answer) = meant(who, "recovery/key", Some(json!({})), None);
+        assert_eq!((status, &answer["error"]), (409, &json!("writer")));
+        assert!(answer["material"].is_null(), "no key comes with it");
+    }
+    assert!(key(COMMENTER, &ours).2 == mine.2, "the same key again");
+    assert!(key(NAMESAKE, &theirs).2 == other.2, "the same key again");
+    // For whoever has the name alone nothing changes, whether they are named or not.
+    invite(EMPLOYEE, "editor");
+    let (status, _, alone) = meant(EMPLOYEE, "recovery/key", Some(json!({})), None);
+    assert_eq!((status, &alone["sole"]), (200, &json!(true)));
+    assert_eq!(alone["actor"], json!(former));
+    assert!(key(EMPLOYEE, &former).2 == alone, "one key for one account");
+
+    // Each session has a name of its own. The one that is named ends, and no other, although both
+    // accounts have the same subject.
+    let session = |actor: u8| {
+        let (status, head, mut io) = talk(addr, actor, "/v1/live", None, "");
+        let name = head
+            .lines()
+            .find_map(|line| line.strip_prefix("live-session: "))
+            .map(str::to_owned);
+        let mut bytes = Vec::new();
+        io.read_to_end(&mut bytes).unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        (status, name, body["subject"].clone())
+    };
+    let (one, two) = (session(COMMENTER), session(NAMESAKE));
+    assert_eq!((one.0, two.0), (200, 200));
+    assert_eq!(one.2, two.2);
+    let (stays, goes) = (one.1.unwrap(), two.1.unwrap());
+    assert_ne!(stays, goes);
+    // Nobody gets in with it, and nothing that the database keeps can be read from it.
+    assert_ne!(goes, base64url_encode(&[NAMESAKE; 32]));
+    assert_ne!(goes, base64url_encode(mac.as_bytes()));
+    for (cookie, name, refused) in [
+        (Some(NAMESAKE), None, 400),
+        (Some(NAMESAKE), Some("x"), 400),
+        (None, Some(goes.as_str()), 401),
+        (Some(COMMENTER), Some(goes.as_str()), 412),
+        (Some(NAMESAKE), Some(stays.as_str()), 412),
+    ] {
+        let (status, answer) = sign_out(addr, cookie, name);
+        assert_eq!(status, refused);
+        assert!(!answer.contains("set-cookie"));
+    }
+    assert_eq!((session(COMMENTER).0, session(NAMESAKE).0), (200, 200));
+    // Once or twice: the browser may not have heard the first answer. Its cookie is not touched,
+    // because a newer one may be there when this arrives.
+    for _ in 0..2 {
+        let (status, answer) = sign_out(addr, Some(NAMESAKE), Some(&goes));
+        assert_eq!(status, 204);
+        assert!(!answer.contains("set-cookie"));
+        assert_eq!((session(COMMENTER).0, session(NAMESAKE).0), (200, 401));
+    }
+
+    owner
+        .batch_execute("DELETE FROM organization_logins")
+        .unwrap();
 }
 
 /// The next message of this kind, whatever else comes before it.
@@ -2390,6 +2659,7 @@ fn share_edit_restart_replay_export_and_stop() {
     drafts_of_a_suspended_account_count_for_nobody(addr, dir.path(), &mut owner);
     restores_whole_or_not_at_all(addr, &mut owner);
     a_room_left_alone_outlives_its_lease(&mut owner, &config, &db);
+    namesakes_are_separate(addr, &mut owner, &config.keys);
     organization_and_audit(addr, &mut owner, &entries);
 
     let mut actor = String::new();

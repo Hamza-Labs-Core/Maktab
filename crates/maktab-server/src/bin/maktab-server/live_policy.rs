@@ -89,9 +89,29 @@ impl Visitor {
 pub(super) fn digest(value: &str) -> String {
     hex(&sha256(value.as_bytes()))
 }
-/// What others see of somebody in one document. It is another name in every document.
-pub(super) fn handle(id: Uuid, subject: &str) -> String {
-    digest(&format!("{id}{subject}"))[..12].to_owned()
+/// What others see of somebody in one document. It is another name in every document, and for
+/// each account another one: like the database, it goes by the provider and the subject. The
+/// provider is left out if it is ours, so those names are as they always were. No subject has a
+/// zero in it, for the database takes none.
+pub(super) fn handle(id: Uuid, issuer: Option<&str>, subject: &str) -> String {
+    let name = match issuer {
+        None => format!("{id}{subject}"),
+        Some(issuer) => format!("{id}\0{issuer}\0{subject}"),
+    };
+    digest(&name)[..12].to_owned()
+}
+pub(super) fn name_of(id: Uuid, who: &auth::Account) -> String {
+    handle(id, who.issuer.as_deref(), &who.subject)
+}
+/// The name from before it told providers apart. Browsers have kept edits under it, and comments
+/// of then have it. Alone it says who somebody is only if the subject is `sole`.
+pub(super) fn former(id: Uuid, who: &auth::Account) -> String {
+    handle(id, None, &who.subject)
+}
+/// Whom a request is meant for, if it says so.
+pub(super) fn meant(head: &RequestHead) -> Result<Option<&str>> {
+    let named = head.single_header(ACTOR).map_err(|_| INVALID)?;
+    Ok(named.or_else(|| head.query()?.strip_prefix("actor=")))
 }
 /// Only the keys that a request may have.
 pub(super) fn only(body: &Value, keys: &[&str]) -> Result<()> {
@@ -151,9 +171,48 @@ fn policy(row: &Access) -> Result<Value> {
     serde_json::from_str(&row.policy).map_err(|_| BUSY)
 }
 impl Store {
+    /// Whether whoever is signed in is the one that the request is meant for.
+    fn bound(&self, id: Uuid, meant: &str, account: Option<&auth::Account>) -> Result<()> {
+        let who = account.ok_or(LOGIN)?;
+        if name_of(id, who) == meant || former(id, who) == meant && self.sole(&who.subject)? {
+            return Ok(());
+        }
+        Err(OTHER)
+    }
+
+    /// Whether an entry of `remarks` is of this account. Those of now have its number. An older
+    /// one has the former name, and if two accounts share that nobody can tell.
+    fn wrote(&self, id: Uuid, who: &auth::Account, author: &str) -> Result<bool> {
+        if author == who.actor.0.to_string() {
+            return Ok(true);
+        }
+        if author != former(id, who) {
+            return Ok(false);
+        }
+        match self.sole(&who.subject)? {
+            true => Ok(true),
+            false => Err(Failure(409, "writer")),
+        }
+    }
+
     pub(super) fn visitor(&self, id: Uuid, head: &RequestHead) -> Result<Visitor> {
         let account = self.account(head)?;
-        let ticket = read_cookie(head, &format!("__Host-live_{id}")).map_err(|_| DENIED)?;
+        self.visit(id, head, account)
+    }
+
+    /// The same for an account that was looked up already.
+    pub(super) fn visit(
+        &self,
+        id: Uuid,
+        head: &RequestHead,
+        account: Option<auth::Account>,
+    ) -> Result<Visitor> {
+        let mut ticket = read_cookie(head, &format!("__Host-live_{id}")).map_err(|_| DENIED)?;
+        if let Some(name) = meant(head)? {
+            self.bound(id, name, account.as_ref())?;
+            // A link is not that account.
+            ticket = None;
+        }
         if account.is_none() && ticket.is_none() {
             return Err(DENIED);
         }
@@ -161,8 +220,8 @@ impl Store {
         let access = self.drive(actor, |tx| Ok(tx.live_access(id, actor, false)?))?;
         let meta = policy(&access)?;
         let account = account.filter(|_| access.role.is_some());
-        let (role, subject) = if let (Some(role), Some(user)) = (access.role, &account) {
-            (role, user.subject.as_str())
+        let (role, actor) = if let (Some(role), Some(user)) = (access.role, &account) {
+            (role, name_of(id, user))
         } else {
             let token = ticket.ok_or(DENIED)?;
             let entry = &meta["tickets"][digest(token)];
@@ -171,11 +230,11 @@ impl Store {
             if !future(entry) || !future(&meta["links"][link]) || self.closed()? {
                 return Err(DENIED);
             }
-            (DocumentRole::Viewer, token)
+            (DocumentRole::Viewer, handle(id, None, token))
         };
         Ok(Visitor {
             role,
-            actor: handle(id, subject),
+            actor,
             history: account.is_some() && (edits(role) || meta["history"] == true),
             account,
             access,
@@ -428,7 +487,8 @@ impl Store {
         let names = self.subjects(&roles.iter().map(|(actor, _)| actor.0).collect::<Vec<_>>())?;
         let mut people = Vec::new();
         for (actor, role) in roles {
-            let (Some(subject), false) = (names.get(&actor), role == DocumentRole::Owner) else {
+            let (Some((_, subject)), false) = (names.get(&actor), role == DocumentRole::Owner)
+            else {
                 continue;
             };
             let key = actor.0.to_string();
@@ -481,6 +541,42 @@ impl Store {
         serde_json::from_slice(raw.expose()).map_err(|_| BUSY)
     }
 
+    /// The threads for somebody in the room. What they wrote under their former name shows the
+    /// one of now, so that it is still theirs.
+    pub(super) fn discussion(&self, id: Uuid, who: &Visitor) -> Result<Value> {
+        let mut threads = self.threads(id, &who.access)?;
+        let Some(user) = who.account.as_ref().filter(|user| user.issuer.is_some()) else {
+            return Ok(threads);
+        };
+        let old = json!(former(id, user));
+        let mut mine: Vec<&mut Value> = Vec::new();
+        for thread in threads.as_array_mut().into_iter().flatten() {
+            let Some(thread) = thread.as_object_mut() else {
+                continue;
+            };
+            for (key, value) in thread {
+                match key.as_str() {
+                    "actor" => mine.push(value),
+                    "replies" => mine.extend(
+                        value
+                            .as_array_mut()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|reply| reply.get_mut("actor")),
+                    ),
+                    _ => {}
+                }
+            }
+        }
+        mine.retain(|name| **name == old);
+        if !mine.is_empty() && self.sole(&user.subject)? {
+            for name in mine {
+                *name = json!(who.actor);
+            }
+        }
+        Ok(threads)
+    }
+
     /// Whom a comment names, of the people of this document and nobody else: a directory that
     /// answers to any name could be searched through comments.
     fn named(&self, id: Uuid, author: ActorId, body: &Value) -> Result<Vec<ActorId>> {
@@ -493,13 +589,15 @@ impl Store {
         }
         let people = self.drive(author, |tx| Ok(tx.live_people(id)?))?;
         // By the account id, or by the name that the panel shows for somebody.
-        let called = |subject: &str| {
-            names.contains(&subject) || names.contains(&handle(id, subject).as_str())
+        let called = |issuer: Option<&str>, subject: &str| {
+            names.contains(&subject) || names.contains(&handle(id, issuer, subject).as_str())
         };
         Ok(self
             .subjects(&people)?
             .into_iter()
-            .filter(|(person, subject)| *person != author && called(subject))
+            .filter(|(person, (issuer, subject))| {
+                *person != author && called(issuer.as_deref(), subject)
+            })
             .map(|(person, _)| person)
             .collect())
     }
@@ -511,7 +609,8 @@ impl Store {
         body: &Value,
         doc: &SemanticDoc,
     ) -> Result<(Response, Option<history::Mention>)> {
-        let user = who.account.as_ref().ok_or(DENIED)?.actor;
+        let account = who.account.as_ref().ok_or(DENIED)?;
+        let user = account.actor;
         if who.role == DocumentRole::Viewer {
             return Err(DENIED);
         }
@@ -546,7 +645,7 @@ impl Store {
             let list = threads.as_array_mut().ok_or(BUSY)?;
             let actor = &who.actor;
             if let Some(prior) = meta["remarks"].get(op.to_string()) {
-                return if prior.as_str() == Some(actor.as_str()) {
+                return if self.wrote(id, account, prior.as_str().unwrap_or_default())? {
                     Ok(json_reply(200, json!({"rev":revision(notes_rev)})))
                 } else {
                     Err(DENIED)
@@ -597,8 +696,10 @@ impl Store {
                         replies.push(json!({"id":op,"actor":actor,"text":text()?}));
                     } else {
                         let accepted = body["accepted"] == true;
+                        let key = body["thread"].as_str().unwrap_or_default();
+                        let author = meta["remarks"][key].as_str().or(entry["actor"].as_str());
                         if !edits(who.role)
-                            && (accepted || entry["actor"].as_str() != Some(actor.as_str()))
+                            && (accepted || !self.wrote(id, account, author.unwrap_or_default())?)
                         {
                             return Err(DENIED);
                         }
@@ -608,7 +709,8 @@ impl Store {
                 }
                 _ => return Err(INVALID),
             }
-            meta["remarks"][op.to_string()] = json!(actor);
+            // Names can be shared. This stays on the server.
+            meta["remarks"][op.to_string()] = json!(user.0);
             let next = notes_rev.checked_add(1).ok_or(LIMIT)?;
             meta["notes_rev"] = json!(next);
             let data = threads.to_string();
@@ -657,6 +759,23 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_of_one_account() {
+        let (id, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let names = [
+            handle(id, None, "same"),
+            handle(id, Some("https://one.example"), "same"),
+            handle(id, Some("https://two.example"), "same"),
+            handle(other, Some("https://one.example"), "same"),
+        ];
+        for (n, name) in names.iter().enumerate() {
+            assert_eq!(name.len(), 12);
+            assert!(!names[..n].contains(name));
+        }
+        // Accounts of ours have the name that browsers know already.
+        assert_eq!(names[0], digest(&format!("{id}same"))[..12]);
+    }
 
     #[test]
     fn expiries_fit_the_browser_and_database() {

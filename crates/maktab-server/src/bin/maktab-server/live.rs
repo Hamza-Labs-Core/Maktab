@@ -99,6 +99,13 @@ const DENIED: Failure = Failure(403, "denied");
 const INVALID: Failure = Failure(400, "invalid");
 const LIMIT: Failure = Failure(413, "limit");
 const CHANGED: Failure = Failure(409, "changed");
+const LOGIN: Failure = Failure(401, "login");
+/// The request is meant for another account than the one that is signed in.
+const OTHER: Failure = Failure(412, "actor");
+/// In a request, whom it is meant for. In an answer, the account that it was given to. So a
+/// browser whose account changes meanwhile writes nothing in another name, and knows whom a
+/// refusal was about.
+const ACTOR: &str = "live-actor";
 type Result<T> = std::result::Result<T, Failure>;
 impl From<postgres::Error> for Failure {
     fn from(_: postgres::Error) -> Self {
@@ -453,7 +460,7 @@ impl Socket {
         {
             Ok(frames) => frames,
             Err(e) => vec![Frame::close(match e.0 {
-                403 => 4003,
+                401 | 403 => 4003,
                 409 => 4001,
                 400 => 4002,
                 _ => 1011,
@@ -468,7 +475,10 @@ fn route(method: &str, path: &str) -> Option<Uuid> {
         (
             "GET",
             "/v1/live" | "/v1/live/login" | "/v1/live/callback" | ORGANIZATION | AUDIT | AUDIT_LIVE
-        ) | ("POST", "/v1/live" | "/v1/live/logout" | ORGANIZATION)
+        ) | (
+            "POST",
+            "/v1/live" | "/v1/live/logout" | "/v1/live/signout" | ORGANIZATION
+        )
     ) {
         return Some(Uuid::nil());
     }
@@ -534,6 +544,8 @@ fn answers(path: &str, query: &str) -> bool {
         _ => match path.rsplit('/').next() {
             Some("versions") => &["rev", "before"],
             Some("mentions") => &["cursor"],
+            // A browser cannot give a socket the header.
+            Some("room") => &["actor"],
             _ => &[],
         },
     };
@@ -557,9 +569,8 @@ fn http_outcome(req: &Request) -> fn(u16) {
     let path = req.uri().path();
     match (req.method().as_str(), path) {
         ("POST", "/v1/live") => outcome!("live.room.create"),
-        ("GET", "/v1/live/login" | "/v1/live/callback") | ("POST", "/v1/live/logout") => {
-            auth::outcome_for(path)
-        }
+        ("GET", "/v1/live/login" | "/v1/live/callback")
+        | ("POST", "/v1/live/logout" | "/v1/live/signout") => auth::outcome_for(path),
         ("POST", _) if path.starts_with("/v1/live/") => policy::outcome_for(path),
         _ => |_| {},
     }
@@ -695,7 +706,7 @@ impl RoomRegistry {
         };
         if post
             && !recovery
-            && path != "/v1/live/logout"
+            && !matches!(path, "/v1/live/logout" | "/v1/live/signout")
             && head.single_header("content-type").ok().flatten() != Some("application/json")
         {
             return Err(INVALID);
@@ -713,14 +724,13 @@ impl RoomRegistry {
                     AUDIT | AUDIT_LIVE => return store.audit(&head),
                     _ => return store.oidc(&head),
                 }
-                let account = store.account(&head)?.ok_or(Failure(401, "login"))?;
+                let account = store.account(&head)?.ok_or(LOGIN)?;
                 if post {
                     store.create(account.actor, &data)
                 } else {
-                    Ok(json_reply(
-                        200,
-                        json!({"subject":account.subject,"originalUploadFormats":[]}),
-                    ))
+                    let session = store.session_name(&head)?.ok_or(LOGIN)?;
+                    let known = json!({"subject":account.subject,"originalUploadFormats":[]});
+                    header(json_reply(200, known), auth::SESSION, &session)
                 }
             })
             .await
@@ -732,6 +742,26 @@ impl RoomRegistry {
 
 impl Runtime {
     fn http(&mut self, id: Uuid, head: RequestHead, data: &[u8]) -> Result<Response> {
+        if head.path().starts_with("/s/") || recovery::asked(head.path()).is_some() {
+            return self.answer(id, head, data, None);
+        }
+        let account = self.store.account(&head)?;
+        let name = account.as_ref().map(|a| policy::name_of(id, a));
+        let response = self.answer(id, head, data, account).unwrap_or_else(error);
+        match name {
+            Some(name) => header(response, ACTOR, &name),
+            None => Ok(response),
+        }
+    }
+
+    /// `account` is who asks. Nobody else is looked up, or the name on the answer could be wrong.
+    fn answer(
+        &mut self,
+        id: Uuid,
+        head: RequestHead,
+        data: &[u8],
+        account: Option<auth::Account>,
+    ) -> Result<Response> {
         let body = || {
             serde_json::from_slice::<Value>(data)
                 .ok()
@@ -753,7 +783,8 @@ impl Runtime {
         if let Some(rest) = recovery::asked(head.path()) {
             return store.recover(id, &head, rest, data);
         }
-        let mut visitor = store.visitor(id, &head)?;
+        let asking = account.as_ref().map(|a| a.id);
+        let mut visitor = store.visit(id, &head, account)?;
         let leaf = head.path().rsplit('/').next().ok_or(INVALID)?;
         let post = head.method == Method::Post;
         if matches!(leaf, "invite" | "link" | "stop" | "revoke" | "access") {
@@ -771,7 +802,11 @@ impl Runtime {
         }
         let store = store.clone();
         if self.reopen(id)? {
-            visitor = store.visitor(id, &head)?;
+            let account = store.account(&head)?;
+            if account.as_ref().map(|a| a.id) != asking {
+                return Err(CHANGED);
+            }
+            visitor = store.visit(id, &head, account)?;
         }
         let room = self.room(id)?;
         let actor = &room.actor;
@@ -829,14 +864,25 @@ impl Runtime {
         };
         let doc = actor.project()?;
         if leaf == "room" {
+            // `bound` is the account. Browsers from before it go by `actor`, also for the edits
+            // that they have kept, so that one stays as it was. It proves whose they are only if
+            // it is `sole`.
+            let bound = visitor.account.as_ref().map(|_| visitor.actor.clone());
+            let (actor_name, sole) = match &visitor.account {
+                Some(account) => (
+                    policy::former(id, account),
+                    Some(store.sole(&account.subject)?),
+                ),
+                None => (visitor.actor, None),
+            };
             return Ok(json_reply(
                 200,
                 json!({
                     "role":role, "waiting":waiting, "rev":rev, "app":model::surface(&doc)?,
                     // An offer names the policy of the log. The others learn of the owner's.
                     "policy_rev":if edits(role) { actor.room().policy_rev } else { visitor.policy_rev },
-                    "actor":visitor.actor, "history":visitor.history,
-                    "account":visitor.account.is_some()
+                    "actor":actor_name, "history":visitor.history,
+                    "account":bound.is_some(), "bound":bound, "sole":sole
                 }),
             ));
         }
@@ -850,7 +896,7 @@ impl Runtime {
             }
             return Ok(response);
         }
-        let threads = store.threads(id, &visitor.access)?;
+        let threads = store.discussion(id, &visitor)?;
         Ok(json_reply(
             200,
             model::projection(&doc, role, rev, threads)?,
@@ -1110,6 +1156,9 @@ mod tests {
             ("conflicts", true),
             ("access", true),
             ("room?rev=1", false),
+            ("room?actor=0123456789ab", true),
+            ("room?actor=0123456789ab&rev=1", false),
+            ("projection?actor=0123456789ab", false),
             ("restore", false),
             ("settle", false),
             ("unknown", false),
@@ -1183,6 +1232,7 @@ mod tests {
             ("GET", "/login", "live.oidc.login", 302),
             ("GET", "/callback?code=canary", "live.oidc.callback", 403),
             ("POST", "/logout", "live.oidc.logout", 204),
+            ("POST", "/signout", "live.oidc.logout", 412),
             ("GET", "/room", "live.ws.upgrade", 101),
             ("GET", "/room", "live.ws.upgrade", 400),
         ];
@@ -1210,6 +1260,7 @@ mod tests {
                     .uri(format!("/v1/live{doc}{leaf}"))
                     .method(method)
                     .header("cookie", "session=canary")
+                    .header("live-session", "canary")
                     .header("sec-websocket-key", "canary");
                 if leaf == "/room" {
                     req = req.header("upgrade", "websocket");

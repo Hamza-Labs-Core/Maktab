@@ -327,7 +327,7 @@ impl Room {
                         rev: clash.rev,
                         actor: names
                             .get(&clash.actor)
-                            .map(|subject| handle(id, subject))
+                            .map(|(issuer, subject)| handle(id, issuer.as_deref(), subject))
                             .unwrap_or_default(),
                         target: clash.target,
                         cell: clash.cell,
@@ -468,7 +468,8 @@ impl Room {
                 let people: Vec<Value> = roles
                     .into_iter()
                     .filter_map(|(actor, role)| {
-                        let handle = handle(id, names.get(&actor)?);
+                        let (issuer, subject) = names.get(&actor)?;
+                        let handle = handle(id, issuer.as_deref(), subject);
                         let online = self.peers.values().any(|peer| peer.name == handle);
                         Some(
                             json!({"handle":handle,"role":role,"you":actor==account.actor,
