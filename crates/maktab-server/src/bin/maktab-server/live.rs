@@ -735,7 +735,7 @@ impl RoomRegistry {
                         let session = store.session_name(&head)?.ok_or(LOGIN)?;
                         let known = json!({"subject":account.subject,"account":name,
                             "originalUploadFormats":[]});
-                        Ok(header(json_reply(200, known), auth::SESSION, &session))
+                        header(json_reply(200, known), auth::SESSION, &session)
                     }
                 };
                 header(answer.unwrap_or_else(error), ACTOR, &name)
