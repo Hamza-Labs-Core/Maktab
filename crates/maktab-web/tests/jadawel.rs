@@ -1702,7 +1702,7 @@ fn a_refused_fill_names_the_merged_cells_in_both_languages() {
 }
 
 #[test]
-fn specific_refusals_take_priority_over_generic_clipboard_messages() {
+fn specific_refusals_take_priority_over_generic_range_messages() {
     use maktab_protocol::web::sheet::SheetRange;
     let at = CellRef::new(1, 1, 2);
     let date = CivilDate::new(2026, 6, 15).unwrap();
@@ -1718,6 +1718,15 @@ fn specific_refusals_take_priority_over_generic_clipboard_messages() {
     let paste = GridEdit::Paste {
         at,
         text: "50".into(),
+        date,
+    };
+    let table = GridEdit::CreateTable {
+        source: SheetRange {
+            sheet: at.sheet,
+            range: GridRange::spanning((0, 0), (1, 2)),
+        },
+        header_row: true,
+        before: [3; 32],
         date,
     };
     for (locale, change, select, unchanged) in [
@@ -1746,7 +1755,16 @@ fn specific_refusals_take_priority_over_generic_clipboard_messages() {
             s.sheet_clipboard_failed
         );
         assert!(message(WebErrorCode::MoveResults, &moving).contains(select));
-        for edit in [&moving, &paste] {
+        assert_eq!(message(WebErrorCode::Limit, &table), s.sheet_table_limit);
+        assert_eq!(
+            message(WebErrorCode::Unsupported, &table),
+            s.sheet_table_refused
+        );
+        assert_eq!(
+            message(WebErrorCode::Permission, &table),
+            s.sheet_protected_edit_refused
+        );
+        for edit in [&moving, &paste, &table] {
             assert!(message(WebErrorCode::InputSpill, edit).contains(change));
             assert!(message(WebErrorCode::ResultsUnclear, edit).contains(unchanged));
         }
@@ -2766,6 +2784,49 @@ fn clipboard_reads_wait_for_edits_and_navigation_and_cancel_on_refusal() {
     assert_eq!(k.acked(), [Sync]);
     assert!(k.show("", None).is_empty());
     assert!(!k.grid.is_waiting());
+}
+
+#[test]
+fn a_table_confirmation_is_bound_to_the_displayed_worker_selection() {
+    let mut k = Keyboard::at(4, 3, false);
+    k.grid.select_cell(1, 2, true);
+    assert!(k.grid.table_selection(&k.formula).is_none());
+    k.show("", None);
+    let selected = k.grid.table_selection(&k.formula).unwrap();
+    assert_eq!(selected.source.range, GridRange::spanning((1, 2), (4, 3)));
+    k.grid.select_cell(0, 0, false);
+    k.show("", None);
+    assert_eq!(
+        k.grid.create_table(&mut k.formula, selected, true, k.date),
+        [SheetEffect::TableRefused]
+    );
+    let single = k.grid.table_selection(&k.formula).unwrap();
+    assert_eq!(
+        k.grid.create_table(&mut k.formula, single, true, k.date),
+        [SheetEffect::TableRefused]
+    );
+    assert_eq!(
+        k.grid.create_table(&mut k.formula, single, false, k.date),
+        [
+            SheetEffect::Apply(GridEdit::CreateTable {
+                source: single.source,
+                header_row: false,
+                before: [3; 32],
+                date: k.date,
+            }),
+            SheetEffect::Sync,
+        ]
+    );
+    assert!(k.grid.table_selection(&k.formula).is_none());
+    assert_eq!(k.press(SheetKey::ctrl("z")), [SheetEffect::Held]);
+    k.grid.on_worker_restarted();
+    assert!(!k.grid.is_waiting());
+    k.grid.set_edit_state(&mut k.formula, false, false);
+    k.show("", None);
+    assert_eq!(
+        k.grid.create_table(&mut k.formula, single, false, k.date),
+        [SheetEffect::TableRefused]
+    );
 }
 
 #[test]

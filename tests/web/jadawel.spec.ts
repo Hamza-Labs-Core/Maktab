@@ -227,6 +227,7 @@ for (const engine of [chromium, firefox, webkit]) {
       await page.locator('#sheetTabs [data-sheet-tab="2"]').click();
       await page.locator('#jadawelWorkspace[data-sheet-protected="true"][data-sheet-editable="false"]').waitFor();
       await page.locator("#sheetProtectedBanner").waitFor();
+      assert.ok(await page.locator("#sheetTableBtn").isDisabled());
       await page.locator("#sheetExportCsv").click();
       await page.locator("#sheetCsvConfirmDialog").waitFor();
       const csvBuf = await downloadClick(page, "#sheetCsvConfirmBtn");
@@ -990,6 +991,99 @@ for (const engine of [chromium, firefox, webkit]) {
       await settled(page);
       await closeDoc(page, true);
     }
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " Jadawel: confirm a reversed table range, undo, recover and reopen", async (t) => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin, false);
+    const grid = page.locator("#jadawelGrid");
+    const open = page.locator("#sheetTableBtn");
+    const dialog = page.locator("#sheetTableDialog");
+    const headers = page.locator("#sheetTableHeaders");
+    const create = page.locator("#sheetTableCreate");
+    const select = async () => {
+      await goTo(page, "C10");
+      await grid.press("Shift+ArrowUp");
+      await grid.press("Shift+ArrowUp");
+      await grid.press("Shift+ArrowLeft");
+      await settled(page);
+      await open.click();
+      await dialog.waitFor();
+      assert.equal(await page.locator("#sheetTableRange").textContent(), "B8:C10");
+    };
+    const tables = (bytes: Buffer) => [...unzip(bytes)]
+      .filter(([part]) => /^xl\/tables\/[^/]+\.xml$/.test(part))
+      .map(([, xml]) => xml.toString());
+    await setLang(page, "en");
+    await openSheet(page, "table.xlsx", XLSX_MIME, buildRoomXlsx());
+    await settled(page);
+    assert.equal(await open.getAttribute("aria-label"), "Create table");
+    await open.click();
+    assert.ok(await headers.isDisabled());
+    assert.ok(!await headers.isChecked());
+    await page.locator("#sheetTableCancel").click();
+    await select();
+    await headers.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    assert.ok(await page.locator("#sheetUndoBtn").isDisabled());
+
+    // An old confirmation cannot follow the selection to a different range.
+    await select();
+    await goTo(page, "B8");
+    await dialog.waitFor({ state: "detached" });
+    await pasteText(page, "Item\tPrice\nTea\t12\nCoffee\t18");
+    await settled(page);
+    await select();
+    assert.ok(await headers.isChecked());
+    const resume = await holdWorker(page);
+    await create.click();
+    assert.equal(await page.getByText(/Table created\./).count(), 0);
+    assert.ok(await resume() > 0);
+    await page.waitForFunction(() => document.body.innerText.includes("Table created."));
+    await settled(page);
+    await holdWorker(page);
+    await grid.press("Control+ArrowUp");
+    assert.ok(await page.evaluate(() => (window as unknown as { __break: () => number }).__break()) > 0);
+    await page.locator('#enginePanel[data-engine-generation="2"][data-engine-status="ready"]').waitFor();
+    await settled(page);
+    const save = () => downloadClick(page, "#btnSaveTop");
+    const made = tables(await save());
+    assert.equal(made.length, 1);
+    assert.match(made[0]!, /<table [^>]*ref="B8:C10"/);
+    assert.match(made[0]!, /<tableColumn [^>]*name="Price"/);
+    await page.locator("#sheetUndoBtn").click();
+    await settled(page);
+    assert.deepEqual(tables(await save()), []);
+    await goTo(page, "C10");
+    await settled(page);
+    assert.equal(await page.locator("#grid-cell-r9-c2").textContent(), "18");
+    await page.locator("#sheetRedoBtn").click();
+    await settled(page);
+    const saved = await save();
+    assert.deepEqual(tables(saved), made);
+    await closeDoc(page, true);
+
+    await setLang(page, "ar");
+    await openSheet(page, "reopened.xlsx", XLSX_MIME, saved);
+    await select();
+    assert.equal(await open.getAttribute("aria-label"), "إنشاء جدول");
+    await create.click();
+    await page.waitForFunction(() => document.body.innerText.includes("لم يُنشأ الجدول"));
+    await settled(page);
+    assert.ok(await page.locator("#sheetUndoBtn").isDisabled());
+    await goTo(page, "E9");
+    await grid.press("Shift+ArrowUp");
+    await settled(page);
+    await open.click();
+    await headers.uncheck();
+    await create.click();
+    await settled(page);
+    const both = tables(await save());
+    assert.equal(both.length, 2);
+    assert.ok(both.some(xml => /<table [^>]*ref="E8:E9"[^>]*headerRowCount="0"/.test(xml)));
     assert.deepEqual(errors, []);
   });
 

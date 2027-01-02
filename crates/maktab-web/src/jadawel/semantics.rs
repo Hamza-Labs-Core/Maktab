@@ -336,6 +336,11 @@ pub fn sheet_edit_refusal(
         },
         _ if matches!(edit, Some(GridEdit::Paste { .. })) => s.sheet_paste_refused.clone(),
         WebErrorCode::Permission => s.sheet_protected_edit_refused.clone(),
+        _ if matches!(edit, Some(GridEdit::CreateTable { .. })) => match code {
+            WebErrorCode::Limit => s.sheet_table_limit.clone(),
+            WebErrorCode::Conflict => s.sheet_busy.clone(),
+            _ => s.sheet_table_refused.clone(),
+        },
         WebErrorCode::MergeSize => s.sheet_fill_merge_refused.clone(),
         _ => s.save_failed.clone(),
     }

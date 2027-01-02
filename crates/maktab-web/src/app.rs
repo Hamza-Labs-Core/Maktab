@@ -1069,6 +1069,8 @@ pub fn AppShell() -> impl IntoView {
                 }
                 SheetEffect::Busy => say(|s| &s.sheet_busy),
                 SheetEffect::PasteRefused => say(|s| &s.sheet_paste_refused),
+                SheetEffect::TableRefused => say(|s| &s.sheet_table_refused),
+                SheetEffect::TableLimit => say(|s| &s.sheet_table_limit),
                 SheetEffect::Dropped(dropped) => {
                     // A save that was dropped has a notice of its own above the sheet.
                     if dropped.steps() > 0 {
@@ -1267,6 +1269,9 @@ pub fn AppShell() -> impl IntoView {
                 settle_sheet();
             }
             SheetHostEvent::Clipboard(id, text) => clipboard.answer(id, text),
+            SheetHostEvent::TableCreated => {
+                say_as(text_now(strings, |s| &s.sheet_table_created), false)
+            }
             SheetHostEvent::Cell(detail) => {
                 sheet_grid.with_untracked(|g| {
                     if g.active_cell() == detail.at {

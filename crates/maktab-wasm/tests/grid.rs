@@ -1370,6 +1370,122 @@ fn a_refused_destination_keeps_source_destination_and_history() {
 }
 
 #[test]
+fn a_reversed_selection_becomes_one_regular_table_and_round_trips() {
+    for header_row in [true, false] {
+        let mut rig = open_sheet(sheet_with(&[], &[]));
+        assert!(matches!(
+            grid_edit(&mut rig, 1, paste("Key\tAmount\nx\t42\ny\t50")),
+            Reply::Applied { .. }
+        ));
+        let view = |rig: &mut Rig| sync(rig, a1("B3"), a1("A1"));
+        let before = view(&mut rig);
+        assert_eq!(before.selection, source("A1", "B3").range);
+        let create = |fingerprint| GridEdit::CreateTable {
+            source: SheetRange {
+                sheet: before.sheet,
+                range: before.selection,
+            },
+            header_row,
+            before: fingerprint,
+            date: CivilDate::new(2026, 6, 15).unwrap(),
+        };
+        let applied = grid_edit(&mut rig, 2, create(before.fingerprint));
+        assert!(matches!(applied, Reply::Applied { next: 2, .. }));
+        assert_eq!(grid_edit(&mut rig, 2, create(before.fingerprint)), applied);
+        let made = view(&mut rig);
+        assert_ne!(made.fingerprint, before.fingerprint);
+        assert!(made.can_undo && !made.can_redo);
+        assert!(matches!(
+            grid_edit(&mut rig, 3, create(before.fingerprint)),
+            Reply::Failed {
+                code: WebErrorCode::Conflict,
+                ..
+            }
+        ));
+        assert_eq!(view(&mut rig), made);
+        assert!(matches!(
+            grid_edit(&mut rig, 4, GridEdit::Undo),
+            Reply::Applied { .. }
+        ));
+        let undone = view(&mut rig);
+        assert_eq!(undone.fingerprint, before.fingerprint);
+        assert!(undone.can_redo);
+        assert!(matches!(
+            grid_edit(&mut rig, 5, GridEdit::Redo { date: None }),
+            Reply::Applied { .. }
+        ));
+        assert_eq!(view(&mut rig), made);
+        let (_, Payload::Bytes(saved)) = rig.send(Request::Export(LocalFormat::Xlsx), None) else {
+            panic!("expected XLSX");
+        };
+        let book = jadawel_core::parser::parse_bytes(
+            &saved,
+            Some("table.xlsx"),
+            &SecurityLimits::default(),
+        )
+        .unwrap();
+        let [table] = book.sheets[0].tables.as_slice() else {
+            panic!("expected one regular table");
+        };
+        assert_eq!(table.range, span("A1:B3"));
+        assert_eq!(table.header_row, header_row);
+        assert_eq!(table.autofilter.is_some(), header_row);
+        if header_row {
+            assert_eq!(table.columns[1].name, "Amount");
+        }
+        let mut reopened = open_xlsx(&saved);
+        let original = view(&mut reopened);
+        assert_eq!(original.active_raw, "50");
+        assert!(matches!(
+            grid_edit(&mut reopened, 1, create(original.fingerprint)),
+            Reply::Failed {
+                code: WebErrorCode::Unsupported,
+                ..
+            }
+        ));
+        assert_eq!(view(&mut reopened), original);
+    }
+}
+
+#[test]
+fn unsafe_table_headers_and_ranges_leave_cells_history_and_cached_results_alone() {
+    let refuse = |mut rig: Rig, first: &str, last: &str, code| {
+        let view = |rig: &mut Rig| sync(rig, a1(first), a1(last));
+        let before = view(&mut rig);
+        let edit = GridEdit::CreateTable {
+            source: source(first, last),
+            header_row: true,
+            before: before.fingerprint,
+            date: CivilDate::new(2026, 6, 15).unwrap(),
+        };
+        let reply = grid_edit(&mut rig, 1, edit);
+        assert!(
+            matches!(reply, Reply::Failed { code: why, .. } if why == code),
+            "{reply:?}"
+        );
+        assert_eq!(rig.rev, 0);
+        assert_eq!(view(&mut rig), before);
+    };
+    let mut protected = sheet_with(&["A1:B2"], &[]);
+    protected.protected = true;
+    refuse(open_sheet(protected), "A1", "B2", WebErrorCode::Permission);
+    refuse(
+        open_sheet(sheet_with(&[], &[])),
+        "A1",
+        "B1",
+        WebErrorCode::Unsupported,
+    );
+    refuse(
+        open_sheet(sheet_with(&[], &["A1:B1"])),
+        "A1",
+        "B2",
+        WebErrorCode::Unsupported,
+    );
+    refuse(open_manual_spill(), "C1", "C3", WebErrorCode::Unsupported);
+    refuse(open_manual_spill(), "C2", "C3", WebErrorCode::InputSpill);
+}
+
+#[test]
 fn table_and_filter_headers_cannot_be_moved_or_overwritten() {
     for table in [false, true] {
         let mut edit = jadawel_core::edit::EditSession::new_blank(false);
@@ -1385,6 +1501,20 @@ fn table_and_filter_headers_cannot_be_moved_or_overwritten() {
         }
         let mut rig = open_xlsx(&write_xlsx(edit.workbook()).unwrap());
         let before = sync(&mut rig, a1("A1"), a1("A1"));
+        let overlapping = GridEdit::CreateTable {
+            source: source("A1", "B3"),
+            header_row: false,
+            before: before.fingerprint,
+            date: CivilDate::new(2026, 6, 15).unwrap(),
+        };
+        assert!(matches!(
+            grid_edit(&mut rig, 3, overlapping),
+            Reply::Failed {
+                code: WebErrorCode::Unsupported,
+                ..
+            }
+        ));
+        assert_eq!(sync(&mut rig, a1("A1"), a1("A1")), before);
         for (id, from, to, text) in [(1, "A1", "D1", "Item"), (2, "D1", "A1", "50")] {
             assert!(matches!(
                 cut_one(&mut rig, id, from, to, text),

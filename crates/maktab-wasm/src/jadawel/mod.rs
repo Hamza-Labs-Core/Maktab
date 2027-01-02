@@ -37,6 +37,7 @@ use jadawel_core::model::{
 use jadawel_core::parser::parse_bytes;
 use jadawel_core::security::SecurityLimits;
 use jadawel_core::write::{write_delimited, write_xlsx, CsvExportOptions};
+use jadawel_core::TableCreateOptions;
 use jadawel_render::{FontRegistry, NososShaper, PictureLimits, RenderTheme, Renderer};
 use maktab_protocol::web::frame::{
     Command, Meta, Op, Point, Viewport, Window, MAX_COMMAND_TEXT_BYTES,
@@ -166,6 +167,19 @@ pub fn workbook_fingerprint(
         size(sheet.rows.len() as u32, None, false);
         for (&row, spec) in &sheet.rows {
             size(row, spec.height_px, spec.fitted);
+        }
+        // A headerless table can change no cells at all. Include tables made by
+        // edits, keeping the original fingerprint for legacy journals (imported
+        // XLSX tables have a raw part and are already bound to the source file).
+        for table in sheet.tables.iter().filter(|t| t.raw_part.is_none()) {
+            let r = table.range;
+            buf.extend_from_slice(b"table");
+            for n in [table.id, r.start_row, r.start_col, r.end_row, r.end_col] {
+                buf.extend_from_slice(&n.to_le_bytes());
+            }
+            buf.push(u8::from(table.header_row));
+            buf.extend_from_slice(&(table.name.len() as u64).to_le_bytes());
+            buf.extend_from_slice(table.name.as_bytes());
         }
         buf.extend_from_slice(&(sheet.cells.len() as u64).to_le_bytes());
         for (&(r, c), cell) in &sheet.cells {
@@ -550,7 +564,7 @@ impl JadawelSession {
         }
         let r = source.range;
         let area = MergedRange::clamped(r.start_row, r.start_col, r.end_row, r.end_col);
-        self.move_step(date, &|edit| {
+        self.checked_step(date, &|edit| {
             edit.set_civil_date(Some(date));
             let result = edit.move_range(from, area, to, (row, col));
             edit.set_civil_date(None);
@@ -563,7 +577,66 @@ impl JadawelSession {
         })
     }
 
-    fn move_step(
+    fn apply_table(
+        &mut self,
+        source: SheetRange,
+        header_row: bool,
+        before: &[u8; 32],
+        date: CoreCivilDate,
+    ) -> Result<RecalcReport, WebErrorCode> {
+        if !source.is_valid() {
+            return Err(WebErrorCode::Limit);
+        }
+        let index = self
+            .sheet_ids
+            .index_of(source.sheet)
+            .ok_or(WebErrorCode::Conflict)?;
+        if self.cached_fingerprint()? != *before {
+            return Err(WebErrorCode::Conflict);
+        }
+        let sheet = &self.session()?.workbook().sheets[index];
+        if !self.editable || sheet.protected || sheet.truncated {
+            return Err(WebErrorCode::Permission);
+        }
+        let r = source.range;
+        // create_table writes unique literal headers. Never silently replace
+        // formulas or remove a worksheet filter to make room for a table.
+        if header_row
+            && (r.start_row == r.end_row
+                || (r.start_col..=r.end_col).any(|col| {
+                    sheet
+                        .get_cell(r.start_row, col)
+                        .is_some_and(|c| c.formula.is_some())
+                }))
+            || sheet.auto_filter.as_ref().is_some_and(|filter| {
+                let f = filter.range;
+                r.intersects(&GridRange::spanning(
+                    (f.start_row, f.start_col),
+                    (f.end_row, f.end_col),
+                ))
+            })
+        {
+            return Err(WebErrorCode::Unsupported);
+        }
+        self.checked_step(date, &|edit| {
+            edit.set_civil_date(Some(date));
+            let result = edit.create_table(
+                index,
+                r.start_row,
+                r.start_col,
+                r.end_row,
+                r.end_col,
+                TableCreateOptions {
+                    header_row,
+                    ..Default::default()
+                },
+            );
+            edit.set_civil_date(None);
+            result.map(drop)
+        })
+    }
+
+    fn checked_step(
         &mut self,
         date: CoreCivilDate,
         run: &dyn Fn(&mut EditSession) -> Result<(), JadawelError>,
@@ -577,7 +650,7 @@ impl JadawelSession {
             .as_one_step(|trial| {
                 trial.as_one_step(run)?;
                 if !trial.undo() || !trial.redo() || !trial.can_undo() {
-                    return Err(JadawelError::SecurityLimit("move history".into()));
+                    return Err(JadawelError::SecurityLimit("edit history".into()));
                 }
                 Ok(())
             })
@@ -881,6 +954,21 @@ impl EngineSession for JadawelSession {
                             PatchStatus::Complete
                         },
                     )
+                }
+                GridEdit::CreateTable {
+                    source,
+                    header_row,
+                    before,
+                    date,
+                } => {
+                    let report =
+                        self.apply_table(*source, *header_row, before, to_core_date(*date)?)?;
+                    let status = if report.incomplete() {
+                        PatchStatus::Partial
+                    } else {
+                        PatchStatus::Complete
+                    };
+                    (None, status)
                 }
                 GridEdit::Paste { at, text, date } => {
                     let report = self.apply_paste(*at, text, to_core_date(*date)?)?;

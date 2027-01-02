@@ -124,6 +124,7 @@ pub enum PdfHostEvent {
 /// Events delivered from the engine host to Jadawel grid and formula-bar state.
 #[derive(Clone, Debug)]
 pub enum SheetHostEvent {
+    TableCreated,
     Workbook(WorkbookSummary),
     Grid(GridPatch),
     /// Where click `id` landed, if anywhere.
@@ -2871,6 +2872,7 @@ impl EngineHost {
                 HostAction::SheetGrid(patch) => {
                     self.emit_sheet(SheetHostEvent::Grid(patch));
                 }
+                HostAction::SheetTableCreated => self.emit_sheet(SheetHostEvent::TableCreated),
                 HostAction::SheetHit { id, hit } => {
                     self.emit_sheet(SheetHostEvent::Hit { id, hit });
                 }
