@@ -1401,7 +1401,8 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     }
     await sendNow.click();
     await card.waitFor({state:"detached"});
-    assert.deepEqual(threads().map(({text,actor}:any)=>[text,actor]),[["canary comment",createHash("sha256").update(id+"dave").digest("hex").slice(0,12)]]);
+    // The card goes when the comment is on its way, which is before the room has it.
+    await t.waitFor(()=>assert.deepEqual(threads().map(({text,actor}:any)=>[text,actor]),[["canary comment",createHash("sha256").update(id+"dave").digest("hex").slice(0,12)]]));
     assert.equal(server.posts(),posts+1);
     await comment.fill("");
     assert.equal(await warns(page),false);
@@ -1481,7 +1482,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     assert.deepEqual([server.posts(),threads().length],[posts,0]);
     await sendNow.click();
     await card.waitFor({state:"detached"});
-    assert.deepEqual(threads().map(({text,actor}:any)=>[text,actor]),[["canary comment",createHash("sha256").update(id+"dave").digest("hex").slice(0,12)]]);
+    await t.waitFor(()=>assert.deepEqual(threads().map(({text,actor}:any)=>[text,actor]),[["canary comment",createHash("sha256").update(id+"dave").digest("hex").slice(0,12)]]));
     assert.equal(server.posts(),posts+1);
     await comment.fill("");
     assert.equal(await warns(page),false);
@@ -3218,14 +3219,16 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     for(const name of ["dave","erin"]) server.grant(id,name,"editor");
     const page=await person("dave",lang,"jadawel"), room="**/v1/live/"+id+"/room";
     // The panel fixture has no compiled engines. The native format is offered, and needs none to be refused.
-    await page.waitForFunction(()=>(globalThis as any).maktabManifest);
-    await page.evaluate(id=>{
-      const g=globalThis as any, manifest=JSON.parse(g.maktabManifest.json);
-      manifest.workers.jadawel="/unused.js";
-      g.maktabManifest={json:JSON.stringify(manifest)};
-      location.hash="live/"+id;
-    },id);
-    await page.locator("#liveShare").click();
+    await page.addInitScript(()=>{
+      let set:any;
+      Object.defineProperty(globalThis,"maktabManifest",{configurable:true,get:()=>set,set:({json})=>{
+        const manifest=JSON.parse(json);
+        manifest.workers.jadawel="/unused.js";
+        set={json:JSON.stringify(manifest)};
+      }});
+    });
+    // The panel reads the address only once, when the page begins.
+    await anew(page,server.origin+"/"+lang+"/jadawel#live/"+id);
     await saved(page);
     const at=(place:string)=>page.locator('td[data-cell="'+place+'"]'), cell=at("42,7"), comment=page.getByPlaceholder(ar?"علّق على التحديد":"Comment on the selection");
     const show=button(page,ar?"إظهار ما كان يُكتب":"Show what was being written");

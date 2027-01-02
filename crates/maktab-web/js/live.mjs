@@ -769,9 +769,9 @@ export function mount({loro,wasm,recovery},launch) {
   curtain.append(el("p",tr("What was being written here is hidden, because nobody could confirm that its writer is still signed in.","أُخفي ما كان يُكتب هنا لأنه تعذّر التأكد من أن كاتبه لا يزال مسجّل الدخول.")),
     action(tr("Show what was being written","إظهار ما كان يُكتب"),()=>{ if(session?.status!=="revoked") say(); void lift(); }));
   const typed=()=>!!fresh.value.trim() || suggest.checked && !covered && suggesting() || replies.size>0 || [...entries.values()].some(entry=>answerOf(entry).value.trim());
-  /** Whether the document of a room, and so every copy of it, has edits that the room has not confirmed. `stale` if
+  /** Whether the document of a room, and so every copy of it, has edits that the room has not confirmed. `outdated` if
       they were deleted with the right to edit, and the page still shows the document that has them. */
-  const unconfirmed=room=>room.over?room.unsent:room.unsaved>0 || room.stale || room.outbox.some(({op})=>op);
+  const unconfirmed=room=>room.over?room.unsent:room.unsaved>0 || room.outdated || room.outbox.some(({op})=>op);
   /** Whether the document shows something that only this page or this device has. */
   const unsentHere=()=>!!shown && !!session && (!!shown.pending() || !!shown.spent || unconfirmed(session));
   function drape() {
