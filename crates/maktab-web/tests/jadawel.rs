@@ -1682,7 +1682,7 @@ fn the_notice_about_old_results_follows_the_summary_when_the_view_failed() {
         assert_eq!(k.grid.patch.as_ref().unwrap().recalc.stale, !stale);
         assert_eq!(k.grid.has_stale_results(), stale);
     }
-    assert!(!JadawelGridState::new().has_stale_results());
+    assert!(!JadawelGridState::default().has_stale_results());
 }
 
 #[test]
