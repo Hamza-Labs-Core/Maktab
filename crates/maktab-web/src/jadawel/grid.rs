@@ -132,7 +132,7 @@ impl JadawelGridState {
     /// Advance the navigation epoch on worker recovery so in-flight patches or edge replies
     /// from the crashed worker generation are ignored while preserving the active cell.
     pub fn on_worker_restarted(&mut self) {
-        self.forget_move();
+        self.forget_confirmation();
         self.nav_epoch = self.nav_epoch.wrapping_add(1).max(1);
         self.nav_seq = 0;
         self.end_mode = false;

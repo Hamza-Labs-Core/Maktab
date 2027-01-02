@@ -1,20 +1,27 @@
 //! A small Drive and a small text engine for the connected agent tests (`S09-08`).
 use maktab_crypto::OsRandom;
 use maktab_protocol::{
-    agents::*, auth::UnixTime, drive::DriveScope, sharing::ShareRole, ActorId, AppType, DocumentId,
-    HomeRegion, TenantId, WorkspaceId,
+    agents::*,
+    auth::{AuthEnvironment, UnixTime},
+    drive::DriveScope,
+    sharing::ShareRole,
+    ActorId, AppType, DocumentId, HomeRegion, TenantId, WorkspaceId,
 };
 use maktab_server::{
     agents::{
         grants::{GrantedDocument, MemoryGrants, NewGrant},
+        mcp::handle_mcp,
         operations::{
             AgentDocuments, AgentService, AgentWrite, Caller, HostedDocument, MemoryRates,
             NewDocument, Surface,
         },
+        rest::handle_rest,
+        HttpAnswer,
     },
     clock::ManualClock,
+    http::{origin::RegionalSite, Method, RequestHead},
 };
-use serde_json::{json, Value};
+use serde_json::{from_slice, from_str, json, to_value, Value};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -506,4 +513,74 @@ pub fn new_grant(mode: AgentGrantMode) -> NewGrant {
         days: 30,
         documents: vec![place(DOC)],
     }
+}
+
+pub fn value(answer: Result<AgentReply, AgentError>) -> Value {
+    to_value(answer.unwrap()).unwrap()
+}
+
+/// Two agents take turns on the first paragraph. Returns whether each change paused them.
+pub fn take_turns(world: &World, agents: [&Agent; 2], turns: usize) -> Vec<bool> {
+    let turn = |turn: usize| {
+        let answer = value(world.write(agents[turn % 2], 0, &format!("turn {turn}")));
+        answer["paused"] == true
+    };
+    (0..turns).map(turn).collect()
+}
+
+pub fn site() -> RegionalSite {
+    RegionalSite::new(AuthEnvironment::Qa, HomeRegion::Eu).unwrap()
+}
+
+pub fn head(method: Method, path: &str, key: &str) -> RequestHead {
+    RequestHead::new(method, path)
+        .with_header("host", site().host())
+        .with_header("content-type", "application/json")
+        .with_header("authorization", format!("Bearer {key}"))
+}
+
+pub fn body(answer: &HttpAnswer) -> Value {
+    from_slice(&answer.1).unwrap()
+}
+
+pub fn tools_call(tool: &str, arguments: &Value) -> Value {
+    json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": tool, "arguments": arguments }
+    })
+}
+
+pub fn mcp(world: &World, key: &str, message: &Value) -> HttpAnswer {
+    let head = head(Method::Post, "/mcp", key);
+    handle_mcp(
+        &world.service,
+        &site(),
+        &head,
+        message.to_string().as_bytes(),
+    )
+}
+
+/// The JSON inside an MCP tool result, and whether it is an error.
+pub fn tool_result(answer: &HttpAnswer) -> (Value, bool) {
+    let result = &body(answer)["result"];
+    let text = result["content"][0]["text"].as_str().unwrap();
+    (from_str(text).unwrap(), result["isError"] == true)
+}
+
+/// Send the REST request of a tool, with the same arguments as its MCP call.
+pub fn rest(world: &World, key: &str, tool: AgentTool, mut arguments: Value) -> HttpAnswer {
+    let (method, path) = tool.rest();
+    let mut path = path.to_owned();
+    for (part, name) in [("{id}", "document_id"), ("{thread}", "thread_id")] {
+        if path.contains(part) {
+            let id = arguments.as_object_mut().unwrap().remove(name).unwrap();
+            path = path.replace(part, id.as_str().unwrap());
+        }
+    }
+    let (method, sent) = match method {
+        "GET" => (Method::Get, String::new()),
+        _ => (Method::Post, arguments.to_string()),
+    };
+    let head = head(method, &path, key);
+    handle_rest(&world.service, &site(), &head, sent.as_bytes())
 }

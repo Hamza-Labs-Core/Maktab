@@ -353,7 +353,7 @@ fn a_cold_restore_cannot_validate_a_database_and_directories_rolled_back_togethe
         )
         .unwrap();
     source.record(&workspace, InventoryFile::DriveMembership(1));
-    drop((restore, ledger, drive));
+    drop((restore, ledger, drive, admin));
 
     db.restore_backup();
     owner

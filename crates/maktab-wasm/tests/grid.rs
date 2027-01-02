@@ -1370,6 +1370,446 @@ fn a_refused_destination_keeps_source_destination_and_history() {
 }
 
 #[test]
+fn a_reversed_selection_becomes_one_regular_table_and_round_trips() {
+    for header_row in [true, false] {
+        let mut rig = open_sheet(sheet_with(&[], &[]));
+        assert!(matches!(
+            grid_edit(&mut rig, 1, paste("Key\tAmount\nx\t42\ny\t50")),
+            Reply::Applied { .. }
+        ));
+        let view = |rig: &mut Rig| sync(rig, a1("B3"), a1("A1"));
+        let before = view(&mut rig);
+        assert_eq!(before.selection, source("A1", "B3").range);
+        let create = |fingerprint| GridEdit::CreateTable {
+            source: SheetRange {
+                sheet: before.sheet,
+                range: before.selection,
+            },
+            header_row,
+            before: fingerprint,
+            date: CivilDate::new(2026, 6, 15).unwrap(),
+        };
+        let applied = grid_edit(&mut rig, 2, create(before.fingerprint));
+        assert!(matches!(applied, Reply::Applied { next: 2, .. }));
+        assert_eq!(grid_edit(&mut rig, 2, create(before.fingerprint)), applied);
+        let made = view(&mut rig);
+        assert_ne!(made.fingerprint, before.fingerprint);
+        assert!(made.can_undo && !made.can_redo);
+        assert!(matches!(
+            grid_edit(&mut rig, 3, create(before.fingerprint)),
+            Reply::Failed {
+                code: WebErrorCode::Conflict,
+                ..
+            }
+        ));
+        assert_eq!(view(&mut rig), made);
+        assert!(matches!(
+            grid_edit(&mut rig, 4, GridEdit::Undo),
+            Reply::Applied { .. }
+        ));
+        let undone = view(&mut rig);
+        assert_eq!(undone.fingerprint, before.fingerprint);
+        assert!(undone.can_redo);
+        assert!(matches!(
+            grid_edit(&mut rig, 5, GridEdit::Redo { date: None }),
+            Reply::Applied { .. }
+        ));
+        assert_eq!(view(&mut rig), made);
+        let (_, Payload::Bytes(saved)) = rig.send(Request::Export(LocalFormat::Xlsx), None) else {
+            panic!("expected XLSX");
+        };
+        let book = jadawel_core::parser::parse_bytes(
+            &saved,
+            Some("table.xlsx"),
+            &SecurityLimits::default(),
+        )
+        .unwrap();
+        let [table] = book.sheets[0].tables.as_slice() else {
+            panic!("expected one regular table");
+        };
+        assert_eq!(table.range, span("A1:B3"));
+        assert_eq!(table.header_row, header_row);
+        assert_eq!(table.autofilter.is_some(), header_row);
+        if header_row {
+            assert_eq!(table.columns[1].name, "Amount");
+        }
+        let mut reopened = open_xlsx(&saved);
+        let original = view(&mut reopened);
+        assert_eq!(original.active_raw, "50");
+        assert!(matches!(
+            grid_edit(&mut reopened, 1, create(original.fingerprint)),
+            Reply::Failed {
+                code: WebErrorCode::Unsupported,
+                ..
+            }
+        ));
+        assert_eq!(view(&mut reopened), original);
+    }
+}
+
+#[test]
+fn unsafe_table_headers_and_ranges_leave_cells_history_and_cached_results_alone() {
+    let refuse = |mut rig: Rig, first: &str, last: &str, code| {
+        let view = |rig: &mut Rig| sync(rig, a1(first), a1(last));
+        let before = view(&mut rig);
+        let edit = GridEdit::CreateTable {
+            source: source(first, last),
+            header_row: true,
+            before: before.fingerprint,
+            date: CivilDate::new(2026, 6, 15).unwrap(),
+        };
+        let reply = grid_edit(&mut rig, 1, edit);
+        assert!(
+            matches!(reply, Reply::Failed { code: why, .. } if why == code),
+            "{reply:?}"
+        );
+        assert_eq!(rig.rev, 0);
+        assert_eq!(view(&mut rig), before);
+    };
+    let mut protected = sheet_with(&["A1:B2"], &[]);
+    protected.protected = true;
+    refuse(open_sheet(protected), "A1", "B2", WebErrorCode::Permission);
+    refuse(
+        open_sheet(sheet_with(&[], &[])),
+        "A1",
+        "B1",
+        WebErrorCode::Unsupported,
+    );
+    refuse(
+        open_sheet(sheet_with(&[], &["A1:B1"])),
+        "A1",
+        "B2",
+        WebErrorCode::Unsupported,
+    );
+    let mut hidden = sheet_with(&["A1:B3"], &[]);
+    hidden.rows.insert(
+        1,
+        RowSpec {
+            hidden: true,
+            ..Default::default()
+        },
+    );
+    refuse(open_sheet(hidden), "A1", "B3", WebErrorCode::TableHidden);
+    let mut hidden = sheet_with(&["A1:B3"], &[]);
+    hidden.columns.insert(
+        1,
+        jadawel_core::model::ColumnSpec {
+            hidden: true,
+            ..Default::default()
+        },
+    );
+    refuse(open_sheet(hidden), "A1", "B3", WebErrorCode::TableHidden);
+}
+
+fn make_table(rig: &mut Rig, id: u8, range: SheetRange, header_row: bool) -> Reply {
+    let r = range.range;
+    let shown = sync(rig, (r.start_row, r.start_col), (r.end_row, r.end_col));
+    assert_eq!(shown.selection, r);
+    grid_edit(
+        rig,
+        id,
+        GridEdit::CreateTable {
+            source: range,
+            header_row,
+            before: shown.fingerprint,
+            date: CivilDate::new(2026, 6, 15).unwrap(),
+        },
+    )
+}
+
+fn saved_xlsx(rig: &mut Rig) -> Vec<u8> {
+    let (_, Payload::Bytes(saved)) = rig.send(Request::Export(LocalFormat::Xlsx), None) else {
+        panic!("expected XLSX");
+    };
+    saved
+}
+
+#[test]
+fn tables_never_displace_spills_or_fixed_arrays_even_in_sparse_files() {
+    use jadawel_core::{calculation::Mode, parser::parse_bytes};
+    for mode in [Mode::Automatic, Mode::AutoNoTable, Mode::Manual] {
+        for dynamic in [true, false] {
+            let mut book = manual_spill_workbook();
+            book.calculation.mode = mode;
+            let sheet = &mut book.sheets[0];
+            let mut anchor = sheet.get_cell(0, 2).unwrap().clone();
+            anchor.array_range = Some(span("C2:C4"));
+            if !dynamic {
+                anchor.spill = None;
+                anchor.formula = Some("ROW(A1:A3)".into());
+            }
+            sheet.set_cell(
+                0,
+                2,
+                Cell {
+                    value: CellValue::text("Items"),
+                    ..Default::default()
+                },
+            );
+            sheet.set_cell(1, 2, anchor);
+            // C3 has a saved result. C4 is claimed but has no stored cell.
+            let bytes = write_xlsx(&book).unwrap();
+            let parsed =
+                parse_bytes(&bytes, Some("array.xlsx"), &SecurityLimits::default()).unwrap();
+            assert_eq!(parsed.calculation.mode, mode);
+            let sheet = &parsed.sheets[0];
+            let anchor = sheet.get_cell(1, 2).unwrap();
+            assert_eq!(anchor.spill.is_some(), dynamic);
+            assert_eq!(anchor.array_range, Some(span("C2:C4")));
+            assert!(sheet
+                .get_cell(3, 2)
+                .is_none_or(|cell| cell.value.is_empty()));
+            let mut rig = open_xlsx(&bytes);
+            let view = |rig: &mut Rig| sync(rig, a1("C2"), a1("C4"));
+            let before = view(&mut rig);
+            let mut id = 0;
+            for header in [true, false] {
+                for range in [
+                    source("C1", "C4"),
+                    source("C2", "C3"),
+                    source("C3", "C4"),
+                    source("C4", "C5"),
+                ] {
+                    id += 1;
+                    let reply = make_table(&mut rig, id, range, header);
+                    assert!(
+                        matches!(
+                            reply,
+                            Reply::Failed {
+                                code: WebErrorCode::InputSpill,
+                                ..
+                            }
+                        ),
+                        "{mode:?} {dynamic} {range:?} {header} {reply:?}"
+                    );
+                    assert_eq!(rig.rev, 0);
+                    assert_eq!(view(&mut rig), before);
+                }
+            }
+            assert_eq!(saved_xlsx(&mut rig), bytes);
+        }
+    }
+}
+
+#[test]
+fn unsafe_headers_keep_their_data_and_can_be_used_as_a_headerless_table() {
+    use jadawel_core::model::{CellStyle, FontStyle, Hyperlink, RichTextRun};
+    use jadawel_core::parser::parse_bytes;
+
+    let mut book = Workbook::new("W", SourceFormat::Xlsx);
+    let date = book.add_style(CellStyle {
+        num_fmt_id: 14,
+        ..Default::default()
+    });
+    let mut sheet = sheet_with(&["A2:F2"], &[]);
+    let link = Hyperlink {
+        target: "https://example.org/price".into(),
+        display: Some("Price".into()),
+        tooltip: Some("Open list".into()),
+        is_external: true,
+    };
+    let rich = CellValue::RichText(
+        vec![
+            RichTextRun {
+                text: "First".into(),
+                font: Some(FontStyle {
+                    bold: true,
+                    ..Default::default()
+                }),
+            },
+            RichTextRun {
+                text: " run".into(),
+                font: None,
+            },
+        ]
+        .into(),
+    );
+    for (col, value) in [
+        CellValue::text("Price"),
+        rich,
+        CellValue::text("😀".repeat(128)),
+        CellValue::Number(2024.456),
+        CellValue::Number(45_000.0),
+        CellValue::Bool(true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sheet.set_cell(
+            0,
+            col as u32,
+            Cell {
+                value,
+                hyperlink: (col == 0).then(|| link.clone().into()),
+                style_id: if col == 4 { date } else { 0 },
+                ..Default::default()
+            },
+        );
+    }
+    book.sheets.push(sheet);
+    let bytes = write_xlsx(&book).unwrap();
+    let parse = |bytes: &[u8]| {
+        parse_bytes(bytes, Some("headers.xlsx"), &SecurityLimits::default()).unwrap()
+    };
+    let original = parse(&bytes);
+    let first = &original.sheets[0];
+    assert_eq!(
+        first.get_cell(0, 0).unwrap().hyperlink.as_deref(),
+        Some(&link)
+    );
+    assert!(matches!(
+        first.get_cell(0, 1).unwrap().value,
+        CellValue::RichText(_)
+    ));
+    let date_cell = first.get_cell(0, 4).unwrap();
+    assert_eq!(date_cell.value, CellValue::Number(45_000.0));
+    assert!(original.format_code_for(date_cell.style_id).is_some());
+    let mut rig = open_xlsx(&bytes);
+    let view = |rig: &mut Rig| sync(rig, a1("A1"), a1("F2"));
+    let before = view(&mut rig);
+    for col in 0..6 {
+        let range = SheetRange {
+            sheet: SheetId(1),
+            range: GridRange::spanning((0, col), (1, col)),
+        };
+        let reply = make_table(&mut rig, col as u8 + 1, range, true);
+        assert!(
+            matches!(
+                reply,
+                Reply::Failed {
+                    code: WebErrorCode::TableHeader,
+                    ..
+                }
+            ),
+            "{col}: {reply:?}"
+        );
+        assert_eq!(view(&mut rig), before);
+        assert_eq!(rig.rev, 0);
+    }
+    assert_eq!(saved_xlsx(&mut rig), bytes);
+    assert!(matches!(
+        make_table(&mut rig, 7, source("A1", "F2"), false),
+        Reply::Applied { .. }
+    ));
+    let saved = parse(&saved_xlsx(&mut rig));
+    let after = &saved.sheets[0];
+    assert!(!after.tables[0].header_row);
+    assert_eq!(
+        after.get_cell(0, 0).unwrap().hyperlink.as_deref(),
+        Some(&link)
+    );
+    for col in 0..6 {
+        let old = first.get_cell(0, col).unwrap();
+        let new = after.get_cell(0, col).unwrap();
+        assert_eq!(old.value, new.value);
+        assert_eq!(
+            original.format_code_for(old.style_id),
+            saved.format_code_for(new.style_id)
+        );
+    }
+}
+
+#[test]
+fn generated_header_collisions_preserve_both_history_directions() {
+    let mut rig = open_sheet(sheet_with(&[], &[]));
+    for (id, edit) in [
+        (1, paste("\tColumn1\n1\t2")),
+        (2, paste("later")),
+        (3, GridEdit::Undo),
+    ] {
+        assert!(matches!(
+            grid_edit(&mut rig, id, edit),
+            Reply::Applied { .. }
+        ));
+    }
+    let view = |rig: &mut Rig| sync(rig, a1("A1"), a1("B2"));
+    let before = view(&mut rig);
+    assert!(before.can_undo && before.can_redo);
+    assert!(matches!(
+        make_table(&mut rig, 4, source("A1", "B2"), true),
+        Reply::Failed {
+            code: WebErrorCode::TableHeader,
+            ..
+        }
+    ));
+    assert_eq!(view(&mut rig), before);
+    assert_eq!(rig.rev, 3);
+    assert!(matches!(
+        grid_edit(&mut rig, 5, GridEdit::Redo { date: None }),
+        Reply::Applied { .. }
+    ));
+    assert_eq!(view(&mut rig).active_raw, "later");
+    assert!(matches!(
+        make_table(&mut rig, 6, source("A1", "B2"), true),
+        Reply::Applied { .. }
+    ));
+}
+
+#[test]
+fn generated_names_are_bounded_and_safe_labels_and_body_formulas_survive() {
+    let mut rig = open_sheet(sheet_with(&[], &[]));
+    let wide = SheetRange {
+        sheet: SheetId(1),
+        range: GridRange::spanning((0, 0), (1, 1024)),
+    };
+    for (id, header) in [(1, true), (2, false)] {
+        assert!(matches!(
+            make_table(&mut rig, id, wide, header),
+            Reply::Failed {
+                code: WebErrorCode::Limit,
+                ..
+            }
+        ));
+    }
+    let label = "a".repeat(255);
+    let duplicate = format!("{label}\t{}", label.to_uppercase());
+    assert!(matches!(
+        grid_edit(&mut rig, 3, paste(&duplicate)),
+        Reply::Applied { .. }
+    ));
+    assert!(matches!(
+        make_table(&mut rig, 4, source("A1", "B2"), true),
+        Reply::Failed {
+            code: WebErrorCode::TableHeader,
+            ..
+        }
+    ));
+    assert!(matches!(
+        grid_edit(&mut rig, 5, GridEdit::Undo),
+        Reply::Applied { .. }
+    ));
+    for (id, row, raw) in [(6, 0, label.as_str()), (7, 1, "=1+2")] {
+        let edit = GridEdit::SetInput {
+            at: CellRef::new(1, row, 0),
+            raw: raw.into(),
+            date: CivilDate::new(2026, 6, 15).unwrap(),
+        };
+        assert!(matches!(
+            grid_edit(&mut rig, id, edit),
+            Reply::Applied { .. }
+        ));
+    }
+    assert!(matches!(
+        make_table(&mut rig, 8, source("A2", "B3"), true),
+        Reply::Failed {
+            code: WebErrorCode::TableHeader,
+            ..
+        }
+    ));
+    assert!(matches!(
+        make_table(&mut rig, 9, source("A1", "B2"), true),
+        Reply::Applied { .. }
+    ));
+    let mut reopened = open_xlsx(&saved_xlsx(&mut rig));
+    assert_eq!(sync(&mut reopened, a1("A1"), a1("A1")).active_raw, label);
+    assert_eq!(
+        sync(&mut reopened, a1("B1"), a1("B1")).active_raw,
+        "Column1"
+    );
+    assert_eq!(sync(&mut reopened, a1("A2"), a1("A2")).active_raw, "=1+2");
+}
+
+#[test]
 fn table_and_filter_headers_cannot_be_moved_or_overwritten() {
     for table in [false, true] {
         let mut edit = jadawel_core::edit::EditSession::new_blank(false);
@@ -1385,6 +1825,31 @@ fn table_and_filter_headers_cannot_be_moved_or_overwritten() {
         }
         let mut rig = open_xlsx(&write_xlsx(edit.workbook()).unwrap());
         let before = sync(&mut rig, a1("A1"), a1("A1"));
+        let overlapping = GridEdit::CreateTable {
+            source: source("A1", "B3"),
+            header_row: false,
+            before: before.fingerprint,
+            date: CivilDate::new(2026, 6, 15).unwrap(),
+        };
+        assert!(matches!(
+            grid_edit(&mut rig, 3, overlapping),
+            Reply::Failed {
+                code: WebErrorCode::Unsupported,
+                ..
+            }
+        ));
+        assert_eq!(sync(&mut rig, a1("A1"), a1("A1")), before);
+        if !table {
+            // The filter is in column A, but it hides the entire third row.
+            assert!(matches!(
+                make_table(&mut rig, 4, source("D1", "D3"), false),
+                Reply::Failed {
+                    code: WebErrorCode::TableHidden,
+                    ..
+                }
+            ));
+            assert_eq!(sync(&mut rig, a1("A1"), a1("A1")), before);
+        }
         for (id, from, to, text) in [(1, "A1", "D1", "Item"), (2, "D1", "A1", "50")] {
             assert!(matches!(
                 cut_one(&mut rig, id, from, to, text),
