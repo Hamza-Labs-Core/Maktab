@@ -492,7 +492,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(page);
   });
 
-  for(const lang of ["en","ar"]) await t.test("the options follow the newest answer while an upload asks again who is here, in "+lang,{timeout:120000},async t=>{
+  for(const lang of ["en","ar"]) await t.test("the options follow the newest answer while an upload asks again who is here, in "+lang,{timeout:300000},async t=>{
     const {server,person,well}=await setup(t,browser), ar=lang==="ar";
     // Two people with one subject, each from another provider.
     server.call("bella","alice");
@@ -613,6 +613,87 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       await said("Your account was still being checked. Nothing was shared.","كان حسابك لا يزال قيد التحقق. لم تتم مشاركة أي شيء.");
       assert.deepEqual([await original.isChecked(),await out.count(),posts.length,owners().length],[false,1,sent,before]);
     }
+
+    // The same for whatever is shared, once it is on its way: the refusal comes when the test says so.
+    const empty=button(page,ar?"بدء مستند فارغ":"Start an empty one"), stale=()=>said("Your account was still being checked. Nothing was shared.","كان حسابك لا يزال قيد التحقق. لم تتم مشاركة أي شيء.");
+    const signIn=()=>said("Sign in, then try again.","سجّل الدخول ثم أعد المحاولة."), count=owners().length;
+    const begun=async(how:string,status:number)=>{
+      await ready();
+      if(how==="visible") await original.uncheck();
+      const arrived=Promise.withResolvers<void>(), gate=Promise.withResolvers<void>();
+      const turn=async(route:Route)=>{
+        if(route.request().method()!=="POST") return route.fallback();
+        arrived.resolve();
+        await gate.promise;
+        await route.fulfill({status,json:{error:status===401?"login":"actor"}});
+      };
+      await page.route("**/v1/live",turn);
+      await (how==="empty"?empty.click():input.setInputFiles(file));
+      let asks=0;
+      if(how==="original") { await asked(++asks); await give(0); }
+      await arrived.promise;
+      return {
+        /** The window gets the focus when this one is here, and the panel hears of it. */
+        async meets(name:string){ await become(name); await focus(); await asked(++asks); await give(asks-1); },
+        refuse:()=>gate.resolve(),
+        /** After somebody else was here the panel asks who it is now. */
+        async tells(formats?:string[]){ await asked(++asks); await give(asks-1,formats); },
+        end:()=>page.unroute("**/v1/live",turn)};
+    };
+    for(const how of ["visible","empty","original"]) {
+      // Bella is known by now and has agreed for herself. That Alice is refused changes nothing of it,
+      // unless Bella may share something else by then, or nobody is signed in any more.
+      for(const then of ["same","formats","out"]) {
+        const share=await begun(how,412);
+        await share.meets("bella");
+        await said("What you share from here on belongs to it.","ما تشاركه من الآن سيكون تابعًا له.");
+        assert.equal(await original.isChecked(),false);
+        await original.check();
+        if(then==="out") await page.context().clearCookies();
+        share.refuse();
+        await share.tells(then==="formats"?["docx"]:undefined);
+        await (then==="out"?signIn():said("Another account is signed in now. Nothing was shared.","سُجّل الدخول الآن بحساب آخر. لم تتم مشاركة أي شيء."));
+        assert.deepEqual([await original.count(),await out.count()],then==="out"?[0,0]:[1,1]);
+        if(then!=="out") assert.equal(await original.isChecked(),then==="same");
+        await share.end();
+      }
+
+      // Nobody was signed in when it arrived, and somebody is by now.
+      for(const name of ["alice","bella"]) {
+        const share=await begun(how,401);
+        await share.meets(name);
+        if(name==="bella") await original.check();
+        share.refuse();
+        await stale();
+        assert.deepEqual([await out.count(),await original.isChecked()],[1,name==="bella"]);
+        await share.end();
+      }
+
+      // Nobody has been here since. What was offered and agreed to ends with that.
+      const share=await begun(how,401);
+      await original.check();
+      share.refuse();
+      await signIn();
+      assert.deepEqual([await original.count(),await out.count()],[0,0]);
+      await share.end();
+      await share.meets("alice");
+      await out.waitFor();
+      assert.equal(await original.isChecked(),false);
+    }
+    assert.equal(owners().length,count);
+
+    // What Bella has agreed to counts for what she shares then, and she is the owner.
+    const share=await begun("empty",412), sent=posts.length;
+    await share.meets("bella");
+    await original.check();
+    share.refuse();
+    await share.tells();
+    await said("Nothing was shared.","لم تتم مشاركة أي شيء.");
+    await share.end();
+    await open();
+    await input.setInputFiles(file);
+    await saved(page);
+    assert.deepEqual([posts.slice(sent),owners().slice(count)],[["application/octet-stream"],["bella"]]);
     await well(page);
   });
 

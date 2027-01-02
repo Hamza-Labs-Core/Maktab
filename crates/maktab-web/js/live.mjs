@@ -1870,13 +1870,13 @@ export function mount({loro,wasm,recovery},launch) {
         "تمت مشاركة المستند، لكن الحساب المسجّل الآن لا يستطيع فتحه. سجّل الدخول بالحساب الذي شاركه."):wrong(error.message));
     }
   }
-  async function shareVisible(found,who) {
+  async function shareVisible(found,who,asks) {
     let made;
     if(found.nodes) made=found;
     else try { made=await read(found.bytes,found.ending); }
     catch(error){ throw Error(error.message==="budget_exceeded"?"413":"unsupported"); }
     const {threads,...visible}=made;
-    await create({headers:{"content-type":"application/json"},body:JSON.stringify(visible)},who);
+    await create({headers:{"content-type":"application/json"},body:JSON.stringify(visible)},who,undefined,asks);
   }
   function localDownloads(app) {
     downloads.replaceChildren();
@@ -1917,6 +1917,18 @@ export function mount({loro,wasm,recovery},launch) {
       if(offer.allowed.length<nativeExtensions.length) review.append(" ("+offer.allowed.join(", ").toUpperCase()+")");
       if(!review.isConnected) notice.after(review);
     }
+    /** What the answer to question `mine` says: who is here and what they may share, or with `out` that
+        nobody is signed in. False if a later question has its answer already, and then nothing changes.
+        Consent stays only with the account that gave it and with what was offered. */
+    function learn(mine,answer,out=false) {
+      if(!latest(mine)) return false;
+      if(!start.isConnected || leaving) return true;
+      const now=accountOf(answer), fresh=offered(answer);
+      if(out || !sameAccount(now,owner) || !sameOffer(fresh,offer)) showOffer(fresh);
+      owner=now??owner;
+      if(out || now) signed(!out);
+      return true;
+    }
     // Passive discovery can fail closed. Retry on returning from sign-in in another tab.
     async function discover() {
       if(!start.isConnected) return window.removeEventListener("focus",discover);
@@ -1932,47 +1944,54 @@ export function mount({loro,wasm,recovery},launch) {
       } while(look!==looks && start.isConnected && panel.open && !leaving);
       loading=false;
       if(!start.isConnected || !panel.open || leaving) return;
-      if(out || account?!latest(mine):mine<settled) return;
-      const now=accountOf(account), moved=!!owner && !!now && !sameAccount(now,owner);
-      // Consent stays with the account that gave it and with what was offered, also when this asks again.
-      if(!offer || out || moved || account && !sameOffer(offered(account),offer)) showOffer(offered(account));
-      owner=now??owner;
-      if(!out && !now) return;
+      if(!out && !account) {
+        if(mine>=settled && !offer) showOffer(null);
+        return;
+      }
+      const now=accountOf(account), moved=!!owner && !!now && !sameAccount(now,owner), before=signedIn;
+      if(!learn(mine,account,out) || !out && !now) return;
       // What was said about the account before is no longer true.
-      if(signedIn===out) say();
+      if(before===out) say();
       if(moved) say(tr("Another account is signed in now. What you share from here on belongs to it.","سُجّل الدخول الآن بحساب آخر. ما تشاركه من الآن سيكون تابعًا له."));
-      signed(!out);
     }
     /** Somebody began to share before the panel knew who they are. This finds out, and no more. */
     async function meet() {
       const mine=++question, answer=await api("/v1/live").catch(error=>{
         // Whoever asked later has heard otherwise.
-        if(error.message==="401" && !latest(mine)) throw Error("whose");
+        if(error.message==="401" && !learn(mine,null,true)) throw Error("whose");
         throw error;
       }), now=accountOf(answer);
       if(!now) throw Error("unavailable");
       if(!start.isConnected || leaving) return;
-      if(latest(mine)) {
-        owner=now;
-        showOffer(offered(answer));
-        signed(true);
-      }
+      learn(mine,answer);
       throw Error("whose");
     }
     /** Whoever is known here when it begins is whom it is for, however long it takes. If nobody
-        is, the next try is a decision about the account that was found. */
+        is, the next try is a decision about the account that was found. Each request of it that tells
+        who is here has its own place among the questions, whatever is shared: a refusal counts only if
+        nobody has heard otherwise since. */
     const sharing=fn=>()=>{
-      const who=owner, had=offer;
+      const who=owner, had=offer, still=()=>offer===had && sameAccount(owner,who);
+      let last;
       return run(who?()=>inside(async()=>{
-        try { return await fn(who); }
+        try { return await fn(who,()=>{ last=++question; },answer=>learn(last,answer)); }
         catch(error) {
-          if(error.message!=="accountChanged") throw error;
-          // They are told, and the next try is a new decision.
-          if(offer===had) original.checked=false;
-          const mine=++question, answer=await api("/v1/live").catch(()=>null);
-          if(start.isConnected && !leaving && latest(mine)) {
-            owner=accountOf(answer)??undefined;
-            showOffer(offered(answer));
+          const {message:code}=error;
+          if(code!=="401" && code!=="accountChanged") throw error;
+          if(code==="401" && learn(last,null,true)) throw error;
+          // They are told, and the next try is a new decision. What somebody has agreed to since, for
+          // another account or offer, is theirs.
+          if(still()) original.checked=false;
+          if(code==="401") throw Error("whose");
+          const mine=++question;
+          let out=false;
+          const answer=await api("/v1/live").catch(({message})=>{ out=message==="401"; });
+          if(out || accountOf(answer)) {
+            if(learn(mine,answer,out) && out) throw Error("401");
+          } else if(still() && latest(mine)) {
+            // Nobody can tell. Then the next try finds out first.
+            owner=undefined;
+            showOffer(null);
           }
           throw error;
         }
@@ -1981,38 +2000,23 @@ export function mount({loro,wasm,recovery},launch) {
     const share=source=>given=>{
       // What was agreed to when this began, and for which offer.
       const requested=original.checked, expected=offer;
-      return sharing(async who=>{
+      return sharing(async(who,asks,heard)=>{
         const found=await source(given);
         if(!found) return;
-        if(!requested) return shareVisible(found,who);
+        if(!requested) return shareVisible(found,who,asks);
         const upload=await prepareOriginal(found,expected);
         // Recheck consent and the complete offer after everything else. Only passive discovery
         // swallows request errors. A failed upload check must still prompt sign-in or retry.
-        // Each request has its own place among the questions: the last one may be newer than what the
-        // panel has found out since this began, and an earlier one may not.
-        let mine;
         await create(upload,who,answer=>{
           const fresh=offered(answer), now=accountOf(answer);
-          if(latest(mine)) {
-            if(!sameAccount(now,owner) || !sameOffer(fresh,offer)) showOffer(fresh);
-            owner=now??owner;
-          }
+          heard(answer);
           if(!fresh || !sameAccount(now,who) || !sameOffer(fresh,expected) || expected!==offer) {
             // What was agreed to since then, for another offer, stays.
             if(expected===offer) original.checked=false;
             throw Error(fresh?"offerChanged":"noOriginal");
           }
           if(!panel.open || !start.isConnected || !original.checked) throw Error("noOriginal");
-        },()=>{ mine=++question; }).catch(error=>{
-          if(error.message!=="401") throw error;
-          if(latest(mine)) {
-            showOffer(null);
-            throw error;
-          }
-          // Whoever asked later has heard otherwise.
-          if(expected===offer) original.checked=false;
-          throw Error("whose");
-        });
+        },asks);
       })();
     };
     title.textContent=label();
@@ -2033,7 +2037,7 @@ export function mount({loro,wasm,recovery},launch) {
         "تتم مشاركة نصوص المستند كله وخلاياه وأشكاله وملاحظاته. يمكن لكل من يحق له التعديل عرض سجله أيضًا.")),
       notice,
       ...globalThis.maktabLocalCopy?[action(tr("Share the open document","مشاركة المستند المفتوح"),share(current))]:[],
-      pick,...["nosos","jadawel","shara2e7","rosoom"].includes(app)?[action(tr("Start an empty one","بدء مستند فارغ"),sharing(who=>shareVisible(blank(app),who)))]:[],signin,companyRow=companyLogin());
+      pick,...["nosos","jadawel","shara2e7","rosoom"].includes(app)?[action(tr("Start an empty one","بدء مستند فارغ"),sharing((who,asks)=>shareVisible(blank(app),who,asks)))]:[],signin,companyRow=companyLogin());
     companyRow.hidden=!!signedIn;
     discover();
     window.addEventListener("focus",discover);
