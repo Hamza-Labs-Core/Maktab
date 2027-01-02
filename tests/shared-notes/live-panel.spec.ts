@@ -1293,6 +1293,8 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
 
     // A server that cannot tell gets a queued comment only on somebody's word, and a new one at once.
     server.older(true);
+    await dave.reload();
+    await same(server,id,[alice,dave]);
     await queue("looked at first");
     await back();
     await saved(dave);
@@ -1335,6 +1337,155 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     server.comments("");
     await t.waitFor(async()=>assert.equal(await warns(dave),false));
     await well(alice,dave);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("work from before a server told accounts apart is for nobody until its writer is certain, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,"commenter");
+    server.namesakes("dave","erin");
+    server.older(true);
+    const page=await person("dave",lang,"nosos","#live/"+id), threads=()=>server.stored(id).threads();
+    await same(server,id,[alice,page]);
+    const comment=page.getByPlaceholder(ar?"علّق على التحديد":"Comment on the selection",{exact:true}), open=button(page,ar?"فتح المستند من جديد":"Open the document again");
+    const card=page.getByRole("region",{name:ar?"عمل لم يُرسل في علامة التبويب هذه":"Unsent work in this tab"}), sendNow=card.getByRole("button",{name:ar?"إرسال الآن":"Send now"});
+    const said=(en:string,arabic:string)=>page.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const asks=()=>card.getByText(ar?"في انتظار الإرسال: 1.":"Waiting to be sent: 1.").waitFor();
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const close=(who:string,code:number)=>[...server.rooms.get(id).sockets].find((s:any)=>s.who===who).ws.close(code);
+    const hidden=async()=>assert.doesNotMatch(await page.locator("dialog.live-panel").evaluate(el=>el.textContent+[...el.querySelectorAll("input,textarea")].map(field=>(field as HTMLInputElement).value).join()),/canary/);
+    /** Nobody sees it, and nobody gets a copy of it or sends it. */
+    const isolated=async()=>{
+      await card.getByText(ar?"لم تُرسل: 2.":"were not sent: 2.").waitFor();
+      await hidden();
+      assert.equal(await sendNow.count(),0);
+      await card.getByRole("button",{name:ar?"حفظ نسخة مستقلة":"Save a separate copy"}).click();
+      await card.locator('output[data-state="error"]').filter({hasText:ar?"لا يمكن التأكد من أن الحساب المسجّل دخوله الآن هو الذي كتب هذا":"It cannot be confirmed that the account that is signed in now wrote this"}).waitFor();
+      assert.equal(await warns(page),true);
+    };
+
+    // One comment that was sent on somebody's word and may have arrived, and one that is being written.
+    server.offline("dave");
+    await page.locator('output[data-state="offline"]').waitFor();
+    await fields(page).nth(1).evaluate((area:HTMLTextAreaElement)=>{ area.focus(); area.setSelectionRange(0,4); area.dispatchEvent(new Event("select")); });
+    await comment.fill("canary comment");
+    await button(page,ar?"تعليق":"Comment").click();
+    await t.waitFor(async()=>assert.equal(await comment.inputValue(),""));
+    server.online("dave");
+    await page.evaluate(()=>window.dispatchEvent(new Event("online")));
+    await saved(page);
+    await asks();
+    server.comments("refused");
+    let posts=server.posts();
+    await sendNow.click();
+    await t.waitFor(()=>assert.equal(server.posts(),posts+1));
+    await asks();
+    server.comments("");
+    posts=server.posts();
+    await comment.fill("canary draft");
+
+    // The server learns to tell them apart, and the other one is signed in when the connection returns.
+    server.older(false);
+    await beCalled("erin");
+    close("dave",1001);
+    await said("It cannot be confirmed that the account that is signed in now opened this document.","لا يمكن التأكد من أن الحساب المسجّل دخوله الآن هو الذي فتح هذا المستند.");
+    assert.equal(await fields(page).count(),0);
+    await isolated();
+    await open.click();
+    await saved(page);
+    assert.equal(await comment.inputValue(),"");
+    await isolated();
+    // Nor is it taken for the work of the one whose name of now is the name from before.
+    await beCalled("dave");
+    close("erin",4003);
+    await said("Another account is signed in now.","سُجّل الدخول الآن بحساب آخر.");
+    await open.click();
+    await saved(page);
+    assert.equal(await comment.inputValue(),"");
+    await isolated();
+    assert.deepEqual([server.posts(),threads().length],[posts,0]);
+
+    // Nobody else has that name any more. All of it is back, and the comment still waits for a word.
+    server.namesakes();
+    close("dave",4003);
+    await open.click();
+    await saved(page);
+    assert.equal(await comment.inputValue(),"canary draft");
+    for(let i=0;i<2;i++) {
+      await asks();
+      await page.waitForTimeout(2500);
+      assert.equal(server.posts(),posts);
+      if(i) break;
+      server.offline("dave");
+      await page.locator('output[data-state="offline"]').waitFor();
+      server.online("dave");
+      await page.evaluate(()=>window.dispatchEvent(new Event("online")));
+      await saved(page);
+    }
+    await sendNow.click();
+    await card.waitFor({state:"detached"});
+    assert.deepEqual(threads().map(({text,actor}:any)=>[text,actor]),[["canary comment",createHash("sha256").update(id+"dave").digest("hex").slice(0,12)]]);
+    assert.equal(server.posts(),posts+1);
+    await comment.fill("");
+    assert.equal(await warns(page),false);
+    await well(alice,page);
+  });
+
+  await t.test("edits that were kept under a name of two accounts go to neither, and older pages cannot take them",{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser);
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,"editor");
+    server.namesakes("dave","erin");
+    const page=await person("dave");
+    await page.locator("#liveShare").click();
+    await button(page,"Start an empty one").waitFor();
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    /** In the page: what this account gets, or `before` gets, and what is left under the old seed. */
+    const ask=(step:"plant"|"now"|"before",text="")=>page.evaluate(async({id,step,text})=>{
+      const path=performance.getEntriesByType("resource").find(e=>e.name.includes("/live-journal."))!.name, field="maktab-live-"+id;
+      const {journal,provision}=await import(path), info=await (await fetch("/v1/live/"+id+"/room")).json();
+      const item=(text:string)=>({actor:info.actor,note:{id:crypto.randomUUID(),kind:"comment",text}});
+      const words=(rows:any[])=>rows.map(({value})=>value.note.text).sort();
+      const seed=()=>{ const raw=sessionStorage.getItem(field); return raw?journal(id,new Uint8Array(JSON.parse(raw))):null; };
+      let got:any;
+      if(step==="plant") {
+        sessionStorage.setItem(field,JSON.stringify([...crypto.getRandomValues(new Uint8Array(32))]));
+        await (await seed()).add(item(text));
+      } else if(step==="now") {
+        const store=await provision(id,info);
+        if(text) await store.add(item(text));
+        got=words(await store.list());
+        store.close();
+      } else {
+        // What a page from before #326 does until it takes the rows over: it names nobody, and goes
+        // by `actor` alone. Any refusal but these three makes it try again, and it deletes nothing.
+        const response=await fetch("/v1/live/"+id+"/recovery/key",{method:"POST"});
+        if(!response.ok) got=[401,403,404].includes(response.status)?"deleted":"waits";
+        else {
+          const {actor}=await response.json();
+          got=words((await (await seed()).list()).filter(({value}:any)=>value.actor===actor));
+        }
+      }
+      const old=await seed(), left=old?words(await old.list()):null;
+      old?.close();
+      return {got,left};
+    },{id,step,text});
+
+    // A server that says nothing about it leaves the v3 row alone. A v4 row has a key of its account.
+    server.older(true);
+    await ask("plant","v3");
+    assert.deepEqual(await ask("now","v4 of dave"),{got:["v4 of dave"],left:["v3"]});
+    server.older(false);
+    for(const [who,got] of [["erin",[]],["dave",["v4 of dave"]]] as const) {
+      await beCalled(who);
+      assert.deepEqual(await ask("before"),{got:"waits",left:["v3"]});
+      assert.deepEqual(await ask("now"),{got,left:["v3"]});
+    }
+    // Once the name is of one account, both kinds are back, each of them once.
+    server.namesakes();
+    assert.deepEqual(await ask("before"),{got:["v3"],left:["v3"]});
+    for(let i=0;i<2;i++) assert.deepEqual(await ask("now"),{got:["v3","v4 of dave"],left:null});
+    await well(alice,page);
   });
 
   for(const checked of [false,true]) await t.test("a suggestion that is "+(checked?"part":"no part")+" of a comment stays that way when the document is opened again",{timeout:60000},async t=>{

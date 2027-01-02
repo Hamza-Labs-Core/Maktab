@@ -869,11 +869,15 @@ impl Runtime {
         let doc = actor.project()?;
         if leaf == "room" {
             // `bound` is the account. Browsers from before it go by `actor`, also for the edits
-            // that they have kept, so that one stays as it was.
+            // that they have kept, so that one stays as it was. It proves whose they are only if
+            // it is `sole`.
             let bound = visitor.account.as_ref().map(|_| visitor.actor.clone());
-            let actor_name = match &visitor.account {
-                Some(account) => policy::former(id, account),
-                None => visitor.actor,
+            let (actor_name, sole) = match &visitor.account {
+                Some(account) => (
+                    policy::former(id, account),
+                    Some(store.sole(&account.subject)?),
+                ),
+                None => (visitor.actor, None),
             };
             return Ok(json_reply(
                 200,
@@ -882,7 +886,7 @@ impl Runtime {
                     // An offer names the policy of the log. The others learn of the owner's.
                     "policy_rev":if edits(role) { actor.room().policy_rev } else { visitor.policy_rev },
                     "actor":actor_name, "history":visitor.history,
-                    "account":bound.is_some(), "bound":bound
+                    "account":bound.is_some(), "bound":bound, "sole":sole
                 }),
             ));
         }

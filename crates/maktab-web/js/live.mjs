@@ -1,7 +1,7 @@
 // The panel of a shared document. The launcher asks for it when somebody shares a document or
 // opens a shared one, so the cold start carries nothing of it.
 import { cellPlace } from "./live-document.mjs";
-import { Session, edits } from "./live-session.mjs";
+import { Session, edits, isOf } from "./live-session.mjs";
 import { generationOf, held, holding, holds, previous, provision, projectionJournal, writerOf } from "./live-journal.mjs";
 import { blank, read, formats, exportFile, convertLocal, nativeSource, nativeFormats, exportNative } from "./live-files.mjs";
 import { openAccess } from "./live-access.mjs";
@@ -26,8 +26,6 @@ async function api(path,body,signal,actor) {
   return response.json();
 }
 /** What may be needed to sign out or to come back is not waited for without an end. */
-/** Whether the answer to a request for this account is about it. */
-const isFor=(info,name)=>info.bound===name || info.actor===name;
 const roomInfo=(id,actor)=>api("/v1/live/"+id+"/room",undefined,AbortSignal.timeout(20000),actor);
 const once=fn=>{ let running; return ()=>running??=fn().catch(error=>{ running=undefined; throw error; }); };
 const STATUS={saved:["Saved","تم الحفظ"],local:["Saved on this device","تم الحفظ على هذا الجهاز"],offline:["Offline","غير متصل"],
@@ -73,6 +71,7 @@ const WRONG={
   lock:["This tab could not reserve a place for the document, so it was not opened. Nothing was lost. Try again.","تعذّر على علامة التبويب هذه حجز مكان للمستند، لذا لم يُفتح. لم يُفقد شيء. أعد المحاولة."],
   place:["Select the words that your suggestion replaces, then send it again.","حدّد الكلمات التي يحل اقتراحك محلها، ثم أرسله من جديد."],
   owner:["Sign in with the account that wrote this and can still open the document, then try again.","سجّل الدخول بالحساب الذي كتب هذا ولا يزال بإمكانه فتح المستند، ثم أعد المحاولة."],
+  unproven:["It cannot be confirmed that the account that is signed in now wrote this. It stays in this tab, and its words are not shown.","لا يمكن التأكد من أن الحساب المسجّل دخوله الآن هو الذي كتب هذا. سيبقى في علامة التبويب هذه، ولن تُعرض كلماته."],
   signout:["Could not confirm the sign-out. You may still be signed in. Try again.","تعذّر التأكد من تسجيل الخروج. ربما لا تزال مسجّل الدخول. أعد المحاولة."],
   nothing:["No document is open.","لا يوجد مستند مفتوح."],
   partial:["Not all of your latest edits could be read. Save the document and choose the file.","تعذّرت قراءة كل تعديلاتك الأخيرة. احفظ المستند ثم اختر الملف."]};
@@ -336,6 +335,8 @@ export function mount({loro,wasm,recovery},launch) {
   /** One card for each writer, until their work is sent, saved or discarded. It says how much there
       is and never what it says: somebody else may be looking by now. */
   function shelve() {
+    // One that became part of another.
+    for(const [hold,{region}] of cards) if(!holds().includes(hold)){ region.remove(); cards.delete(hold); }
     for(const hold of holds()) {
       const count=stuck(hold).length, shelf=cards.get(hold);
       if(!count) {
@@ -361,8 +362,10 @@ export function mount({loro,wasm,recovery},launch) {
     let busy=false;
     // Only for whoever wrote it, and only while they may open the document.
     const own=async()=>{
-      const info=await roomInfo(hold.room,hold.actor).catch(error=>{ throw Error(["401","403","404","412"].includes(error.message)?"owner":error.message); });
-      if(!isFor(info,hold.actor)) throw Error("owner");
+      const info=await roomInfo(hold.room,hold.bound??hold.actor).catch(({message:code})=>{
+        throw Error(code==="412" && !hold.bound?"unproven":["401","403","404","412"].includes(code)?"owner":code);
+      });
+      if(!isOf(info,hold)) throw Error(!hold.bound===!info.bound?"owner":"unproven");
       return info;
     };
     const attempt=fn=>async()=>{
@@ -928,7 +931,7 @@ export function mount({loro,wasm,recovery},launch) {
       kept=true;
       void vacate();
       // Whoever may still comment sends these with the next visit.
-      for(const {note,actor} of notes) writer.pending.set(note.id,{note,actor});
+      for(const {note,actor,unsure} of notes) writer.pending.set(note.id,{note,actor,unsure});
       handOver(null);
       shelve();
       if(!why) {
@@ -939,12 +942,14 @@ export function mount({loro,wasm,recovery},launch) {
       signin.hidden=false;
       status.textContent=tr("Closed","مغلق");
       launch.textContent=label()+" · "+status.textContent;
-      if(why==="other") conceal();
+      if(why==="other" || why==="unproven") conceal();
       const words=[tr(...{
         stale:["The connection belonged to an earlier sign-in.","كان الاتصال تابعًا لتسجيل دخول سابق."],
         reduced:["You can no longer edit this document. Edits that were not sent are deleted.","لم يعد بإمكانك تعديل هذا المستند. حُذفت التعديلات التي لم تُرسل."],
         out:["You are signed out.","سُجّل خروجك."],
         other:["Another account is signed in now.","سُجّل الدخول الآن بحساب آخر."],
+        unproven:["It cannot be confirmed that the account that is signed in now opened this document. Nothing was sent or deleted.",
+          "لا يمكن التأكد من أن الحساب المسجّل دخوله الآن هو الذي فتح هذا المستند. لم يُرسل شيء ولم يُحذف شيء."],
         unknown:["Your access could not be checked.","تعذّر التحقق من صلاحيتك."]}[why])];
       if(safe) words.push(tr("Your unsent edits are kept on this device, encrypted. Open the document again with the same account to restore them.",
         "تعديلاتك التي لم تُرسل محفوظة على هذا الجهاز ومشفّرة. افتح المستند من جديد بالحساب نفسه لاستعادتها."));
@@ -955,6 +960,7 @@ export function mount({loro,wasm,recovery},launch) {
       say(tr(...status===409?["The text changed meanwhile. Select it again.","تغيّر النص في هذه الأثناء. حدّده من جديد."]:["This comment was not accepted.","لم يُقبل هذا التعليق."]));
     },
     withheld:()=>shelve(),
+    bound({info}){ handOver(held(session.id,info)); shelve(); },
     mention:()=>void calls.refresh(),
     conflicts:()=>void cells.refresh(),
     policy() {
@@ -978,7 +984,7 @@ export function mount({loro,wasm,recovery},launch) {
     if(room?.status!=="revoked" || !room.subject) return;
     // Accounts of two providers can have the same subject. The room can tell them apart.
     const other=room.bound?await roomInfo(room.id,room.bound).then(()=>false,({message})=>message==="412"):
-      await whoami().then(now=>now && now!==room.subject);
+      await whoami().then(now=>now && (now!==room.subject || roomInfo(room.id).then(info=>!isOf(info,room),()=>false)));
     if(room===session && other) conceal();
   });
   // Every tab with a room shares this lock, from before it asks for the room and for as long as it
@@ -1038,13 +1044,13 @@ export function mount({loro,wasm,recovery},launch) {
     before??=whoami();
     info??=await roomInfo(id);
     let store;
-    const refresh=({role,waiting,actor,bound},current)=>edits(role) || waiting?provision(id,actor,bound,current):projectionJournal(id,bound??actor);
+    const refresh=(info,current)=>edits(info.role) || info.waiting?provision(id,info,current):projectionJournal(id,info);
     try { store=await refresh(info); }
     catch(error) {
       if(["401","403"].includes(error.message)) throw error;
       throw Error("journal");
     }
-    handOver(held(id,info.bound??info.actor));
+    handOver(held(id,info));
     shown=last=paused=null;
     known={at:0};
     company=null;
@@ -1068,20 +1074,21 @@ export function mount({loro,wasm,recovery},launch) {
     if(!mine.account) return "";
     try {
       const info=await roomInfo(mine.id,mine.name);
-      if(!isFor(info,mine.name)) return "other";
+      if(!isOf(info,mine)) return !mine.bound===!info.bound?"other":"unproven";
       if(!generation) return "stale";
-      if(!edits(info.role) && !info.waiting) return "reduced";
+      // Where two accounts can have one name, this may be about the other. Then nothing is deleted.
+      if(!edits(info.role) && !info.waiting) return info.bound?"reduced":"unknown";
       // Another grant: the one that these edits were made under has ended.
       const current=await generationOf(mine.id,mine.actor,info.bound).catch(()=>null);
-      return current===null?"unknown":current===generation?"stale":"";
+      return current===null?"unknown":current===generation?"stale":info.bound?"":"unknown";
     } catch(error) {
       const {message:code,actor}=error;
       if(code==="403" && actor && actor===mine.bound) return "";
       if(code==="401") return "out";
-      if(code==="412") return "other";
+      if(code==="412" && mine.bound) return "other";
       // Nobody can tell whom this was about, so nothing is deleted. This is only for the words.
       const now=await whoami();
-      return now===null?"out":now && mine.subject && now!==mine.subject?"other":"unknown";
+      return now===null?"out":now && mine.subject && now!==mine.subject?"other":code==="412"?"unproven":"unknown";
     }
   }
   /** What is on the screen stays there to be read. The way back first asks who is signed in, and

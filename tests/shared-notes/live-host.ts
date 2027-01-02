@@ -1,6 +1,7 @@
 // The real room, the staged release and its Content Security Policy, on this computer only. The
 // database, the blob store and sign-in are the ones in memory of the room's own tests.
 import { createServer } from "node:http";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -51,7 +52,7 @@ export async function host(out:string) {
       .map(([name,value])=>[name,name==="cookie"?String(value).replaceAll("live_","__Host-live_"):String(value)] as [string,string])});
   // As with the real ones, the end of a session also ends what was opened with it: a room that
   // asks the database again finds that its digest is no longer signed in.
-  let older=false, comment:null|(()=>Promise<string>)=null, fate:""|"refused"|"lost"="", posts=0, creating:null|(()=>Promise<string>)=null, created:null|(()=>Promise<unknown>)=null;
+  let older=false, alike:string[]=[], comment:null|(()=>Promise<string>)=null, fate:""|"refused"|"lost"="", posts=0, creating:null|(()=>Promise<string>)=null, created:null|(()=>Promise<unknown>)=null;
   /** What a provider calls somebody, if that is not the name of their cookie. */
   const called=new Map<string,string>();
   const turns=new Map<string,number>(), ended=new Set<string>();
@@ -102,7 +103,7 @@ export async function host(out:string) {
       else if(!["GET","POST"].includes(req.method)) reply=respond({error:"missing"},404);
       else if(!owner) reply=respond({error:"login"},401);
       else if(meant!==null && meant!==name) reply=respond({error:"actor"},412);
-      else if(req.method==="GET") reply=respond({subject:called.get(owner.sub)??owner.sub,...!older && {account:name},originalUploadFormats:Object.values(nativeFormats)});
+      else if(req.method==="GET") reply=respond({subject:called.get(owner.sub)??(alike.includes(owner.sub)?alike[0]:owner.sub),...!older && {account:name},originalUploadFormats:Object.values(nativeFormats)});
       else try {
         const {id,model,copy,source}=await genesis(request,loro), store=new MemoryStore();
         store.blobs.set(0,copy);
@@ -132,11 +133,16 @@ export async function host(out:string) {
     }
     else {
       const found=rooms.get(roomOf(url.pathname)??"");
-      reply=found?await found.room.fetch(request):Response.json({},{status:404});
-      if(older) {
-        reply.headers.delete("live-actor");
-        if(reply.ok && url.pathname.endsWith("/room")) { const {bound,...info}=await reply.json(); reply=respond(info); }
+      const leaf=url.pathname.split("/").slice(4).join("/"), shared=!!name && alike.includes(name);
+      // Like a regional server: whoever names nobody gets no key if others have the same name.
+      if(found && shared && !older && leaf==="recovery/key" && !request.headers.has("live-actor")) reply=respond({error:"writer"},409);
+      else reply=found?await found.room.fetch(request):Response.json({},{status:404});
+      if(reply.ok && ["room","recovery/key"].includes(leaf)) {
+        const {bound,sole,...told}=await reply.json();
+        if(shared) told.actor=createHash("sha256").update(roomOf(url.pathname)+alike[0]).digest("hex").slice(0,12);
+        reply=new Response(JSON.stringify({...told,...!older && {bound,sole:sole && !shared}}),{status:reply.status,headers:reply.headers});
       }
+      if(older) reply.headers.delete("live-actor");
     }
     // Not a connection that ends: a browser may repeat such a request by itself.
     if(end==="lost") return void res.writeHead(503,{"Content-Type":"application/json"}).end("{}");
@@ -171,6 +177,8 @@ export async function host(out:string) {
     renew(name:string){ endSession(name); },
     /** A server from before requests could say whom they are meant for. */
     older(now:boolean){ older=now; },
+    /** Accounts of different providers that are called the same there. The first is one of ours. */
+    namesakes(...names:string[]){ alike=names; },
     /** Comments fail before the room has them, or after. And how many were sent. */
     comments(now:""|"refused"|"lost"){ fate=now; },
     posts:()=>posts,
