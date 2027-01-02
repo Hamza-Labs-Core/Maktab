@@ -28,13 +28,38 @@ base="http://127.0.0.1:8080"
 
 fail() { echo "FAILED: $*" >&2; exit 1; }
 passed() { echo "ok: $*"; }
+# What containers and responses say may have a code, a cookie or a token in it, so none of it is
+# printed. tally <phrases...>: how often each of these fixed phrases is in the input.
+tally() {
+  local text phrase count
+  text="$(tail -n 2000)"
+  for phrase in "$@"; do
+    count="$(grep -cF -- "$phrase" <<< "$text" || true)"
+    [ "$count" = 0 ] || echo "  \"$phrase\" in $count lines"
+  done
+}
+# diagnose <name to print> <container> <phrases...>
+diagnose() {
+  local name="$1" container="$2"
+  shift 2
+  echo "$name: $(docker inspect -f '{{.State.Status}}, exit code {{.State.ExitCode}}, out of memory {{.State.OOMKilled}}' \
+    "$container" 2>/dev/null || echo "no container")"
+  { docker logs --tail 2000 "$container" 2>&1 || true; } | tally "$@"
+}
+diagnostics() {
+  diagnose server maktab-login "listening on port" "did not start" "is missing" "is invalid" \
+    "could not start" "could not listen" "stopped on an error" "panicked at"
+  diagnose issuer maktab-login-issuer "Error: Set ISSUER_" SyntaxError EACCES EADDRINUSE ENOENT \
+    ERR_MODULE_NOT_FOUND ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX
+  local service
+  for service in db pooler; do
+    diagnose "$service" "$("${compose[@]}" ps -aq "$service" 2>/dev/null)" \
+      "ready to accept connections" "ERROR:" "FATAL:" "PANIC:" "permission denied" "TLS handshake failed"
+  done
+}
 finish() {
   local code=$?
-  if [ "$code" -ne 0 ]; then
-    docker logs maktab-login 2>&1 | tail -n 30 || true
-    docker logs maktab-login-issuer 2>&1 | tail -n 30 || true
-    "${compose[@]}" logs --tail 40 || true
-  fi
+  [ "$code" -eq 0 ] || diagnostics >&2 || true
   docker rm -f maktab-login maktab-login-issuer >/dev/null 2>&1 || true
   "${compose[@]}" down -v >/dev/null 2>&1 || true
   # The server's account owns what it wrote.
@@ -74,7 +99,11 @@ run=("${locked[@]}" -v "$CERTS/ca.crt:/ca.crt:ro" -e SSL_CERT_FILE=/ca.crt --env
 "${compose[@]}" up -d --wait --quiet-pull
 docker run --rm "${run[@]}" \
   -e "MAKTAB_OWNER_DATABASE_URL=postgresql://test_owner:test-owner-password@db/maktab?sslmode=require" \
-  "$image" migrate
+  "$image" migrate > "$work/out" 2>&1 || {
+  tally "could not connect as the owner" UnknownIssuer "not valid for name" "did not finish" \
+    "nothing was changed" "another migration is running" < "$work/out" >&2
+  fail "the migration failed"
+}
 "${compose[@]}" exec -T db psql -v ON_ERROR_STOP=1 -v "region=$MAKTAB_TEST_REGION" -U postgres -d maktab -q \
   < "$here/login-seed.sql"
 
@@ -111,8 +140,8 @@ settings=("${run[@]}" --add-host "$issuer:$address"
 refused() {
   local name="$1" got=0
   timeout 60 docker run --rm "${settings[@]}" -e "$name=$2" "$image" > "$work/out" 2>&1 || got=$?
-  [ "$got" = 2 ] || { cat "$work/out" >&2; fail "exit code $got, expected 2"; }
-  grep -qF -- "$name is invalid" "$work/out" || { cat "$work/out" >&2; fail "did not refuse $name"; }
+  [ "$got" = 2 ] || fail "exit code $got for a wrong $name, expected 2"
+  grep -qF -- "$name is invalid" "$work/out" || fail "did not refuse $name"
 }
 refused MAKTAB_OIDC_CLIENT_ID "$other_client"
 refused MAKTAB_LIVE_ORIGIN "https://$other.maktab.qa.hamzalabs.dev"
@@ -124,8 +153,10 @@ curl -fsS --max-time 30 "$base/readyz" >/dev/null || fail "not ready"
 
 # elsewhere <curl arguments...>: refused, without a way to the issuer and without a cookie.
 elsewhere() {
-  curl -sS -i --max-time 30 -H "host: $other.maktab.qa.hamzalabs.dev" "$@" > "$work/out"
-  head -n 1 "$work/out" | grep -q ' 403' || { cat "$work/out" >&2; fail "answers another region: $*"; }
+  local got
+  got="$(curl -sS -i -o "$work/out" -w '%{http_code}' --max-time 30 \
+    -H "host: $other.maktab.qa.hamzalabs.dev" "$@")" || fail "no answer: $*"
+  [ "$got" = 403 ] || fail "answers another region with $got: $*"
   ! grep -qiE '^(location|set-cookie):' "$work/out" || fail "begins something for another region: $*"
 }
 elsewhere "$base/v1/live/login"
@@ -136,6 +167,8 @@ passed "nobody signs in or out under the host of another region"
 MAKTAB_TEST_CERTS="$CERTS" node --test --test-timeout=300000 --experimental-strip-types "$here/login.ts"
 
 docker logs maktab-login > "$work/log" 2>&1
-! grep -qiE 'canary|[?&](code|state)=|cookie|eyJ' "$work/log" || fail "the log has something of a request"
+for pattern in canary '[?&](code|state)=' cookie eyJ; do
+  ! grep -qiE -- "$pattern" "$work/log" || fail "the log has something of a request, which matches $pattern"
+done
 ! grep -qF -- "$MAKTAB_OIDC_CLIENT_SECRET" "$work/log" || fail "the log has the client's secret"
 passed "people sign in, edit and sign out in the region, and the log has nothing of it"
