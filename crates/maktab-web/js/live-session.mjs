@@ -969,9 +969,11 @@ export class Session {
   /** An older version has not noted whose edit an edit here was written on top of, if another device took the same
       number `from`. But the edit says what the last edits of its document were. So that document is made again, once
       with what the room has under that number and once with `own`, the edit of this device. True if only the own one
-      can have been there, false if only the other one, and null if that cannot be told. `waits` are the edits
-      of the queue, for it can be on top of those as well. */
+      can have been there, false if only the other one, and null if that cannot be told. That one of them does not fit
+      says nothing about the other one: something else can be missing here. So without `own` nothing is ever told.
+      `waits` are the edits of the queue, for it can be on top of those as well. */
   whose(op,from,own,waits) {
+    if(!own) return null;
     const {doc}=this.model, base=this.vectorOf(op.base.vector), [peer]=from.map(String), all=doc.oplogVersion().toJSON();
     const heads=list=>list.map(({peer,counter})=>numbers([peer,counter])).sort().join(), size=[...base].filter(([,end])=>end>0).length;
     const fits=mine=>{
@@ -987,8 +989,8 @@ export class Session {
     let then;
     try {
       then=heads(this.loro.decodeFrontiers(op.base.frontier));
-      const other=fits(null), ours=own?fits(own.update):null;
-      return other===ours?null:other?ours===null?null:false:true;
+      const other=fits(null), ours=fits(own.update);
+      return other===ours?null:ours;
     } catch { return null; }
   }
   meet(session,anchor) {
@@ -1236,7 +1238,7 @@ export class Session {
   unclear() {
     if(!this.model) return false;
     const waits=this.outbox.filter(({op,sent})=>op && !sent);
-    if(waits.some(({over,gone,on})=>over || gone || on?.length)) return true;
+    if(waits.some(({over,gone,on,sure})=>over || gone || on?.length || sure?.on.length)) return true;
     // Another device can have the number of what it is on top of. Only the journal may still know that.
     if(waits.some(({op,on,mends,fresh})=>!fresh && !on && !mends && modestIn(this.vectorOf(op.base.vector)))) return true;
     const fresh=waits.filter(item=>!item.fresh);
@@ -1309,7 +1311,7 @@ export class Session {
       for(const [item,next] of plan.turned) {
         const anew=next.op!==item.op;
         Object.assign(item,next,anew && {fresh:false,sent:false});
-        for(const key of ["over","gone","tried","mends","was","on"]) if(next[key]===undefined) delete item[key];
+        for(const key of ["over","gone","tried","mends","was","on","sure"]) if(next[key]===undefined) delete item[key];
       }
       this.outbox=this.outbox.filter(item=>!plan.out.has(item) && !over.has(item));
       this.voided=plan.lost;
@@ -1364,7 +1366,7 @@ export class Session {
         plan.out.add(item);
       } else if(row?.op && key(row.op)===key(op)) {
         if(row.arrived) { arrives(op); continue; }
-        const next={...item,over:row.over,gone:row.gone,tried:!twins.has(item) && (item.tried??row.tried)};
+        const next={...item,over:row.over,gone:row.gone,sure:row.sure??item.sure,tried:!twins.has(item) && (item.tried??row.tried)};
         waits.push({item,next,row});
       } else if(row?.op || note && !note.sealed) {
         const twin=twins.delete(item);
@@ -1387,8 +1389,12 @@ export class Session {
     const tops=[], own=new Map([...twins].map(({op})=>[numbers(this.span(op)),op]));
     const under=(base,on,one)=>within(base,one.from) && (out(one) || one.twin && on.has(numbers(one.from)));
     let doc, tried=this.outbox.some(item=>item.tried && !item.sent && !twins.has(item)) || waits.some(({next})=>next.tried);
-    for(const {item,next,row} of waits) {
-      const {op}=next, base=this.vectorOf(op.base.vector), hits=new Set(), on=new Set(next.on);
+    for(const wait of waits) {
+      const {item,next,row}=wait, {op}=next, base=this.vectorOf(op.base.vector), hits=new Set();
+      // `on` names all own corrections that an edit is on top of. In `sure` is only what was found out later: the
+      // own ones in its `on`, and in `off` the numbers under which it has what the room has. About any other nothing
+      // is known. Whoever finds that out notes it, for what shows it can be gone with the next look.
+      const on=new Set(next.on??next.sure?.on), off=new Set(next.on?[]:next.sure?.off);
       const gone=!next.mends && next.gone || [], all=intentsOf(op);
       let left=all.filter(({kind,id,key})=>kind!=="set_attr" || !gone.includes(spot({target:id,cell:key}))), anew=false;
       // What is to put a cell right goes by what stands there now. If somebody has written there since, it is not
@@ -1400,14 +1406,13 @@ export class Session {
       }
       // Two edits under one number are never in one document. So what is on top of an edit here is on top of the same
       // one. Where nothing shows which one that is, all of it is kept as a copy, and nothing goes out.
-      let noted=!!next.on;
+      let learned=false;
       if(!next.mends) for(const {from,twin} of lost.values()) if(twin && from[0]<MODEST && within(base,from)) {
         const name=numbers(from), known=tops.find(one=>one.name===name && one.spans.some(span=>within(base,span)));
-        const others=[...lost.values()].some(one=>one.twin && one.from!==from && !on.has(numbers(one.from)) && within(base,one.from));
-        const ours=next.on?on.has(name):known?known.ours:others?null:this.whose(op,from,own.get(name),waits.filter(one=>!twins.has(one.item) && one.item!==item).map(({item})=>item.op));
+        const others=[...lost.values()].some(one=>one.twin && one.from!==from && !off.has(numbers(one.from)) && within(base,one.from));
+        const ours=next.on || on.has(name)?on.has(name):off.has(name)?false:known?known.ours:others?null:this.whose(op,from,own.get(name),waits.filter(one=>!twins.has(one.item) && one.item!==item).map(({item})=>item.op));
         if(ours===null) { console.debug("live.dismissed.unclear"); return stop("dismissed"); }
-        if(ours) on.add(name);
-        noted=true;
+        if(!next.on && !on.has(name) && !off.has(name)) { (ours?on:off).add(name); learned=true; }
         tops.push({name,ours,spans:[this.span(item.op),this.span(op)]});
       }
       for(let more=true;more;) {
@@ -1428,7 +1433,20 @@ export class Session {
         return {...none(),wait:true};
       }
       const from=this.span(op), [peer,,end]=from;
-      if(left.length===all.length && !hits.size && !anew) { seen.set(String(peer),Math.max(end,seen.get(String(peer))??0)); continue; }
+      const whose=()=>next.on?{on:[...on]}:on.size || off.size?{sure:{on:[...on],off:[...off]}}:{};
+      if(left.length===all.length && !hits.size && !anew) {
+        // It stays as it is, and its row says from now on what was found out.
+        if(learned) {
+          Object.assign(wait,whose());
+          if(row) {
+            wait.row={...row,...whose()};
+            plan.changes.push(wait.change={key:item.key,value:wait.row});
+            if(plan.turned.has(item)) plan.turned.set(item,wait.row);
+          }
+        }
+        seen.set(String(peer),Math.max(end,seen.get(String(peer))??0));
+        continue;
+      }
       // If it gets there all the same, from a connection of before, its value is put right, by whatever tab is
       // there then. So the journal notes what that takes in the same step. What it had been before can arrive
       // as well, and has what is dismissed now too.
@@ -1471,8 +1489,8 @@ export class Session {
         if(next.mends) fresh.op=mending(fresh.op,next.mends);
       } catch { return stop("dismissed"); }
       await this.complete(fresh);
-      const into=this.span(fresh.op), {tried:_,gone:dismissed,arrived:__,on:___,...rest}=row;
-      const value={...rest,op:fresh.op,...next.mends && {gone:dismissed},...rest.over && {over:rest.over.filter(one=>!gone.includes(spot(one)))},...(noted || on.size) && {on:[...on]},was:[...row.was??[],key(op)]};
+      const into=this.span(fresh.op), {tried:_,gone:dismissed,arrived:__,on:___,sure:____,...rest}=row;
+      const value={...rest,op:fresh.op,...next.mends && {gone:dismissed},...rest.over && {over:rest.over.filter(one=>!gone.includes(spot(one)))},...whose(),was:[...row.was??[],key(op)]};
       doc.import(fresh.op.update);
       seen.set(String(into[0]),into[2]);
       this.lose(lost,from,into,twins.has(item));
@@ -1480,14 +1498,15 @@ export class Session {
       plan.changes.push({key:item.key,value,id:op.op_id,note:note(into)});
     }
     // What goes out now. From here on another tab that dismisses it knows that it may be on its way.
-    for(const {item,next,row} of waits) {
+    for(const {item,next,row,change} of waits) {
       if(plan.out.has(item)) continue;
       if(this.outbox.slice(0,this.outbox.indexOf(item)).some(({note})=>note) || (plan.turned.get(item)?.op??next.op).peer!==this.peer) break;
       if(!row || plan.turned.has(item) || !row.over && !row.gone) continue;
       next.tried=true;
-      if(!row.tried) plan.changes.push({key:item.key,value:{...row,tried:true}});
+      if(change) change.value={...row,tried:true};
+      else if(!row.tried) plan.changes.push({key:item.key,value:{...row,tried:true}});
     }
-    for(const {item,next} of waits) if(!plan.out.has(item) && !plan.turned.has(item)) plan.turned.set(item,{over:next.over,gone:next.gone,tried:next.tried,op:item.op,mends:item.mends,was:item.was,on:item.on});
+    for(const {item,next,sure=next.sure} of waits) if(!plan.out.has(item) && !plan.turned.has(item)) plan.turned.set(item,{over:next.over,gone:next.gone,tried:next.tried,op:item.op,mends:item.mends,was:item.was,on:item.on,sure});
     return plan;
   }
   /** Whether what an edit had been before was in a copy that is saved or discarded by now. */
