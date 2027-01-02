@@ -649,6 +649,18 @@ test("a journal that another tab has ended stays empty although the server was j
   open();
   // That waits until the upload before it is over, and what was to follow it.
   await first.erase(-1,{actor:value.actor,op:{...value.op,op_id:crypto.randomUUID()}});
+  const [rows,notes]=await left();
+  assert.equal(rows,0);
+  assert.equal(notes,0);
+});
+test("what an upload of before has still brought to the server does not come back in a tab whose journal another one has ended",async t=>{
+  const {net,first,second,value,left}=await going(t), {arrived:_,...open}=value;
+  const id=await leave(net,first,[{...open,over:undefined}]);
+  await second.clear();
+  await first.erase(-1,{actor:value.actor,op:{...value.op,op_id:crypto.randomUUID()}});
+  assert.deepEqual([await left(),kept(net).has(id)],[[0,0],false]);
+  first.schedule();
+  await quiet();
   assert.deepEqual(await left(),[0,0]);
 });
 test("a recovery copy is not written into a journal that another tab has ended meanwhile",async t=>{
@@ -1325,6 +1337,10 @@ const spoiled:Record<string,(actor:string)=>any>={
   "an edit that the room has and that is over something without a name":actor=>edit({actor},{arrived:true,over:[{}]}),
   "an edit that the room has and that is over nothing of the kind":actor=>edit({actor},{arrived:true,over:{length:0}}),
   "an edit of which something without a name was dismissed":actor=>edit({actor},{gone:[null]}),
+  "an edit of which something that is no cell was dismissed":actor=>edit({actor},{gone:["A1"]}),
+  "an edit of which half is known that it is on top of":actor=>edit({actor},{sure:{}}),
+  "a correction that is about nothing":actor=>edit({actor},{mends:[[]]}),
+  "a correction without anything that it is about":actor=>edit({actor},{mends:[]}),
   "nothing in place of a row":()=>null,
 };
 /** The list of copies has one without a name, for as long as this is on. */
@@ -1484,6 +1500,82 @@ test("an edit of which "+where+" has only the number stays whole in both places"
   await quiet();
   assert.deepEqual(await inside(net,journal,id),[expected]);
   assert.deepEqual((await journal.list()).map(({value}:any)=>value),[expected]);
+  journal.close();
+});
+
+/** Something that this edit is over and that is still open. */
+const claimed=(value:string)=>({id:crypto.randomUUID(),again:crypto.randomUUID(),target:"s",cell:A,value});
+for(const what of ["the device has only its number","the server has only its number","both have the edit"])
+test("what an edit is over stays open if only one of the two places still knows of it, and "+what,async t=>{
+  const net=await alone(t), first=await visit(net), whole=edit(first), one=claimed("=1"), two=claimed("=2"), bare={...number(whole),over:[one,two]};
+  const [here,there]=what.startsWith("the device")?[bare,whole]:what.startsWith("the server")?[{...whole},bare]:[whole,{...whole,over:[one,two]}];
+  await first.add(here);
+  await until(()=>kept(net).size===1);
+  await quiet();
+  const id=await leave(net,first,[there]), copy=kept(net).get(id);
+  first.close();
+  const journal=await visit(net), expected={...whole,over:[one,two]};
+  assert.deepEqual((await journal.list()).map(({value}:any)=>value),[expected]);
+  journal.schedule();
+  await until(()=>kept(net).get(id)!==copy);
+  await quiet();
+  assert.deepEqual(await inside(net,journal,id),[expected]);
+  // What is settled on the device does not come back from an older copy.
+  const [{key}]=await journal.list();
+  await journal.change(key,{...whole,over:[]});
+  await quiet();
+  await leave(net,journal,[there.over?there:bare]);
+  await journal.reconcile();
+  assert.deepEqual((await journal.list()).map(({value}:any)=>value),[{...whole,over:[]}]);
+  journal.close();
+});
+
+for(const lost of ["intent","base","update"])
+test("an edit that has lost its "+lost+" on the device gets it back from the server, and does not take it away there",async t=>{
+  const net=await alone(t), first=await visit(net), whole=edit(first), {[lost]:_,...rest}=whole.op;
+  await first.add({...whole,op:rest,gone:[JSON.stringify(["s",A])]});
+  await quiet();
+  const id=await leave(net,first,[whole]), copy=kept(net).get(id);
+  first.close();
+  const journal=await visit(net), expected={...whole,gone:[JSON.stringify(["s",A])]};
+  assert.deepEqual((await journal.list()).map(({value}:any)=>value),[expected]);
+  journal.schedule();
+  await until(()=>kept(net).get(id)!==copy);
+  await quiet();
+  assert.deepEqual(await inside(net,journal,id),[expected]);
+  journal.close();
+});
+for(const how of ["says something else","does not say what is open"])
+test("an edit on the device that is not whole and "+how+" leaves the one on the server as it is",async t=>{
+  const net=await alone(t), first=await visit(net), whole=edit(first), {intent:_,...rest}=whole.op;
+  const broken=how==="says something else"?{...whole,op:{...rest,update:new Uint8Array([9])}}:{...whole,op:rest,over:[{}]};
+  await first.add(broken);
+  await quiet();
+  const id=await leave(net,first,[whole]), copy=kept(net).get(id);
+  first.close();
+  const journal=await visit(net);
+  journal.schedule();
+  await quiet();
+  assert.deepEqual([(await journal.list()).map(({value}:any)=>value),kept(net).get(id)===copy],[[broken],true]);
+  journal.close();
+});
+
+test("of a comment that was discarded with its copy only the same words stay away, and the device keeps none of them",async t=>{
+  const net=await alone(t), journal=await visit(net), gone=comment(journal,"thrown away"), other={...gone,note:{...gone.note,text:"something else"}};
+  const branchId=crypto.randomUUID();
+  await journal.sealBranch({branchId,createdAt:Date.now(),actor:journal.actor,entries:[gone]},()=>[]);
+  await journal.deleteBranch(branchId);
+  const notes=await journal.buried();
+  assert.equal(notes.get(gone.note.id).words.length,1);
+  assert.ok(!JSON.stringify([...notes]).includes("thrown away"));
+  await leave(net,journal,[gone]);
+  await journal.reconcile();
+  assert.deepEqual(await journal.list(),[]);
+  await quiet();
+  // It may not go out either before its writer has seen it.
+  await leave(net,journal,[other]);
+  await journal.reconcile();
+  assert.deepEqual((await journal.list()).map(({value}:any)=>value),[{...other,unsure:true}]);
   journal.close();
 });
 
@@ -1648,6 +1740,8 @@ test("only what the room has word for word is no work of anybody when sharing en
     ["another suggestion",{...one,suggestion:"Other"},false],
     ["no suggestion",{...two,id:one.id,text:one.text,anchor:one.anchor},false],
     ["other words that it is about",{...one,anchor:two.anchor},false],
+    ["the comment as it was seen in a version",{...one,anchor:{target,start:0,end:5,rev:0}},true],
+    ["other words that were seen in a version",{...one,anchor:{target,start:6,end:15,rev:0}},false],
     ["a comment that the room does not have",{...one,id:crypto.randomUUID()},false],
     ["the reply itself",reply,true],
     ["another reply under its number",{...reply,text:"no"},false],
@@ -1706,4 +1800,55 @@ test("other words under the number of a comment that the room has wait for their
   assert.deepEqual((await next.journal.list()).map(({value}:any)=>value.note),[other]);
   await next.forget([...next.withheld]);
   assert.deepEqual([(await next.journal.list()).length,next.threads.map(({text}:any)=>text)],[0,["one","two"]]);
+});
+
+test("the room says whether what comes under a number is what it has written under it",async t=>{
+  const {net,target,posted:[one,two,reply,settled]}=await spoken(t), {rev}=net.store.row;
+  const cases:[any,boolean][]=[[one,true],[{...one,text:"other"},false],[{...one,suggestion:"Other"},false],[{...one,anchor:two.anchor},false],
+    [{...one,anchor:{target,start:6,end:15,rev:0}},false],[reply,true],[{...reply,text:"no"},false],[{...reply,thread:two.id},false],
+    [settled,true],[{...settled,resolved:false},false],[{...settled,accepted:true},false],[{...settled,thread:two.id},false],
+    [{...one,id:reply.id},false],[{...settled,id:one.id,resolved:false},false]];
+  const path="/v1/live/"+net.id+"/comments", said=[];
+  for(const [note] of cases) {
+    const answer=await net.http("bob",path,note);
+    assert.equal(answer.status,200);
+    // Null is also no: it cannot be told.
+    said.push((await answer.json()).same===true);
+  }
+  assert.deepEqual(said,cases.map(([,same])=>same));
+  assert.equal((await (await net.http("bob",path,{...settled,id:crypto.randomUUID(),resolved:false})).json()).same,true);
+  assert.equal(net.store.row.rev,rev+1);
+});
+
+for(const server of ["that says whether it has the same","that only says yes"])
+test("a decision under the number of another one is not taken for sent by a server "+server,async t=>{
+  const {net,tab,later,posted:[,,,settled],row}=await spoken(t), other={...settled,resolved:false};
+  tab.stop();
+  later.stop();
+  const open=async(note:any,waits:number)=>{
+    const journal=await visit(net);
+    await leave(net,journal,[row(note)]);
+    journal.close();
+    const next=net.join("bob",{journal:await visit(net),request:async(path:string,body?:any,_signal?:any,actor?:string)=>{
+      const answer=await net.http("bob",path,body,actor);
+      if(!body || server!=="that only says yes" || !path.endsWith("/comments")) return answer;
+      const {same,...rest}=await answer.json();
+      return Response.json(rest);
+    }});
+    await net.settle(()=>next.synced && !next.outbox.length && next.withheld.length===waits);
+    return next;
+  };
+  const next=await open(other,1);
+  assert.deepEqual([next.withheld[0].note,next.threads[0].resolved],[other,true]);
+  await until(async()=>(await next.journal.list())[0]?.value.unsure);
+  // Nor if somebody sends it once more.
+  await next.release();
+  await net.settle(()=>next.withheld.length===1 && !next.outbox.length);
+  assert.deepEqual((await next.journal.list()).map(({value}:any)=>value.note),[other]);
+  await next.forget([...next.withheld]);
+  await until(()=>!kept(net).size);
+  next.stop();
+  // The one that the room has is done.
+  const last=await open(settled,0);
+  await until(async()=>!(await last.journal.list()).length);
 });

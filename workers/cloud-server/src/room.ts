@@ -43,7 +43,7 @@ export interface Store {
   source():Promise<Uint8Array>;
   base(rev:number):Promise<Uint8Array>;
   since(rev:number,limit:number):Promise<Entry[]>;
-  find(id:string):Promise<{rev:number,subject:string,update:Uint8Array,peer:number,counter:number,putBack:boolean,undone:boolean}|null>;
+  find(id:string):Promise<{rev:number,subject:string,kind:string,update:Uint8Array,peer:number,counter:number,putBack:boolean,undone:boolean}|null>;
   writer(peer:number):Promise<string|null>;
   /** Refuses with MK401 when this person may no longer write this. Gives the policy of the moment
       of writing and who of `mentions` could read then, or null if nothing was written. */
@@ -561,8 +561,11 @@ export class Room {
     if(!isUuid(id) || !only(body,...{comment:["id","kind","anchor","text","suggestion"],reply:["id","kind","thread","text"],
       resolve:["id","kind","thread","resolved","accepted"]}[kind as "comment"]??[])) return respond({error:"invalid"},400);
     const prior=await this.o.store.find(id);
-    if(prior) return prior.subject===person.sub?respond({rev:prior.rev}):denied();
+    if(prior && prior.subject!==person.sub) return denied();
     const model=await this.load(row);
+    // Nothing is written twice under one number. Whether it says the same, whoever asks has to know: otherwise their
+    // words would count as written, and are nowhere.
+    if(prior) return respond({rev:prior.rev,same:this.repeats(model,prior,body)});
     // The database asks again: an editor may have become a commenter by the time this is written.
     const editorOnly=kind==="resolve" && (Boolean(accepted) || model.thread(thread)?.actor!==person.actor);
     if(editorOnly && !edits(role)) return denied();
@@ -587,7 +590,27 @@ export class Room {
     catch { this.model=null; return respond({error:"invalid"},400); }
     const mentions=await this.named(text,person.sub!,row.policy);
     const rev=await this.write(row,person,before,{id,kind,update,thread:thread??id,mentions,editorOnly},{kind:"review",id});
-    return respond({rev});
+    return respond({rev,same:true});
+  }
+  /** Whether a remark says what was written under its number. Null if that cannot be told. */
+  private repeats(model:any,prior:{kind:string,counter:number},{id,kind,anchor,thread,accepted,resolved,text,suggestion}:any) {
+    if(prior.kind!==kind) return false;
+    try {
+      const was=model.reviewed(prior.counter);
+      if(!was) return null;
+      if(kind==="resolve") return was.id===thread && was.resolved===resolved && !!was.accepted===!!accepted;
+      if(kind==="reply") return was.id===thread && was.replies.some((reply:any)=>reply.id===id && reply.text===text);
+      if(was.id!==id || was.text!==text || was.suggestion!==suggestion || was.anchor.target!==anchor?.target) return false;
+      const place=({target,left,first,last,cell}:any)=>JSON.stringify({target,left,first,last,cell}), shown="rev" in anchor;
+      if(!shown && place(anchor)===place(was.anchor)) return true;
+      const version=shown?this.versions.get(anchor.rev):null;
+      if(shown && !version) return null;
+      const [asked,there]=[shown?model.shift(anchor,version):anchor,was.anchor].map(one=>model.locate(one));
+      if(asked.detached || there.detached) return null;
+      if(asked.start===there.start && asked.end===there.end) return true;
+      // Words that were written at its edge since can have moved one of them and not the other.
+      return shown && was.anchor.cell===undefined?null:false;
+    } catch { return null; }
   }
   /** Where the document is before the room itself writes something. */
   private stand() {

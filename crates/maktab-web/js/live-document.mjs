@@ -816,6 +816,11 @@ export class Model {
     this.changes();
     return this.doc.export({mode:"update",from:before});
   }
+  /** The thread as the room wrote it with this operation of its own. Nothing if that was something else. */
+  reviewed(counter) {
+    for(const {ops} of this.doc.exportJsonInIdSpan({peer:String(GENESIS_PEER),counter,length:1}))
+      for(const {container,content} of ops) if(container===THREADS && typeof content.value==="string") return JSON.parse(content.value);
+  }
   thread(id){ const raw=this.doc.getMap("review_threads").get(String(id)); return raw && JSON.parse(raw); }
   threads() {
     const map=this.doc.getMap("review_threads");

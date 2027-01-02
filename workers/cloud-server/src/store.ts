@@ -83,9 +83,9 @@ export function database(sql:Sql,blobs:Blobs,room:string):Store {
       return rows.map(row=>({rev:Number(row.rev),id:row.id,offer:bytesOf(row.offer),update:bytesOf(row.data)}));
     },
     async find(id) {
-      const [row]=await sql`SELECT rev,subject,peer,counter,event->'put_back' IS NOT NULL AS put_back,event->'undone' IS NOT NULL AS undone,encode(data,'hex') AS data
+      const [row]=await sql`SELECT rev,subject,peer,counter,event->>'kind' AS kind,event->'put_back' IS NOT NULL AS put_back,event->'undone' IS NOT NULL AS undone,encode(data,'hex') AS data
         FROM maktab_live.changes WHERE room=${room} AND id=${id}`;
-      return row?{rev:Number(row.rev),subject:row.subject,update:bytesOf(row.data),peer:Number(row.peer),counter:Number(row.counter),putBack:row.put_back,undone:row.undone}:null;
+      return row?{rev:Number(row.rev),subject:row.subject,kind:row.kind,update:bytesOf(row.data),peer:Number(row.peer),counter:Number(row.counter),putBack:row.put_back,undone:row.undone}:null;
     },
     async writer(peer) {
       const [row]=await sql`SELECT subject FROM maktab_live.changes WHERE room=${room} AND peer=${peer} LIMIT 1`;
