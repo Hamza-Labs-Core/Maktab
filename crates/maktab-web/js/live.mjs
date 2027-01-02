@@ -228,6 +228,11 @@ export function mount({loro,wasm,recovery},launch) {
   // change when that work touches the field. So what others write waits until the key is through.
   // It has to be the first listener that hears of it: the work begins when one is done.
   window.addEventListener("beforeinput",event=>{ const go=panel.contains(event.target) && session?.hold(); if(go) setTimeout(go); },true);
+  // Undo reaches the last field that was written in, also when it is covered: that would take away what
+  // somebody else typed there. In a field that is in use it goes on working.
+  const coveredFor=({target})=>(!!masked || !!shrouded) && target instanceof Element && panel.contains(target) && (!target.matches("input,textarea") || !!target.closest("[hidden],[inert]"));
+  window.addEventListener("beforeinput",event=>{ if(event.inputType?.startsWith("history") && coveredFor(event)) event.preventDefault(); },true);
+  window.addEventListener("keydown",event=>{ if(isUndo(event) && coveredFor(event)) event.preventDefault(); },true);
   const signin=el("a",tr("Sign in","تسجيل الدخول"));
   // In a tab of its own: this one may hold a document that is not saved.
   Object.assign(signin,{href:"/v1/live/login",target:"_blank",rel:"noopener"});
