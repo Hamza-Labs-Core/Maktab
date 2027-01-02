@@ -15,6 +15,8 @@ const VERSIONS: usize = 500;
 const MENTIONS: usize = 1000;
 const CLASHES: usize = 200;
 const CLASH_BYTES: usize = 1_000_000;
+/// Values put back that can still be undone. That is offered right after it was done.
+const PUT_BACK: usize = 200;
 /// The largest whole number that a browser reads back as it was.
 const SAFE: u64 = 9_007_199_254_740_991;
 /// How many changes are compared after a restart, at most.
@@ -105,6 +107,10 @@ pub(super) struct History {
     /// The last revision whose cells were compared with those before it.
     reviewed: u64,
     restoring: Option<Restoring>,
+    /// The changes that put the other value of a conflict back into its cell, as they were asked
+    /// for. Only such a change can be undone by its number. Each is noted before it is written, and
+    /// one that was not written has no receipt.
+    put_back: Vec<Uuid>,
 }
 
 impl History {
@@ -166,6 +172,8 @@ impl History {
             surplus += 1;
         }
         self.clashes.drain(..surplus);
+        let surplus = self.put_back.len().saturating_sub(PUT_BACK);
+        self.put_back.drain(..surplus);
     }
 
     /// The cells that somebody still has to decide, the newest first.
@@ -615,7 +623,7 @@ impl Room {
     /// screen, and `written` the change that this came with.
     fn settle(&mut self, store: &Store, id: Uuid, who: &Visitor, body: &Value) -> Result<Response> {
         if body.get("undo").is_some() {
-            return self.unsettle(who, body);
+            return self.unsettle(store, id, who, body);
         }
         only(
             body,
@@ -668,6 +676,11 @@ impl Room {
         }
         let rev = if restore {
             let session = who.session(&self.actor, uuid()?, PeerId(2))?;
+            store.note(id, |history| {
+                history.put_back.retain(|held| *held != op);
+                history.put_back.push(op);
+                Ok(())
+            })?;
             self.actor.write_attribute(
                 session,
                 OperationId(op),
@@ -693,17 +706,29 @@ impl Room {
     /// Take back what the change `undo` put into a cell, for the one who made it, and only while
     /// that is what the cell has from. Anybody's later write keeps it, even one of the same words
     /// and one that lost to it. What the cell had before comes from the history and not from the
-    /// request. All requests and edits go one after the other, so nothing comes in between.
-    fn unsettle(&mut self, who: &Visitor, body: &Value) -> Result<Response> {
+    /// request. All requests and edits go one after the other, so nothing comes in between. `by` in
+    /// the answer is the writer of that alone: whoever wrote in the cell without knowing of it can
+    /// tell by that what stands there.
+    fn unsettle(
+        &mut self,
+        store: &Store,
+        id: Uuid,
+        who: &Visitor,
+        body: &Value,
+    ) -> Result<Response> {
         only(body, &["id", "undo", "target", "cell"])?;
         let op = operation(&body["id"])?;
         let undo = operation(&body["undo"])?;
         let target = EntityId(operation(&body["target"])?);
         let key = body["cell"].as_str().ok_or(INVALID)?;
-        if let Some(answer) = self.answered(op, who)? {
-            return Ok(answer);
+        if let Some(rev) = self.made(op, who)? {
+            return self.undone(rev);
         }
         let rev = self.made(undo, who)?.ok_or(CHANGED)?;
+        // An edit, a version that was brought back and another undoing have numbers as well.
+        if !store.history(id)?.put_back.contains(&undo) {
+            return Err(CHANGED);
+        }
         let earlier = rev.saturating_sub(1);
         let cells = |name: &str| name.starts_with("c:") && name == key;
         let written = self.actor.cells_written(earlier, cells)?;
@@ -722,7 +747,12 @@ impl Room {
             was.as_deref(),
             &OsRandom,
         )?;
-        Ok(json_reply(200, json!({ "rev": next })))
+        self.undone(next)
+    }
+
+    fn undone(&self, rev: u64) -> Result<Response> {
+        let PeerId(peer) = self.actor.writer(rev)?;
+        Ok(json_reply(200, json!({"rev":rev,"by":{"peer":peer}})))
     }
 
     /// Tell those who are here that a comment names them.

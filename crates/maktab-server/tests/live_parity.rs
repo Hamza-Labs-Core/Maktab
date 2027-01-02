@@ -1745,8 +1745,25 @@ fn cells_written_at_once(addr: &Server) {
     // The answer may get lost. Another request is about a change that is over.
     let again = ask(addr, EDITOR, &path("settle"), undo(31, 20, "c:0:0"), 200);
     assert_eq!(again, undone);
+    // It names the writer of that alone, which is nobody who is here.
+    let peer = undone["by"]["peer"].as_u64().unwrap();
+    assert!(peer > 1 && ![51, 52].contains(&peer));
     let over = ask(addr, EDITOR, &path("settle"), undo(32, 20, "c:0:0"), 409);
     assert_eq!(over, json!({"error":"changed"}));
+    // No other number undoes anything: not that of the undoing, and not that of an edit that is
+    // still what its cell has, whether it wrote the cell first or not.
+    let over = ask(addr, EDITOR, &path("settle"), undo(32, 31, "c:0:0"), 409);
+    assert_eq!(over, json!({"error":"changed"}));
+    assert_eq!(held("c:0:0"), first["kept"]);
+    for value in ["=8", "=9"] {
+        let edit = two.write(cell("c:4:0", value));
+        two.send(&edit);
+        let mut body = undo(32, 20, "c:4:0").unwrap();
+        body["undo"] = json!(edit.op_id.0);
+        let over = ask(addr, EDITOR, &path("settle"), Some(body), 409);
+        assert_eq!(over, json!({"error":"changed"}));
+        assert_eq!(held("c:4:0"), value);
+    }
 
     // Somebody writes the cell after it was put back, without having seen that: another value, and
     // then the same one again. Whatever the cell shows by then, it is not the change of before.

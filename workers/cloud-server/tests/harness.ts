@@ -41,7 +41,7 @@ export class MemoryStore {
   async base(rev:number){ return this.blobs.get(rev)!.slice(); }
   async source(){ return this.original!.slice(); }
   async since(rev:number,limit:number){ return this.entries.filter(e=>e.rev>rev).slice(0,limit); }
-  async find(id:string){ const e=this.entries.find(e=>e.id===id); return e?{rev:e.rev,subject:e.subject,update:e.update}:null; }
+  async find(id:string){ const e=this.entries.find(e=>e.id===id); return e?{rev:e.rev,subject:e.subject,update:e.update,peer:e.peer,counter:e.counter,putBack:!!e.putBack}:null; }
   async writer(peer:number){ return this.entries.find(e=>e.peer===peer)?.subject??null; }
   async commit(entry:any){
     this.trip("commit");

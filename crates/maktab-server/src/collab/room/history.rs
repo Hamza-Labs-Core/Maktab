@@ -117,6 +117,19 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
         Ok(receipt.map(|receipt| (receipt.actor_id, receipt.lsn)))
     }
 
+    /// The writer of a revision. What the server itself writes has one of its own.
+    pub fn writer(&self, rev: u64) -> Result<PeerId, WireErrorCode> {
+        let of = |rows: &[WalChangeRow]| rows.iter().find(|row| row.lsn == rev).map(|row| row.peer);
+        if let Some(peer) = of(&self.cached_tail) {
+            return Ok(peer);
+        }
+        let before = rev.checked_sub(1).ok_or(WireErrorCode::InvalidFrame)?;
+        let rows = self
+            .wal
+            .read_tail(self.scope, before, Some(rev), &self.cipher_key)?;
+        of(&rows).ok_or(WireErrorCode::CorruptCheckpoint)
+    }
+
     /// Make the document read like `then` again and return the new revision. `None` when it
     /// already does. A large difference takes several changes; the last one is `op_id`. After an
     /// error none of them is there, and the same request can be made again.

@@ -3923,7 +3923,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(page);
   });
 
-  for(const lang of ["en","ar"]) await t.test("only the very change that put a formula back is undone, in "+lang,{timeout:240000},async t=>{
+  for(const lang of ["en","ar"]) await t.test("only the very change that put a formula back is undone, in "+lang,{timeout:360000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
     const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store,sockets,room}=server.rooms.get(id);
     await first.close();
@@ -4035,6 +4035,35 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       await both("7,8",won);
       assert.equal(store.row.rev,rev+1);
       await t.waitFor(async()=>assert.equal(await undo.count(),0));
+    }
+    // The same, but her connection ends before the undoing gets to her. She begins again at a newer
+    // copy, which has it in one piece with the rest, so nobody tells her that it came. What she wrote
+    // is still newer, also if she emptied the cell, and also if the answer to her got lost.
+    for(const [row,text,answered] of [[10,"=7+9",true],[11,null,true],[12,"=7+9",false],[13,null,false]] as [number,string|null,boolean][]) {
+      const at=row+",8", {won}=await restored(at,"=1+"+row,"=2+"+row,false), {rev}=store.row;
+      // Nothing of the room gets to her on this connection any more.
+      late(sockets,"alice");
+      for(const text of ["a","b","c"]) await put(bob,row+",9",text);
+      await saved(bob);
+      if(!answered) await page.route("**/settle",async route=>{ await route.fetch(); await route.abort(); },{times:1});
+      await undo.click();
+      await (answered?pending:said("That did not work. Try again.","تعذّر إكمال الطلب. أعد المحاولة.")).waitFor();
+      await reads(bob,at,won);
+      if(text===null) { await cell(page,at).click(); await page.keyboard.press("Delete"); } else await put(page,at,text);
+      // The room has it, and the undoing has won: its clock is far ahead.
+      await t.waitFor(()=>assert.equal(store.row.rev,rev+5),{timeout:20000});
+      await reads(bob,at,won);
+      server.offline("alice");
+      await page.locator('output[data-state="offline"]').waitFor();
+      await room.save(store.row);
+      const {since}=store;
+      store.since=(from:number,limit:number)=>limit===501?Array(501):since.call(store,from,limit);
+      try { await back("alice"); } finally { store.since=since; }
+      for(const p of [page,bob]) await t.waitFor(async()=>assert.equal(await cell(p,at).textContent(),text??""),{timeout:20000});
+      for(const p of [page,bob]) { await saved(p); await t.waitFor(async()=>assert.equal(await contested(p,at).count(),0),{timeout:20000}); }
+      // It was put there once more, and nothing was undone a second time.
+      assert.equal(store.row.rev,rev+6);
+      await t.waitFor(async()=>assert.equal(await undo.count(),0),{timeout:20000});
     }
     // An older server does not say how to undo it. Then it is not offered.
     {
