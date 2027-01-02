@@ -66,9 +66,13 @@ export function openHistory({panel,ctx,run,edits}) {
   }
   async function show(version,row) {
     const mine=++turn, {outline,head}=await session.version(version.rev);
+    // What others wrote can be in the room and still on its way here. Not waited for without an end:
+    // what is compared is what is here, and only on top of that can the version be brought back.
+    for(let i=0;i<40 && mine===turn && view.open && session.synced && session.rev<head;i++) await new Promise(go=>setTimeout(go,50));
     if(mine!==turn || !view.open) return;
+    const seen=session.rev, today=lines(ctx.view());
     for(const other of list.children) { const on=other===row; other.classList.toggle("active",on); other.setAttribute("aria-pressed",String(on)); }
-    const past=lines(outline), marked=compare(past,lines(ctx.view()));
+    const past=lines(outline), marked=compare(past,today);
     const alone=press("preview-tab",tr("Read-only preview","معاينة للقراءة فقط"),()=>draw(false)), beside=press("preview-tab",tr("Side by side","جنبًا إلى جنب"),()=>draw(true));
     const tabs=el("div",null,"preview-tabs"), box=el("div",null,"preview-page"), acts=el("div",null,"preview-acts");
     tabs.append(alone,beside);
@@ -92,11 +96,11 @@ export function openHistory({panel,ctx,run,edits}) {
       alone.setAttribute("aria-pressed",String(!both));
       beside.setAttribute("aria-pressed",String(both));
       box.classList.toggle("beside",both);
-      box.replaceChildren(block(label(version),marked),...both?[block(tr("Now","الآن"),compare(lines(ctx.view()),past))]:[]);
+      box.replaceChildren(block(label(version),marked),...both?[block(tr("Now","الآن"),compare(today,past))]:[]);
     }
     draw(false);
     if(edits()) acts.append(press("btn-restore",tr("Restore","استعادة"),run(async()=>{
-      try { await session.restoreVersion(version.rev,head); }
+      try { await session.restoreVersion(version.rev,seen); }
       catch(error) {
         if(error.reason==="unchanged") throw Error("same");
         if(error.reason!=="changed") throw error;

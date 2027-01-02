@@ -1094,6 +1094,7 @@ export function mount({loro,wasm,recovery},launch) {
     bound({info}){ handOver(held(session.id,info,{page:writer})); shelve(); },
     mention:()=>void calls.refresh(),
     conflicts:()=>void cells.refresh(),
+    arrived:({rev})=>cells.arrived(rev),
     policy() {
       equip();
       if(!session.history) past?.close();

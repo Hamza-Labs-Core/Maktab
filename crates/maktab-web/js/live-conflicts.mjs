@@ -30,7 +30,8 @@ export function conflicts({panel,ctx,run}) {
       The room refuses if it is not that any more. */
   async function decide(item,restore) {
     const {session}=ctx;
-    try { await session.settle({...item,kept:value(item)},restore); }
+    let made;
+    try { made=await session.settle({...item,kept:value(item)},restore); }
     catch(error) {
       if(!stays(session)) throw error;
       if(error.reason==="settled"){ gone(item); throw Error("settled"); }
@@ -38,15 +39,60 @@ export function conflicts({panel,ctx,run}) {
       throw error;
     }
     if(stays(session)) gone(item);
+    return made;
+  }
+  // Formulas that were put back. The answer can be here before the formula, and by the time that it
+  // is, somebody may have written there again. So `op` is the very write that stood in the cell when
+  // the document was at the revision of the answer, and only that one is undone.
+  const watched=new Set(), sleep=ms=>new Promise(go=>setTimeout(go,ms));
+  /** Which write a cell has what it has from. */
+  const source=({session,item})=>{ try { return JSON.stringify(session.model.wrote([item])[0]); } catch { return undefined; } };
+  function arrived(rev) {
+    for(const mine of watched) if(mine.session===ctx.session && mine.op===undefined && (mine.rev===undefined || mine.rev===rev)) mine.seen.set(rev,source(mine));
+  }
+  function back(mine) {
+    const {session,item,before}=mine, {target,cell}=item;
+    if(!stays(session) || !may()) return;
+    mine.op??=mine.seen.get(mine.rev);
+    if(!mine.op || value(item)!==item.lost || source(mine)!==mine.op) {
+      toast(panel,tr("Somebody changed this cell meanwhile. Nothing was undone.","غيّر شخص آخر هذه الخلية في هذه الأثناء. لم يُتراجع عن شيء."));
+      return;
+    }
+    return ctx.write(model=>model.set(target,{[cell]:before}));
+  }
+  /** The formula is still on its way. It is undone when it is here, with all that the room has by then:
+      nobody's newer words are to be written over unseen. */
+  async function whenHere(mine,note) {
+    const {session}=mine, on=()=>watched.has(mine) && stays(session) && may();
+    mine.wanted=true;
+    reword(note.firstChild,tr("Undoing as soon as the change is here…","سيتم التراجع فور وصول التغيير…"));
+    note.querySelector("button").setAttribute("aria-disabled","true");
+    for(let head=null;on();) {
+      if(session.synced && session.rev>=(head??mine.rev)) {
+        if(head!==null) break;
+        head=await session.versions().then(page=>page.head,()=>null);
+        if(head!==null) continue;
+        await sleep(1000);
+      } else await sleep(50);
+    }
+    note.remove();
+    if(on()) back(mine);
+    watched.delete(mine);
   }
   const other=press("btn-other","",run(async()=>{
     const {session}=ctx, item=here(), before=value(item), {target,cell}=item;
-    await decide(item,true);
+    const mine={session,item:{target,cell,lost:item.lost},before,seen:new Map(),rev:undefined,op:undefined,wanted:false};
+    watched.add(mine);
+    try { ({rev:mine.rev}=await decide(item,true)); }
+    catch(error){ watched.delete(mine); throw error; }
     console.debug("live.cell.restored");
     if(!stays(session)) return;
-    undoing=toast(panel,tr("Other formula restored","استُعيدت الصيغة الأخرى"),()=>{
-      // Only back to what this undoes. Somebody may have written there since.
-      if(stays(session) && may() && value(item)===item.lost) return ctx.write(model=>model.set(target,{[cell]:before}));
+    const note=undoing=toast(panel,tr("Other formula restored","استُعيدت الصيغة الأخرى"),()=>{
+      if(mine.wanted) return false;
+      if(session.rev<mine.rev){ void whenHere(mine,note); return false; }
+      const done=back(mine);
+      if(done!==false) watched.delete(mine);
+      return done;
     });
   }));
   const keep=press("btn-keep",tr("Keep current","إبقاء الحالية"),run(async()=>{
@@ -90,8 +136,8 @@ export function conflicts({panel,ctx,run}) {
     list=found.filter(item=>!later.has(key(item)));
     draw();
   }
-  return {draw,refresh,
+  return {draw,refresh,arrived,
     /** After others wrote: at most once in a while, however much they write. */
     soon(){ if(may()) timer??=setTimeout(()=>{ timer=undefined; refresh(); },800); },
-    clear(){ clearTimeout(timer); timer=undefined; turn++; list=[]; later.clear(); card.remove(); undoing?.remove(); undoing=undefined; }};
+    clear(){ clearTimeout(timer); timer=undefined; turn++; list=[]; later.clear(); card.remove(); undoing?.remove(); undoing=undefined; watched.clear(); }};
 }

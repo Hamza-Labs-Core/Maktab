@@ -141,6 +141,30 @@ test("whoever looked at a version puts it back over what they saw, and nothing n
   // It is the same as what is there: that is not somebody else's change.
   await assert.rejects(a.restoreVersion(0,(await a.version(0)).head),(e:any)=>e.reason==="unchanged");
 });
+test("nothing is restored over a change that is in the room and not here yet",async t=>{
+  const net=await paper(); t.after(()=>net.close());
+  net.grant("bob","editor");
+  const a=net.join("alice"), b=net.join("bob");
+  await net.settle();
+  a.edit((m:any)=>m.edit(at(a,"a"),"One"));
+  await net.settle();
+  const end=a.socketEnd, hear=end.onmessage, late:any[]=[];
+  end.onmessage=(event:any)=>late.push(event);
+  b.edit((m:any)=>m.edit(at(b,"b"),"Two"));
+  await net.settle(()=>b.status==="saved" && b.rev===2 && late.length>0);
+  const {head}=await a.version(0);
+  assert.deepEqual([head,a.rev,texts(a.view.list())],[2,1,["One","Second"]]);
+  // Neither over what the room has by then, nor over what is on Alice's screen.
+  for(const seen of [head,a.rev]) await assert.rejects(a.restoreVersion(0,seen),(e:any)=>e.reason==="changed");
+  assert.equal(net.store.row.rev,2);
+  end.onmessage=hear;
+  for(const event of late) hear(event);
+  await net.settle(()=>a.rev===2);
+  await assert.rejects(a.restoreVersion(0,1),(e:any)=>e.reason==="changed");
+  await a.restoreVersion(0,a.rev);
+  await net.settle(()=>[a,b].every(s=>s.status==="saved" && s.rev===3));
+  for(const s of [a,b]) assert.deepEqual(texts(s.view.list()),["First","Second"]);
+});
 test("a lost answer does not restore twice, and what is there already is no change",async t=>{
   const net=await paper(); t.after(()=>net.close());
   const a=net.join("alice");
