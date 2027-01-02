@@ -1339,6 +1339,144 @@ fn clipboard_refuses_oversize_reads_and_protected_cuts() {
     ));
 }
 
+/// `A1`, the merged `A2:B2` and `A3` hold `=5*2`. Only the first two hide it.
+fn hidden_formulas(protected: bool) -> Rig {
+    let mut workbook = Workbook::new("W", SourceFormat::Xlsx);
+    let mut style = workbook.styles[0].clone();
+    style.hidden_formula = true;
+    let hidden = workbook.add_style(style);
+    let mut sheet = sheet_with(&["A4"], &["A2:B2"]);
+    sheet.protected = protected;
+    for (row, style_id) in [(0, hidden), (1, hidden), (2, 0)] {
+        sheet.set_cell(
+            row,
+            0,
+            Cell {
+                value: CellValue::Number(10.0),
+                formula: Some("5*2".into()),
+                style_id,
+                ..Default::default()
+            },
+        );
+    }
+    workbook.sheets.push(sheet);
+    open_xlsx(&write_xlsx(&workbook).unwrap())
+}
+
+/// What the formula bar, the cell's details and a click give as the contents of a cell. Each
+/// of them has to show its result and say that it is calculated.
+fn contents(rig: &mut Rig, cell: &str) -> [String; 3] {
+    let at = a1(cell);
+    let patch = sync(rig, at, at);
+    assert_eq!(patch.active_display, "10");
+    assert!(patch.active_is_formula);
+    let ask = SheetRequest::CellDetail {
+        at: CellRef::new(1, at.0, at.1),
+    };
+    let detail = match rig.send(Request::Sheet(ask), None).0 {
+        Reply::Sheet(SheetReply::Cell(detail)) => detail,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(detail.display, "10");
+    assert!(detail.is_formula);
+    // Down column A until the cell is hit, also where the column header ends.
+    let viewport = GridViewport {
+        sheet: SheetId(1),
+        scroll_x: 0,
+        scroll_y: 0,
+        width_px: 800,
+        height_px: 480,
+        zoom_q: Viewport::UNIT_SCALE,
+        active_row: RowId(at.0),
+        active_col: ColId(at.1),
+        sel_anchor_row: at.0,
+        sel_anchor_col: at.1,
+        sel_focus_row: at.0,
+        sel_focus_col: at.1,
+        dark: false,
+        arabic: false,
+        nav_epoch: 1,
+        nav_seq: 1,
+    };
+    let hit = (0..480)
+        .step_by(4)
+        .find_map(|y_px| {
+            let ask = SheetRequest::HitTest {
+                viewport,
+                x_px: 90,
+                y_px,
+            };
+            match rig.send(Request::Sheet(ask), None).0 {
+                Reply::Sheet(SheetReply::Hit(hit)) => (hit.hit == Some(detail.at)).then_some(hit),
+                other => panic!("unexpected {other:?}"),
+            }
+        })
+        .expect("the cell is in view");
+    assert_eq!(hit.display, "10");
+    assert!(hit.is_formula);
+    [patch.active_raw, detail.raw, hit.raw]
+}
+
+#[test]
+fn a_protected_sheet_shows_the_result_of_a_hidden_formula_and_never_its_text() {
+    let mut rig = hidden_formulas(true);
+    for hidden in ["A1", "A2", "B2"] {
+        assert_eq!(contents(&mut rig, hidden), ["", "", ""], "{hidden}");
+    }
+    assert_eq!(contents(&mut rig, "A3"), ["=5*2"; 3]);
+
+    // Neither the empty text that was shown nor anything else replaces the formula.
+    for (id, raw) in [(1, ""), (2, "42")] {
+        let edit = GridEdit::SetInput {
+            at: CellRef::new(1, 0, 0),
+            raw: raw.into(),
+            date: CivilDate::new(2026, 6, 15).unwrap(),
+        };
+        assert!(matches!(
+            grid_edit(&mut rig, id, edit),
+            Reply::Failed {
+                code: WebErrorCode::Permission,
+                ..
+            }
+        ));
+    }
+    assert_eq!(rig.rev, 0);
+
+    // The saved file still has it, and still hides it.
+    let saved = saved_xlsx(&mut rig);
+    let book = jadawel_core::parser::parse_bytes(
+        &saved,
+        Some("protected.xlsx"),
+        &jadawel_core::SecurityLimits::default(),
+    )
+    .unwrap();
+    let sheet = &book.sheets[0];
+    for row in [0, 1] {
+        let cell = sheet.get_cell(row, 0).unwrap();
+        assert_eq!(cell.formula.as_deref(), Some("5*2"));
+        assert!(sheet.hides_formula(&book, cell));
+    }
+    assert_eq!(contents(&mut open_xlsx(&saved), "A1"), ["", "", ""]);
+}
+
+#[test]
+fn a_formula_that_would_be_hidden_is_shown_and_edited_while_nothing_protects_the_sheet() {
+    let mut rig = hidden_formulas(false);
+    for cell in ["A1", "A2", "B2", "A3"] {
+        assert_eq!(contents(&mut rig, cell), ["=5*2"; 3], "{cell}");
+    }
+    let edit = GridEdit::SetInput {
+        at: CellRef::new(1, 0, 0),
+        raw: "=20/2".into(),
+        date: CivilDate::new(2026, 6, 15).unwrap(),
+    };
+    assert!(matches!(
+        grid_edit(&mut rig, 1, edit),
+        Reply::Applied { .. }
+    ));
+    assert_eq!(contents(&mut rig, "A1"), ["=20/2"; 3]);
+}
+
 #[test]
 fn a_refused_destination_keeps_source_destination_and_history() {
     let mut sheet = sheet_with(&["A1:B1", "C2", "A3"], &["C2:D2"]);

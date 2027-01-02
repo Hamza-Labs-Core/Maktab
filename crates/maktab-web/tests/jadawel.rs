@@ -1244,6 +1244,26 @@ fn two_entries_that_are_set_aside_are_both_kept_in_order() {
 }
 
 #[test]
+fn looking_at_a_hidden_formula_writes_nothing() {
+    // The worker gives no text for a formula that a protected sheet hides.
+    let mut bar = FormulaBarState::default();
+    bar.hydrate(CellRef::new(1, 0, 0), "");
+    assert_eq!(bar.draft, "");
+    for inline in [false, true] {
+        bar.begin_edit(None, inline);
+        assert!(!bar.is_changed());
+        let entry = bar.finish(1, 0).unwrap();
+        assert_eq!(bar.take_entry(entry), None);
+        bar.begin_edit(None, inline);
+        let date = CivilDate::new(2026, 6, 15).unwrap();
+        assert!(matches!(
+            bar.commit(date, 0, 0),
+            FormulaCommitAction::NoChange { .. }
+        ));
+    }
+}
+
+#[test]
 fn backspace_then_enter_in_the_formula_bar_before_the_contents_are_known() {
     use SheetEffect::{FinishFirst, FocusGrid, Held, ShowDraft, Sync};
     let start = || {
