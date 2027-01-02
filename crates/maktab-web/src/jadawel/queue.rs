@@ -339,6 +339,18 @@ enum Step {
     },
 }
 
+impl Step {
+    /// Whether this waiting step changes the sheet.
+    fn is_edit(&self) -> bool {
+        match self {
+            Self::Entry(entry) => !entry.is_untouched(),
+            Self::Resend(_) => true,
+            Self::Input(input) => input.is_edit(),
+            Self::Click { .. } => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Jump {
     request: NavRequest,
@@ -525,12 +537,8 @@ impl JadawelGridState {
     /// Entries and edits that are not in the sheet yet, or typing that is not finished. Moves
     /// and clicks that wait do not count: nothing is lost with them.
     pub fn has_unfinished_input(&self, formula: &FormulaBarState) -> bool {
-        self.queue.steps.iter().any(|step| match step {
-            Step::Entry(entry) => !entry.is_untouched(),
-            Step::Resend(_) => true,
-            Step::Input(input) => input.is_edit(),
-            Step::Click { .. } => false,
-        }) || self.queue.edits_pending
+        self.queue.steps.iter().any(Step::is_edit)
+            || self.queue.edits_pending
             || !self.queue.refused.is_empty()
             || formula.is_changed()
     }
@@ -974,12 +982,7 @@ impl JadawelGridState {
             SheetInput::Save(_) | SheetInput::ExportCsv(_) => {
                 let stale = self.holds_stale(&input);
                 if self.left_out(&input).is_empty() && stale.is_none() {
-                    // An open question about this very file is answered by it: nothing of
-                    // what it asked about is there any more. One about another file stays.
-                    let asked = &mut self.queue.asked_save;
-                    if asked.as_ref().is_some_and(|(save, _)| *save == input) {
-                        *asked = None;
-                    }
+                    self.end_superseded(&input);
                     save_now(&input, out);
                 } else {
                     // Nothing the user typed is left out, and no result that may be out of
@@ -994,12 +997,37 @@ impl JadawelGridState {
                 if now.is_some() && now != stale {
                     self.ask_about(*save, now);
                 } else {
+                    // The same save can have asked again while this answer waited.
+                    self.end_question_about(&save);
                     save_now(&save, out);
                 }
             }
             // A click is queued as its own step.
             SheetInput::Click { .. } => {}
         }
+    }
+
+    /// This file is saved now. So an open question about it is over, and one about another
+    /// file stays.
+    fn end_question_about(&mut self, save: &SheetInput) {
+        let asked = &mut self.queue.asked_save;
+        if asked.as_ref().is_some_and(|(other, _)| other == save) {
+            *asked = None;
+        }
+    }
+
+    /// This file is saved without a question: nothing of what an earlier one asked about is
+    /// there any more. So an answer to that, which still waits, would only save the same once
+    /// more. After another edit it would not be the same, and a save that the user asked for
+    /// is none of this.
+    fn end_superseded(&mut self, save: &SheetInput) {
+        self.end_question_about(save);
+        let mut is_edited = false;
+        self.queue.steps.retain(|step| {
+            is_edited |= step.is_edit();
+            is_edited
+                || !matches!(step, Step::Input(SheetInput::Agreed { save: other, .. }) if **other == *save)
+        });
     }
 
     /// Ask the user about a save. There is one question at a time.
@@ -1404,6 +1432,13 @@ impl JadawelGridState {
         {
             self.queue.not_saved = None;
         }
+    }
+
+    /// The bytes of the untouched file were given back. That does not go through the queue, and
+    /// is the same save for it.
+    pub fn on_original_saved(&mut self, format: LocalFormat) {
+        self.end_superseded(&SheetInput::Save(format));
+        self.on_saved(format);
     }
 
     /// The cells whose entries were not made and are not in the file this input saves, each

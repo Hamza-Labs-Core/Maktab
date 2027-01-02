@@ -1089,6 +1089,62 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.deepEqual(errors, []);
   });
 
+  test(name + " Jadawel: a question about old results ends with the same save, and never makes a second file", async (t) => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin, false);
+    let downloads = 0;
+    page.on("download", () => downloads++);
+    const workspace = (stale: boolean) => page.locator(`#jadawelWorkspace[data-sheet-stale="${stale}"]`);
+    const question = page.locator("#sheetLeaveOutDialog");
+    const original = buildMysteryXlsx();
+    const ask = async () => {
+      await goTo(page, "A1");
+      await page.keyboard.type("6");
+      await page.keyboard.press("Enter");
+      await workspace(true).waitFor();
+      await settled(page);
+      await page.locator("#btnSaveTop").click();
+      await page.locator("#sheetLeaveOutCancel:focus").waitFor();
+    };
+    await setLang(page, "en");
+    await openSheet(page, "numbers.xlsx", XLSX_MIME, original);
+    await settled(page);
+
+    // Undone, the file is the original again and is given back as it came.
+    await ask();
+    await page.locator("#sheetUndoBtn").click();
+    await settled(page);
+    assert.ok(await question.isVisible());
+    assert.deepEqual(await downloadClick(page, "#btnSaveTop"), original);
+    await question.waitFor({ state: "detached" });
+    assert.equal(downloads, 1);
+
+    // The same question later is a new one. The formula is replaced, and the save and the answer
+    // are both there before the worker can say anything.
+    await ask();
+    await goTo(page, "B1");
+    await settled(page);
+    await page.keyboard.type("1");
+    const [made] = await Promise.all([
+      page.waitForEvent("download"),
+      page.evaluate(() => {
+        for (const id of ["btnSaveTop", "sheetLeaveOutConfirm"]) document.getElementById(id)!.click();
+      }),
+    ]);
+    assert.ok(await made.path());
+    await question.waitFor({ state: "detached" });
+    await settled(page);
+    await page.waitForTimeout(500);
+    assert.equal(downloads, 2);
+
+    // And a save after that is made.
+    await downloadClick(page, "#btnSaveTop");
+    assert.equal(downloads, 3);
+    assert.deepEqual(errors, []);
+  });
+
   test(name + " Jadawel: confirm a reversed table range, undo, recover and reopen", async (t) => {
     const { origin } = await serve(t);
     const browser = await engine.launch();
