@@ -65,7 +65,8 @@ function local(db,room,name,key) {
   async function encrypt(value,kind,branchId="") {
     const iv=crypto.getRandomValues(new Uint8Array(12));
     const bytes=await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:aad(kind,branchId)},key,pack(value));
-    return {name,iv,bytes,version:4,branchId};
+    // That nothing waits in a row can be seen without the key. What it was about cannot.
+    return {name,iv,bytes,version:4,branchId,...kind==="edit" && spent(value) && {idle:true}};
   }
   async function decrypt({iv,bytes,version,branchId},kind) {
     // Only v2 edits used the room alone as authenticated data.
@@ -75,12 +76,12 @@ function local(db,room,name,key) {
   return {
     encrypt,decrypt,
     close:()=>db.close(),
-    // At the sign-in prompt only check for rows. Leave their contents encrypted.
+    // At the sign-in prompt only check for rows. Leave their contents encrypted. One of which nothing
+    // is left is no work of anybody: see `spent`.
     async hasPending() {
-      const tx=db.transaction(["edits","branches"]);
-      const count=store=>done(tx.objectStore(store).index("name").count(name));
-      const [active,sealed]=await Promise.all([count("edits"),count("branches")]);
-      return active+sealed>0;
+      const tx=db.transaction(["edits","branches"]), index=store=>tx.objectStore(store).index("name");
+      const [active,sealed]=await Promise.all([done(index("edits").getAll(name)),done(index("branches").count(name))]);
+      return sealed>0 || active.some(({idle})=>!idle);
     },
     async list() {
       const index=edits("readonly").index("name"), [keys,values]=await Promise.all([done(index.getAllKeys(name)),done(index.getAll(name))]);
@@ -172,6 +173,17 @@ function local(db,room,name,key) {
 /** Whether a row waits for nothing any more: the room has the edit, and nothing that it is over is open. It
     only stays until the server's copy of the journal has let go of it. */
 export const finished=({op,arrived,over})=>!!op && !!arrived && !!over && !over.length;
+export const spot=({target,cell})=>JSON.stringify([target,cell]);
+/** Whether nothing of a row is left: it is finished, or its writer has dismissed all of it and it writes
+    nothing else. `gone` has the cells that were dismissed. What puts right what came with such an edit has
+    `mends`, and is needed as long as the room does not have it: see `mend` in the session. */
+export function spent(value) {
+  const {op,over,gone,mends}=value;
+  if(finished(value)) return true;
+  if(!op || over?.length || !gone || mends) return false;
+  const all=JSON.parse(new TextDecoder().decode(op.intent));
+  return (all.intents??[all]).every(({kind,id,key})=>kind==="set_attr" && gone.includes(spot({target:id,cell:key})));
+}
 // An edit that the device could not take may not have its number yet. It is of one place all the same.
 const identity=({op,note})=>op?op.op_id??op.peer+":"+op.counter:note?.id;
 const indexName=room=>"maktab-live-index-"+room;
@@ -204,7 +216,8 @@ async function clearAfter(room,old) {
     try {
       for(const {name} of old) {
         const store=local(db,room,name);
-        if(await store.hasPending()) { found=true; await store.clear(); }
+        if(await store.hasPending()) found=true;
+        await store.clear();
         gone.add(name);
       }
     } finally { db.close(); }
