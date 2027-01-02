@@ -4932,8 +4932,11 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
   const refusal=(page:Page,ar:boolean)=>{
     const box=page.getByRole("region",{name:ar?"تغييرات لم تُطبَّق":"Changes that were not applied",exact:true}), press=(en:string,arabic:string)=>box.getByRole("button",{name:ar?arabic:en,exact:true});
     return {box,copy:press("Copy my formula","نسخ صيغتي"),review:press("Review my clear","مراجعة إفراغي للخلية"),retry:press("Try again","إعادة المحاولة"),dismiss:press("Dismiss","تجاهل"),
-      says:(cell:string,full=false)=>box.getByText(ar?"لم يُطبَّق تغييرك في "+cell+". "+(full?"المستند ممتلئ. أُبقيت القيمة المشتركة. أفسح مجالًا فيه ثم أعد المحاولة.":"أُبقيت القيمة المشتركة."):
-        "Your change to "+cell+" was not applied. "+(full?"The document is full. The shared value was kept. Make room in it, then try again.":"The shared value was kept."),{exact:true}).waitFor({timeout:40000})};
+      says:(cell:string,size:""|"text"|"clear"="")=>box.getByText((ar?"لم يُطبَّق تغييرك في "+cell+". ":"Your change to "+cell+" was not applied. ")+{
+        "":ar?"أُبقيت القيمة المشتركة.":"The shared value was kept.",
+        text:ar?"قد يكون التغيير أطول من اللازم، أو قد يكون المستند ممتلئًا. أُبقيت القيمة المشتركة. انسخ تغييرك واكتبه من جديد بصيغة أقصر، أو أفسح مجالًا في المستند ثم أعد المحاولة.":
+          "The change may be too long, or the document may be full. The shared value was kept. Copy your change and write it again in a shorter form, or make room in the document and try again.",
+        clear:ar?"قد يكون المستند ممتلئًا. أُبقيت القيمة المشتركة. أفسح مجالًا فيه ثم أعد المحاولة.":"The document may be full. The shared value was kept. Make room in it, then try again."}[size],{exact:true}).waitFor({timeout:40000})};
   };
   for(const lang of ["en","ar"]) await t.test("what was written over an undoing outlasts a reload and a full room, in "+lang,{timeout:540000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
@@ -5136,7 +5139,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(page,bob);
   });
 
-  for(const lang of ["en","ar"]) await t.test("what the room does not put over an undoing is never lost without a word, in "+lang,{timeout:600000},async t=>{
+  for(const lang of ["en","ar"]) await t.test("what the room does not put over an undoing is never lost without a word, in "+lang,{timeout:900000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
     const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store,sockets,room}=server.rooms.get(id);
     await first.close();
@@ -5218,6 +5221,54 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       arrive();
       await settled(at,text??"",rev+4);
       await has(second,at,text??"");
+      assert.deepEqual([await box.count(),await refusal(second,ar).box.count()],[0,0]);
+      await second.close();
+    }
+
+    // The other way round: the second tab asks for the older value, and that gets to the room only after
+    // something newer was written in the first one. It has been put back by then, or the first tab is
+    // gone before that, or the older request never gets there at all. The newer one stays every time.
+    for(const [row,how,text] of [[10,"late",null],[11,"late","=8+8"],[12,"away",null],[13,"away","=8+8"],[14,"lost",null]] as [number,string,string|null][]) {
+      const {at,won,rev,arrive}=await undone(row), newest=text??"";
+      await put(page,at,"=7+9");
+      await t.waitFor(()=>assert.equal(store.row.rev,rev+1),{timeout:20000});
+      const second=await page.context().newPage(), asked=Promise.withResolvers<void>(), gate=Promise.withResolvers<void>();
+      second.setDefaultTimeout(15000);
+      // Only the test decides how long the request is on its way.
+      await second.addInitScript(()=>{ AbortSignal.timeout=()=>new AbortController().signal; });
+      let first=true;
+      await second.route("**/settle",async route=>{
+        if(!first) return route.continue();
+        first=false;
+        asked.resolve();
+        await gate.promise;
+        await (how==="lost"?route.abort():route.continue());
+      });
+      await second.goto(server.origin+"/"+lang+"/jadawel#live/"+id);
+      await asked.promise;
+      await put(page,at,text);
+      await t.waitFor(()=>assert.equal(store.row.rev,rev+2),{timeout:20000});
+      await reads(bob,at,won);
+      if(how==="late") {
+        arrive();
+        await settled(at,newest,rev+3);
+      } else await page.goto("about:blank");
+      gate.resolve();
+      // With the first tab gone the older value is put back before it, and never without it.
+      const made=rev+(how==="away"?4:3);
+      await t.waitFor(()=>assert.equal(store.row.rev,made),{timeout:40000});
+      for(const p of [second,bob]) { await has(p,at,newest); await saved(p); }
+      await second.waitForTimeout(600);
+      for(const p of [second,bob]) assert.equal(await cell(p,at).textContent(),newest);
+      assert.deepEqual([store.row.rev,await refusal(second,ar).box.count()],[made,0]);
+      // The first tab comes back with what it had not heard of, and nothing is written twice.
+      if(how!=="late") await visit();
+      await settled(at,newest,made);
+      // Whoever sees that and writes there anew is not held back by any of it.
+      await put(second,at,"=6+6");
+      await settled(at,"=6+6",made+1);
+      await has(second,at,"=6+6");
+      await saved(second);
       assert.deepEqual([await box.count(),await refusal(second,ar).box.count()],[0,0]);
       await second.close();
     }
@@ -5320,23 +5371,25 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       assert.deepEqual([await box.count(),(await kept(page)).length,store.row.rev],[0,0,rev+2]);
     }
 
-    // The document is full. It is not asked for ever, and not before Dave wants it: once there is room it
+    // The change or the document is too large. It is not asked for ever, and not before Dave wants it: once there is room it
     // is put there, and not if Bob has written there since. A refusal that came before the room looked
-    // names no revision, and is the same to Dave.
-    for(const [row,newer] of [[8,false],[9,true]] as [number,boolean][]) {
+    // names no revision, and is the same to Dave: neither says which of the two it is.
+    for(const [row,newer,text] of [[8,false,"=7+9"],[9,true,"=7+9"],[15,false,null]] as [number,boolean,string|null][]) {
       const {at,won,rev,arrive}=await undone(row);
       let asked=0;
       await page.route("**/settle",route=>{ asked++; return route.fulfill({status:413,json:{error:"limit",...!newer && {rev:store.row.rev}}}); });
-      await put(page,at,"=7+9");
+      const size=text===null?"clear":"text";
+      await put(page,at,text);
       await t.waitFor(()=>assert.equal(store.row.rev,rev+1),{timeout:20000});
       arrive();
-      await says("I"+(row+1),true);
+      await says("I"+(row+1),size);
+      assert.deepEqual([await copy.count(),await review.count(),await retry.count()],text===null?[0,1,1]:[1,0,1]);
       await page.waitForTimeout(2000);
       assert.deepEqual([asked,store.row.rev,(await kept(page)).length],[1,rev+1,1]);
       await has(page,at,won);
       await retry.click();
       await t.waitFor(()=>assert.equal(asked,2),{timeout:20000});
-      await says("I"+(row+1),true);
+      await says("I"+(row+1),size);
       if(newer) { await put(bob,at,"=9+9"); await saved(bob); await has(page,at,"=9+9"); }
       await page.unroute("**/settle");
       await retry.click();
@@ -5345,7 +5398,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
         assert.equal(await retry.count(),0);
         await dismiss.click();
       }
-      await settled(at,newer?"=9+9":"=7+9",rev+2);
+      await settled(at,newer?"=9+9":text??"",rev+2);
       assert.equal(await box.count(),0);
     }
     await well(page,bob);

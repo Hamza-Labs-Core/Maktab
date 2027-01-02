@@ -671,6 +671,59 @@ for(const how of ["was settled","has something newer","knows nothing"]) test("a 
   assert.deepEqual([...journal.entries.values()].map(({over})=>over[0].again),how==="was settled"?[]:how==="knows nothing"?[claim.again]:[newer.again]);
 });
 
+test("a tab goes on with the newest value of another tab that names its own",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const journal=new MemoryJournal(), older=claimed("=1"), {id}=older, first=net.join("bob",{journal});
+  const write=async(text:string,claim:any)=>{
+    for(const op of first.edit((m:any)=>m.edit(at(first,"p1").id,text))) op.over=[claim];
+    await net.settle(()=>first.status==="local" && !first.outbox.length);
+  };
+  const names=(...before:any[])=>({...claimed(null,id),over:[id,...before.map(({again})=>again)]});
+  await net.settle();
+  await write("One",older);
+  const second=net.join("bob",{journal});
+  await net.settle(()=>second.synced && second.claims.size===1);
+  assert.equal(await second.newer(id),undefined);
+  // One that does not know of it says nothing about the order.
+  const apart=claimed("=4",id);
+  await write("Apart",apart);
+  assert.equal(await second.newer(id),undefined);
+  const next=names(older), newest=names(older,next);
+  await write("Two",next);
+  await write("Three",newest);
+  first.stop();
+  assert.equal((await second.newer(id)).again,newest.again);
+  assert.deepEqual([second.claims.get(id).again,second.status],[newest.again,"local"]);
+  assert.equal(await second.newer(id),undefined);
+  // All that the newest one names is settled with it, and nothing else.
+  await second.settleClaim(id);
+  assert.equal(second.status,"saved");
+  assert.deepEqual([...journal.entries.values()].map(({over})=>over[0].again),[apart.again]);
+});
+
+test("an older value is not asked for any more after a newer one of another tab was refused",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const journal=new MemoryJournal(), older=claimed("=1"), newest={...claimed(null,older.id),over:[older.id,older.again]}, first=net.join("bob",{journal});
+  const write=(text:string,claim:any)=>{ for(const op of first.edit((m:any)=>m.edit(at(first,"p1").id,text))) op.over=[claim]; };
+  await net.settle();
+  write("One",older);
+  await net.settle(()=>first.status==="local" && !first.outbox.length);
+  const second=net.join("bob",{journal});
+  await net.settle(()=>second.synced && second.claims.size===1);
+  write("Two",newest);
+  await net.settle(()=>!first.outbox.length && first.claims.get(older.id)===newest);
+  await first.refuse(older.id,"size");
+  assert.equal(await second.newer(older.id),undefined);
+  assert.deepEqual([second.claims.size,second.refused.size,second.status],[0,0,"saved"]);
+  // The first tab still has it, and so has the journal.
+  assert.deepEqual([...first.refused.keys()],[newest.again]);
+  assert.deepEqual([...journal.entries.values()].map(({over})=>over[0].again),[newest.again]);
+});
+
 function delayWrite(journal:MemoryJournal) {
   const started=Promise.withResolvers<void>(), release=Promise.withResolvers<void>();
   const add=journal.add.bind(journal);

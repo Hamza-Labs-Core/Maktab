@@ -859,6 +859,25 @@ export class Session {
     this.tell();
     await this.sweep(one=>one.id===id && !this.refused.has(one.again)).catch(()=>{});
   }
+  /** What this person wrote over that in another tab since, if its value says so. That one counts from now
+      on, and is asked for under its own number: the other tab may ask as well, and it is done once. So an
+      older value never stays on top of a newer one only because the other tab was closed. If the newer one
+      was refused, they decide about that, and the older one is settled. A tab that has not confirmed it
+      keeps its row, and whoever opens the document next sends it again. */
+  async newer(id) {
+    const claim=this.claims.get(id), rows=claim && await this.journal.list().catch(()=>null);
+    if(!rows || this.frozen || this.claims.get(id)!==claim) return;
+    const mine=rows.filter(({value})=>value.actor===this.actor);
+    let last=claim;
+    for(const {value} of mine) for(const next of value.over??[]) if(next.id===id && next.over?.includes(last.again)) last=next;
+    if(last===claim) return;
+    if(last.refused) return void await this.settleClaim(id);
+    this.claims.set(id,last);
+    // What it replaced is settled with it.
+    for(const {key,value} of mine) if(value.arrived && !this.owed.some(item=>item.key===key) &&
+      value.over?.some(one=>one===last || one.id===id && last.over.includes(one.again))) this.owed.push({...value,key,fresh:false});
+    return last;
+  }
   /** The room has refused for good to put it on top. Nothing goes over what stands there, and what
       this person wrote is not lost either: it stays in the journal, for them and this grant alone,
       until they have decided about it. `refused` has these by their own number, and `why` is for the

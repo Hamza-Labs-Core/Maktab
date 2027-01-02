@@ -102,6 +102,15 @@ export function conflicts({panel,ctx,run}) {
     watched.delete(mine);
     mine.note?.remove();
   }
+  /** Goes on with what the same person wrote over it in another tab, if there is something. */
+  async function follow(mine) {
+    const {session,typed}=mine, found=await session.newer(mine.id);
+    // What was written here meanwhile is newer still.
+    if(!found || typed!==mine.typed) return false;
+    mine.tried=[...new Set([...mine.tried,typed.again,...found.over])].filter(one=>one!==mine.id && one!==found.again);
+    mine.typed=found;
+    return true;
+  }
   /** What was written over an undoing knew nothing of it, and may have lost to it only by the clock. So
       once the room has it, the room is asked to put it on top. It looks itself what the cell has from by
       then, and writes in the same step: what anybody else wrote there stays, also the same words. This
@@ -114,6 +123,9 @@ export function conflicts({panel,ctx,run}) {
     const {session}=mine;
     for(let wait=250;on(mine);await sleep(wait)) {
       if(!may() || session.owing(mine.id)) continue;
+      // Something may have been written here while the journal was read.
+      if(await follow(mine) || !may() || session.owing(mine.id)) continue;
+      if(!on(mine)) break;
       // The right that it was written under has ended, and it has ended with that.
       if(!session.claims.has(mine.id)) break;
       const {typed}=mine;
@@ -131,6 +143,9 @@ export function conflicts({panel,ctx,run}) {
       while(on(mine) && typed===mine.typed && !(session.synced && session.rev>=rev)) await sleep(50);
       if(typed!==mine.typed) continue;
       if(!on(mine)) break;
+      // The other tab may have written it while the room was asked for this one.
+      if(await follow(mine) || typed!==mine.typed) continue;
+      if(!on(mine) || !session.claims.has(mine.id)) break;
       if(!refused) { void session.settleClaim(mine.id); break; }
       await session.refuse(mine.id,refused);
       if(typed!==mine.typed) { await session.dismiss(typed.again).catch(()=>{}); continue; }
@@ -214,10 +229,13 @@ export function conflicts({panel,ctx,run}) {
   const refusals=el("section",null,"juice refused-changes");
   refusals.setAttribute("aria-label",tr("Changes that were not applied","تغييرات لم تُطبَّق"));
   let told="";
+  /** A refusal for its size does not say what is too large: the change or the whole document. */
   function notice({again,target,cell,value:mine,refused}) {
     const box=el("div",null,"refused-change"), name=cellName(...spot(cell)), buttons=el("div",null,"conflict-actions"), {session}=ctx;
     const said=el("p",tr("Your change to "+name+" was not applied. ","لم يُطبَّق تغييرك في "+name+". ")+(refused==="size"?
-      tr("The document is full. The shared value was kept. Make room in it, then try again.","المستند ممتلئ. أُبقيت القيمة المشتركة. أفسح مجالًا فيه ثم أعد المحاولة."):
+      mine===null?tr("The document may be full. The shared value was kept. Make room in it, then try again.","قد يكون المستند ممتلئًا. أُبقيت القيمة المشتركة. أفسح مجالًا فيه ثم أعد المحاولة."):
+      tr("The change may be too long, or the document may be full. The shared value was kept. Copy your change and write it again in a shorter form, or make room in the document and try again.",
+        "قد يكون التغيير أطول من اللازم، أو قد يكون المستند ممتلئًا. أُبقيت القيمة المشتركة. انسخ تغييرك واكتبه من جديد بصيغة أقصر، أو أفسح مجالًا في المستند ثم أعد المحاولة."):
       tr("The shared value was kept.","أُبقيت القيمة المشتركة.")),"conflict-desc");
     said.setAttribute("role","status");
     box.append(said);
