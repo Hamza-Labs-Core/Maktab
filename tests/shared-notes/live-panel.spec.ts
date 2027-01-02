@@ -4476,7 +4476,12 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       const page=await person("dave",lang,"nosos","#live/"+id), line=page.locator(".live-message"), named=line.locator("code");
       const seen=async()=>[(await line.textContent())!.includes(refusal),await named.count()];
       const back=()=>how==="panel"?page.locator("#liveShare").click():page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
-      const leave=async()=>{ if(how==="panel") await page.evaluate(()=>{ document.querySelector(".live-content")!.closest("dialog")!.close(); }); };
+      /** Done when the page has heard that the panel is closed, which it is told later: this listener is the last one. */
+      const leave=async()=>{ if(how==="panel") await page.evaluate(()=>new Promise<void>(done=>{
+        const panel=document.querySelector(".live-content")!.closest("dialog")!;
+        panel.addEventListener("close",()=>done(),{once:true});
+        panel.close();
+      })); };
       /** Every question about who is here waits for the test, and fails then if it says so. */
       const hold=async(fails=false)=>{
         const asked=Promise.withResolvers<void>(), gate=Promise.withResolvers<void>();
@@ -4537,13 +4542,14 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(owner);
   });
 
-  for(const lang of ["en","ar"]) for(const how of ["unknown","another","unnamed"]) await t.test("a refusal is never given to an account that only answered after it: "+how+", in "+lang,{timeout:60000},async t=>{
+  for(const lang of ["en","ar"]) for(const how of ["unknown","unknown, opened again","another","unnamed"]) await t.test("a refusal is never given to an account that only answered after it: "+how+", in "+lang,{timeout:60000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
     const {page:owner,id}=await share("nosos",fixture("Loom Yard.docx")), room="**/v1/live/"+id+"/room";
     const refusal=ar?"لا تملك صلاحية الوصول إلى هذا المستند.":"You have no access to this document.";
     const page=await person("",lang), line=page.locator(".live-message"), named=line.locator("code");
     const become=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
     const gone=()=>page.waitForFunction(words=>!document.querySelector(".live-message")!.textContent!.includes(words),refusal);
+    const unknown=how.startsWith("unknown"), changed=ar?"تغيّر المستند في هذه الأثناء.":"The document changed meanwhile.";
     await become("dave");
     // A server from before sign-ins had names cannot tell two of one subject apart.
     if(how==="unnamed") server.unnamed(true);
@@ -4551,10 +4557,10 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await page.route(room,async route=>{ const response=await route.fetch(); answered.resolve(); await go.promise; await route.fulfill({response}); });
     // Nobody could tell who was here when this was tried.
     const failed=Promise.withResolvers<void>();
-    if(how==="unknown") await page.route("**/v1/live",async route=>{ await route.fulfill({status:503,json:{error:"unavailable"}}); failed.resolve(); });
+    if(unknown) await page.route("**/v1/live",async route=>{ await route.fulfill({status:503,json:{error:"unavailable"}}); failed.resolve(); });
     await anew(page,server.origin+"/"+lang+"/nosos#live/"+id);
     await answered.promise;
-    if(how==="unknown") {
+    if(unknown) {
       await failed.promise;
       await page.unroute("**/v1/live");
     }
@@ -4570,12 +4576,24 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       await page.waitForTimeout(300);
       assert.ok((await line.textContent())!.includes(refusal));
       assert.equal(await named.count(),0);
-      // From here on somebody else may look at it.
-      await page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
-      assert.ok(!(await line.textContent())!.includes(refusal));
+      // From here on somebody else may look at it. The page notes what the line says, however short: neither the
+      // refusal nor a name, and not that the document changed, which it did not.
+      await page.evaluate(async([again,...words])=>{
+        const all:string[]=(globalThis as any).said=[], line=document.querySelector(".live-message")!, panel=line.closest("dialog")!;
+        const note=()=>{ if(line.querySelector("code") || words.some(text=>line.textContent!.includes(text))) all.push(line.textContent!); };
+        if(again) await new Promise<void>(done=>{ panel.addEventListener("close",()=>done(),{once:true}); panel.close(); });
+        else window.dispatchEvent(new Event("focus"));
+        note();
+        new MutationObserver(note).observe(line,{childList:true,subtree:true,characterData:true});
+      },[how.endsWith("again")?"again":"",refusal,changed]);
+      if(how.endsWith("again")) await page.locator("#liveShare").click();
+      // While it is being asked who is here the line keeps an empty place for the words. It goes with the answer.
+      await page.waitForFunction(()=>!document.querySelector(".live-message")!.childNodes.length);
       await page.waitForTimeout(300);
+      assert.deepEqual(await page.evaluate(()=>(globalThis as any).said),[]);
     }
-    assert.deepEqual([(await line.textContent())!.includes(refusal),await named.count()],[false,0]);
+    const text=(await line.textContent())!;
+    assert.deepEqual([text.includes(refusal),text.includes(changed),await named.count()],[false,false,0]);
     await well(owner,page);
   });
 
