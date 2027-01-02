@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Net } from "./harness.ts";
-import { fresh, visit } from "./device.ts";
+import { fresh, refresh, visit } from "./device.ts";
 
 const at=(s:any,ref:string)=>s.view.list().find((n:any)=>n.attrs.ref===ref), A="c:5:0", B="c:7:0";
 const calm=(s:any)=>s.synced && !s.outbox.length && !s.unsaved && !s.checking && !s.asking;
@@ -261,4 +261,122 @@ test("if the device cannot note what is left of an edit, the copy has all of it 
   store.full=false;
   const [row]=(await journal.list()).filter(({value}:any)=>value.gone);
   assert.deepEqual([row.value.op.op_id,row.value.gone],[item.op.op_id,item.gone]);
+});
+
+/** A document that Bob may edit, and one tab of his as a page has it. The answers to those of its questions about his
+    rights that `hold` has the numbers of wait until the test takes them out of `held`. While it is `mute` the room
+    hears nothing of it after the HELLO. */
+async function attended(t:any,locks:boolean) {
+  if(locks) {
+    const lines=new Map<string,Promise<any>>();
+    Object.defineProperty(navigator,"locks",{configurable:true,value:{request(name:string,fn:()=>any){
+      const next=(lines.get(name)??Promise.resolve()).then(()=>fn());
+      lines.set(name,next.catch(()=>{}));
+      return next;
+    }}});
+    t.after(()=>{ delete (navigator as any).locks; });
+  }
+  const store=fresh(), net:any=await Net.create("jadawel",[{ref:"s1",kind:"sheet",attrs:{name:"Sales"}}]);
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const own:any={store,net,hold:[],held:[],asked:0,opened:0,mute:false,
+    /** What waits on the device, as it lies there. */
+    rows:()=>store.tables.get("edits")!.all().filter(({value})=>!value.idle).length};
+  own.tab=net.join("bob",{journal:await visit(net),refresh:refresh(net),
+    request:async(path:string,body?:any,_signal?:any,actor?:string)=>{
+      const answer=await net.http("bob",path,body,actor);
+      if(path.endsWith("/room") && own.hold.includes(++own.asked)) await new Promise<void>(go=>{ own.held.push(go); });
+      return answer;
+    },
+    open:(path:string,protocol:string)=>{
+      const end=own.end=net.open("bob",path,protocol), send=end.send.bind(end);
+      let greeted=false;
+      own.opened++;
+      end.send=(data:Uint8Array)=>{ if(!own.mute || !greeted) send(data); greeted=true; };
+      return end;
+    }});
+  await net.settle(()=>calm(own.tab));
+  assert.deepEqual([own.asked,own.opened],[1,1]);
+  return Object.assign(own,{target:at(own.tab,"s1").id});
+}
+const unsent=(tab:any)=>tab.events.filter(({kind}:any)=>kind==="unsent").map(({count}:any)=>count);
+
+for(const locks of [true,false]) for(const holds of [true,false])
+test("an edit that is written while a late answer says that the right is gone "+(holds?"stays if the right is back":"ends with the right")+", "+(locks?"with":"without")+" locks",async t=>{
+  const own=await attended(t,locks), {net,tab,target}=own;
+  own.hold=[2];
+  net.grant("bob","commenter");
+  own.end.close(1006);
+  await net.settle(()=>own.held.length===1);
+  if(holds) net.grant("bob","editor");
+  // The same tab, and only its device has this.
+  own.mute=true;
+  tab.edit((m:any)=>m.set(target,{[B]:"=5"}));
+  await tab.writing;
+  assert.equal(own.rows(),1);
+  own.held.shift()();
+  await net.settle(()=>tab.synced && own.opened===2);
+  // The room was asked once more, and not for ever.
+  assert.equal(own.asked,3);
+  if(!holds) {
+    assert.deepEqual([tab.role,own.rows(),unsent(tab),net.store.row.rev],["commenter",0,[1],0]);
+    return;
+  }
+  assert.deepEqual([tab.role,own.rows(),unsent(tab),tab.view.get(target).attrs[B]],["editor",1,[],"=5"]);
+  // It is closed before any of that got to the room.
+  tab.stop();
+  assert.equal(net.store.row.rev,0);
+  const next=net.join("bob",{journal:await visit(net)});
+  await net.settle(()=>calm(next) && net.store.row.rev===1);
+  assert.deepEqual(await stands(net,target,B),["=5"]);
+});
+
+for(const locks of [true,false]) for(const fails of ["once","always"])
+test("what a tab opens is not deleted by an older answer of another one although the visit could not be noted "+fails+", "+(locks?"with":"without")+" locks",async t=>{
+  const own=await attended(t,locks), {store,net,tab,target}=own;
+  own.mute=true;
+  tab.edit((m:any)=>m.set(target,{[B]:"=5"}));
+  await tab.writing;
+  assert.equal(own.rows(),1);
+  // The room has said it twice, and the second time is still on its way.
+  own.hold=[3];
+  net.grant("bob","commenter");
+  own.end.close(1006);
+  await net.settle(()=>own.held.length===1);
+  net.grant("bob","editor");
+  let tries=0;
+  store.breaks=(_:string,value:any)=>value?.branchId==="open" && (++tries===1 || fails==="always");
+  if(fails==="once") assert.equal((await (await visit(net)).list()).length,1);
+  else await assert.rejects(visit(net),/^Error: journal$/);
+  assert.equal(tries,fails==="once"?2:3);
+  own.held.shift()();
+  await net.settle(()=>own.opened>=2);
+  assert.equal(own.rows(),1);
+  tab.stop();
+  store.breaks=null;
+  assert.equal(net.store.row.rev,0);
+  const next=net.join("bob",{journal:await visit(net)});
+  await net.settle(()=>calm(next) && net.store.row.rev===1);
+  assert.deepEqual(await stands(net,target,B),["=5"]);
+});
+
+test("no right to a journal is asked for before the other tabs can know of the visit",async t=>{
+  const own=await attended(t,false), {store,net,tab,target}=own, key=net.store.envelopes.get("bob");
+  net.store.envelopes.delete("bob");
+  let tries=0;
+  store.breaks=(_:string,value:any)=>!!value?.branchId?.startsWith("open:") && ++tries>0;
+  await assert.rejects(visit(net),/^Error: journal$/);
+  assert.deepEqual([tries,net.store.envelopes.has("bob")],[3,false]);
+  net.store.envelopes.set("bob",key);
+  // A tab that comes back keeps what it has until the device can note it.
+  own.mute=true;
+  tab.edit((m:any)=>m.set(target,{[B]:"=5"}));
+  await tab.writing;
+  own.mute=false;
+  own.end.close(1006);
+  await net.settle(()=>tries>=6);
+  assert.deepEqual([tab.synced,own.opened,own.rows(),tab.view.get(target).attrs[B]],[false,1,1,"=5"]);
+  store.breaks=null;
+  await net.settle(()=>calm(tab) && net.store.row.rev===1);
+  assert.deepEqual(await stands(net,target,B),["=5"]);
 });

@@ -2,7 +2,7 @@
 // transactions, its encryption and the copy that the server keeps. Only the database under it is replaced, by a
 // small one in memory, and `fetch` leads to the room of the test. Opening a journal again is another visit:
 // nothing of the tab before is left but what is in the database.
-import { provision } from "../../../crates/maktab-web/js/live-journal.mjs";
+import { projectionJournal, provision } from "../../../crates/maktab-web/js/live-journal.mjs";
 import { origin, type Net } from "./harness.ts";
 
 const turn=()=>new Promise<void>(next=>{ setImmediate(next); });
@@ -57,7 +57,7 @@ class Store {
     const {table,transaction}=this, kept=copied(table.name,value);
     if(!transaction.writes) throw new DOMException("read only","ReadOnlyError");
     return transaction.ask(()=>{
-      if(transaction.device.full) throw new DOMException("full","QuotaExceededError");
+      if(transaction.device.full || transaction.device.breaks?.(table.name,kept)) throw new DOMException("full","QuotaExceededError");
       const at=table.path?table.path.map(part=>kept[part]):key??(table.counts?table.next++:undefined), id=named(at);
       if(at===undefined) throw new DOMException("no key","DataError");
       if(fresh && table.rows.has(id)) throw new DOMException("there","ConstraintError");
@@ -93,6 +93,8 @@ class Store {
 
 export class Device {
   tables=new Map<string,Table>(); line:Promise<void>=Promise.resolve(); full=false; made=false;
+  /** Which writes the database does not take. Nothing of their transaction happens then. */
+  breaks:((store:string,value:any)=>boolean)|null=null;
   open(_name:string,_version:number) {
     const request:any={result:undefined,error:null}, device=this;
     const db={
@@ -134,6 +136,9 @@ Object.assign(globalThis,{
     return net.room.fetch(new Request(origin+path,{method,body,headers:{...headers,origin,"x-who":"bob"}}));
   },
 });
+/** What a session gets its journal from when his rights are another by now, as in the page. */
+export const refresh=(net:Net)=>(info:any,current:any)=>["owner","editor"].includes(info.role) || info.waiting?
+  provision(net.id,info,current):projectionJournal(net.id,info,current);
 /** A new device of Bob. */
 export const fresh=()=>device=new Device();
 /** He opens the document there in one more tab, or once more. */
