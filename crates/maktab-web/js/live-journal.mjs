@@ -805,6 +805,16 @@ async function checkpoints(store,path,generation,name,actor,bound) {
 
   // Nothing of it may come back while it goes. If it stays, its copy on the server does as well.
   const halt=()=>{ stopped=true; clearTimeout(timer); timer=null; }, goOn=()=>{ stopped=false; schedule(); };
+  /** `gone` tells of the answer whether it went. If the device failed, all of it is still there as well. */
+  async function leaving(fn,gone) {
+    let over=false;
+    halt();
+    try {
+      const answer=await fn();
+      over=gone(answer);
+      return answer;
+    } finally { if(!over) goOn(); }
+  }
   /** False if only the server has something, and it is `early` to take that over. */
   async function restore(known=()=>false,early=false) {
     const branches=await store.listBranches();
@@ -913,17 +923,7 @@ async function checkpoints(store,path,generation,name,actor,bound) {
         await store.deleteBranch(id,unsealed,[id,...[...sealed,...unsealed??[]].map(identity).filter(Boolean)],owing);
       });
     },
-    async clear(options) {
-      halt();
-      const done=await store.clear(options);
-      if(done.stays) goOn();
-      return done;
-    },
-    async drain(options) {
-      halt();
-      const rows=await store.drain(options);
-      if(!rows) goOn();
-      return rows;
-    },
+    clear:options=>leaving(()=>store.clear(options),({stays})=>!stays),
+    drain:options=>leaving(()=>store.drain(options),rows=>!!rows),
   };
 }

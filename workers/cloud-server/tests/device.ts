@@ -70,7 +70,10 @@ class Store {
   get(key:any){ return this.transaction.ask(()=>copied(this.table.name,this.table.rows.get(named(key))?.value)); }
   delete(key:any) {
     if(!this.transaction.writes) throw new DOMException("read only","ReadOnlyError");
-    return this.transaction.ask(()=>void this.table.rows.delete(named(key)));
+    return this.transaction.ask(()=>{
+      if(this.transaction.device.keeps===this.table.name) throw new DOMException("kept","UnknownError");
+      this.table.rows.delete(named(key));
+    });
   }
   clear(){ return this.transaction.ask(()=>this.table.rows.clear()); }
   // All of them have the same index: the name of the journal.
@@ -95,6 +98,8 @@ export class Device {
   tables=new Map<string,Table>(); line:Promise<void>=Promise.resolve(); full=false; made=false;
   /** Which writes the database does not take. Nothing of their transaction happens then. */
   breaks:((store:string,value:any)=>boolean)|null=null;
+  /** The store out of which it deletes nothing. Nothing of such a transaction happens either. */
+  keeps:string|null=null;
   open(_name:string,_version:number) {
     const request:any={result:undefined,error:null}, device=this;
     const db={

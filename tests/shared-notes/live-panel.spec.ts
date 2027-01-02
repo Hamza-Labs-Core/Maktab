@@ -1256,6 +1256,51 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(alice,bob);
   });
 
+  for(const lang of ["en","ar"]) for(const how of ["role","access"]) await t.test("edits that the device did not delete when "+how+" ended are not said to be gone, in "+lang,{timeout:90000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    for(const name of ["bob","carol"]) server.grant(id,name,"editor");
+    const bob=await person("bob",lang,"nosos","#live/"+id), {store,sockets}=server.rooms.get(id), before=await same(server,id,[alice,bob]), {rev}=store.row;
+    const line=bob.locator(".live-message"), told=line.filter({hasText:ar?"تعذّر حذف التعديلات التي لم تُرسل من هذا الجهاز.":"edits that were not sent could not be deleted from this device."});
+    const gone=line.filter({hasText:ar?"لم يعد من الممكن استعادته.":"can no longer be restored."}), become=(value:string)=>bob.context().addCookies([{name:"who",value,url:server.origin}]);
+    await bob.evaluate(()=>{
+      (globalThis as any).send=WebSocket.prototype.send;
+      WebSocket.prototype.send=()=>{};
+      // The database takes back whatever would delete a row.
+      const real=IDBCursor.prototype.delete;
+      IDBCursor.prototype.delete=function() {
+        const asked=real.call(this), {source}=this;
+        if((source instanceof IDBIndex?source.objectStore:source).name==="edits") asked.addEventListener("success",()=>asked.transaction!.abort());
+        return asked;
+      };
+    });
+    await fields(bob).first().fill("canary of bob");
+    await t.waitFor(async()=>assert.equal((await kept(bob)).length,1));
+    const rows=await kept(bob);
+    if(how==="role") server.grant(id,"bob","commenter"); else delete store.row.policy.grants.bob;
+    [...sockets].find((s:any)=>s.who==="bob").ws.close(4003);
+    await told.waitFor();
+    assert.doesNotMatch((await line.textContent())!,ar?/المحذوف الآن|حُذفت الآن/:/deleted now/i);
+    assert.deepEqual(await kept(bob),rows);
+
+    // Carol has the browser now. She neither sees that nor ends it.
+    await become("carol");
+    await bob.evaluate(()=>{ WebSocket.prototype.send=(globalThis as any).send; });
+    await button(bob,ar?"فتح المستند من جديد":"Open the document again").click();
+    await saved(bob);
+    assert.deepEqual(await same(server,id,[alice,bob]),before);
+    await concealed(bob);
+    assert.deepEqual([await kept(bob),await told.count(),await gone.count()],[rows,0,0]);
+
+    // For Bob the room is asked again, and this time the device does it.
+    await become("bob");
+    await bob.reload();
+    await gone.waitFor();
+    await t.waitFor(async()=>assert.deepEqual(await kept(bob),[]));
+    assert.deepEqual([await same(server,id,[alice]),store.row.rev],[before,rev]);
+    await well(alice,bob);
+  });
+
   for(const lang of ["en","ar"]) await t.test("a queued comment is written for its writer or not at all, in "+lang,{timeout:90000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
     const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));

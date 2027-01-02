@@ -93,19 +93,30 @@ function remains(rows,{items,owed,claims}) {
   return {...losing(all.filter(item=>!has(item) && missed(item)),all.filter(item=>item.op && has(item)),open),notes:[...notes.values()]};
 }
 /** What the journal is before the room is asked about a right, where it can tell. */
-const observe=journal=>journal.observe?.().catch(()=>({rows:new Set()}));
-/** Takes everything out of a journal, and gives it. What cannot be read is not known. Nothing if it stays:
-    another tab has opened the document, or something was written since `seen`, see `observe`. */
+const observe=journal=>journal.observe?.().catch(()=>({unread:true,rows:new Set()}));
+/** Takes everything out of a journal, and gives its `rows`. What cannot be read is not known. If it `stays` there
+    are none. That says why: "elsewhere" if another tab has opened the document, or something was written since
+    `seen`, see `observe`, and "failed" if the device did not do it. Then all of it is still there, and it is not
+    tried again here: the right can be back by then. Whoever opens the document next asks the room first, see
+    `clearEnded` and `clearRevoked`. */
 async function emptied(journal,actor,options) {
-  let rows;
-  if(journal.drain) {
-    rows=await journal.drain(options).catch(()=>[]);
-    if(!rows) return null;
-  } else {
-    rows=(await journal.list().catch(()=>[])).map(({value})=>value);
-    await journal.clear(options).catch(()=>{});
+  const own=rows=>({rows:rows.filter(row=>row.actor===undefined || row.actor===actor)}), elsewhere={stays:"elsewhere"};
+  try {
+    // Without that nobody can tell what has come since.
+    if(options.seen?.unread) throw Error("journal");
+    if(journal.drain) {
+      const rows=await journal.drain(options);
+      return rows?own(rows):elsewhere;
+    }
+    const rows=(await journal.list()).map(({value})=>value), done=await journal.clear(options);
+    return done?.stays?elsewhere:own(rows);
+  } catch {
+    console.debug("live.journal.kept");
+    if(!journal.hasPending || await journal.hasPending().catch(()=>true)) return {stays:"failed"};
+    // There was nothing to delete but what only this page has.
+    journal.page?.pending.clear();
+    return own([]);
   }
-  return rows.filter(row=>row.actor===undefined || row.actor===actor);
 }
 /** Numbers of writers are never used again, so a tab that was copied is no danger. What another
     tab left in the journal still goes out under the number of that tab: see `rebind`. */
@@ -329,13 +340,13 @@ export class Session {
         // Another tab that is closed by now may have left something here as well. It is counted and handed
         // over like the rest. A turn that comes meanwhile finds empty queues, so this one says it in any
         // case. The journal first lets go of what the page has.
-        // If that has gone on elsewhere, what the device has is neither deleted nor lost. Only what this tab has
-        // alone ends, and its comments are handed over all the same.
+        // If that has gone on elsewhere, or the device did not do it, what the device has is neither deleted nor
+        // lost. Only what this tab has alone ends, and its comments are handed over all the same.
         const {page}=this.journal, left=mine.items.filter(({key,note})=>note || key===undefined || page?.pending.has(key));
-        parting=emptied(this.journal,this.actor,{activeOnly:!this.journal.generation,seen}).then(rows=>{
+        parting=emptied(this.journal,this.actor,{activeOnly:!this.journal.generation,seen}).then(({rows,stays})=>{
           if(rows) return remains(rows,mine);
           page?.pending.clear();
-          return remains([],{items:left,owed:[],claims:[]});
+          return {...remains([],{items:left,owed:[],claims:[]}),failed:stays==="failed"};
         });
       }
     }
@@ -345,8 +356,8 @@ export class Session {
     this.emit({kind:"role"});
     if(this.claims.size || this.refused.size) this.emit({kind:"claims"});
     if(parting) {
-      const {lost,open,notes}=await parting;
-      if(lost || notes.length) this.emit({kind:"unsent",count:lost,...open && {open},...notes.length && {notes}});
+      const {lost,open,notes,failed}=await parting;
+      if(lost || notes.length || failed) this.emit({kind:"unsent",count:lost,...open && {open},...notes.length && {notes},...failed && {failed}});
       if(!current()) return;
     }
     const socket=this.socket=this.open(this.path+"room"+(this.bound?"?actor="+this.bound:""),collab?COLLAB:LIVE);
@@ -428,19 +439,22 @@ export class Session {
     let why=await this.lapsed().catch(()=>"unknown");
     console.debug("live.outbox.retire",{why:why||"revoked",queued:outbox.length+this.outbox.length});
     const items=[...outbox,...this.outbox];
-    const rows=!why || why==="reduced"?await emptied(journal,this.actor,{seen}):null;
-    // Another tab has the document open again, or wrote there meanwhile. That is not this tab's to end.
-    if(!rows && (!why || why==="reduced")) why="elsewhere";
-    const over=!!rows;
+    const reduced=why==="reduced", {rows,stays}=!why || reduced?await emptied(journal,this.actor,{seen}):{};
+    // Another tab has the document open again, or wrote there meanwhile: that is not this tab's to end. Or the
+    // device did not delete it. Then nothing is said to be gone.
+    if(stays) why=stays;
+    const over=!!rows, failed=why==="failed";
     // What was set aside as a copy goes with the journal as well, and so does what other tabs have left.
     const {lost,open,notes}=over?remains(rows,{items:[...items,...sealed],owed:[...owed,...this.owed],
-      claims:[...claims,...this.claims.values(),...this.refused.values()]}):{lost:0,notes:[]};
+      claims:[...claims,...this.claims.values(),...this.refused.values()]}):
+      // No other tab sends these.
+      {lost:0,notes:failed && reduced?remains([],{items:items.filter(({note})=>note),owed:[],claims:[]}).notes:[]};
     // What the device could not store stays in this page. So do the comments of somebody
     // who may not open the journal again.
     if(!over) journal.hold?.(items.filter(({key,note})=>key===undefined || note && this.parting));
-    const kept=!over && !!journal.generation && await journal.hasPending().catch(()=>false);
+    const kept=failed || !over && !!journal.generation && await journal.hasPending().catch(()=>false);
     // Whoever may still comment keeps their comments. Of anybody else these end too.
-    this.emit({kind:"ended",why,kept,lost:lost+(over && why!=="reduced"?notes.length:0),...open && {open},notes:why==="reduced"?notes:[]});
+    this.emit({kind:"ended",why,kept,lost:lost+(over && !reduced?notes.length:0),...open && {open},notes:reduced?notes:[]});
   }
   /** Ends here without a decision about what was not sent. It stays where only its writer gets it: on
       the device, encrypted, or in the page if the device does not have it. */
