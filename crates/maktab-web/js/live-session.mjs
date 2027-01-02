@@ -738,7 +738,7 @@ export class Session {
   /** A comment whose answer was lost may be in the room all the same. Then nobody is asked. */
   recognize() {
     if(!this.withheld.length) return;
-    for(const {note} of [...this.withheld]) if(note.kind!=="resolve" && this.roomHas(note)) void this.confirm(note.id);
+    for(const {note} of [...this.withheld]) if(note.kind!=="resolve" && this.roomHas(note)) void this.confirm(note.id,{seen:true});
   }
   /** What whoever is here may send on their word. Where nobody can tell whose work it is, only what
       was written on this very connection: with another one somebody else may have come. */
@@ -844,7 +844,7 @@ export class Session {
       // Not waited for: what arrives next does not depend on it.
       if(patch.threads && this.synced) this.listen();
       // Our own: it was written, but the answer got lost.
-      if(!other) await this.confirm(body.op_id);
+      if(!other) await this.confirm(body.op_id,{seen:true});
       // That may have been the last one of its writer, and the end of this connection.
       if(socket===this.socket) this.arrive();
       // It may be what something in the queue has to go on top of.
@@ -968,7 +968,7 @@ export class Session {
     catch { return false; }
   }
   /** Whether the room has just what this says, and not only its number. False if it has something else under that number,
-      and nothing if it does not have that at all. A thread does not say which decision has settled it, so a decision
+      nothing if it does not have that at all, and null if that cannot be told. A thread does not say which decision has settled it, so a decision
       counts as done if the thread is as it wants it. */
   roomHas({id,kind,text,suggestion,anchor,thread,resolved,accepted}) {
     const {threads}=this;
@@ -981,13 +981,16 @@ export class Session {
     const under=threads.find(({replies})=>replies.some(reply=>reply.id===id));
     return under && kind==="reply" && under.id===thread && under.replies.some(reply=>reply.id===id && reply.text===text);
   }
-  /** Whether a thread is where this anchor leads to by now. The place that somebody saw in an older version has moved
-      with the words, and then only the part of the document that it is in can be compared. */
+  /** Whether a thread is where this anchor leads to by now. The place that somebody saw in an older version can have
+      moved with the words. So if it is at another one now, nobody can tell here whether it is the same, and this is
+      null. A cell does not move, nor does what is kept beside the document. */
   placed(anchor,{anchor:its,beside}) {
     if(!anchor || !its || its.target!==anchor.target) return false;
-    if(!beside && (!this.model || "rev" in anchor)) return true;
-    const {start,end}=beside?anchor:this.model.locate(anchor);
-    return its.start===start && its.end===end;
+    const exact=beside || anchor.cell!==undefined || this.app==="jadawel", follows=!exact && !!this.model && !("rev" in anchor);
+    try {
+      const {start,end}=follows?this.model.locate(anchor):anchor.cell!==undefined?{start:anchor.cell,end:anchor.cell}:anchor;
+      return its.start===start && its.end===end || (exact || follows?false:null);
+    } catch { return null; }
   }
   /** Whether what the document has under the number of this edit is this edit. Another device could have taken the
       same one for something else: see `renumber`. */
@@ -1272,7 +1275,7 @@ export class Session {
   unclear() {
     if(!this.model) return false;
     const waits=this.outbox.filter(({op,sent})=>op && !sent);
-    if(waits.some(({over,gone,on,sure})=>over || gone || on?.length || sure?.on.length)) return true;
+    if(waits.some(({over,gone,on,sure})=>over || gone || on?.length || sure?.on?.length)) return true;
     // Another device can have the number of what it is on top of. Only the journal may still know that.
     if(waits.some(({op,mends,fresh,...row})=>!fresh && !entire(row) && !mends && modestIn(this.vectorOf(op.base.vector)))) return true;
     const fresh=waits.filter(item=>!item.fresh);
@@ -1702,10 +1705,19 @@ export class Session {
   async post(item) {
     item.sent=true;
     const {link}=this;
-    let status=0;
-    try { status=(await this.request(this.path+"comments",item.note,undefined,this.bound)).status; } catch {}
+    const before=this.rev;
+    let status=0, told={};
+    try {
+      const res=await this.request(this.path+"comments",item.note,undefined,this.bound);
+      status=res.status;
+      if(status===200) {
+        const {same,rev}=await res.json().catch(()=>null)??{};
+        // A server that does not say whether it has just this can still show that the number was there already.
+        told=same===undefined?{seen:Number.isSafeInteger(rev) && rev<=before}:{same};
+      }
+    } catch {}
     const queued=this.outbox.includes(item) || this.withheld.includes(item);
-    if(status===200 && !queued) return this.clashes(item)?undefined:this.emit({kind:"written",id:item.note.id});
+    if(status===200 && !queued) return this.clashes(item,told)?undefined:this.emit({kind:"written",id:item.note.id});
     // A refusal over an earlier connection says nothing about who is here now. That one goes by the
     // rules for what was queued before it, and the room is asked again who this is.
     if(status!==200 && (!queued || link!==this.link || !this.synced && !this.frozen)) return;
@@ -1721,11 +1733,16 @@ export class Session {
       else this.later(()=>this.flush(),2000);
       return;
     }
-    await this.confirm(item.note.id);
+    await this.confirm(item.note.id,told);
   }
-  /** Whether the room has other words under the number of this comment. It says yes to that number, whatever comes with it. */
-  clashes({note}) {
-    try { return !!note && note.kind!=="resolve" && this.roomHas(note)===false; } catch { return false; }
+  /** Whether the room has something else under the number of this comment, or nobody can tell. It says yes to that
+      number, whatever comes with it. `same` is what it says about that itself. Others can have decided about a thread
+      since, so how it stands tells of a decision only if it was `seen` here that the room has that number. */
+  clashes({note},{same,seen}={}) {
+    if(!note) return false;
+    if(same!==undefined) return same!==true;
+    const has=this.roomHas(note);
+    return has===false && (note.kind!=="resolve" || !!seen) || has===null;
   }
   /** An edit may be `over` something that this person did not see when they wrote: the undoing of a
       formula, which they had asked for. It names it with the cell and what they wrote. If the room
@@ -1909,7 +1926,8 @@ export class Session {
     this.keepOwing(item,await this.revise(item,one=>one,{arrived:true}));
   }
   owes({over}){ return !!over?.some(({id,again})=>this.claims.has(id) || this.refused.has(again)); }
-  async confirm(id) {
+  /** `told` is what shows that the room has it: see `clashes`. */
+  async confirm(id,told) {
     // What the queue becomes is being decided. Then it may be another edit that waits in its place.
     while(this.asking) await this.writing;
     if(this.frozen) return;
@@ -1919,7 +1937,7 @@ export class Session {
       return this.overdue();
     }
     const [item]=list.splice(list.findIndex(is),1);
-    if(this.clashes(item)) {
+    if(this.clashes(item,told)) {
       // These words are nowhere else, and the room does not take them under this number. So they wait here for their
       // writer, who can save or discard them.
       Object.assign(item,{sent:false,unsure:true});

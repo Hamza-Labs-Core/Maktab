@@ -136,13 +136,15 @@ function local(db,room,name,key) {
       What this tab itself has written since is no exception: the answer that this goes by can be older. That is
       looked at in the very step that deletes, so nothing can come in between, with or without locks. Otherwise
       all of it stays as it is, and `stays` says so. */
+  // What the tabs share about the server's copy stays (`READ`): each of them has read that, and what was taken out here
+  // is not to come back from there, where an upload of before can still have brought it.
   async function empty({activeOnly=false,seen}={}) {
     const tag=seen && await waiting(room);
     generation++;
     const scope=activeOnly?["edits"]:stores, tx=db.transaction(seen?stores:[...new Set([...scope,"meta"])],"readwrite"), at=store=>tx.objectStore(store).index("name");
     const found=scope.filter(store=>store!=="meta").map(store=>at(store).getAll(name));
     const go=()=>{
-      for(const store of scope) at(store).openCursor(name).onsuccess=({target:{result:cursor}})=>{ if(cursor){ if(cursor.value.branchId!==ENDED) cursor.delete(); cursor.continue(); } };
+      for(const store of scope) at(store).openCursor(name).onsuccess=({target:{result:cursor}})=>{ if(cursor){ if(![ENDED,READ].includes(cursor.value.branchId)) cursor.delete(); cursor.continue(); } };
       end(tx);
     };
     let stays=false;
@@ -197,15 +199,16 @@ function local(db,room,name,key) {
       `sealBranch`. That ends with the copy. `told` has what was dismissed of it and is settled, encrypted as well: a tab
       that has heard nothing of that can still set the edit aside in a copy, and has to say there what that was.
       Nothing is ever put right by it, and it goes with the note. `aside` if it was in a copy that its writer has saved
-      or discarded: a tab that still has it, or what it has become since, does not send that any more. */
+      or discarded: a tab that still has it, or what it has become since, does not send that any more. `words` has a
+      digest of each comment that went like that, encrypted as well: other words under its number are not decided. */
   const bury=(tx,ids)=>{
     // Whoever has nothing to note may not have asked for that store.
     if(!ids.length) return;
     const store=tx.objectStore("meta");
     for(const one of ids) {
       const {id,...note}=typeof one==="string"?{id:one}:one, put=old=>{
-        const told=[...old?.told??[],...note.told??[]];
-        store.put({...old,...note,...told.length && {told},sealed:note.from?note.sealed:undefined,name,branchId:GONE+id,gone:Date.now()});
+        const told=[...old?.told??[],...note.told??[]], words=[...old?.words??[],...note.words??[]];
+        store.put({...old,...note,...told.length && {told},...words.length && {words},sealed:note.from?note.sealed:undefined,name,branchId:GONE+id,gone:Date.now()});
       };
       if(note.from) { put(); continue; }
       const before=store.get([name,GONE+id]);
@@ -215,9 +218,9 @@ function local(db,room,name,key) {
   /** Another text if anything in one of the notes has changed. */
   const said=marks=>JSON.stringify(marks.filter(({gone})=>gone).map(({branchId,gone,from,into,there,twin,open,sealed,late,told})=>[branchId,gone,from,into,there,twin,open,sealed,late?.iv.join(),told?.map(({iv})=>iv.join())]));
   /** The same notes as they are stored: the cells that they are about cannot be read there. */
-  const covered=notes=>Promise.all(notes.map(async({late,told,...note})=>{
+  const covered=notes=>Promise.all(notes.map(async({late,told,words,...note})=>{
     const sealed=async(value,kind)=>{ const {iv,bytes}=await encrypt(value,kind,note.id); return {iv,bytes}; };
-    return {...note,...late && {late:await sealed(late,"late")},...told && {told:[await sealed(told,"told")]}};
+    return {...note,...late && {late:await sealed(late,"late")},...told && {told:[await sealed(told,"told")]},...words && {words:[await sealed(words,"words")]}};
   }));
   /** What `exchange` does. `act` adds to the same step, which then covers `scope`. Nothing is done any more, and
       nothing given, once it does not hold (`holds`). What cannot be read ends it, unless it is only `asked`: a copy
@@ -230,7 +233,7 @@ function local(db,room,name,key) {
       const tx=db.transaction(["edits","meta"]), index=store=>tx.objectStore(store).index("name");
       const [keys,raw,marks]=await Promise.all([done(index("edits").getAllKeys(name)),done(index("edits").getAll(name)),done(index("meta").getAll(name))]);
       const rows=await Promise.all(raw.map(async(row,i)=>({key:keys[i],value:await open(row,"edit")})));
-      const notes=new Map(await Promise.all(marks.filter(({gone})=>gone).map(async({name:_,branchId,gone:__,late,told,...note})=>{
+      const notes=new Map(await Promise.all(marks.filter(({gone})=>gone).map(async({name:_,branchId,gone:__,late,told,words:___,...note})=>{
         const id=branchId.slice(GONE.length), parts=(await Promise.all((told??[]).map(part=>open({...part,version:4,branchId:id},"told")))).filter(Boolean);
         const puts=late && await open({...late,version:4,branchId:id},"late"), unread=!!late && !puts || parts.length<(told?.length??0);
         return [id,{...note,...late && {late:puts},...parts.length && {told:history(...parts)},...unread && {unread}}];
@@ -280,7 +283,7 @@ function local(db,room,name,key) {
     },
     /** `gone` are the numbers of what must not come back from a copy on the server: see `bury`. */
     async remove(at,gone=[]) {
-      const turn=generation, notes=gone.some(({told})=>told)?await covered(gone):gone;
+      const turn=generation, notes=gone.some(({told,words})=>told || words)?await covered(gone):gone;
       const tx=db.transaction(gone.length?["edits","meta"]:["edits"],"readwrite"), store=tx.objectStore("edits");
       if(gone.length) {
         // All of it may have gone while that was encrypted or before, in this tab or in another one. Then nothing is
@@ -330,20 +333,25 @@ function local(db,room,name,key) {
       return new Map(marks.filter(({late})=>late).map(({branchId,from})=>[branchId.slice(GONE.length),from]));
     },
     /** Adds what the server's copy has, but for what was decided here, also if that was just now. It comes in
-        as a whole or not at all: an edit must not be here without the one that it was written on top of. */
-    async revive(values) {
+        as a whole or not at all: an edit must not be here without the one that it was written on top of.
+        `other` are comments with other words than those that were decided, each with the `seal` that shows it. */
+    async revive(values,other=new Map()) {
       if(!values.length) return;
       const rows=await Promise.all(values.map(value=>encrypt(value,"edit"))), tx=db.transaction(["edits","meta"],"readwrite");
       const notes=values.map(value=>tx.objectStore("meta").get([name,GONE+identity(value)]));
       // They are answered in their order, so with the last one all are there.
-      notes.at(-1).onsuccess=()=>{ for(const [i,row] of rows.entries()) if(!notes[i].result) tx.objectStore("edits").add(row); };
+      notes.at(-1).onsuccess=()=>{ for(const [i,row] of rows.entries()) if(!notes[i].result || notes[i].result.words && other.get(identity(values[i]))===sealOf(notes[i].result)) tx.objectStore("edits").add(row); };
       await kept(tx);
     },
     /** What was decided here, by its number, and when. `from` if something here can still be on top of it,
-        and `open` if it may still arrive. */
+        and `open` if it may still arrive. `words` are the digests of the comments that it was. */
     async buried() {
       const rows=await done(db.transaction("meta").objectStore("meta").index("name").getAll(name));
-      return new Map(rows.filter(({gone})=>gone).map(({branchId,gone,from,open})=>[branchId.slice(GONE.length),{gone,from,open}]));
+      return new Map(await Promise.all(rows.filter(({gone})=>gone).map(async row=>{
+        const {branchId,gone,from,open}=row, id=branchId.slice(GONE.length);
+        const words=(await Promise.all((row.words??[]).map(part=>decrypt({...part,version:4,branchId:id},"words").catch(()=>null)))).filter(Boolean);
+        return [id,{gone,from,open,...words.length && {words,seal:sealOf(row)}}];
+      })));
     },
     async forget(ids) {
       const tx=db.transaction("meta","readwrite");
@@ -414,13 +422,14 @@ function local(db,room,name,key) {
       return Promise.all(branches.map(async row=>({...await decrypt(row,"branch"),due:review.get(row.branchId)<=Date.now()})));
     },
     /** `unsealed` are the rows of a copy that the device could not take. Then `owing` says here what `sealBranch`
-        could not note. */
+        could not note. `gone` are the entries of it, by their number and with their `words`: see `bury`. */
     async deleteBranch(branchId,unsealed=[],gone=[],owing=()=>[]) {
+      const marks=await covered(gone.map(one=>({...one,aside:true})));
       await decide(async(rows,notes)=>(await owing(rows,notes)).map(({id,...note})=>({id,note:{...note,aside:true}})),{scope:stores,asked:true,act(tx,told) {
         tx.objectStore("branches").delete([name,branchId]);
         tx.objectStore("meta").delete([name,branchId]);
         for(const {key} of unsealed) if(key!==undefined) tx.objectStore("edits").delete(key);
-        bury(tx,gone.filter(id=>!told.has(id)).map(id=>({id,aside:true})));
+        bury(tx,marks.filter(({id})=>!told.has(id)));
       }});
     },
     /** What is here before the server is asked whether it may go: see `empty`. */
@@ -462,11 +471,19 @@ export function spent(value) {
 // An edit that the device could not take may not have its number yet. It is of one place all the same.
 const identity=({op,note})=>op?op.op_id??op.peer+":"+op.counter:note?.id;
 const isBytes=value=>value instanceof Uint8Array;
+const sealOf=({words=[]})=>words.map(({iv})=>iv.join()).join(";");
+/** What tells whether two comments say the same, without saying it. */
+const print=note=>digest(encoder.encode(JSON.stringify(note,(_,value)=>value && typeof value==="object" && !Array.isArray(value)?
+  Object.fromEntries(Object.entries(value).sort(([a],[b])=>a<b?-1:1)):value)));
 const isText=value=>typeof value==="string" && !!value.trim();
 const isMaybe=(value,is)=>value===undefined || is(value);
 const isFlag=value=>isMaybe(value,one=>typeof one==="boolean");
 const isList=(value,is)=>isMaybe(value,all=>Array.isArray(all) && all.every(is));
 const isCount=value=>Number.isSafeInteger(value) && value>=0;
+/** The number of an edit as a text, the operations of one, and a cell: see `numbers` in the session, and `spot`. */
+const isNumber=value=>typeof value==="string" && /^\d+:\d+$/.test(value);
+const isSpan=value=>Array.isArray(value) && value.length===3 && /^\d+$/.test(value[0]) && isCount(value[1]) && isCount(value[2]) && value[2]>value[1];
+const isSpot=value=>{ try { const at=JSON.parse(value); return Array.isArray(at) && at.length===2 && at.every(isText); } catch { return false; } };
 /** Whether a comment, a reply or a decision says all that the room needs of it. The place of a comment has had more than
     one form: the version in which somebody saw it, a cell, or the characters at its ends. All of them name the part of
     the document that it is in, and without that the room takes none. Whether it is still there only the room can tell. */
@@ -478,7 +495,9 @@ function says({kind,text,thread,resolved,accepted,anchor,suggestion}) {
 }
 /** Whether what is known of a row by now has the form that a tab gives it. What to do with the row goes by this, so if it
     has another one nobody knows whether something is left to do. */
-const isKnown=({arrived,over,gone,was,mends})=>isFlag(arrived) && isList(gone,isText) && isList(was,isText) && isList(mends,Array.isArray) &&
+const isKnown=({arrived,over,gone,was,mends,on,sure,whole})=>isFlag(arrived) && isFlag(whole) && isList(gone,isSpot) && isList(was,isText) &&
+  isList(mends,isSpan) && mends?.length!==0 && isList(on,isNumber) &&
+  isMaybe(sure,one=>!!one && [one.on,one.off].every(all=>Array.isArray(all) && all.every(isNumber))) &&
   isList(over,one=>!!one && [one.id,one.target,one.cell].every(isText) && isMaybe(one.again,isText) && isList(one.over,isText));
 /** Whether a row of the server's copy is one that a tab has written, so that nothing in it is passed over without
     a word. What the room has already is not sent again, and needs no more than its number. */
@@ -501,7 +520,15 @@ const agree=(a,b)=>bare(a) || bare(b) || (a.op && b.op?alike(a.op.update,b.op.up
 /** Whether `one` also has all that is still open of `value`, and all that was dismissed of it. */
 const minds=(one,value)=>["over","gone"].every(part=>(value[part]??[]).every(left=>one[part]?.some(its=>alike(its,left))));
 /** Whether nothing of `value` is lost if only `one` stays, which has the same number. */
-const covers=(one,value)=>bare(value)?minds(one,value):!bare(one) && agree(one,value);
+const covers=(one,value)=>bare(value)?minds(one,value):!bare(one) && agree(one,value) && parts(value).every((part,i)=>!isBytes(part) || isBytes(parts(one)[i]));
+const parts=({op})=>[op?.update,op?.intent,op?.base?.vector];
+/** Whether all that is left of this says the same in the whole of it. */
+const partOf=(left,whole)=>left===undefined || (!left || !whole || typeof left!=="object" || typeof whole!=="object" || isBytes(left) || isBytes(whole)?alike(left,whole):
+  Object.keys(left).every(key=>partOf(left[key],whole[key])));
+/** What the server's row still says is open, for a row of this device. If that says itself that nothing is, it is newer. */
+const beside=(mine,{over,...value})=>mine.over && !mine.over.length?value:{...value,...over && {over}};
+/** Whether the server's row knows of something open or dismissed that the one of this device has lost. */
+const lacks=(mine,value)=>bare(value)?!minds(mine,beside(mine,value)):!mine.over && !!value.over?.length;
 /** The work of one edit, and what another row that has only its number knows of it. That the room has it is only what that
     row says. Without that it is sent once more, and the room knows it by its number. */
 function complete({arrived:_,...number},whole) {
@@ -524,6 +551,8 @@ function once(values) {
 const isBranch=id=>typeof id==="string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
 /** What was dismissed of one edit, from several notes. `was` are the edits that it had been before. */
 export const history=(...parts)=>({gone:[...new Set(parts.flatMap(({gone})=>gone))],was:[...new Set(parts.flatMap(({was=[]})=>was))]});
+/** As `decided`, and of a comment also which one it was. */
+const settled=async value=>({...decided(value),...value.note && {words:await print(value.note)}});
 const decided=value=>({id:identity(value),there:!!value.arrived,...value.gone?.length && !value.mends && {told:history(value)}});
 const indexName=room=>"maktab-live-index-"+room;
 const options={credentials:"same-origin",cache:"no-store",redirect:"error"};
@@ -903,7 +932,8 @@ async function checkpoints(store,path,generation,name,actor,bound) {
   }
   async function syncQueue(retiring) {
     if(stopped) return;
-    const removed=new Set(retiring?.map(identity));
+    // Another comment under the same number stays.
+    const going=value=>!!retiring?.some(one=>identity(one)===identity(value) && (!one.note || !value.note || alike(one.note,value.note)));
     let before, over, items, row;
     do {
       await ensure();
@@ -911,7 +941,7 @@ async function checkpoints(store,path,generation,name,actor,bound) {
       const rows=await store.list();
       over=rows.filter(({value})=>finished(value));
       // What nobody could read there stays here alone. It would keep all the others from being read as well.
-      items=rows.filter(({value})=>!finished(value) && !removed.has(identity(value)) && legible(value)).map(row=>row.value);
+      items=rows.filter(({value})=>!finished(value) && !going(value) && legible(value)).map(row=>row.value);
       row=items.length?await store.encrypt(items,"queue",queue):null;
       // Without locks another tab may have failed to read the copy meanwhile.
     } while(await store.mark()!==restored);
@@ -958,7 +988,14 @@ async function checkpoints(store,path,generation,name,actor,bound) {
     const {branches:ids}=await (await remote("GET")).json()??{};
     if(!Array.isArray(ids) || !ids.every(isBranch)) throw Error("unread");
     uploaded=ids.includes(queue);
-    const past=new Set(ids), gone=await store.buried();
+    const past=new Set(ids), gone=await store.buried(), other=new Map();
+    // One from before these notes had the words goes by its number alone: what was discarded must not come back.
+    const retired=async(id,{note})=>{
+      const one=gone.get(id);
+      if(!one || !note || !one.words || one.words.includes(await print(note))) return !!one;
+      other.set(id,one.seal);
+      return false;
+    };
     for(const id of ids) {
       if(id===queue || localIds.has(id)) continue;
       if(gone.has(id)) { await remote("DELETE",id); continue; }
@@ -989,25 +1026,30 @@ async function checkpoints(store,path,generation,name,actor,bound) {
       if(!Array.isArray(there) || !there.every(value=>legible(value) && value.actor===actor)) throw Error("unread");
       for(const [id,value] of once(there)) {
         past.add(id);
-        if(dealtWith(id,value) || gone.has(id) || finished(value) || known(value)) continue;
+        if(dealtWith(id,value) || await retired(id,value) || finished(value) || known(value)) continue;
         const mine=here.get(id);
         // What this device has says more of it by now. But if that is other work, neither may go over the other.
         if(mine) {
+          // Something is missing in this one, and it would not go to the server any more. That has all of it. But what
+          // contradicts that, or says nothing that anybody can read about what is open, is not decided here.
+          if(!legible(mine.value) && !bare(value) && !finished(mine.value)) {
+            if(!isKnown(mine.value) || !partOf(mine.value.op,value.op) || !partOf(mine.value.note,value.note)) throw Error("unread");
+            whole.push([mine.key,now=>legible(now)?now:complete(now,beside(now,value))]);
+            continue;
+          }
           if(!agree(mine.value,value)) throw Error("unread");
           // This device has only the number of it. The next upload would leave nothing else on the server either.
           if(bare(mine.value) && !bare(value) && !finished(mine.value)) whole.push([mine.key,now=>bare(now)?complete(now,value):now]);
-          // The other way around that number can still say what was dismissed of it.
-          else if(!bare(mine.value) && bare(value) && !minds(mine.value,{gone:value.gone})) {
-            const {over:_,...number}=value;
-            whole.push([mine.key,now=>bare(now)?now:complete(number,now)]);
-          }
+          // The other way around that one can still say what was dismissed of it, and what is open.
+          else if(!bare(mine.value) && lacks(mine.value,value))
+            whole.push([mine.key,now=>bare(now)?now:complete(beside(now,value),now)]);
           continue;
         }
-        if(!aside.some(one=>identity(one)===id && covers(one,value))) back.set(id,value);
+        if(!aside.some(one=>identity(one)===id && covers(one,value))) back.set(id,other.has(id)?{...value,unsure:true}:value);
       }
       if(early && back.size+whole.length) return false;
       for(const [key,turn] of whole) await store.update(key,turn);
-      await store.revive([...back.values()]);
+      await store.revive([...back.values()],other);
       schedule();
     }
     // What an edit here was written on top of says what becomes of that one, for as long as it waits. So does
@@ -1044,7 +1086,7 @@ async function checkpoints(store,path,generation,name,actor,bound) {
       await lock(async()=>{
         if(stopped) return;
         await syncQueue([value]);
-        await store.remove(id,[decided(value)]);
+        await store.remove(id,[await settled(value)]);
       });
     },
     async change(id,value){ await store.change(id,value); schedule(); },
@@ -1078,7 +1120,7 @@ async function checkpoints(store,path,generation,name,actor,bound) {
         await syncQueue(unsealed??[]);
         await remote("DELETE",id);
         const sealed=(await store.listBranches().catch(()=>[])).find(({branchId})=>branchId===id)?.entries??[];
-        await store.deleteBranch(id,unsealed,[id,...[...sealed,...unsealed??[]].map(identity).filter(Boolean)],owing);
+        await store.deleteBranch(id,unsealed,[{id},...(await Promise.all([...sealed,...unsealed??[]].map(async value=>({id:identity(value),...value.note && {words:await print(value.note)}})))).filter(({id})=>id)],owing);
       });
     },
     clear:options=>leaving(()=>store.clear(options),({stays})=>!stays),
