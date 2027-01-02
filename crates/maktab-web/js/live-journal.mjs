@@ -756,19 +756,21 @@ async function checkpoints(store,path,generation,name,actor,bound) {
       something there that this device has lost since. `known` tells of a row whether the room has it and nothing
       of it is open. A tab that has just heard that does not have its copy changed at once, so what only the
       server has gets a moment. What is still there then is on the device afterwards. Fails if the copy, or any
-      of it that is of this device, cannot be read. */
+      of it that is of this device, cannot be read. That it could be read before says nothing any more then: until
+      it can be again, nothing goes over it, also not after a reconnect. */
   async function reconcile(known) {
     reading++;
     try {
       for(let tries=1;;tries++) {
-        const all=await lock(()=>{
+        // In one step: between two of these another upload can have read all of it itself.
+        await lock(async()=>{
           if(stopped) throw Error("stopped");
-          return restore(known,tries<4);
+          restored=false;
+          restored=await restore(known,tries<4);
         });
-        if(all) break;
+        if(restored) break;
         await new Promise(next=>setTimeout(next,400));
       }
-      restored=true;
     } finally { reading--; }
   }
   async function syncQueue(retiring) {

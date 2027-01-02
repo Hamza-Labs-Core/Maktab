@@ -701,3 +701,60 @@ test("nothing of the server's copy is passed over or written over while there is
   assert.deepEqual(await texts(journal),["only here","only on the server"]);
   journal.close();
 });
+
+/** What is asked with GET fails, for as long as this is on: the list of copies, or a copy itself. */
+function away(t:any,what:string) {
+  const real=globalThis.fetch, own={on:false,asked:0};
+  t.mock.method(globalThis,"fetch",async(path:any,init:any={})=>{
+    if(!own.on || (init.method??"GET")!=="GET" || String(path).endsWith("/recovery")!==(what==="the list") || !String(path).includes("/recovery")) return real(path,init);
+    own.asked++;
+    return Response.json({},{status:503});
+  });
+  return own;
+}
+for(const what of ["the list","the copy"])
+test("a reconnect writes nothing over the server's copy once "+what+" could not be read, although it could be before",async t=>{
+  const net=await alone(t), line=away(t,what), journal=await visit(net);
+  await journal.reconcile();
+  // Another tab has left something there since, and the device has lost it.
+  const id=await leave(net,journal,[comment(journal,"only on the server")]), copy=kept(net).get(id);
+  line.on=true;
+  await assert.rejects(journal.reconcile(),/^Error: 503$/);
+  const info=await (await net.http("bob","/v1/live/"+net.id+"/room")).json(), again=()=>refresh(net)(info,journal);
+  const {asked}=line;
+  assert.equal(await again(),journal);
+  await until(()=>line.asked>asked);
+  await quiet();
+  assert.deepEqual([kept(net).get(id)===copy,await texts(journal)],[true,[]]);
+  // Once it can be read, what was there is on the device before anything goes over it.
+  line.on=false;
+  await again();
+  await until(async()=>(await journal.list()).length===1);
+  await quiet();
+  assert.deepEqual([kept(net).has(id),await texts(journal)],[true,["only on the server"]]);
+  await journal.reconcile();
+  assert.equal(await journal.hasPending(),true);
+  journal.close();
+});
+
+for(const what of [...Object.keys(spoiled),"a copy without a name in the list"])
+test("sharing cannot end while the server's copy has "+what+", and can once it is in order",async t=>{
+  const net=await alone(t), journal=await visit(net), list=unnamed(t), bad=spoiled[what];
+  list.on=false;
+  await journal.reconcile();
+  const id=await leave(net,journal,bad?[bad(journal.actor)]:[]), copy=kept(net).get(id);
+  list.on=!bad;
+  for(let turn=0;turn<2;turn++) {
+    await assert.rejects(journal.reconcile(),/^Error: unread$/);
+    journal.schedule();
+    await quiet();
+    assert.equal(kept(net).get(id)===copy,true);
+  }
+  // There is nothing in it any more, and nothing waits here either.
+  list.on=false;
+  if(bad) await leave(net,journal,[]);
+  await journal.reconcile();
+  assert.equal(await journal.hasPending(),false);
+  await until(()=>!kept(net).size);
+  journal.close();
+});
