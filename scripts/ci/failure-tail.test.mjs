@@ -98,7 +98,9 @@ test("only positions in the suite itself say where it stopped", async () => {
     begin + " assert at 5:5 6:6\n");
   assert.equal(await row({ cause: { stack: frames([1, 2, 2, 3, 4, 5, 6].map(line => own(line, 1))) } }),
     begin + " error at 1:1 2:1 3:1 4:1\n");
-  for (const error of [undefined, { cause: "CANARY" }, { cause: { stack: 7 } }, { cause: { stack: frames(["CANARY:1:1", own("CANARY", 1)]) } }])
+  // Where the test is declared comes with every error, and is in the row before that.
+  assert.equal(await row({ stack: frames([own(1, 2)]), cause: { stack: frames([own(8, 4), own(1, 2)]) } }), begin + " error at 8:4\n");
+  for (const error of [undefined, { stack: frames([own(1, 2)]) }, { cause: "CANARY" }, { cause: { stack: 7 } }, { cause: { stack: frames(["CANARY:1:1", own("CANARY", 1)]) } }])
     assert.equal(await row(error), begin + "\n");
   const loop = { stack: "CANARY" };
   loop.cause = loop;
