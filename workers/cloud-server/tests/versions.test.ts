@@ -348,6 +348,64 @@ for(const same of [false,true]) test("a write that did not know of the formula k
   assert.equal((await ask(net,"alice","settle",{id:crypto.randomUUID(),undo,target,cell})).status,409);
   assert.deepEqual([a,b].map(s=>s.view.get(target).attrs[cell]),[now,now]);
 });
+/** Alice undoes what she put back. Before that is here she writes `mine` in the cell, and it loses by the clock. */
+async function lostToUndoing(t:any,mine:string|null="=7+7") {
+  const made=await putBack(t), {net,a,b,target,cell,kept,undo,value,put}=made, over=crypto.randomUUID();
+  const {generation:grant}=await ask(net,"alice","recovery/key",{});
+  net.offline(a);
+  await net.settle(()=>a.status==="offline");
+  a.edit((m:any)=>m.set(target,{[cell]:mine}));
+  for(const text of ["1","2","3"]) put(b,text,"c:0:1");
+  await net.settle(()=>b.rev===6 && b.status==="saved");
+  assert.equal((await undo("alice",{id:over})).status,200);
+  net.online(a);
+  await net.settle(()=>[a,b].every(s=>s.status==="saved" && s.rev===8));
+  assert.deepEqual([a,b].map(value),[kept,kept]);
+  const recover=(who="alice",more:any={})=>ask(net,who,"settle",{id:crypto.randomUUID(),over:[over],target,cell,value:mine,grant,...more});
+  return {...made,over,grant,recover};
+}
+test("what lost to an undoing by the clock goes on top of it, once and only for its writer",async t=>{
+  const {net,a,b,target,cell,value,over,recover}=await lostToUndoing(t), id=crypto.randomUUID();
+  const {generation:his}=await ask(net,"bob","recovery/key",{});
+  for(const [who,more,status] of [["bob",{},409],["bob",{grant:his},409],["alice",{grant:crypto.randomUUID()},409],["alice",{over:[crypto.randomUUID()]},409],["alice",{cell:"c:0:1"},409],
+    ["alice",{target:crypto.randomUUID()},409],["alice",{over:[]},400],["alice",{over},400],["alice",{over:Array(17).fill(over)},400],["alice",{cell:"name"},400],["alice",{value:7},400],
+    ["alice",{value:undefined},400],["alice",{grant:undefined},400],["alice",{lost:"x"},400]] as [string,any,number][])
+    assert.equal((await recover(who,more)).status,status,JSON.stringify([who,more]));
+  assert.equal(net.store.row.rev,8);
+  const done=await recover("alice",{id});
+  assert.deepEqual(done,{status:200,rev:9});
+  // The answer got lost, and the room has been away. It is the same one.
+  net.wake();
+  assert.deepEqual(await recover("alice",{id}),done);
+  await net.settle(()=>[a,b].every(s=>s.rev===9));
+  assert.deepEqual([a,b].map(value),["=7+7","=7+7"]);
+  assert.deepEqual(await b.cellConflicts(),[]);
+  // The cell has it from there now, and not from the undoing. She has emptied it meanwhile, and says so.
+  assert.deepEqual(await recover("alice",{value:null}),{status:409,error:"changed"});
+  assert.deepEqual(await recover("alice",{value:null,over:[over,id]}),{status:200,rev:10});
+  await net.settle(()=>[a,b].every(s=>s.rev===10));
+  assert.deepEqual([a.view.get(target).attrs[cell],b.view.get(target).attrs[cell]],[undefined,undefined]);
+});
+for(const same of [false,true]) test("what lost to an undoing never goes on top of a later write, "+(same?"also one of the same words":"whoever has seen it"),async t=>{
+  const {net,a,b,kept,value,put,recover}=await lostToUndoing(t,null);
+  // Bob has seen the undoing. Alice writes a lot beside it before she hears of him.
+  put(b,"=9+9");
+  if(same) put(b,kept);
+  await net.settle(()=>b.status==="saved");
+  for(let i=0;i<20;i++) put(a,"n"+i,"c:3:0");
+  await net.settle();
+  const {rev}=net.store.row, now=same?kept:"=9+9";
+  assert.deepEqual(await recover(),{status:409,error:"changed"});
+  await net.settle(()=>[a,b].every(s=>s.rev===rev && s.status==="saved"));
+  assert.deepEqual([net.store.row.rev,value(a),value(b)],[rev,now,now]);
+});
+test("what lost to an undoing ends with the grant, also if that is replaced right before the room writes",async t=>{
+  const {net,b,kept,value,recover}=await lostToUndoing(t), next=crypto.randomUUID();
+  net.store.race=()=>{ net.store.envelopes.get("alice")!.generation=next; };
+  assert.equal((await recover()).status,403);
+  assert.deepEqual(await recover(),{status:409,error:"changed"});
+  assert.deepEqual([net.store.row.rev,value(b)],[8,kept]);
+});
 for(const beside of [true,false]) test("after a reconnect that begins at a newer checkpoint, a formula "+(beside?"is still undone":"that was written over stays"),async t=>{
   const {net,a,b,lost,kept,undo,value,put}=await putBack(t);
   net.offline(a);

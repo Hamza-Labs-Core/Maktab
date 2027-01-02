@@ -4620,7 +4620,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(page,bob);
   });
 
-  for(const lang of ["en","ar"]) await t.test("what was written over an undoing outlasts a reload and a full room, in "+lang,{timeout:360000},async t=>{
+  for(const lang of ["en","ar"]) await t.test("what was written over an undoing outlasts a reload and a full room, in "+lang,{timeout:540000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
     const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store,sockets,room}=server.rooms.get(id);
     await first.close();
@@ -4640,8 +4640,9 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     const undo=page.locator(".juice-toast").getByRole("button",{name:ar?"تراجع":"Undo",exact:true}), pending=page.locator(".juice-toast").getByText(ar?"سيتم التراجع فور وصول التغيير…":"Undoing as soon as the change is here…",{exact:true});
     const online=(name:string,p:Page)=>{ server.online(name); return p.evaluate(()=>{ window.dispatchEvent(new Event("online")); }); };
     /** Dave puts back the formula that lost, and takes that back. Nothing of the room has got to him
-        since before the first of the two, and its clock is far ahead of his. */
-    const undone=async(row:number)=>{
+        since before the first of the two, and its clock is far ahead of his. With `stalled` the answer
+        to the second one does not get to him either, and nothing ends that. */
+    const undone=async(row:number,stalled=false)=>{
       const at=row+",8", his="=1+"+row, hers="=2+"+row;
       server.offline("bob");
       await bob.locator('output[data-state="offline"]').waitFor();
@@ -4655,17 +4656,18 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       await saved(page);
       const won=(await cell(page,at).textContent())!;
       await cell(page,at).click();
-      late(sockets,"dave");
+      const arrive=late(sockets,"dave");
       await page.getByRole("button",{name:ar?"استعادة الصيغة الأخرى":"Restore other formula",exact:true}).click();
       await undo.waitFor();
       await reads(bob,at,won===his?hers:his);
       for(const text of ["a","b","c"]) await put(bob,row+",9",text);
       await saved(bob);
+      if(stalled) await holdAnswer(page,"/settle");
       await undo.click();
-      await pending.waitFor();
+      await (stalled?answerHeld(page):pending.waitFor());
       await reads(bob,at,won);
       assert.equal(await cell(page,at).textContent(),won);
-      return {at,won,rev:store.row.rev};
+      return {at,won,rev:store.row.rev,arrive};
     };
     /** Everybody has it, once, and nothing is left on the device. */
     const settled=async(at:string,text:string,rev:number)=>{
@@ -4691,6 +4693,50 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       assert.equal(store.row.checkpoint.rev,store.row.rev);
       await page.reload();
       await settled(at,newer??text??"",rev+2);
+    }
+
+    // The answer to the undoing does not come. The connection ends, and Dave begins again at a copy that
+    // has the undoing and what he wrote, which is only confirmed then. He is not told that it is saved
+    // before it is there.
+    for(const [row,text] of [[8,null],[9,"=7+9"]] as [number,string|null][]) {
+      const {at,won,rev}=await undone(row,true);
+      await put(page,at,text);
+      await t.waitFor(()=>assert.equal(store.row.rev,rev+1),{timeout:20000});
+      await reads(bob,at,won);
+      server.offline("dave");
+      await page.locator('output[data-state="offline"]').waitFor();
+      await room.save(store.row);
+      const {since}=store;
+      store.since=(from:number,limit:number)=>limit===501?Array(501):since.call(store,from,limit);
+      try {
+        await online("dave",page);
+        await saved(page);
+        assert.equal(store.row.rev,rev+2);
+      } finally { store.since=since; }
+      await settled(at,text??"",rev+2);
+      // The old answer says nothing new, and nothing is undone by it.
+      await giveAnswer(page);
+      await page.waitForTimeout(300);
+      assert.equal(store.row.rev,rev+2);
+      assert.equal(await cell(page,at).textContent(),text??"");
+      assert.deepEqual([await undo.count(),await pending.count()],[0,0]);
+    }
+
+    // Bob has seen the undoing and writes there, also what it had already. Dave hears of all that only
+    // after he has written much more beside it, and his own words do not go over Bob's.
+    for(const [row,same] of [[10,false],[11,true]] as [number,boolean][]) {
+      const {at,won,rev,arrive}=await undone(row), more=6;
+      await put(page,at,null);
+      await t.waitFor(()=>assert.equal(store.row.rev,rev+1),{timeout:20000});
+      await put(bob,at,"=9+9");
+      if(same) await put(bob,at,won);
+      await saved(bob);
+      for(let i=0;i<more;i++) await put(page,row+",7","n"+i);
+      const all=rev+1+(same?2:1)+more;
+      await t.waitFor(()=>assert.equal(store.row.rev,all),{timeout:20000});
+      assert.equal(await cell(page,at).textContent(),"");
+      arrive();
+      await settled(at,same?won:"=9+9",all);
     }
 
     // All places are taken when Dave comes back. He watches until there is one. What he wrote waits on

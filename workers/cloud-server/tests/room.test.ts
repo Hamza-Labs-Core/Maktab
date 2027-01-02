@@ -490,17 +490,21 @@ test("a reload in a full room defers both a comment and an edit until promotion"
   assert.equal(journal.entries.size,0);
 });
 
+/** What the panel notes with an edit over an undoing. */
+const claimed=(value:string|null,id=crypto.randomUUID())=>({id,undo:crypto.randomUUID(),target:"t",cell:"c:0:0",value,over:[id],again:crypto.randomUUID(),grant:crypto.randomUUID()});
+
 test("an edit over an undoing stays in the journal until that is settled, also through a reload and a full room",async t=>{
   const net=await open("nosos");
   t.after(()=>net.close());
   net.grant("bob","editor");
-  const journal=new MemoryJournal(), first=net.join("bob",{journal}), claim={id:crypto.randomUUID(),undo:crypto.randomUUID(),target:"t",cell:"c:0:0",value:null};
+  const journal=new MemoryJournal(), first=net.join("bob",{journal}), claim=claimed(null);
   await net.settle();
   const write=(s:any,text:string,over?:any[])=>{ for(const op of s.edit((m:any)=>m.edit(at(s,"p1").id,text))) if(over) op.over=over; };
   write(first,"Not over anything");
   write(first,"Over the undoing",[{...claim,value:"older"}]);
   write(first,"Over the undoing again",[claim]);
-  await net.settle(()=>first.status==="saved" && net.store.row.rev===3);
+  // That is not settled, so the document is not "saved" either.
+  await net.settle(()=>first.status==="local" && !first.outbox.length && net.store.row.rev===3);
   // The room has all of them, and the journal the two that are about it.
   assert.deepEqual([...journal.entries.values()].map(({arrived,actor})=>[arrived,actor]),[[true,first.actor],[true,first.actor]]);
   assert.equal(first.outbox.length,0);
@@ -512,11 +516,11 @@ test("an edit over an undoing stays in the journal until that is settled, also t
   assert.deepEqual([...b.claims.values()],[claim]);
   assert.equal(journal.entries.size,2);
   seats[0].close();
-  await net.settle(()=>b.role==="editor" && b.status==="saved");
+  await net.settle(()=>b.role==="editor" && b.synced && b.status==="local");
   assert.ok(b.events.some((event:any)=>event.kind==="claims"));
   assert.deepEqual([[...b.claims.values()],journal.entries.size,net.store.row.rev],[[claim],2,3]);
 
-  // What goes on top is in the journal before the others leave it.
+  // What is still being written is in the journal before the others leave it.
   const write2=delayWrite(journal);
   write(b,"On top");
   await write2.started;
@@ -529,12 +533,71 @@ test("an edit over an undoing stays in the journal until that is settled, also t
   assert.deepEqual([journal.entries.size,b.claims.size,b.owed.length],[0,0,0]);
 
   // It ends with the right to edit, like all that is kept.
-  write(b,"Over another one",[{...claim,id:crypto.randomUUID()}]);
-  await net.settle(()=>b.status==="saved" && net.store.row.rev===5);
+  write(b,"Over another one",[claimed(null)]);
+  await net.settle(()=>b.status==="local" && !b.outbox.length && net.store.row.rev===5);
   assert.equal(journal.entries.size,1);
   b.revoke();
   await net.settle(()=>b.status==="revoked" && !journal.entries.size);
   assert.deepEqual([b.claims.size,b.owed.length],[0,0]);
+});
+
+for(const how of ["an answer got lost","the journal could not note the answer"]) test("the last value written over an undoing counts, also when "+how,async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const journal=new MemoryJournal(), first=net.join("bob",{journal}), older=claimed(null), newer={...claimed("=1+1",older.id),undo:older.undo};
+  await net.settle();
+  const change=journal.change.bind(journal);
+  if(how.startsWith("the journal")) journal.change=async(key,value)=>{ if(key===1) throw Error("full"); return change(key,value); };
+  for(const [text,claim] of [["Emptied",older],["Written again",newer]] as [string,any][])
+    for(const op of first.edit((m:any)=>m.edit(at(first,"p1").id,text))) op.over=[claim];
+  await net.settle(()=>first.status==="local" && !first.outbox.length && net.store.row.rev===2);
+  journal.change=change;
+  first.stop();
+  if(how.startsWith("an answer")) { const {arrived:_,...row}=journal.entries.get(1); journal.entries.set(1,row); }
+  assert.deepEqual([...journal.entries].map(([key,{arrived}])=>[key,!!arrived]),[[1,false],[2,true]]);
+
+  // Nobody has an answer to the first one yet, and the page is loaded once more.
+  net.down.add("bob");
+  const away=net.join("bob",{journal});
+  await net.settle(()=>away.status==="offline");
+  away.stop();
+  net.down.delete("bob");
+  for(let turn=0;turn<2;turn++) {
+    const b=net.join("bob",{journal});
+    await net.settle(()=>b.synced && !b.outbox.length);
+    assert.deepEqual([[...b.claims.values()],b.status,b.owing(newer.id)],[[newer],"local",false]);
+    assert.deepEqual([journal.entries.size,net.store.row.rev],[2,2]);
+    if(turn) await b.settleClaim(newer.id);
+    if(turn) assert.deepEqual([journal.entries.size,b.status],[0,"saved"]);
+    b.stop();
+  }
+});
+
+test("what was written over an undoing ends with the right to edit, and not with the wait for a place",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const journal=new MemoryJournal(), first=net.join("bob",{journal}), claim=claimed(null);
+  await net.settle();
+  for(const op of first.edit((m:any)=>m.edit(at(first,"p1").id,"Over the undoing"))) op.over=[claim];
+  await net.settle(()=>first.status==="local" && !first.outbox.length && net.store.row.rev===1);
+  first.stop();
+  const [seat]=await fillSeats(net,100), b=net.join("bob",{journal});
+  await net.settle(()=>b.waiting && b.synced);
+  // Nothing is queued: all that is left is what the room has already.
+  assert.deepEqual([b.outbox.length,b.owed.length,b.claims.size,journal.entries.size,b.status],[0,1,1,1,"local"]);
+  const invite=async(role:string)=>assert.equal((await net.http("alice",b.path+"invite",{subject:"bob",role,expires:Date.now()+3600000})).status,200);
+  await invite("viewer");
+  await net.settle(()=>b.synced && b.role==="viewer" && !b.waiting);
+  assert.deepEqual([b.owed.length,b.claims.size,journal.entries.size],[0,0,0]);
+  // Another grant begins with nothing.
+  const heard=b.events.length;
+  await invite("editor");
+  seat.close();
+  await net.settle(()=>b.role==="editor" && b.status==="saved");
+  assert.deepEqual([b.owed.length,b.claims.size,journal.entries.size,net.store.row.rev],[0,0,0,1]);
+  assert.ok(!b.events.slice(heard).some((event:any)=>event.kind==="claims"));
 });
 
 function delayWrite(journal:MemoryJournal) {

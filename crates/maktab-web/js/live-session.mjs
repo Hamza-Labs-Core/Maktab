@@ -5,6 +5,8 @@ import { CODEC, GENESIS_PEER, Inbound, Outbound, PROTOCOL as COLLAB, SCHEMA_VERS
 import { Model, Outline } from "./live-document.mjs";
 
 const LIVE="maktab.live.v1";
+/** How long an undoing waits for its answer, in milliseconds. */
+const PATIENCE=20000;
 const encoder=new TextEncoder(), decoder=new TextDecoder("utf-8",{fatal:true});
 export const edits=role=>role==="owner" || role==="editor";
 /** Whether an answer of the room may be about the account of `one`, so that an open document goes on.
@@ -61,8 +63,14 @@ export class Session {
   // ---- Connection ----
   async start(info) {
     // What the room has already is there only for what it may still have to go on top of: see `claims`.
-    try { for(const {key,value} of await this.journal.list()) (value.arrived?this.owed:this.outbox).push({...value,key,fresh:false}); }
-    catch { return this.sealConflict("journal"); }
+    // `began` has all of it in the order in which it was written, whatever the room has confirmed since.
+    try {
+      for(const {key,value} of await this.journal.list()) {
+        const item={...value,key,fresh:false};
+        (value.arrived?this.owed:this.outbox).push(item);
+        (this.began??=[]).push(item);
+      }
+    } catch { return this.sealConflict("journal"); }
     return this.connect(info);
   }
   async connect(info) {
@@ -104,8 +112,10 @@ export class Session {
       const own=item=>item.actor===undefined || item.actor===info.actor;
       this.outbox=this.outbox.filter(own);
       this.owed=this.owed.filter(own);
-      // The last one counts: this person wrote it after the others.
-      for(const {over} of [...this.owed,...this.outbox]) for(const claim of over??[]) this.claims.set(claim.id,claim);
+      // The last one counts: this person wrote it after the others. An answer can get lost, or the
+      // journal may not have noted it, so what the room has confirmed says nothing about the order.
+      for(const {over} of (this.began??[]).filter(own)) for(const claim of over??[]) this.claims.set(claim.id,claim);
+      this.began=null;
     }
     // The server has learned to tell accounts apart, and this is still the same one.
     if(this.actor && !this.bound && info.bound) this.emit({kind:"bound",info});
@@ -144,7 +154,8 @@ export class Session {
       if(!current()) return;
       if(waiting) {
         console.debug("live.outbox.pause",{queued:this.outbox.length});
-      } else if(this.shed || [...this.outbox,...this.withheld].some(item=>item.op || info.role==="viewer")) {
+      } else if(this.shed || this.owed.length || this.claims.size || [...this.outbox,...this.withheld].some(item=>item.op || info.role==="viewer")) {
+        // What the room has and is not settled ends here too. Another grant does not bring it back.
         unsent=this.outbox.filter(item=>item.op).length;
         notes=[...this.outbox,...this.withheld].filter(item=>item.note);
         console.debug("live.outbox.discard",{reason:"downgrade",queued:this.outbox.length+this.withheld.length});
@@ -325,7 +336,7 @@ export class Session {
   }
   tell() {
     if(this.frozen) return;
-    const status=!this.synced?(this.lost?"offline":"pending"):this.unsaved?"pending":this.outbox.length?"local":"saved";
+    const status=!this.synced?(this.lost?"offline":"pending"):this.unsaved?"pending":this.outbox.length || this.claims.size?"local":"saved";
     if(status===this.status) return;
     this.status=status;
     this.emit({kind:"status",value:status});
@@ -619,7 +630,7 @@ export class Session {
       for a comment, and what was not sent stays. `still` throws if a change is not wanted any more.
       What arrives after the connection has changed says nothing about who is here now: no refusal,
       and no answer either unless it was given to the account that is known to be here. */
-  async ask(leaf,body,still) {
+  async ask(leaf,body,still,signal) {
     const moved=this.moving();
     let name=this.bound;
     if(body && !name && this.account) {
@@ -627,7 +638,7 @@ export class Session {
       if(this.frozen) throw Error("409");
       still?.();
     }
-    const res=await this.request(this.path+leaf,body,undefined,name);
+    const res=await this.request(this.path+leaf,body,signal,name);
     if(!res.ok) {
       if(moved()) throw Error("409");
       if(body && name && [401,412].includes(res.status) && !this.over) this.revoke();
@@ -659,8 +670,16 @@ export class Session {
       somebody was faster or wrote there since. */
   settle({target,cell,lost,kept,written},restore=false){ return this.ask("settle",{id:crypto.randomUUID(),target,cell,lost,kept,written,restore}); }
   /** Take back the value that the change `undo` put into this cell, as the answer to it named it. The
-      room looks whether that is still what the cell has from, and refuses if anybody wrote there since. */
-  undoSettled({target,cell},undo,id){ return this.ask("settle",{id,undo,target,cell}); }
+      room looks whether that is still what the cell has from, and refuses if anybody wrote there since.
+      An answer that does not come is given up. Asked again under the same number, it is done once. */
+  undoSettled({target,cell},undo,id){ return this.ask("settle",{id,undo,target,cell},undefined,AbortSignal.timeout(PATIENCE)); }
+  /** Put what a claim has on top of the undoing that it lost to. The room decides, when it writes: only
+      if the cell still has its value from one of the changes in `over`, and only under the grant that it
+      was written under. Otherwise it refuses with "changed". Done once, as its number is its own. */
+  recover({again:id,over,target,cell,value,grant}){ return this.ask("settle",{id,over,target,cell,value,grant},undefined,AbortSignal.timeout(PATIENCE)); }
+  /** Whether the room may not have all that was written over this undoing. Until then nobody can say
+      what has to go on top. */
+  owing(id){ return !this.synced || this.unsaved>0 || this.outbox.some(({over})=>over?.some(claim=>claim.id===id)); }
 
   // ---- Earlier versions ----
   versions(before){ return this.ask("versions"+(before==null?"":"?before="+before)); }
@@ -806,15 +825,17 @@ export class Session {
       puts the undoing later, the edit loses only by the clock. So the journal keeps it, encrypted
       like the others and for the same grant, until that is settled: also when the room has it, and
       also if the page is loaded again or waits for a place among those who edit. `claims` has each
-      undoing with the last of these values, and `owed` the edits that the room has. This one is
-      settled, and what has to go on top of it was written. */
+      undoing with the last of these values, and `owed` the edits that the room has. Until then the
+      document is not "saved". This one is settled: the room has put it on top, or has refused to. */
   async settleClaim(id) {
     const claim=this.claims.get(id);
-    if(claim) claim.settled=true;
-    // First the journal has to have what went on top.
+    if(!claim) return;
+    claim.settled=true;
     await this.writing;
-    if(this.frozen) return;
+    // Something newer may have been written over it meanwhile. That is not settled.
+    if(this.frozen || this.claims.get(id)!==claim) return;
     this.claims.delete(id);
+    this.tell();
     const gone=this.owed.filter(item=>!this.owes(item));
     this.owed=this.owed.filter(item=>!gone.includes(item));
     for(const {key} of gone) await this.journal.remove(key).catch(()=>{});

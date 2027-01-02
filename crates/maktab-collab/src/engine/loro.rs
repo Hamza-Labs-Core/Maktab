@@ -1477,7 +1477,7 @@ impl CollabEngine for LoroEngine {
     }
 }
 
-fn find_tree_id(tree: &LoroTree, entity: EntityId) -> Option<TreeID> {
+pub(crate) fn find_tree_id(tree: &LoroTree, entity: EntityId) -> Option<TreeID> {
     let target = entity.0.to_string();
     let mut matches: Vec<TreeID> = Vec::new();
     let mut live = LivenessMemo::default();

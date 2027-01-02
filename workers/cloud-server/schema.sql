@@ -156,6 +156,12 @@ BEGIN
             AND NOT COALESCE((NEW.event->>'editor_only')::boolean,false)),false) THEN
         RAISE EXCEPTION 'live permission changed' USING ERRCODE='MK401';
     END IF;
+    -- What was kept under a grant goes in under that one only. Here the room is locked, so nobody
+    -- can end the grant and give another one in between.
+    IF NEW.event ? 'grant' AND NOT EXISTS (SELECT 1 FROM maktab_live.recovery_envelopes e
+        WHERE e.room=NEW.room AND e.subject=NEW.subject AND e.generation::text=NEW.event->>'grant') THEN
+        RAISE EXCEPTION 'live permission changed' USING ERRCODE='MK401';
+    END IF;
     RETURN NEW;
 END $$;
 CREATE OR REPLACE TRIGGER change_guard BEFORE INSERT ON maktab_live.changes

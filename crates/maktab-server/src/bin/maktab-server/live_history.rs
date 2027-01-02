@@ -6,7 +6,7 @@ use super::*;
 use maktab_collab::identity::mint_random_peer_id;
 use maktab_crypto::{KeyPurpose, SealedBox};
 use maktab_protocol::OperationId;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// In one answer.
 const SHOWN: usize = 100;
@@ -18,6 +18,8 @@ const CLASHES: usize = 200;
 const CLASH_BYTES: usize = 1_000_000;
 /// Values put back that can still be undone. That is offered right after it was done.
 const PUT_BACK: usize = 200;
+/// The changes that a recovered value may go on top of: an undoing, and what went on top of it.
+const OVER: usize = 16;
 /// The largest whole number that a browser reads back as it was.
 const SAFE: u64 = 9_007_199_254_740_991;
 /// How many changes are compared after a restart, at most.
@@ -91,6 +93,17 @@ struct PutBack {
     peer: PeerId,
 }
 
+/// Only what names the writer as well can be undone. Anything else here was noted by a server that
+/// did not write that down yet. It says too little to go by, and the rest of the record is as good
+/// as ever, so it is left out.
+fn put_back<'de, D: Deserializer<'de>>(from: D) -> std::result::Result<Vec<PutBack>, D::Error> {
+    let noted = Option::<Vec<Value>>::deserialize(from)?.unwrap_or_default();
+    Ok(noted
+        .into_iter()
+        .filter_map(|entry| serde_json::from_value(entry).ok())
+        .collect())
+}
+
 fn cell<'a>(doc: &'a SemanticDoc, target: EntityId, key: &str) -> Option<&'a str> {
     Some(doc.nodes.get(&target)?.attrs.get(key)?.as_str())
 }
@@ -119,6 +132,7 @@ pub(super) struct History {
     restoring: Option<Restoring>,
     /// The changes that put the other value of a conflict back into its cell, as they were asked
     /// for. Only such a change can be undone by its number.
+    #[serde(deserialize_with = "put_back")]
     put_back: Vec<PutBack>,
 }
 
@@ -634,6 +648,9 @@ impl Room {
         if body.get("undo").is_some() {
             return self.unsettle(store, id, who, body);
         }
+        if body.get("over").is_some() {
+            return self.recover(store, id, who, body);
+        }
         only(
             body,
             &["id", "target", "cell", "lost", "kept", "written", "restore"],
@@ -764,6 +781,77 @@ impl Room {
         self.undone(next)
     }
 
+    /// Put on top of an undoing what the same person wrote in that cell without having seen it, and
+    /// what lost to it only by the clock. `over` names the changes that it may go on top of, and the
+    /// cell has to have its value from one of them. Anybody's later write keeps it, also one of the
+    /// same words: it is another change. `grant` is the recovery generation that it was written
+    /// under.
+    ///
+    /// All requests and edits go one after the other. The access of the room is read before the
+    /// grant, and the log takes the change only while that is still the same: whoever ends a grant
+    /// or gives another one changes it.
+    fn recover(
+        &mut self,
+        store: &Store,
+        id: Uuid,
+        who: &Visitor,
+        body: &Value,
+    ) -> Result<Response> {
+        only(body, &["id", "over", "target", "cell", "value", "grant"])?;
+        let op = operation(&body["id"])?;
+        let grant = operation(&body["grant"])?;
+        let target = EntityId(operation(&body["target"])?);
+        let key = body["cell"].as_str().filter(|key| key.starts_with("c:"));
+        let key = key.ok_or(INVALID)?;
+        let value = match body.get("value") {
+            Some(Value::Null) => None,
+            Some(Value::String(value)) => Some(value.as_str()),
+            _ => return Err(INVALID),
+        };
+        let over = body["over"].as_array().ok_or(INVALID)?;
+        if over.is_empty() || over.len() > OVER {
+            return Err(INVALID);
+        }
+        let over = over.iter().map(operation).collect::<Result<Vec<Uuid>>>()?;
+        if let Some(answer) = self.answered(op, who)? {
+            return Ok(answer);
+        }
+        self.actor.sync_access_from_store()?;
+        let account = who.account.as_ref().ok_or(DENIED)?;
+        if !store.holds(id, account, grant)? {
+            return Err(CHANGED);
+        }
+        let session = who.session(&self.actor, uuid()?, PeerId(2))?;
+        // What the server writes has a writer of its own each time, so that names the change.
+        let Some(writer) = self.actor.attribute_writer(target, key)? else {
+            return Err(CHANGED);
+        };
+        let mut mine = false;
+        for made in over {
+            if let Some(rev) = self.made(made, who)? {
+                mine |= self.actor.writer(rev)? == writer;
+            }
+        }
+        let doc = self.actor.project()?;
+        if !mine || !doc.nodes.contains_key(&target) {
+            return Err(CHANGED);
+        }
+        // The cell reads like that already, and nobody has written there since.
+        if cell(&doc, target, key) == value {
+            return Ok(json_reply(200, json!({"rev":self.actor.room().head_lsn})));
+        }
+        let peer = mint_random_peer_id().map_err(|_| BUSY)?;
+        let rev = self.actor.write_attribute(
+            session,
+            OperationId(op),
+            peer,
+            (target, key),
+            value,
+            &OsRandom,
+        )?;
+        Ok(json_reply(200, json!({ "rev": rev })))
+    }
+
     fn undone(&self, rev: u64) -> Result<Response> {
         let PeerId(peer) = self.actor.writer(rev)?;
         Ok(json_reply(200, json!({"rev":rev,"by":{"peer":peer}})))
@@ -819,4 +907,36 @@ fn cursor(head: &RequestHead) -> Result<Option<(u64, Uuid)>> {
     asked(head, "cursor")?
         .map(|text| read(text).ok_or(INVALID))
         .transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_record_with_older_notes_is_read_and_nothing_of_them_can_be_undone() {
+        let op = Uuid::from_u128(7);
+        let plain =
+            json!({"versions":[{"rev":3,"kind":"named","label":"Draft","at":1}],"reviewed":3});
+        let read = |notes: Value| {
+            let mut record = plain.clone();
+            record["put_back"] = notes;
+            let record = serde_json::to_vec(&record).unwrap();
+            serde_json::from_slice::<History>(&record).unwrap()
+        };
+        // Numbers alone, something else, and one that says who wrote it.
+        let whole = json!({"op":op,"peer":PeerId(9)});
+        let history = read(json!([op, Uuid::from_u128(8), {"op":op}, 5, null, whole]));
+        assert_eq!((history.versions.len(), history.reviewed), (1, 3));
+        assert_eq!(history.put_back.len(), 1);
+        assert!(history.put_back[0].op == op && history.put_back[0].peer == PeerId(9));
+        // What is written next has only that, and reads the same again.
+        let next: History = serde_json::from_slice(&serde_json::to_vec(&history).unwrap()).unwrap();
+        assert_eq!(next.put_back.len(), 1);
+        for nothing in [json!([op]), json!([]), Value::Null] {
+            assert!(read(nothing).put_back.is_empty());
+        }
+        let older: History = serde_json::from_value(plain).unwrap();
+        assert!(older.put_back.is_empty() && older.versions.len() == 1);
+    }
 }
