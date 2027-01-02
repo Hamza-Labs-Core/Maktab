@@ -152,6 +152,8 @@ pub enum SheetInput {
     Agreed {
         save: Box<SheetInput>,
         stale: Option<[u8; 32]>,
+        /// How many edits had been sent when the same save went through without this answer.
+        saved_at: Option<u32>,
     },
 }
 
@@ -377,6 +379,8 @@ pub struct SheetQueue {
     /// A confirmed move has no retry draft. Suppress duplicate paste until its answer.
     moving: bool,
     creating_table: bool,
+    /// How many edits were sent. A key that could have been one and did nothing is not counted.
+    edits_sent: u32,
     /// The edit can add or remove merged cells.
     layout_pending: bool,
     /// Edits cannot be sent: the user has to decide about earlier ones first.
@@ -899,6 +903,7 @@ impl JadawelGridState {
             *room = room.saturating_sub(1);
         }
         self.queue.edits_pending = true;
+        self.queue.edits_sent = self.queue.edits_sent.wrapping_add(1);
         self.queue.layout_pending |= matches!(
             edit,
             GridEdit::MoveRange { .. }
@@ -990,7 +995,15 @@ impl JadawelGridState {
                     self.ask_about(input, stale);
                 }
             }
-            SheetInput::Agreed { save, stale } => {
+            SheetInput::Agreed {
+                save,
+                stale,
+                saved_at,
+            } => {
+                if saved_at == Some(self.queue.edits_sent) {
+                    // Nothing was edited since the same file was saved.
+                    return;
+                }
                 // An edit since the question can have left old results, or more of them. They
                 // agreed to those of the workbook they were asked about.
                 let now = self.holds_stale(&save);
@@ -1019,19 +1032,51 @@ impl JadawelGridState {
     /// This file is saved without a question: nothing of what an earlier one asked about is
     /// there any more. So an answer to that, which still waits, would only save the same once
     /// more. After another edit it would not be the same, and a save that the user asked for
-    /// is none of this.
+    /// is none of this. Whether a step before the answer does edit is known once it has run.
     fn end_superseded(&mut self, save: &SheetInput) {
         self.end_question_about(save);
-        let mut is_edited = false;
-        self.queue.steps.retain(|step| {
-            is_edited |= step.is_edit();
-            is_edited
-                || !matches!(step, Step::Input(SheetInput::Agreed { save: other, .. }) if **other == *save)
+        let sent = self.queue.edits_sent;
+        let mut may_edit = false;
+        self.queue.steps.retain_mut(|step| {
+            may_edit |= step.is_edit();
+            match step {
+                Step::Input(SheetInput::Agreed {
+                    save: other,
+                    saved_at,
+                    ..
+                }) if **other == *save => {
+                    *saved_at = Some(sent);
+                    may_edit
+                }
+                _ => true,
+            }
         });
     }
 
-    /// Ask the user about a save. There is one question at a time.
+    /// Whether an answer about this file waits that will still save it, or ask again.
+    fn has_answer(&self, save: &SheetInput) -> bool {
+        let sent = Some(self.queue.edits_sent);
+        self.queue.steps.iter().any(|step| {
+            matches!(step, Step::Input(SheetInput::Agreed { save: other, saved_at, .. })
+                if **other == *save && *saved_at != sent)
+        })
+    }
+
+    /// The user answers the open question about this file. That takes the place of every
+    /// earlier answer about it that still waits.
+    fn drop_answers(&mut self, save: &SheetInput) {
+        self.queue.steps.retain(|step| {
+            !matches!(step, Step::Input(SheetInput::Agreed { save: other, .. }) if **other == *save)
+        });
+    }
+
+    /// Ask the user about a save. There is one question at a time, and none while their answer
+    /// about this file waits: it looks again at what it is about when its turn comes, and a
+    /// refused edit takes it out of the line. A stalled sheet has to say something now.
     fn ask_about(&mut self, save: SheetInput, stale: Option<[u8; 32]>) {
+        if !self.queue.stalled && self.has_answer(&save) {
+            return;
+        }
         if self
             .queue
             .asked_save
@@ -1402,12 +1447,11 @@ impl JadawelGridState {
 
     /// The question ends without an answer: the save it was about was not made.
     fn end_question(&mut self, entry: Option<CellRef>) {
-        if let Some(format) = self
-            .queue
-            .asked_save
-            .take()
-            .and_then(|(save, _)| save.saves())
-        {
+        let Some((save, _)) = self.queue.asked_save.take() else {
+            return;
+        };
+        self.drop_answers(&save);
+        if let Some(format) = save.saves() {
             self.tell_not_saved(entry, format);
         }
     }
@@ -1490,9 +1534,11 @@ impl JadawelGridState {
         let Some((save, stale)) = self.queue.asked_save.take() else {
             return Vec::new();
         };
+        self.drop_answers(&save);
         let agreed = SheetInput::Agreed {
             save: Box::new(save.clone()),
             stale,
+            saved_at: None,
         };
         let out = self.input(formula, agreed, date);
         // The question stays if the save was not taken.
@@ -1503,7 +1549,9 @@ impl JadawelGridState {
     }
 
     pub fn do_not_save(&mut self) {
-        self.queue.asked_save = None;
+        if let Some((save, _)) = self.queue.asked_save.take() {
+            self.drop_answers(&save);
+        }
     }
 
     /// Whether the focus is somewhere other than the sheet. To be said before a late answer
