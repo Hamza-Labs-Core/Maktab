@@ -5467,16 +5467,21 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
 
   /** Leaves on the device what the room has and did not put over an undoing, as an earlier visit of this
       account would have. With `refused` it said so for good, and without it nobody knows yet. */
-  const plant=(page:Page,id:string,target:string,items:{cell:string,value:string|null,refused?:string}[])=>page.evaluate(async({id,target,items})=>{
+  const plant=(page:Page,id:string,target:string,items:{cell:string,value:string|null,refused?:string}[],how:{one?:boolean,synced?:boolean,note?:string}={})=>page.evaluate(async({id,target,items,how})=>{
     const path=performance.getEntriesByType("resource").find(e=>e.name.includes("/live-journal."))!.name;
     const {provision}=await import(path), info=await (await fetch("/v1/live/"+id+"/room")).json(), store=await provision(id,info);
-    for(const [n,item] of items.entries()) {
+    const over=items.map(item=>{
       const undo=crypto.randomUUID(), number=crypto.randomUUID();
-      await store.add({actor:info.actor,arrived:true,op:{op_id:crypto.randomUUID(),peer:77,counter:n},
-        over:[{id:number,undo,target,again:crypto.randomUUID(),grant:store.generation,over:[number],...item}]});
-    }
+      return {id:number,undo,target,again:crypto.randomUUID(),grant:store.generation,over:[number],...item};
+    });
+    // `one` if all of it was one edit.
+    for(const [n,claims] of (how.one?[over]:over.map(claim=>[claim])).entries())
+      await store.add({actor:info.actor,arrived:true,op:{op_id:crypto.randomUUID(),peer:77,counter:n},over:claims});
+    if(how.note) await store.add({actor:info.actor,note:{id:crypto.randomUUID(),kind:"comment",text:how.note}});
+    // `synced` once the server has a copy of it as well.
+    while(how.synced && !(await (await fetch("/v1/live/"+id+"/recovery")).json()).branches.length) await new Promise(go=>setTimeout(go,50));
     store.close();
-  },{id,target,items});
+  },{id,target,items,how});
 
   for(const lang of ["en","ar"]) for(const what of ["refused","confirmed"]) await t.test("work that is "+what+" and not settled is only for its writer, in "+lang,{timeout:180000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
@@ -5499,7 +5504,42 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await page.reload();
     await page.locator('output[data-state="local"]').waitFor();
     await there();
-    const rows=(await kept(page)).length;
+    const rows=(await kept(page)).length, unsure=button(page,ar?"إظهار ما لم يُطبَّق":"Show what was not applied");
+
+    if(what==="refused") {
+      // Another account is here when the window gets the focus. The panel was open all the time, and its words
+      // are gone before anybody has answered.
+      await beCalled("erin");
+      await holdAnswer(page,"/room");
+      await focus();
+      assert.deepEqual([await box.count(),await unsure.count(),await page.locator("dialog.live-panel").getByText("=7+9").count()],[0,1,0]);
+      assert.ok(await cells.isVisible());
+      await answerHeld(page);
+      await giveAnswer(page);
+      await hidden();
+      await beCalled("dave");
+      await focus();
+      await there();
+      // They are also gone as soon as nobody can see the page, and come back with their writer.
+      const seen=(now:boolean)=>page.evaluate(now=>{
+        Object.defineProperty(document,"hidden",{configurable:true,get:()=>!now});
+        document.dispatchEvent(new Event("visibilitychange"));
+      },now);
+      await seen(false);
+      assert.deepEqual([await box.count(),await unsure.count()],[0,1]);
+      await seen(true);
+      await there();
+      // Without an answer only they stay hidden, until somebody asks again.
+      await page.route("**/recovery/key",route=>route.fulfill({status:503,json:{}}));
+      await focus();
+      await unsure.click();
+      await page.locator(".live-message").filter({hasText:/\S/}).waitFor();
+      assert.deepEqual([await box.count(),await unsure.count(),await cells.isVisible()],[0,1,true]);
+      await page.unroute("**/recovery/key");
+      await unsure.click();
+      await there();
+      assert.equal((await kept(page)).length,rows);
+    }
 
     // The same one opens the panel again. Without a connection nobody can tell who that is.
     await shut(); await reopen(); await there();
@@ -5597,6 +5637,150 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await page.locator(".live-message").filter({hasText:words[how][ar?1:0]}).waitFor();
     await t.waitFor(async()=>assert.deepEqual(await kept(page),[]));
     assert.equal(await refusal(page,ar).box.count(),0);
+    await well(page);
+  });
+
+  for(const lang of ["en","ar"]) for(const how of ["role","grant"]) for(const then of ["open","copy"]) await t.test("the right has ended and the connection has not heard of it, "+how+" and "+then+", in "+lang,{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store}=server.rooms.get(id);
+    await first.close();
+    server.grant(id,"dave","editor");
+    const page=await person("dave",lang,"jadawel","#live/"+id), {box,copy}=refusal(page,ar);
+    await saved(page);
+    await plant(page,id,server.stored(id).list().find((n:any)=>n.kind==="sheet").id,[{cell:"c:6:8",value:"=7+9",refused:"changed"}]);
+    await page.reload();
+    await box.waitFor();
+    if(engine===chromium) {
+      await page.context().grantPermissions(["clipboard-read","clipboard-write"]);
+      await page.evaluate(()=>navigator.clipboard.writeText("from before"));
+    }
+    // Whatever shows it again from here on is noted, however short.
+    await page.evaluate(()=>{
+      const state=globalThis as any, panel=document.querySelector("dialog.live-panel")!;
+      state.shown=0;
+      state.watch=()=>new MutationObserver(list=>{ for(const {addedNodes} of list) for(const node of addedNodes) if(node.textContent?.includes("=7+9")) state.shown++; }).observe(panel,{childList:true,subtree:true});
+    });
+    const end=()=>{ if(how==="role") server.grant(id,"dave","commenter"); else store.envelopes.delete("dave"); };
+    if(then==="open") {
+      await page.keyboard.press("Escape");
+      await page.locator("dialog.live-panel").waitFor({state:"hidden"});
+      await page.evaluate(()=>{ (globalThis as any).watch(); });
+      end();
+      await page.locator("#liveShare").click();
+    } else {
+      await page.evaluate(()=>{ (globalThis as any).watch(); });
+      end();
+      await copy.click();
+    }
+    await page.locator(".live-message").filter({hasText:how==="role"?ar?"تغييرات لم تُرسل أو ربما لم تُطبَّق: 1.":"Changes that were not sent or may not have been applied: 1.":
+      ar?"تغييرات لم تُرسل أو ربما لم تُطبَّق وحُذفت الآن: 1.":"Changes that were not sent or may not have been applied, and are deleted now: 1."}).waitFor();
+    assert.deepEqual([await box.count(),await page.evaluate(()=>(globalThis as any).shown)],[0,0]);
+    if(engine===chromium) assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),"from before");
+    await t.waitFor(async()=>assert.deepEqual(await kept(page),[]));
+    await well(page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("what was dismissed stays so in every tab and in the server's copy, in "+lang,{timeout:180000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store}=server.rooms.get(id);
+    await first.close();
+    server.grant(id,"dave","editor");
+    const page=await person("dave",lang,"jadawel","#live/"+id), {box,dismiss}=refusal(page,ar), target=server.stored(id).list().find((n:any)=>n.kind==="sheet").id;
+    await saved(page);
+    let visits=0, settles=0;
+    const visit=(p=page)=>p.goto(server.origin+"/"+lang+"/jadawel?"+(++visits)+"#live/"+id), local=(p=page)=>p.locator('output[data-state="local"]').waitFor();
+    const copies=()=>page.evaluate(async id=>(await (await fetch("/v1/live/"+id+"/recovery")).json()).branches.length,id);
+    await page.context().route("**/settle",route=>{ settles++; return route.continue(); });
+
+    // One edit of two cells. Each tab dismisses one of them, and has not heard of the other.
+    for(const together of [false,true]) {
+      await plant(page,id,target,[{cell:"c:6:8",value:"=7+9",refused:"changed"},{cell:"c:7:8",value:"=8+9",refused:"changed"}],{one:true});
+      const second=await page.context().newPage(), other=refusal(second,ar);
+      second.setDefaultTimeout(15000);
+      for(const p of [page,second]) { await visit(p); await local(p); }
+      await box.waitFor(); await other.box.waitFor();
+      const presses=[()=>dismiss.first().click(),()=>other.dismiss.last().click()];
+      if(together) await Promise.all(presses.map(press=>press()));
+      else for(const [n,press] of presses.entries()) { await press(); await t.waitFor(async()=>assert.equal(await [dismiss,other.dismiss][n].count(),1)); }
+      await t.waitFor(async()=>assert.deepEqual(await kept(page),[]),{timeout:20000});
+      await second.close();
+      await visit();
+      await saved(page);
+      assert.deepEqual([await box.count(),await kept(page)],[0,[]]);
+    }
+
+    // The server has a copy of it, and takes no newer one.
+    await plant(page,id,target,[{cell:"c:6:8",value:"=7+9",refused:"changed"}],{synced:true});
+    await visit();
+    await box.waitFor();
+    const refuse=(route:Route)=>["PUT","DELETE"].includes(route.request().method())?route.fulfill({status:503,json:{}}):route.fallback();
+    await page.route("**/recovery/*",refuse);
+    await dismiss.click();
+    await saved(page);
+    assert.equal(await copies(),1);
+    for(let turn=0;turn<2;turn++) {
+      await visit();
+      await saved(page);
+      assert.deepEqual([await box.count(),settles,await copies()],[0,0,1]);
+    }
+    await page.unroute("**/recovery/*",refuse);
+    await visit();
+    await saved(page);
+    await t.waitFor(async()=>assert.deepEqual([await kept(page),await copies()],[[],0]),{timeout:20000});
+    await visit();
+    await saved(page);
+    assert.equal(await box.count(),0);
+
+    // The device has lost its rows, and the server's copy cannot be read at first. What is written meanwhile
+    // does not go over it.
+    await plant(page,id,target,[{cell:"c:6:8",value:"=7+9",refused:"changed"}],{synced:true});
+    await page.evaluate(()=>new Promise<void>((resolve,reject)=>{
+      const opening=indexedDB.open("maktab-live");
+      opening.onsuccess=()=>{
+        const tx=opening.result.transaction("edits","readwrite");
+        tx.objectStore("edits").clear();
+        tx.oncomplete=()=>{ opening.result.close(); resolve(); };
+        tx.onabort=()=>reject(tx.error);
+      };
+    }));
+    const unread=(route:Route)=>route.request().method()==="GET"?route.fulfill({status:503,json:{}}):route.fallback();
+    await page.route("**/recovery",unread);
+    await visit();
+    await saved(page);
+    assert.deepEqual([await box.count(),await kept(page)],[0,[]]);
+    await page.unroute("**/recovery",unread);
+    const {rev}=store.row;
+    await page.locator('[data-cell="1,1"]').click();
+    await page.keyboard.type("beside it");
+    await page.keyboard.press("Enter");
+    await t.waitFor(()=>assert.equal(store.row.rev,rev+1),{timeout:20000});
+    await t.waitFor(async()=>assert.equal((await kept(page)).length,1),{timeout:20000});
+    await visit();
+    await box.getByText("=7+9",{exact:true}).waitFor();
+    await dismiss.click();
+    await saved(page);
+    await t.waitFor(async()=>assert.deepEqual([await kept(page),await copies()],[[],0]),{timeout:20000});
+    assert.equal(server.stored(id).get(target).attrs["c:1:1"],"beside it");
+    await well(page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("what a closed tab has left is counted when the right ends, and its comment is not lost, in "+lang,{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {sockets}=server.rooms.get(id);
+    await first.close();
+    server.grant(id,"dave","editor");
+    const page=await person("dave",lang,"jadawel","#live/"+id), target=server.stored(id).list().find((n:any)=>n.kind==="sheet").id;
+    await saved(page);
+    const second=await page.context().newPage();
+    await second.goto(server.origin+"/"+lang+"/jadawel#live/"+id);
+    await saved(second);
+    await plant(second,id,target,[{cell:"c:6:8",value:"=7+9",refused:"changed"}],{note:"still mine"});
+    await second.close();
+    server.grant(id,"dave","commenter");
+    for(const end of [...sockets].filter((end:any)=>end.who==="dave")) end.ws.close(4001);
+    await page.locator(".live-message").filter({hasText:ar?"تغييرات لم تُرسل أو ربما لم تُطبَّق: 1.":"Changes that were not sent or may not have been applied: 1."}).waitFor();
+    assert.equal(await page.getByLabel(ar?"علّق على التحديد":"Comment on the selection",{exact:true}).inputValue(),"still mine");
+    assert.deepEqual(await kept(page),[]);
     await well(page);
   });
 
@@ -5698,13 +5882,14 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(first,page);
   });
 
-  for(const lang of ["en","ar"]) await t.test("the same tab finds what it kept for an account that was away while its right ended, in "+lang,{timeout:60000},async t=>{
+  for(const lang of ["en","ar"]) for(const how of ["grant","access"]) await t.test("the same tab finds what it kept for an account that was away while its right ended, by "+how+", in "+lang,{timeout:60000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
     const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store}=server.rooms.get(id);
     for(const name of ["dave","erin"]) server.grant(id,name,"editor");
     const page=await person("dave",lang,"jadawel","#live/"+id), target=server.stored(id).list().find((n:any)=>n.kind==="sheet").id;
     await saved(page);
-    const told=page.locator(".live-message").filter({hasText:ar?"انتهت صلاحيتك السابقة لتعديل هذا المستند.":"Your earlier right to edit this document has ended."});
+    const told=page.locator(".live-message").filter({hasText:how==="grant"?ar?"انتهت صلاحيتك السابقة لتعديل هذا المستند.":"Your earlier right to edit this document has ended.":
+      ar?"ما كان محفوظًا على هذا الجهاز حتى انتهاء صلاحيتك":"Work that was kept on this device until your access ended"});
     const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
     const left=async()=>(await kept(page)).length;
     let visits=0;
@@ -5714,11 +5899,23 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await visit();
     await saved(page);
     await plant(page,id,target,[{cell:"c:7:8",value:"=8+9",refused:"changed"}]);
-    store.envelopes.delete("dave");
+    if(how==="grant") store.envelopes.delete("dave"); else {
+      // Nobody is signed in, or there is no answer. Neither says anything about his access.
+      delete store.row.policy.grants.dave;
+      await page.context().clearCookies();
+      await visit();
+      await page.locator(".live-message").filter({hasText:/\S/}).waitFor();
+      await beCalled("dave");
+      await page.route("**/room",route=>route.fulfill({status:503,json:{}}));
+      await visit();
+      await page.locator(".live-message").filter({hasText:/\S/}).waitFor();
+      assert.deepEqual([await told.count(),await left()],[0,2]);
+      await page.unroute("**/room");
+    }
     await beCalled("dave");
     await visit();
     await told.waitFor();
-    await saved(page);
+    if(how==="grant") await saved(page);
     // Only his has gone. Hers is there when she is back.
     assert.equal(await left(),1);
     await beCalled("erin");

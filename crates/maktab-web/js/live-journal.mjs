@@ -226,8 +226,6 @@ export async function clearEnded(room,bound,ended) {
   if(!old.length || !await ended().catch(()=>false)) return false;
   return clearAfter(room,old);
 }
-/** Whose rows this tab wrote last. Only a refusal that names the same account may purge them. */
-export const writerOf=room=>{ try { return indexed(room)?.actor; } catch { return undefined; } };
 /** The same when the room has refused this very account by its name: then all its grants have ended, also
     those from before somebody else used this tab. `actor` is who the refusal names. */
 export async function clearRevoked(room,actor) {
