@@ -1,5 +1,6 @@
 //! An ordered, independently pinned history for exactly one workspace.
 use super::{unavailable, Restriction, UNAVAILABLE};
+use crate::auth::inventory::{HistoryInventory, InventoryFile};
 use crate::drive::DriveError;
 use crate::ledger_io::{directory, read, write_once};
 use maktab_crypto::sha256;
@@ -62,6 +63,7 @@ impl Receipt {
 pub struct MembershipLedger {
     root: PathBuf,
     pub(super) scope: DriveScope,
+    history: Uuid,
     manifest: Vec<u8>,
     head: [u8; 32],
 }
@@ -86,6 +88,7 @@ impl MembershipLedger {
         Ok(Self {
             root: root.into(),
             scope,
+            history,
             head: sha256(&manifest),
             manifest,
         })
@@ -131,6 +134,13 @@ impl MembershipLedger {
     // Sequence is the canonical filename. Each digest covers the preceding
     // digest back to the manifest. A missing tail also fails on a fresh open.
     pub(super) fn scan(&self) -> Result<Vec<Receipt>, DriveError> {
+        self.scan_inventory(None)
+    }
+
+    pub(super) fn scan_inventory(
+        &self,
+        expected: Option<&HistoryInventory>,
+    ) -> Result<Vec<Receipt>, DriveError> {
         let mut paths = fs::read_dir(&self.root)
             .map_err(unavailable)?
             .map(|item| item.map(|entry| entry.path()))
@@ -144,6 +154,13 @@ impl MembershipLedger {
             return Err(UNAVAILABLE);
         }
         let mut previous = sha256(&self.manifest);
+        if expected.is_some_and(|e| {
+            e.history_id != self.history
+                || e.manifest_sha256 != previous
+                || e.files.len() != paths.len()
+        }) {
+            return Err(UNAVAILABLE);
+        }
         let mut ids = HashSet::new();
         let mut prior = HashMap::new();
         let mut epoch = 1;
@@ -178,6 +195,10 @@ impl MembershipLedger {
             }
             epoch = entry.epoch;
             previous = sha256(&bytes);
+            let file = InventoryFile::DriveMembership((index + 1) as u64);
+            if expected.is_some_and(|e| e.files.get(&file) != Some(&previous)) {
+                return Err(UNAVAILABLE);
+            }
             entries.push(entry);
         }
         if self.head != previous {

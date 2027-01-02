@@ -5,6 +5,8 @@ pub mod account_events;
 pub mod csrf;
 pub mod discovery;
 mod hamza;
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub mod inventory;
 pub mod ledger;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ledger_files;

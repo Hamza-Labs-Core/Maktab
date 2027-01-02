@@ -3,6 +3,7 @@ use super::{
     unavailable, FileIdentityLedger, IdentityLedgerEntry, IdentityLedgerSink, IdentityRevocation,
     Record, StoreError, MAX_BYTES,
 };
+use crate::auth::inventory::{HistoryInventory, HistoryKind, InventoryFile, InventoryScope};
 use crate::auth::ledger::{
     validate_regional_history, RegionalBindingRemoval, RegionalBindingScope,
 };
@@ -123,6 +124,7 @@ impl Removal {
 struct RegionalFiles {
     root: PathBuf,
     client: RegisteredClient,
+    history_id: Uuid,
     manifest: Vec<u8>,
 }
 
@@ -191,7 +193,7 @@ impl SingleTenantBindingLedger {
         let ledger = Self::configured(root, region, environment, tenant, history_id)?;
         {
             let _lock = ledger.lock()?;
-            ledger.scan(false)?;
+            ledger.scan(false, None)?;
             write_once(&ledger.regional.root, MANIFEST, &ledger.regional.manifest)
                 .map_err(unavailable)?;
         }
@@ -236,6 +238,7 @@ impl SingleTenantBindingLedger {
             regional: RegionalFiles {
                 root: root.join(REGIONAL),
                 client,
+                history_id,
                 manifest,
             },
             seen: Mutex::default(),
@@ -329,7 +332,11 @@ impl SingleTenantBindingLedger {
         Ok((root, bytes))
     }
 
-    fn scan(&self, provisioned: bool) -> Result<Vec<IdentityLedgerEntry>, StoreError> {
+    fn scan(
+        &self,
+        provisioned: bool,
+        expected: Option<&HistoryInventory>,
+    ) -> Result<Vec<IdentityLedgerEntry>, StoreError> {
         let mut entries = Vec::new();
         let mut inventory = HashMap::new();
         if provisioned
@@ -366,11 +373,18 @@ impl SingleTenantBindingLedger {
                         .map_err(unavailable)?
                         .into()
                 };
-                let (expected, canonical) = self.encode(&entry)?;
-                if expected != root
+                let (directory, canonical) = self.encode(&entry)?;
+                let digest = sha256(&bytes);
+                let file = if regional {
+                    InventoryFile::Regional(entry.entry_id)
+                } else {
+                    InventoryFile::Binding(entry.entry_id)
+                };
+                if directory != root
                     || bytes != canonical
                     || item.path() != root.join(entry.entry_id.to_string())
-                    || inventory.insert(entry.entry_id, sha256(&bytes)).is_some()
+                    || inventory.insert(entry.entry_id, digest).is_some()
+                    || expected.is_some_and(|e| e.files.get(&file) != Some(&digest))
                 {
                     return Err(UNAVAILABLE);
                 }
@@ -379,6 +393,7 @@ impl SingleTenantBindingLedger {
         }
         let mut seen = self.seen.lock().map_err(unavailable)?;
         if found != provisioned
+            || expected.is_some_and(|e| e.files.len() != inventory.len())
             || seen
                 .iter()
                 .any(|(id, hash)| inventory.get(id) != Some(hash))
@@ -407,7 +422,7 @@ impl IdentityLedgerSink for SingleTenantBindingLedger {
     fn append_locked(&self, entry: &IdentityLedgerEntry) -> Result<(), StoreError> {
         let (root, bytes) = self.encode(entry)?;
         let _lock = self.lock()?;
-        let mut history = self.scan(true)?;
+        let mut history = self.scan(true, None)?;
         history.push(entry.clone());
         validate_regional_history(&history, self.organization.tenant, self.regional.client)?;
         let mut seen = self.seen.lock().map_err(unavailable)?;
@@ -421,7 +436,27 @@ impl IdentityLedgerSink for SingleTenantBindingLedger {
 
     fn read_all(&self) -> Result<Vec<IdentityLedgerEntry>, StoreError> {
         let _lock = self.lock()?;
-        self.scan(true)
+        self.scan(true, None)
+    }
+
+    fn read_verified(
+        &self,
+        expected: &HistoryInventory,
+    ) -> Result<Vec<IdentityLedgerEntry>, StoreError> {
+        let scope = InventoryScope {
+            environment: self.regional.client.environment,
+            region: self.region(),
+            tenant: self.organization.tenant,
+            kind: HistoryKind::Identity,
+        };
+        if expected.scope != scope
+            || expected.history_id != self.regional.history_id
+            || expected.manifest_sha256 != sha256(&self.regional.manifest)
+        {
+            return Err(UNAVAILABLE);
+        }
+        let _lock = self.lock()?;
+        self.scan(true, Some(expected))
     }
 }
 

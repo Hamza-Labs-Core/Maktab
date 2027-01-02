@@ -303,6 +303,15 @@ pub trait IdentityLedgerSink: Send + Sync {
     }
     fn append_locked(&self, entry: &IdentityLedgerEntry) -> Result<(), StoreError>;
     fn read_all(&self) -> Result<Vec<IdentityLedgerEntry>, StoreError>;
+    /// Validate the exact files behind this read against independent evidence.
+    /// A sink with only decoded entries cannot establish this correspondence.
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    fn read_verified(
+        &self,
+        _expected: &super::inventory::HistoryInventory,
+    ) -> Result<Vec<IdentityLedgerEntry>, StoreError> {
+        Err(StoreError::Unavailable)
+    }
     /// The entries at or after `since` (all of them for `None`). A bucket keyed by time
     /// lists only those. Full replay sinks always return both histories.
     fn read_since(&self, since: Option<UnixTime>) -> Result<Vec<IdentityLedgerEntry>, StoreError> {

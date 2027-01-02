@@ -17,18 +17,25 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+#[cfg(unix)]
+#[path = "identity_restore/inventory.rs"]
+mod inventory;
 #[path = "support/share_db.rs"]
 mod share_db;
 mod support;
 #[path = "support/write_guard.rs"]
 mod write_guard;
 
+#[cfg(unix)]
+use inventory::FixtureInventories;
 use maktab_crypto::{Mac32, OsRandom, SecureRandom};
 use maktab_protocol::auth::{
     AuthEnvironment, ClientId, Issuer, ReturnRoute, Subject, UnixTime, UpstreamSid,
 };
 use maktab_protocol::native::NativeError;
 use maktab_protocol::{ActorId, DeviceId, HomeRegion, TenantId};
+#[cfg(unix)]
+use maktab_server::auth::inventory::InventoryFile;
 use maktab_server::auth::ledger::{
     reconcile_region, Durability, IdentityLedgerEntry, IdentityLedgerSink, IdentityRestore,
     IdentityRevocation, ObjectLockedIdentityLedger, RegionalBindingRemoval, IDENTITY_KINDS,
@@ -1431,7 +1438,7 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
     impl Clock for Expiring {
         fn now(&self) -> UnixTime {
             let time = self.0.now();
-            self.0.advance(60);
+            self.0.advance(30);
             time
         }
     }
@@ -1446,7 +1453,7 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
         };
         let mut owner = db.superuser();
         let scope = regional_workspace(&mut owner, region);
-        let (_drive_dir, drive) = workspace_ledger(scope);
+        let (drive_dir, drive) = workspace_ledger(scope);
         let qa = AuthEnvironment::Qa;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -1465,7 +1472,9 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
         let (restore, started) =
             PgIdentityRestore::open(region, connection, ledger.clone(), at).unwrap();
         assert_eq!(started, Startup::Ready { redone: 0 });
-        let check = || restore.check_regional_membership(scope, &drive, 1, &evidence, &clock);
+        let inventories = FixtureInventories::provisioned(scope, &root, drive_dir.path());
+        let check =
+            || restore.check_regional_membership(scope, &drive, &inventories, 1, &evidence, &clock);
         let denied = Err(StoreError::Unavailable);
         assert_eq!(check(), denied);
         // Synthetic opt-in on this database only. No table grants.
@@ -1490,7 +1499,14 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
                 // Even an identical account and subject cannot cross web clients.
                 let foreign = removal_evidence(other, "restore-user", "restore-subject");
                 assert_eq!(
-                    restore.check_regional_membership(scope, &drive, 1, &foreign, &clock),
+                    restore.check_regional_membership(
+                        scope,
+                        &drive,
+                        &inventories,
+                        1,
+                        &foreign,
+                        &clock
+                    ),
                     denied
                 );
             }
@@ -1508,7 +1524,7 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
             .restore(&Arc::new(ObjectLockedIdentityLedger::new(region)))
             .0;
         assert_eq!(
-            unscoped.check_regional_membership(scope, &drive, 1, &evidence, &clock),
+            unscoped.check_regional_membership(scope, &drive, &inventories, 1, &evidence, &clock),
             denied
         );
         for wrong in [
@@ -1526,7 +1542,14 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
             },
         ] {
             assert_eq!(
-                restore.check_regional_membership(wrong, &drive, 1, &evidence, &clock),
+                restore.check_regional_membership(
+                    wrong,
+                    &drive,
+                    &inventories,
+                    1,
+                    &evidence,
+                    &clock
+                ),
                 denied
             );
         }
@@ -1535,7 +1558,7 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
             removal_evidence(region, "restore-user", "changed-subject"),
         ] {
             assert_eq!(
-                restore.check_regional_membership(scope, &drive, 1, &other, &clock),
+                restore.check_regional_membership(scope, &drive, &inventories, 1, &other, &clock),
                 denied
             );
         }
@@ -1546,6 +1569,7 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
             restore.check_regional_membership(
                 scope,
                 &drive,
+                &inventories,
                 1,
                 &evidence,
                 &Expiring(ManualClock::new(at))
@@ -1612,9 +1636,18 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
                 &[&T, &wrong_home.workspace_id.0, &A],
             )
             .unwrap();
-        let (_other_dir, other_drive) = workspace_ledger(wrong_home);
+        let (other_dir, other_drive) = workspace_ledger(wrong_home);
+        let other_inventories =
+            FixtureInventories::provisioned(wrong_home, &root, other_dir.path());
         assert_eq!(
-            restore.check_regional_membership(wrong_home, &other_drive, 1, &evidence, &clock),
+            restore.check_regional_membership(
+                wrong_home,
+                &other_drive,
+                &other_inventories,
+                1,
+                &evidence,
+                &clock
+            ),
             denied
         );
         assert!(ledger.read_all().unwrap().is_empty());
@@ -1631,9 +1664,11 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
             .unwrap()
             .get(0);
         let recorder = IdentityRecorder::new(ledger.clone(), Arc::new(OsRandom));
+        let removal = fresh();
         recorder
-            .append(fresh(), regional_removal(enrollment), at)
+            .append(removal, regional_removal(enrollment), at)
             .unwrap();
+        inventories.record(&root, InventoryFile::Regional(removal));
         assert_eq!(check(), denied);
         assert!(flag(
             &mut owner,
@@ -1659,9 +1694,10 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
             .unwrap();
         assert_eq!(check(), Ok(()));
         // A restore can replay a newer binding version without its settings.
+        let binding = fresh();
         recorder
             .append(
-                fresh(),
+                binding,
                 IdentityRevocation::Binding {
                     tenant: scope.tenant_id,
                     binding_ver: 2,
@@ -1670,6 +1706,7 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
                 at,
             )
             .unwrap();
+        inventories.record(&root, InventoryFile::Binding(binding));
         assert_eq!(check(), denied);
         assert_eq!(
             restore
@@ -1678,17 +1715,16 @@ fn private_membership_checks_one_current_workspace_for_the_registered_account() 
             Some(1)
         );
         assert_eq!(
-            restore.check_regional_membership(scope, &drive, 2, &evidence, &clock),
+            restore.check_regional_membership(scope, &drive, &inventories, 2, &evidence, &clock),
             denied
         );
         owner.batch_execute(
             "INSERT INTO organization_logins (tenant_id,issuer,client_id,enabled,binding_ver)
              SELECT tenant_id,issuer,client_id,false,2 FROM org_members CROSS JOIN regional_auth_bindings",
         ).unwrap();
-        assert_eq!(
-            restore.check_regional_membership(scope, &drive, 2, &evidence, &clock),
-            Ok(())
-        );
+        inventories.require_every_file(|source| {
+            restore.check_regional_membership(scope, &drive, source, 2, &evidence, &clock)
+        });
         assert_eq!(check(), denied);
     }
 }
@@ -1762,7 +1798,7 @@ fn observation_requires_current_drive_history_even_with_a_clear_workspace_fence(
     struct LoseTail(std::path::PathBuf, std::sync::atomic::AtomicUsize);
     impl Clock for LoseTail {
         fn now(&self) -> UnixTime {
-            if self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1 {
+            if self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 2 {
                 std::fs::remove_file(&self.0).unwrap();
             }
             UnixTime(support::START_TIME)
@@ -1784,14 +1820,15 @@ fn observation_requires_current_drive_history_even_with_a_clear_workspace_fence(
         enable_drive_observation(&mut owner);
         let clock = ManualClock::new(UnixTime(support::START_TIME));
         let evidence = removal_evidence(region, "restore-user", "restore-subject");
-        let check = |ledger: &MembershipLedger| {
-            restore.check_regional_membership(scope, ledger, 1, &evidence, &clock)
-        };
         let denied = Err(StoreError::Unavailable);
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let id = fresh();
         let mut drive = MembershipLedger::provision(&root, scope, id).unwrap();
+        let inventories = FixtureInventories::provisioned(scope, identity.path(), &root);
+        let check = |ledger: &MembershipLedger| {
+            restore.check_regional_membership(scope, ledger, &inventories, 1, &evidence, &clock)
+        };
         let stale = MembershipLedger::open(&root, scope, id, drive.head()).unwrap();
         let (_other_dir, other) = workspace_ledger(DriveScope {
             workspace_id: WorkspaceId(fresh()),
@@ -1817,6 +1854,7 @@ fn observation_requires_current_drive_history_even_with_a_clear_workspace_fence(
         drive
             .revoke_membership(&mut admin, ActorId(A), original, Restriction::Remove)
             .unwrap();
+        inventories.record(&root, InventoryFile::DriveMembership(1));
         assert_eq!(check(&drive), denied);
 
         // Restore a consistent backup from before the restriction. Neither
@@ -1877,13 +1915,26 @@ fn observation_requires_current_drive_history_even_with_a_clear_workspace_fence(
         let new = drive_tenure(&mut owner, A);
         assert_ne!(new, original);
         assert_eq!(check(&drive), Ok(()));
-        let (_empty_dir, empty) = workspace_ledger(scope);
-        assert_eq!(check(&empty), denied, "cannot omit applied history");
+        let (empty_dir, empty) = workspace_ledger(scope);
+        let empty_inventory =
+            FixtureInventories::provisioned(scope, identity.path(), empty_dir.path());
+        assert_eq!(
+            restore.check_regional_membership(
+                scope,
+                &empty,
+                &empty_inventory,
+                1,
+                &evidence,
+                &clock
+            ),
+            denied,
+            "cannot omit applied history"
+        );
         let file = root.join("00000000000000000001");
         let bytes = std::fs::read(&file).unwrap();
         let loss = LoseTail(file.clone(), Default::default());
         assert_eq!(
-            restore.check_regional_membership(scope, &drive, 1, &evidence, &loss),
+            restore.check_regional_membership(scope, &drive, &inventories, 1, &evidence, &loss),
             denied,
             "the initial successful scan cannot authorize the observation"
         );
@@ -1899,7 +1950,10 @@ fn observation_requires_current_drive_history_even_with_a_clear_workspace_fence(
                 Restriction::Ends(UnixTime(4_102_444_800)),
             )
             .unwrap();
-        assert_eq!(check(&drive), Ok(()));
+        inventories.record(&root, InventoryFile::DriveMembership(2));
+        inventories.require_every_file(|source| {
+            restore.check_regional_membership(scope, &drive, source, 1, &evidence, &clock)
+        });
         owner
             .batch_execute("CREATE TEMP TABLE intact AS TABLE drive_ledger_applied")
             .unwrap();
@@ -1940,11 +1994,12 @@ fn failed_drive_commit_and_replayed_predecessor_affect_the_whole_observation() {
     let identity = tempfile::tempdir().unwrap();
     let (restore, _) = open_offline_org(&db, scope.region, &mut owner, identity.path());
     enable_drive_observation(&mut owner);
-    let (_dir, mut drive) = workspace_ledger(scope);
+    let (dir, mut drive) = workspace_ledger(scope);
+    let inventories = FixtureInventories::provisioned(scope, identity.path(), dir.path());
     let clock = ManualClock::new(UnixTime(support::START_TIME));
     let evidence = removal_evidence(scope.region, "restore-user", "restore-subject");
     let check = |ledger: &MembershipLedger| {
-        restore.check_regional_membership(scope, ledger, 1, &evidence, &clock)
+        restore.check_regional_membership(scope, ledger, &inventories, 1, &evidence, &clock)
     };
     let denied = Err(StoreError::Unavailable);
     let other = ActorId(fresh());
@@ -1980,6 +2035,7 @@ fn failed_drive_commit_and_replayed_predecessor_affect_the_whole_observation() {
         )
         .is_err());
     assert_ne!(drive.head(), head);
+    inventories.record(dir.path(), InventoryFile::DriveMembership(1));
     owner
         .batch_execute("DROP TRIGGER stop_write ON drive_ledger_applied")
         .unwrap();
@@ -1993,6 +2049,7 @@ fn failed_drive_commit_and_replayed_predecessor_affect_the_whole_observation() {
     drive
         .revoke_membership(&mut admin, other, guest, Restriction::Remove)
         .unwrap();
+    inventories.record(dir.path(), InventoryFile::DriveMembership(2));
     assert_eq!(check(&drive), Ok(()));
 
     // A second replay rotates the intermediate UUID. Only the receipt link
@@ -2615,7 +2672,7 @@ fn disabled_org_binding_requires_a_new_version_and_matching_settings() {
     };
     let mut owner = db.superuser();
     let scope = regional_workspace(&mut owner, HomeRegion::Eu);
-    let (_drive_dir, drive) = workspace_ledger(scope);
+    let (drive_dir, drive) = workspace_ledger(scope);
     enable_drive_observation(&mut owner);
     let dir = tempfile::tempdir().unwrap();
     let (restore, ledger) = open_offline_org(&db, HomeRegion::Eu, &mut owner, dir.path());
@@ -2623,12 +2680,15 @@ fn disabled_org_binding_requires_a_new_version_and_matching_settings() {
     let at = UnixTime(support::START_TIME);
     let clock = ManualClock::new(at);
     let evidence = removal_evidence(scope.region, "restore-user", "restore-subject");
-    let check =
-        |version| restore.check_regional_membership(scope, &drive, version, &evidence, &clock);
+    let inventories = FixtureInventories::provisioned(scope, dir.path(), drive_dir.path());
+    let check = |version| {
+        restore.check_regional_membership(scope, &drive, &inventories, version, &evidence, &clock)
+    };
     let apply_binding = |binding_ver, enabled| {
+        let id = fresh();
         recorder
             .append(
-                fresh(),
+                id,
                 IdentityRevocation::Binding {
                     tenant: scope.tenant_id,
                     binding_ver,
@@ -2637,6 +2697,7 @@ fn disabled_org_binding_requires_a_new_version_and_matching_settings() {
                 UnixTime(binding_ver),
             )
             .unwrap();
+        inventories.record(dir.path(), InventoryFile::Binding(id));
         assert_eq!(
             restore
                 .apply_missing(&ledger.read_all().unwrap(), at)
@@ -2727,7 +2788,7 @@ fn org_revocation_replays_only_missing_receipts_and_never_regrants_a_tenure() {
         };
         let mut owner = db.superuser();
         let scope = regional_workspace(&mut owner, region);
-        let (_drive_dir, drive) = workspace_ledger(scope);
+        let (drive_dir, drive) = workspace_ledger(scope);
         // Take a pre-revocation backup in this home, including the original tenure.
         owner.batch_execute(
             "UPDATE seed_org_identity_bindings SET region=(SELECT region FROM org_identity_bindings);
@@ -2754,7 +2815,9 @@ fn org_revocation_replays_only_missing_receipts_and_never_regrants_a_tenure() {
         };
         enable_history_lock(&mut owner);
         let (restore, _) = open(ledger.clone()).unwrap();
-        let check = || restore.check_regional_membership(scope, &drive, 1, &evidence, &clock);
+        let inventories = FixtureInventories::provisioned(scope, &root, drive_dir.path());
+        let check =
+            || restore.check_regional_membership(scope, &drive, &inventories, 1, &evidence, &clock);
         let revoke = |id, status| restore.revoke_org_membership(tenant, actor, id, status, at);
         let denied = Err(StoreError::Unavailable);
         assert_eq!(revoke(initial, Suspended), denied);
@@ -2819,10 +2882,11 @@ fn org_revocation_replays_only_missing_receipts_and_never_regrants_a_tenure() {
             &mut owner,
             "SELECT NOT EXISTS (SELECT FROM auth_ledger_applied)"
         ));
-        assert_eq!(check(), denied);
-        assert_eq!(revoke(initial, Suspended), denied);
         let first = ledger.read_all().unwrap();
         assert_eq!(first.len(), 1);
+        inventories.record(&root, InventoryFile::Regional(first[0].entry_id));
+        assert_eq!(check(), denied);
+        assert_eq!(revoke(initial, Suspended), denied);
         let app = PgIdentityRevocations::new(
             db.app(),
             IdentityRecorder::new(ledger.clone(), Arc::new(OsRandom)),
@@ -2872,6 +2936,7 @@ fn org_revocation_replays_only_missing_receipts_and_never_regrants_a_tenure() {
             .find(|e| e.entry_id != first[0].entry_id)
             .unwrap();
         let path = receipts.join(second.entry_id.to_string());
+        inventories.record(&root, InventoryFile::Regional(second.entry_id));
         let saved = fs::read(&path).unwrap();
         fs::remove_file(&path).unwrap();
         // Even a fresh reader sees the applied ID with no corresponding file.
@@ -2932,7 +2997,9 @@ fn org_revocation_replays_only_missing_receipts_and_never_regrants_a_tenure() {
         db.restore_elsewhere();
         assert_eq!(restore.reconcile(at).unwrap().redone, 0);
         assert_eq!(tenure(&mut owner), later);
-        assert_eq!(check(), Ok(()));
+        inventories.require_every_file(|source| {
+            restore.check_regional_membership(scope, &drive, source, 1, &evidence, &clock)
+        });
         assert_eq!(revoke(initial, Suspended), denied);
         assert_eq!(ledger.read_all().unwrap(), history);
 
@@ -2948,6 +3015,13 @@ fn org_revocation_replays_only_missing_receipts_and_never_regrants_a_tenure() {
         db.restore_backup();
         assert_eq!(check(), Ok(()));
         revoke(later, Removed).unwrap();
+        let last = ledger
+            .read_all()
+            .unwrap()
+            .into_iter()
+            .find(|entry| !history.contains(entry))
+            .unwrap();
+        inventories.record(&root, InventoryFile::Regional(last.entry_id));
         db.restore_elsewhere();
         assert_eq!(restore.reconcile(at).unwrap().redone, 1);
         assert!(flag(&mut owner, "SELECT status='removed' FROM org_members"));
