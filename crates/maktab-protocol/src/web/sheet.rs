@@ -24,6 +24,9 @@ pub const MAX_GRID_PATCH_CELLS: usize = 1024;
 /// Maximum UTF-8 bytes in one cell summary display string.
 pub const MAX_CELL_SUMMARY_TEXT_BYTES: usize = 512;
 
+/// Maximum UTF-8 bytes of a function or a name in a [`StaleReason`].
+pub const MAX_STALE_NAME_BYTES: usize = 128;
+
 /// Maximum UTF-8 bytes in one raw cell input/formula string carried on the wire.
 pub const MAX_FORMULA_INPUT_BYTES: usize = MAX_COMMAND_TEXT_BYTES;
 
@@ -170,8 +173,65 @@ impl CellSpan {
     }
 }
 
-/// Provenance of a cell's displayed value so cached, calculated, unsupported, circular
-/// and limit-exhausted values remain visually and programmatically distinguishable.
+/// Why a result may be out of date. The names come from the file, so they are for the user
+/// only and never for telemetry.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StaleReason {
+    /// The formula needs a function that is not known here.
+    Function(String),
+    /// It needs a name that is not known here.
+    Name(String),
+    /// It reads another workbook.
+    OtherFile,
+    /// It takes more work or time than there is.
+    TooLarge,
+    /// Something else in it cannot be worked out, or must not be told.
+    Formula,
+    /// It reads this cell, which has no new result.
+    Reads(CellRef),
+}
+
+impl StaleReason {
+    fn write(this: &Option<Self>, w: &mut Writer) {
+        let Some(reason) = this else {
+            return w.u8(0);
+        };
+        match reason {
+            Self::Function(name) => {
+                w.u8(1);
+                w.str(name);
+            }
+            Self::Name(name) => {
+                w.u8(2);
+                w.str(name);
+            }
+            Self::OtherFile => w.u8(3),
+            Self::TooLarge => w.u8(4),
+            Self::Formula => w.u8(5),
+            Self::Reads(at) => {
+                w.u8(6);
+                at.write(w);
+            }
+        }
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Option<Self>, WebErrorCode> {
+        Ok(Some(match r.u8()? {
+            0 => return Ok(None),
+            1 => Self::Function(r.string(MAX_STALE_NAME_BYTES)?),
+            2 => Self::Name(r.string(MAX_STALE_NAME_BYTES)?),
+            3 => Self::OtherFile,
+            4 => Self::TooLarge,
+            5 => Self::Formula,
+            6 => Self::Reads(CellRef::read(r)?),
+            _ => return Err(WebErrorCode::BadFrame),
+        }))
+    }
+}
+
+/// Provenance of a cell's displayed value so cached, calculated, unsupported, circular,
+/// limit-exhausted and out-of-date values remain visually and programmatically
+/// distinguishable.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub enum CellValueState {
     #[default]
@@ -182,6 +242,8 @@ pub enum CellValueState {
     Circular,
     Limit,
     Error,
+    /// Something that the result depends on has changed, and there is no new result.
+    Stale,
 }
 
 impl CellValueState {
@@ -194,6 +256,7 @@ impl CellValueState {
             Self::Circular => "circular",
             Self::Limit => "limit",
             Self::Error => "error",
+            Self::Stale => "stale",
         }
     }
 
@@ -206,6 +269,7 @@ impl CellValueState {
             Self::Circular => 4,
             Self::Limit => 5,
             Self::Error => 6,
+            Self::Stale => 7,
         }
     }
 
@@ -218,6 +282,7 @@ impl CellValueState {
             4 => Self::Circular,
             5 => Self::Limit,
             6 => Self::Error,
+            7 => Self::Stale,
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -233,6 +298,9 @@ pub struct RecalcStatus {
     pub incomplete: bool,
     /// True when the workbook was loaded cache-first and no recalculation pass has run yet.
     pub cache_only: bool,
+    /// Some results in the workbook may be out of date. This can be so right after opening,
+    /// when a saved file says it, and then nothing is `incomplete`.
+    pub stale: bool,
 }
 
 impl RecalcStatus {
@@ -243,6 +311,7 @@ impl RecalcStatus {
         w.bool(self.timed_out);
         w.bool(self.incomplete);
         w.bool(self.cache_only);
+        w.bool(self.stale);
     }
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
@@ -253,6 +322,7 @@ impl RecalcStatus {
             timed_out: r.bool()?,
             incomplete: r.bool()?,
             cache_only: r.bool()?,
+            stale: r.bool()?,
         })
     }
 }
@@ -1253,6 +1323,8 @@ pub struct GridPatch {
     pub active_display: String,
     pub active_is_formula: bool,
     pub active_state: CellValueState,
+    /// Why the active cell is [`CellValueState::Stale`].
+    pub active_stale: Option<StaleReason>,
     pub active_merge: Option<CellSpan>,
     pub visible_row_start: u32,
     pub visible_row_end: u32,
@@ -1278,6 +1350,8 @@ pub struct GridPatch {
     pub selection: GridRange,
     /// The sheet has merged cells, on screen or not.
     pub has_merges: bool,
+    /// Some results on this sheet may be out of date, on screen or not.
+    pub stale_here: bool,
 }
 
 /// An inclusive rectangle of cells.
@@ -1359,6 +1433,7 @@ impl GridPatch {
         w.str(&self.active_display);
         w.bool(self.active_is_formula);
         w.u8(self.active_state.wire());
+        StaleReason::write(&self.active_stale, w);
         w.bool(self.active_merge.is_some());
         if let Some(span) = &self.active_merge {
             span.write(w);
@@ -1386,6 +1461,7 @@ impl GridPatch {
         w.u64(self.nav_seq);
         self.selection.write(w);
         w.bool(self.has_merges);
+        w.bool(self.stale_here);
     }
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
@@ -1399,6 +1475,7 @@ impl GridPatch {
         let active_display = r.string(MAX_CELL_SUMMARY_TEXT_BYTES)?;
         let active_is_formula = r.bool()?;
         let active_state = CellValueState::from_wire(r.u8()?)?;
+        let active_stale = StaleReason::read(r)?;
         let active_merge = if r.bool()? {
             Some(CellSpan::read(r)?)
         } else {
@@ -1433,6 +1510,7 @@ impl GridPatch {
             active_display,
             active_is_formula,
             active_state,
+            active_stale,
             active_merge,
             visible_row_start,
             visible_row_end,
@@ -1454,6 +1532,7 @@ impl GridPatch {
             nav_seq: r.u64()?,
             selection: GridRange::read(r)?,
             has_merges: r.bool()?,
+            stale_here: r.bool()?,
         })
     }
 }
@@ -1469,6 +1548,8 @@ pub struct GridHit {
     pub display: String,
     pub is_formula: bool,
     pub state: CellValueState,
+    /// Why the cell is [`CellValueState::Stale`].
+    pub stale: Option<StaleReason>,
     pub in_frozen_row: bool,
     pub in_frozen_col: bool,
 }
@@ -1489,6 +1570,7 @@ impl GridHit {
         w.str(&self.display);
         w.bool(self.is_formula);
         w.u8(self.state.wire());
+        StaleReason::write(&self.stale, w);
         w.bool(self.in_frozen_row);
         w.bool(self.in_frozen_col);
     }
@@ -1515,6 +1597,7 @@ impl GridHit {
             display: r.string(MAX_CELL_SUMMARY_TEXT_BYTES)?,
             is_formula: r.bool()?,
             state: CellValueState::from_wire(r.u8()?)?,
+            stale: StaleReason::read(r)?,
             in_frozen_row: r.bool()?,
             in_frozen_col: r.bool()?,
         })
@@ -1531,6 +1614,8 @@ pub struct CellDetail {
     pub display: String,
     pub is_formula: bool,
     pub state: CellValueState,
+    /// Why the cell is [`CellValueState::Stale`].
+    pub stale: Option<StaleReason>,
     pub protected: bool,
     pub merge: Option<CellSpan>,
 }
@@ -1544,6 +1629,7 @@ impl CellDetail {
         w.str(&self.display);
         w.bool(self.is_formula);
         w.u8(self.state.wire());
+        StaleReason::write(&self.stale, w);
         w.bool(self.protected);
         w.bool(self.merge.is_some());
         if let Some(span) = &self.merge {
@@ -1559,6 +1645,7 @@ impl CellDetail {
         let display = r.string(MAX_CELL_SUMMARY_TEXT_BYTES)?;
         let is_formula = r.bool()?;
         let state = CellValueState::from_wire(r.u8()?)?;
+        let stale = StaleReason::read(r)?;
         let protected = r.bool()?;
         let merge = if r.bool()? {
             Some(CellSpan::read(r)?)
@@ -1573,6 +1660,7 @@ impl CellDetail {
             display,
             is_formula,
             state,
+            stale,
             protected,
             merge,
         })

@@ -8,11 +8,12 @@ use jadawel_core::formula::EvalLimits;
 use jadawel_core::model::{Cell, CellValue, Sheet, SourceFormat, Workbook};
 use jadawel_core::write::write_xlsx;
 use maktab_protocol::web::frame::{
-    release_tag, Command, Envelope, Op, Reply, Request, PROTOCOL_VERSION, WEB_RELEASE,
+    engine_release, release_tag, Command, Envelope, Op, Reply, Request, PROTOCOL_VERSION,
+    WEB_RELEASE,
 };
 use maktab_protocol::web::sheet::{
     CellRef, CellValueState, CivilDate, ColId, GridEdit, GridFillDirection, RowId, SheetId,
-    SheetReply, SheetRequest,
+    SheetReply, SheetRequest, StaleReason,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound};
@@ -78,7 +79,7 @@ impl WorkerRig {
             rig.send(
                 Request::Hello {
                     engine: WebEngine::Jadawel,
-                    release: release_tag(WEB_RELEASE),
+                    release: engine_release(WebEngine::Jadawel, release_tag(WEB_RELEASE)),
                     bitmap: false,
                 },
                 None
@@ -361,7 +362,10 @@ fn deadline_exhaustion_in_graph_and_evaluation_preserves_cache_and_flags_incompl
         other => panic!("unexpected {other:?}"),
     };
     assert_eq!(cell.display, "777");
-    assert_eq!(cell.state, CellValueState::Cached);
+    // There was no time for it, so nobody knows whether the saved result is still right.
+    assert!(summary.recalc.stale);
+    assert_eq!(cell.state, CellValueState::Stale);
+    assert_eq!(cell.stale, Some(StaleReason::TooLarge));
 }
 
 #[test]

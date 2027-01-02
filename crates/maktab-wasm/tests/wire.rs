@@ -4,12 +4,12 @@
 mod support;
 
 use maktab_protocol::web::frame::{
-    check_attachment, marks, paragraphs_tag, release_tag, Attachment, Caps, Caret, CaretAsk,
-    CaretRequest, CaretView, CellAt, Command, DocEdit, Envelope, EnvelopeHead, FormatPatch,
-    FrameMeta, MarkRun, Meta, Motion, Op, ParagraphFormat, ParagraphLook, PdfEdit, PixelMode,
-    Point, Reply, Request, SceneEdit, SheetEdit, SpanChange, SpanEdit, TextEdit, Trail, Typed,
-    Unit, Viewport, Window, ENVELOPE_LEN, MAX_CARET_TEXT_BYTES, MAX_HEADER_BYTES, PROTOCOL_VERSION,
-    WEB_RELEASE,
+    check_attachment, engine_release, marks, paragraphs_tag, release_tag, Attachment, Caps, Caret,
+    CaretAsk, CaretRequest, CaretView, CellAt, Command, DocEdit, Envelope, EnvelopeHead,
+    FormatPatch, FrameMeta, MarkRun, Meta, Motion, Op, ParagraphFormat, ParagraphLook, PdfEdit,
+    PixelMode, Point, Reply, Request, SceneEdit, SheetEdit, SpanChange, SpanEdit, TextEdit, Trail,
+    Typed, Unit, Viewport, Window, ENVELOPE_LEN, MAX_CARET_TEXT_BYTES, MAX_HEADER_BYTES,
+    PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::pack::{PackId, PackRef};
 use maktab_protocol::web::patch::{
@@ -1420,11 +1420,50 @@ fn a_shell_can_ask_for_paragraphs_and_be_refused_and_ask_again() {
             failed(&worker.send(hello(engine, refused), None)),
             (WebErrorCode::BadVersion, false)
         );
+        let plain = engine_release(engine, plain);
         let Reply::Ready(caps) = worker.send(hello(engine, plain), None) else {
             panic!("the plain greeting is taken after that");
         };
         assert_eq!(caps.release, plain);
     }
+}
+
+/// A shell from before results could be out of date reads a shorter description of a sheet.
+/// It is refused before it sends a document that it could not show.
+#[test]
+fn a_worker_of_sheets_refuses_a_shell_that_cannot_read_its_answers() {
+    let plain = release_tag(WEB_RELEASE);
+    let tag = engine_release(WebEngine::Jadawel, plain);
+    assert!(tag.starts_with(b"0.2.0-s01-02+results\0"));
+    for engine in [
+        WebEngine::Nosos,
+        WebEngine::Wathaeq,
+        WebEngine::Rosoom,
+        WebEngine::Shara2e7,
+    ] {
+        assert_eq!(engine_release(engine, plain), plain);
+    }
+    let hello = |release| Request::Hello {
+        engine: WebEngine::Jadawel,
+        release,
+        bitmap: false,
+    };
+    let mut worker = Harness::new(WebEngine::Jadawel);
+    let other = engine_release(WebEngine::Jadawel, release_tag("0.1.0-s01-01"));
+    for refused in [plain, other, engine_release(WebEngine::Jadawel, tag)] {
+        assert_eq!(
+            failed(&worker.send(hello(refused), None)),
+            (WebErrorCode::BadVersion, false)
+        );
+        assert_eq!(
+            failed(&worker.send(Request::New { rtl: false }, None)),
+            (WebErrorCode::BadFrame, false)
+        );
+    }
+    let Reply::Ready(caps) = worker.send(hello(tag), None) else {
+        panic!("handshake failed");
+    };
+    assert_eq!(caps.release, tag);
 }
 
 #[test]
@@ -1582,7 +1621,8 @@ fn sheet_wire_tags_round_trip_and_reject_invalid_dates_and_zoom() {
     use maktab_protocol::web::sheet::{
         CellDetail, CellRef, CellSpan, CellSummary, CellValueState, CivilDate, ColId, GridEdge,
         GridEdit, GridFillDirection, GridHit, GridNavDirection, GridPatch, GridRange, GridViewport,
-        RecalcStatus, RowId, SheetId, SheetReply, SheetRequest, SheetTabSummary, WorkbookSummary,
+        RecalcStatus, RowId, SheetId, SheetReply, SheetRequest, SheetTabSummary, StaleReason,
+        WorkbookSummary,
     };
 
     let date = CivilDate::new(2024, 2, 29).unwrap();
@@ -1734,6 +1774,7 @@ fn sheet_wire_tags_round_trip_and_reject_invalid_dates_and_zoom() {
                 timed_out: false,
                 incomplete: true,
                 cache_only: false,
+                stale: true,
             },
             fingerprint: [7; 32],
         })),
@@ -1747,7 +1788,8 @@ fn sheet_wire_tags_round_trip_and_reject_invalid_dates_and_zoom() {
             active_raw: "=TODAY()".into(),
             active_display: "45351".into(),
             active_is_formula: true,
-            active_state: CellValueState::Calculated,
+            active_state: CellValueState::Stale,
+            active_stale: Some(StaleReason::Reads(CellRef::new(2, 3, 4))),
             active_merge: Some(CellSpan {
                 row_span: 2,
                 col_span: 2,
@@ -1781,6 +1823,7 @@ fn sheet_wire_tags_round_trip_and_reject_invalid_dates_and_zoom() {
             nav_seq: 7,
             selection: GridRange::spanning((4, 3), (1, 2)),
             has_merges: true,
+            stale_here: true,
         })),
         Reply::Sheet(SheetReply::Hit(GridHit {
             hit: Some(CellRef::new(1, 1, 1)),
@@ -1790,7 +1833,8 @@ fn sheet_wire_tags_round_trip_and_reject_invalid_dates_and_zoom() {
             raw: "123".into(),
             display: "123".into(),
             is_formula: false,
-            state: CellValueState::Literal,
+            state: CellValueState::Stale,
+            stale: Some(StaleReason::Function("MYSTERY".into())),
             in_frozen_row: false,
             in_frozen_col: false,
         })),
@@ -1802,6 +1846,7 @@ fn sheet_wire_tags_round_trip_and_reject_invalid_dates_and_zoom() {
             display: "123".into(),
             is_formula: false,
             state: CellValueState::Literal,
+            stale: None,
             protected: false,
             merge: None,
         })),
@@ -1844,6 +1889,53 @@ fn sheet_wire_tags_round_trip_and_reject_invalid_dates_and_zoom() {
     .unwrap();
     assert_eq!(
         Envelope::<Request>::decode(&bad_bytes),
+        Err(WebErrorCode::BadFrame)
+    );
+}
+
+/// Every reason for an old result comes through, and a name that is too long does not.
+#[test]
+fn the_reasons_for_old_results_round_trip() {
+    use maktab_protocol::web::sheet::{
+        CellDetail, CellRef, CellValueState, SheetReply, StaleReason, MAX_STALE_NAME_BYTES,
+    };
+
+    let detail = |stale| {
+        envelope(Reply::Sheet(SheetReply::Cell(CellDetail {
+            at: CellRef::new(1, 1, 1),
+            row_index: 1,
+            col_index: 1,
+            raw: "=1".into(),
+            display: "1".into(),
+            is_formula: true,
+            state: CellValueState::Stale,
+            stale,
+            protected: false,
+            merge: None,
+        })))
+    };
+    let name = "ا".repeat(MAX_STALE_NAME_BYTES / 2);
+    for reason in [
+        StaleReason::Function(name.clone()),
+        StaleReason::Name(name.clone()),
+        StaleReason::OtherFile,
+        StaleReason::TooLarge,
+        StaleReason::Formula,
+        StaleReason::Reads(CellRef::new(2, 1_048_575, 16_383)),
+    ] {
+        let reply = detail(Some(reason));
+        let read = Envelope::<Reply>::decode(&reply.encode().unwrap());
+        assert_eq!(read, Ok(reply));
+    }
+    let long = detail(Some(StaleReason::Name(name + "x")));
+    assert!(Envelope::<Reply>::decode(&long.encode().unwrap()).is_err());
+    // A reason that is not known: the tag is before the two last flags.
+    let mut bytes = detail(Some(StaleReason::Formula)).encode().unwrap();
+    let tag = bytes.len() - 3;
+    assert_eq!(bytes[tag], 5);
+    bytes[tag] = 7;
+    assert_eq!(
+        Envelope::<Reply>::decode(&bytes),
         Err(WebErrorCode::BadFrame)
     );
 }

@@ -3,8 +3,8 @@
 // here is visible to the including crate.
 pub(crate) use crate::support::{base_pack, BuiltPack};
 pub(crate) use maktab_protocol::web::frame::{
-    paragraphs_tag, release_tag, Command, Envelope, FrameMeta, PixelMode, Reply, Request, TextEdit,
-    Viewport, MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
+    engine_release, paragraphs_tag, release_tag, Command, Envelope, FrameMeta, PixelMode, Reply,
+    Request, TextEdit, Viewport, MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
 };
 pub(crate) use maktab_protocol::web::pack::{hex, FaceFamily, PackId, PackRef};
 pub(crate) use maktab_protocol::web::scene::RedrawnArea;
@@ -61,6 +61,8 @@ pub(crate) struct Rig {
     pub(crate) worker_release: &'static str,
     /// The worker is of this release, from before paragraphs could be set.
     pub(crate) no_paragraphs: bool,
+    /// The worker of sheets is of this release, from before results could be out of date.
+    pub(crate) no_old_results: bool,
     pub(crate) bitmap: bool,
     /// Posts are queued instead of delivered, to keep requests in flight.
     pub(crate) hold: bool,
@@ -136,6 +138,7 @@ impl Rig {
             worker: None,
             worker_release: WEB_RELEASE,
             no_paragraphs: false,
+            no_old_results: false,
             bitmap: false,
             hold: false,
             held: VecDeque::new(),
@@ -401,10 +404,15 @@ impl Rig {
             None => Inbound::None,
         };
         let mut older = request.head().with(request.body.clone());
-        let asked = paragraphs_tag(release_tag(WEB_RELEASE));
+        let plain = release_tag(WEB_RELEASE);
+        let asked = paragraphs_tag(plain);
+        let sheets = engine_release(WebEngine::Jadawel, plain);
         match &mut older.body {
             // It is a release like any other to that worker.
             Request::Hello { release, .. } if self.no_paragraphs && *release == asked => {
+                *release = release_tag("0.0.0");
+            }
+            Request::Hello { release, .. } if self.no_old_results && *release == sheets => {
                 *release = release_tag("0.0.0");
             }
             _ => {}

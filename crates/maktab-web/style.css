@@ -2579,7 +2579,14 @@ html[dir="rtl"] .icon-flip .icon-dir {
   gap: 6px;
 }
 
-/* Two notices of which one is seen, on one place. */
+.sheet-state-pill[data-cell-state="stale"],
+.sheet-banners .pdf-banner-warn {
+  background: var(--status-warn-bg);
+  border-color: var(--status-warn-border);
+  color: var(--status-warn-ink);
+}
+
+/* The notices about the values, of which one is seen, on one place. */
 .sheet-values-notice {
   display: grid;
 }
@@ -2638,8 +2645,19 @@ html[dir="rtl"] .icon-flip .icon-dir {
 }
 
 .sheet-a11y-cell[data-cell-state="cached"],
-.sheet-a11y-cell[data-cell-state="unsupported"] {
+.sheet-a11y-cell[data-cell-state="unsupported"],
+.sheet-a11y-cell[data-cell-state="stale"] {
   border-style: dashed;
+}
+
+.sheet-a11y-cell[data-cell-state="stale"] {
+  background: var(--status-warn-bg);
+  color: var(--status-warn-ink);
+}
+
+/* The cells left out and the warning about old results each start a line. */
+#sheetLeaveOutBody {
+  white-space: pre-line;
 }
 
 .sheet-formula-field {

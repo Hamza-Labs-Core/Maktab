@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { describe, it } from "node:test";
+import { gzipSync } from "node:zlib";
 import {
   COLD_DOCUMENT_BUDGET_BYTES,
   LAUNCHER_BUDGET_BYTES,
@@ -10,10 +11,11 @@ import {
   evaluateColdDocumentBudget,
   evaluateLauncherBudget,
 } from "./measure-transfer.ts";
+import { withoutFolders } from "../../scripts/web/cargo-flags.mjs";
 import { dropClasses, dropImports } from "../../scripts/web/drop-unused.mjs";
 import { checkRelease, simdIn } from "../../scripts/web/no-simd.mjs";
 import { shorten, sized, toLeb } from "../../scripts/web/shorten-imports.mjs";
-import { alikeOrder, reorder, shortCallOrder, sortFunctions } from "../../scripts/web/sort-functions.mjs";
+import { alikeOrder, alikeOrders, reorder, shortCallOrder, smallestSorted, sortFunctions } from "../../scripts/web/sort-functions.mjs";
 import { crateOf, functionSizes, sizeList } from "../../scripts/web/wasm-sizes.mjs";
 
 describe("Maktab Web shell golden RTL/LTR, CSP hygiene, and transfer gates", () => {
@@ -279,7 +281,61 @@ it("preserves WASM features until binding generation and strips worker metadata 
   const workers = source("scripts/web/build-workers.mjs");
   assert.match(workers, /run\("wasm-bindgen".*--remove-name-section.*--remove-producers-section/);
   assert.match(workers, /"--strip-target-features"/);
+  // Each worker gets its short names together with its own script, and only after that is measured.
+  assert.match(workers, /shorten\(glue, best\)[\s\S]*writeFileSync\(script, text\);\s*writeFileSync\(path, named\);/);
   assert.match(source(".github/workflows/edge.yml"), /wasm-bindgen .*--remove-name-section.*--remove-producers-section/);
+});
+
+it("leaves the folders of the libraries out of a worker, and ends no flag that somebody has set for cargo", () => {
+  // Folders of their own, so that it does not matter where this repository is.
+  const at = (...parts: string[]) => [sep === "\\" ? "C:" : "", ...parts].join(sep);
+  const home = at("cache"), work = at("work"), me = at("me");
+  const named = (folder: string) => [
+    `--remap-path-prefix=${[folder, "registry", "src"].join(sep)}=r`, `--remap-path-prefix=${[folder, "git", "checkouts"].join(sep)}=g`];
+  const flags = named(home);
+  const encoded = (env: Record<string, string>) => {
+    const made: Record<string, string> = withoutFolders({ CARGO_HOME: home, ...env }, work, me);
+    const { CARGO_ENCODED_RUSTFLAGS: list, ...rest } = made, { CARGO_ENCODED_RUSTFLAGS: _, ...before } = env;
+    assert.deepEqual(rest, { CARGO_HOME: home, ...before });
+    return list.split("\x1f");
+  };
+  // Cargo looks at these two first, also if they are empty, and the first one can have a space in a flag.
+  assert.deepEqual(encoded({ RUSTFLAGS: " -D  warnings", CARGO_BUILD_RUSTFLAGS: "-Cother" }), [...flags, "-D", "warnings"]);
+  assert.deepEqual(encoded({ CARGO_ENCODED_RUSTFLAGS: '--cfg\x1fa="b c"', RUSTFLAGS: "-Dwarnings" }), [...flags, "--cfg", 'a="b c"']);
+  for (const name of ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"]) assert.deepEqual(encoded({ [name]: "" }), flags, name);
+  // A name that somebody has given to one of these folders, or to all of them, counts: the compiler takes the last one that fits.
+  const renamed = (list: string[], path: string) => {
+    for (const flag of list.toReversed()) {
+      const [, from, to] = /^--remap-path-prefix=(.*)=(.*)$/.exec(flag) ?? [];
+      if (from !== undefined && (path === from || path.startsWith(from + sep))) return to + path.slice(from.length);
+    }
+    return path;
+  };
+  const library = at("cache", "registry", "src", "one", "lib.rs"), checkout = at("cache", "git", "checkouts", "two", "lib.rs");
+  const given = `--remap-path-prefix=${at("cache", "registry", "src")}=vendor`;
+  for (const env of [{ RUSTFLAGS: given }, { CARGO_ENCODED_RUSTFLAGS: given }]) {
+    assert.equal(renamed(encoded(env), library), ["vendor", "one", "lib.rs"].join(sep));
+    assert.equal(renamed(encoded(env), checkout), ["g", "two", "lib.rs"].join(sep));
+  }
+  assert.equal(renamed(encoded({ RUSTFLAGS: `--remap-path-prefix=${home}=all` }), checkout), ["all", "git", "checkouts", "two", "lib.rs"].join(sep));
+  // Without those two, the files of cargo can have flags for the target or for each build, as a text or as a list,
+  // and names of their own in them. Then nothing is added, in the environment or as an argument.
+  for (const env of [{}, { CARGO_BUILD_RUSTFLAGS: "-Dwarnings" }, { CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS: given }]) {
+    const set = { CARGO_HOME: home, ...env };
+    assert.equal(withoutFolders(set, work, me), set);
+  }
+  // A relative folder begins where cargo is started. Without one it is the usual one. Each can have a space.
+  const listed = (env: Record<string, string>, folder = work) =>
+    (withoutFolders({ RUSTFLAGS: "", ...env }, folder, me) as Record<string, string>).CARGO_ENCODED_RUSTFLAGS.split("\x1f");
+  assert.deepEqual(listed({ CARGO_HOME: ".cargo-cache" }), named(at("work", ".cargo-cache")));
+  assert.deepEqual(listed({ CARGO_HOME: ".cargo-cache" }, at("Work Projects", "Maktab")), named(at("Work Projects", "Maktab", ".cargo-cache")));
+  for (const none of [{}, { CARGO_HOME: "" }]) assert.deepEqual(listed(none), named(at("me", ".cargo")));
+  const workers = source("scripts/web/build-workers.mjs");
+  assert.match(workers, /const cargoEnv = withoutFolders\(\);/);
+  assert.match(workers, /run\("cargo", \["build"[^;]*\], cargoEnv\);/);
+  assert.doesNotMatch(workers, /build\.rustflags/);
+  // The builds that are measured and published have the flags in the environment.
+  assert.match(source(".github/workflows/web.yml").replace(/\r\n/g, "\n").split("\njobs:")[0], /^  RUSTFLAGS: /m);
 });
 
 it("builds the two largest workers for size, except what draws and hashes", () => {
@@ -497,6 +553,39 @@ it("puts the functions of the launcher in another order, and each is still calle
   const small = sample([]);
   assert.equal(sortFunctions(small, (s: string) => warnings.push(s)), small);
   assert.match(warnings.join(" "), /warning.*no gain/i);
+  // Of a few variants the one that is the smallest after the sort is taken, wherever it is.
+  const longer = sample([], [0, ...Array.from({ length: 20 }, (_, index) => [0x41, index, 0x1a]).flat(), 0x0b]);
+  for (const codes of [[longer, small], [small, longer]]) {
+    const taken = smallestSorted(codes.map((code, index) => ({ name: String(index), code })), () => {});
+    assert.ok(taken.code.equals(small));
+    assert.equal(taken.name, String(codes.indexOf(small)));
+    assert.equal(taken.size, gzipSync(small, { level: 9 }).length);
+  }
+  // The sort can turn round which one is smaller. The first one has each of three long functions twice, too far
+  // apart for gzip to find that before. The other one has four different ones, which no order makes smaller.
+  let state = 1;
+  const random = () => (state = Math.imul(state, 1_103_515_245) + 12_345 >>> 0) >>> 24;
+  const noise = Array.from({ length: 4 }, () => Buffer.from([0, ...Array.from({ length: 2_800 },
+    () => [0x41, 0x80 | random(), 0x80 | random(), 0x7f & random(), 0x1a]).flat(), 0x0b]));
+  const of = (list: number[]) => Buffer.concat([Buffer.from([0, 97, 115, 109, 1, 0, 0, 0, ...part(1, 1, 0x60, 0, 0),
+    ...part(3, list.length, ...list.map(() => 0)), 10]), sized(Buffer.concat([toLeb(list.length), ...list.map(index => sized(noise[index]))]))]);
+  const twice = of([0, 1, 2, 0, 1, 2]), single = of([0, 1, 2, 3]);
+  const packed = (code: Buffer) => gzipSync(code, { level: 9 }).length;
+  assert.ok(packed(twice) > packed(single));
+  for (const codes of [[twice, single], [single, twice]]) {
+    const taken = smallestSorted(codes.map(code => ({ name: code === twice ? "twice" : "single", code })), () => {});
+    assert.equal(taken.name, "twice");
+    assert.ok(taken.size < packed(sortFunctions(single, () => {})) && taken.size < packed(single));
+    assert.equal(taken.unsorted, packed(twice));
+  }
+  // A smaller one that takes something else from the script would not fit it.
+  const notes: string[] = [];
+  const fits = smallestSorted([{ name: "first", code: module }, { name: "other", code: small }], () => {}, false,
+    (note: string) => notes.push(note));
+  assert.equal(fits.name, "first");
+  assert.deepEqual(told(fits.code), [9, 7, 9]);
+  assert.match(notes.join("\n"), /^other: left out/m);
+  assert.throws(() => smallestSorted([]), /No module/);
   // What it does not know stops the build.
   assert.throws(() => reorder(module, [0, 1]), /one place/);
   assert.throws(() => reorder(module, [0, 1, 1]), /one place/);
@@ -521,6 +610,12 @@ it("preserves calls across the one-byte index boundary in the sheet worker sort"
   ]);
   const order = shortCallOrder(wasm, alikeOrder(wasm));
   assert.ok(order);
+  const orders = alikeOrders(wasm, [0.6, 0.5, 0.75]);
+  assert.deepEqual(orders[0], alikeOrder(wasm));
+  for (const one of orders) {
+    const { exports } = new WebAssembly.Instance(new WebAssembly.Module(reorder(wasm, one)));
+    assert.equal((exports.go as () => number)(), 42);
+  }
   assert.deepEqual(order, [...Array(128).keys(), 129, 128]);
   // Exercise the candidate even if gzip prefers the original for this tiny module.
   const candidate = reorder(wasm, order);

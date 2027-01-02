@@ -150,7 +150,8 @@ export async function engine(app,format,bytes,work) {
   try {
     check((await receive()).booted===1);
     const release=new Uint8Array(32);
-    release.set(utf.encode(manifest.release));
+    // `engine_release` of the protocol.
+    release.set(utf.encode(manifest.release+(app==="jadawel"?"+results":"")));
     const hello=join(engines[app],release);
     (await ask(1,join(hello,0))).same(hello);
     const pack=await fetch(base.path,{credentials:"omit",redirect:"error"});

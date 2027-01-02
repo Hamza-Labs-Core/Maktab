@@ -3,14 +3,14 @@
 //! paste sanitization, ARIA grid projection and bilingual strings.
 
 use maktab_protocol::web::frame::{
-    release_tag, Caps, Command, Envelope, Meta, PixelMode, Reply, MAX_COMMAND_TEXT_BYTES,
-    PROTOCOL_VERSION, WEB_RELEASE,
+    engine_release, release_tag, Caps, Command, Envelope, Meta, PixelMode, Reply,
+    MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::pack::{PackId, PackRef};
 use maktab_protocol::web::sheet::{
     CellRef, CellSpan, CellSummary, CellValueState, CivilDate, ColId, GridEdge, GridEdit,
     GridFillDirection, GridNavDirection, GridPatch, GridRange, RecalcStatus, RowId, SheetId,
-    SheetTabSummary, WorkbookSummary,
+    SheetTabSummary, StaleReason, WorkbookSummary,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_web::jadawel::formula_bar::{FormulaBarState, FormulaCommitAction};
@@ -22,7 +22,8 @@ use maktab_web::jadawel::queue::{
 use maktab_web::jadawel::semantics::{
     announce_active_cell, announce_recalc_status, cell_dom_id, cell_state_label,
     project_accessible_rows, project_accessible_rows_with_selection, sheet_dropped,
-    sheet_edit_refusal, sheet_leave_out, sheet_not_saved, sheet_save_refusal,
+    sheet_edit_refusal, sheet_leave_out, sheet_not_saved, sheet_save_refusal, sheet_stale_save,
+    stale_reason_text,
 };
 use maktab_web::jadawel::{
     a1_address, normalize_numeric_control, normalize_rtl_scroll, parse_a1_jump,
@@ -87,6 +88,7 @@ fn sample_summary(rtl: bool, editable: bool, protected: bool) -> WorkbookSummary
             timed_out: false,
             incomplete: false,
             cache_only: true,
+            stale: false,
         },
         fingerprint: [1; 32],
     }
@@ -260,6 +262,7 @@ fn accessible_grid_projection_and_bilingual_strings_meet_s01_05_spec() {
         active_display: "42".into(),
         active_is_formula: true,
         active_state: CellValueState::Cached,
+        active_stale: None,
         active_merge: Some(CellSpan {
             row_span: 2,
             col_span: 3,
@@ -294,6 +297,7 @@ fn accessible_grid_projection_and_bilingual_strings_meet_s01_05_spec() {
             timed_out: false,
             incomplete: true,
             cache_only: false,
+            stale: false,
         },
         can_undo: false,
         can_redo: false,
@@ -303,6 +307,7 @@ fn accessible_grid_projection_and_bilingual_strings_meet_s01_05_spec() {
         nav_seq: 1,
         selection: GridRange::default(),
         has_merges: false,
+        stale_here: false,
     };
 
     let rows = project_accessible_rows(&patch);
@@ -321,7 +326,7 @@ fn accessible_grid_projection_and_bilingual_strings_meet_s01_05_spec() {
     );
     assert!(announce_recalc_status(Locale::Ar, patch.recalc).contains("لم تكتمل إعادة الحساب"));
     assert!(
-        announce_active_cell(Locale::En, 1, 1, "42", CellValueState::Cached).contains("Cached")
+        announce_active_cell(Locale::En, 1, 1, "42", CellValueState::Cached, "").contains("Cached")
     );
 }
 
@@ -353,6 +358,7 @@ fn merged_cell_navigation_stale_patch_guard_range_aria_paste_and_ctrl_end_nav() 
         active_display: "Merged".into(),
         active_is_formula: false,
         active_state: CellValueState::Literal,
+        active_stale: None,
         active_merge: Some(CellSpan {
             row_span: 1,
             col_span: 3,
@@ -390,6 +396,7 @@ fn merged_cell_navigation_stale_patch_guard_range_aria_paste_and_ctrl_end_nav() 
         nav_seq: 0,
         selection: GridRange::default(),
         has_merges: false,
+        stale_here: false,
     };
     assert!(grid.on_patch(patch.clone()));
 
@@ -518,6 +525,7 @@ fn merged_cell_navigation_stale_patch_guard_range_aria_paste_and_ctrl_end_nav() 
         active_display: "Below".into(),
         active_is_formula: false,
         active_state: CellValueState::Literal,
+        active_stale: None,
         active_merge: None,
         visible_row_start: 0,
         visible_row_end: 10,
@@ -550,6 +558,7 @@ fn merged_cell_navigation_stale_patch_guard_range_aria_paste_and_ctrl_end_nav() 
         nav_seq: 0,
         selection: GridRange::default(),
         has_merges: false,
+        stale_here: false,
     };
     assert!(vmerge_grid.on_patch(vmerge_patch));
     assert_eq!((vmerge_grid.active_row, vmerge_grid.active_col), (4, 0));
@@ -637,6 +646,9 @@ struct Keyboard {
     date: CivilDate,
     merges: bool,
     focus: Focus,
+    /// The workbook the worker has: what its fingerprint is made of, and whether it and the
+    /// active sheet have old results.
+    workbook: (u8, bool, bool),
 }
 
 impl Keyboard {
@@ -654,6 +666,7 @@ impl Keyboard {
             date: CivilDate::new(2026, 6, 15).unwrap(),
             merges,
             focus: Focus::Grid,
+            workbook: (3, false, false),
         };
         assert_eq!(keyboard.show("old", None), []);
         keyboard
@@ -787,6 +800,7 @@ impl Keyboard {
         self.formula.set_active_cell(at);
         let (r0, c0, r1, c1) = self.grid.selection_bounds();
         let rtl = self.grid.is_rtl();
+        let (version, stale, here) = self.workbook;
         assert!(self.grid.on_patch(GridPatch {
             sheet: vp.sheet,
             rtl,
@@ -798,6 +812,7 @@ impl Keyboard {
             active_display: raw.into(),
             active_is_formula: false,
             active_state: CellValueState::Literal,
+            active_stale: None,
             active_merge: None,
             visible_row_start: 0,
             visible_row_end: 100,
@@ -810,15 +825,19 @@ impl Keyboard {
             total_width_px: 1000,
             total_height_px: 1000,
             cells: Vec::new(),
-            recalc: RecalcStatus::default(),
+            recalc: RecalcStatus {
+                stale,
+                ..RecalcStatus::default()
+            },
             can_undo: true,
             can_redo: true,
             cells_truncated: false,
-            fingerprint: [3; 32],
+            fingerprint: [version; 32],
             nav_epoch: vp.nav_epoch,
             nav_seq: vp.nav_seq,
             selection: selection.unwrap_or(GridRange::spanning((r0, c0), (r1, c1))),
             has_merges: self.merges,
+            stale_here: here,
         }));
         self.grid.show_contents(&mut self.formula, raw);
         let out = self.grid.run(&mut self.formula, self.date);
@@ -1374,6 +1393,661 @@ fn a_save_asks_before_it_leaves_out_an_entry() {
         k.grid.agree_to_leave_out(&mut k.formula, k.date),
         [SheetEffect::ExportCsv(SheetId(1))]
     );
+}
+
+impl Keyboard {
+    /// The worker says whether some results are old, in the workbook and on this sheet.
+    fn stale(&mut self, here: bool, stale: bool) {
+        let patch = self.grid.patch.as_mut().unwrap();
+        patch.recalc.stale = stale;
+        patch.stale_here = here;
+        self.grid.summary.as_mut().unwrap().dirty = true;
+    }
+
+    /// The worker made the edits, which left the workbook in this state, and says so.
+    fn edited(&mut self, version: u8, stale: bool) {
+        self.workbook = (version, stale, stale);
+        let mut summary = self.grid.summary.clone().unwrap();
+        summary.dirty = true;
+        summary.recalc.stale = stale;
+        summary.fingerprint = [version; 32];
+        self.grid.on_summary(summary);
+        assert_eq!(self.acked(), [SheetEffect::Sync]);
+    }
+
+    /// The worker cannot describe the sheet.
+    fn fail_view(&mut self) -> Vec<SheetEffect> {
+        let _ = self.grid.request_view();
+        self.grid.view_answered();
+        let (epoch, seq) = (self.grid.nav_epoch, self.grid.nav_seq);
+        self.grid.on_nav_failed(false, epoch, seq);
+        let out = self.grid.run(&mut self.formula, self.date);
+        self.effects(out)
+    }
+
+    /// An entry in the active cell that the worker has not made yet.
+    fn enter(&mut self, text: &str) {
+        let (row, col) = (self.grid.active_row, self.grid.active_col);
+        self.typ(text);
+        let set = self.set(row, col, text);
+        assert_eq!(
+            self.press(key("Enter")),
+            [SheetEffect::FocusGrid, set, SheetEffect::Sync]
+        );
+    }
+}
+
+#[test]
+fn a_save_asks_before_it_writes_results_that_may_be_out_of_date() {
+    use SheetEffect::{ExportCsv, FocusGrid, Held, Save, Sync};
+    let save = SheetInput::Save;
+    for format in [LocalFormat::Xlsx, LocalFormat::Ods, LocalFormat::Csv] {
+        let mut k = Keyboard::at(0, 0, false);
+        k.stale(true, true);
+        assert_eq!(k.send(save(format)), [Held]);
+        assert_eq!(k.grid.asks_about_stale(), Some(format));
+        assert_eq!(k.grid.asks_to_leave_out(), []);
+        // No: nothing is saved, nothing failed, and the next save asks again.
+        k.grid.do_not_save();
+        assert_eq!(k.grid.asks_about_stale(), None);
+        assert_eq!(k.grid.agree_to_leave_out(&mut k.formula, k.date), []);
+        assert_eq!(k.grid.not_saved(), None);
+        assert_eq!(k.send(save(format)), [Held]);
+        // Yes: saved once.
+        assert_eq!(
+            k.grid.agree_to_leave_out(&mut k.formula, k.date),
+            [Save(format)]
+        );
+        assert_eq!(k.grid.asks_about_stale(), None);
+        assert_eq!(k.send(save(format)), [Held]);
+    }
+
+    // The bytes of an untouched file are given back as they came. Another format is a new file.
+    let mut k = Keyboard::at(0, 0, false);
+    k.stale(true, true);
+    k.grid.summary.as_mut().unwrap().dirty = false;
+    assert_eq!(k.send(save(LocalFormat::Xlsx)), [Save(LocalFormat::Xlsx)]);
+    assert_eq!(k.send(save(LocalFormat::Ods)), [Held]);
+    // Another question takes its place. That is no save that failed.
+    assert_eq!(k.send(SheetInput::ExportCsv(SheetId(1))), [Held]);
+    assert_eq!(k.grid.asks_about_stale(), Some(LocalFormat::Csv));
+    assert_eq!(k.grid.not_saved(), None);
+
+    // A CSV file has one sheet. Nobody knows here whether another one has old results.
+    let mut k = Keyboard::at(0, 0, false);
+    k.stale(false, true);
+    let (here, other) = (SheetId(1), SheetId(2));
+    assert_eq!(k.send(SheetInput::ExportCsv(here)), [ExportCsv(here)]);
+    assert_eq!(k.send(SheetInput::ExportCsv(other)), [Held]);
+    assert_eq!(
+        k.grid.agree_to_leave_out(&mut k.formula, k.date),
+        [ExportCsv(other)]
+    );
+
+    // Results that are only saved ones, or new, need no question.
+    let mut k = Keyboard::at(0, 0, false);
+    k.stale(false, false);
+    assert_eq!(k.send(save(LocalFormat::Xlsx)), [Save(LocalFormat::Xlsx)]);
+
+    // The edit before the save is what makes them old: the answer is about the sheet after it.
+    let mut k = Keyboard::at(0, 0, false);
+    k.typ("5");
+    assert_eq!(k.press(key("Enter")), [FocusGrid, k.set(0, 0, "5"), Sync]);
+    assert_eq!(k.acked(), [Sync]);
+    assert_eq!(k.show("5", None), []);
+    k.stale(true, true);
+    assert_eq!(k.send(save(LocalFormat::Xlsx)), [Held]);
+    assert!(
+        k.grid.cancel_saves(),
+        "a worker that stops ends the question"
+    );
+    assert_eq!(k.grid.asks_about_stale(), None);
+}
+
+/// The last view is from before the edit: it does not say what the sheet has now.
+#[test]
+fn a_csv_export_asks_when_the_view_after_an_edit_failed() {
+    use SheetEffect::{ExportCsv, Held, Sync};
+    let here = SheetId(1);
+    for stale in [true, false] {
+        let mut k = Keyboard::at(0, 0, false);
+        k.enter("5");
+        assert_eq!(k.send(SheetInput::ExportCsv(here)), [Held]);
+        k.edited(4, stale);
+        if !stale {
+            assert_eq!(k.fail_view(), [ExportCsv(here)]);
+            continue;
+        }
+        assert_eq!(k.fail_view(), []);
+        assert_eq!(k.grid.asks_about_stale(), Some(LocalFormat::Csv));
+        // The user is asked once about this workbook, also if the view fails again.
+        assert_eq!(k.grid.agree_to_leave_out(&mut k.formula, k.date), [Sync]);
+        assert_eq!(k.fail_view(), [ExportCsv(here)]);
+        assert_eq!(k.grid.asks_about_stale(), None);
+    }
+
+    // A view that arrives does say it: the old results are on another sheet.
+    let mut k = Keyboard::at(0, 0, false);
+    k.enter("5");
+    assert_eq!(k.send(SheetInput::ExportCsv(here)), [Held]);
+    k.edited(4, true);
+    k.workbook.2 = false;
+    assert_eq!(k.show("", None), [ExportCsv(here)]);
+}
+
+/// The user agreed to the old results they were asked about, not to those of a later edit.
+#[test]
+fn an_edit_after_the_question_about_old_results_asks_again() {
+    use SheetEffect::{ExportCsv, Held, Save, Sync};
+    let (xlsx, csv) = (LocalFormat::Xlsx, SheetId(1));
+    for (input, done) in [
+        (SheetInput::Save(xlsx), Save(xlsx)),
+        (SheetInput::ExportCsv(csv), ExportCsv(csv)),
+    ] {
+        for is_view_lost in [false, true] {
+            for is_made in [false, true] {
+                let mut k = Keyboard::at(0, 0, false);
+                k.stale(true, true);
+                assert_eq!(k.send(input.clone()), [Held]);
+                let before = k.grid.questions_asked();
+                // One more precedent, while the question is open.
+                k.enter("6");
+                let answer = |k: &mut Keyboard| {
+                    if is_view_lost {
+                        k.fail_view()
+                    } else {
+                        k.show("", None)
+                    }
+                };
+                let agree = |k: &mut Keyboard| k.grid.agree_to_leave_out(&mut k.formula, k.date);
+                if is_made {
+                    k.edited(4, true);
+                    assert_eq!(answer(&mut k), []);
+                    // After a failed view the next step asks for it again.
+                    if is_view_lost {
+                        assert_eq!(agree(&mut k), [Sync]);
+                        assert_eq!(answer(&mut k), []);
+                    } else {
+                        assert_eq!(agree(&mut k), [Held]);
+                    }
+                } else {
+                    assert_eq!(agree(&mut k), [Held]);
+                    k.edited(4, true);
+                    assert_eq!(answer(&mut k), []);
+                }
+                assert_eq!(k.grid.questions_asked(), before + 1);
+                assert!(k.grid.asks_about_stale().is_some());
+                // Asked about the workbook as it is now, they agree once.
+                if is_view_lost {
+                    assert_eq!(agree(&mut k), [Sync]);
+                    assert_eq!(answer(&mut k), std::slice::from_ref(&done));
+                } else {
+                    assert_eq!(agree(&mut k), std::slice::from_ref(&done));
+                }
+                assert_eq!(k.grid.asks_about_stale(), None);
+            }
+        }
+    }
+
+    // Moving around changes no result, and an edit that leaves no old ones needs no answer.
+    for (version, stale) in [(3, true), (4, false)] {
+        let mut k = Keyboard::at(0, 0, false);
+        k.stale(true, true);
+        assert_eq!(k.send(SheetInput::Save(xlsx)), [Held]);
+        if stale {
+            k.workbook = (version, stale, stale);
+            assert_eq!(k.press(key("ArrowDown")), [SheetEffect::Sync]);
+            assert_eq!(k.show("", None), []);
+        } else {
+            k.enter("6");
+            k.edited(version, stale);
+            assert_eq!(k.show("", None), []);
+        }
+        assert_eq!(
+            k.grid.agree_to_leave_out(&mut k.formula, k.date),
+            [Save(xlsx)]
+        );
+    }
+}
+
+/// The same save went through without a question, so the one that is open is over. Answering it
+/// would save once more.
+#[test]
+fn a_save_that_needs_no_question_ends_the_open_one_about_the_same_file() {
+    use SheetEffect::{ExportCsv, Held, Save};
+    let (xlsx, here) = (LocalFormat::Xlsx, SheetId(1));
+    let save = (SheetInput::Save(xlsx), Save(xlsx));
+    let export = (SheetInput::ExportCsv(here), ExportCsv(here));
+    for ((input, done), (other, other_done)) in [(save.clone(), export.clone()), (export, save)] {
+        // The stale result is replaced by a plain value while the question is open.
+        let cleared = || {
+            let mut k = Keyboard::at(0, 0, false);
+            k.stale(true, true);
+            assert_eq!(k.send(input.clone()), [Held]);
+            k.enter("6");
+            k.edited(4, false);
+            assert_eq!(k.show("", None), []);
+            assert!(k.grid.asks_about_stale().is_some());
+            k
+        };
+        let mut k = cleared();
+        assert_eq!(k.send(input.clone()), std::slice::from_ref(&done));
+        assert_eq!(k.grid.asks_about_stale(), None);
+        assert_eq!(k.grid.agree_to_leave_out(&mut k.formula, k.date), []);
+        assert_eq!(k.grid.not_saved(), None);
+
+        // A question about another file is still one, and is answered once.
+        let mut k = cleared();
+        assert_eq!(k.send(other), std::slice::from_ref(&other_done));
+        assert!(k.grid.asks_about_stale().is_some());
+        assert_eq!(
+            k.grid.agree_to_leave_out(&mut k.formula, k.date),
+            std::slice::from_ref(&done)
+        );
+        assert_eq!(k.grid.agree_to_leave_out(&mut k.formula, k.date), []);
+    }
+}
+
+/// The answer can be in line already, behind the same save, which then needs none.
+#[test]
+fn an_answer_that_waits_ends_with_the_save_that_needed_none() {
+    use SheetEffect::{ExportCsv, FocusGrid, Held, Save, Sync};
+    let (xlsx, here, there) = (LocalFormat::Xlsx, SheetId(1), SheetId(2));
+    let save = (SheetInput::Save(xlsx), Save(xlsx));
+    let export = (SheetInput::ExportCsv(here), ExportCsv(here));
+    let sheet = (SheetInput::ExportCsv(there), ExportCsv(there));
+    let agree = |k: &mut Keyboard| k.grid.agree_to_leave_out(&mut k.formula, k.date);
+    // The question is open, and the worker is busy with an edit.
+    let asked = |input: &SheetInput| {
+        let mut k = Keyboard::at(0, 0, false);
+        k.stale(true, true);
+        assert_eq!(k.send(input.clone()), [Held]);
+        k.enter("6");
+        k
+    };
+    for (input, done) in [&save, &export] {
+        let mut k = asked(input);
+        assert_eq!(k.send(input.clone()), [Held]);
+        assert_eq!(agree(&mut k), [Held]);
+        k.edited(4, false);
+        assert_eq!(k.show("", None), std::slice::from_ref(done));
+        assert_eq!(k.grid.asks_about_stale(), None);
+        assert_eq!(k.grid.not_saved(), None);
+        assert_eq!(agree(&mut k), []);
+        // A later save is one of its own.
+        assert_eq!(k.send(input.clone()), std::slice::from_ref(done));
+
+        // So is one that was asked for after the answer.
+        let mut k = asked(input);
+        assert_eq!(agree(&mut k), [Held]);
+        assert_eq!(k.send(input.clone()), [Held]);
+        k.edited(4, false);
+        assert_eq!(k.show("", None), [done.clone(), done.clone()]);
+
+        // The workbook still has old results: one question, and one file.
+        let mut k = asked(input);
+        assert_eq!(k.send(input.clone()), [Held]);
+        assert_eq!(agree(&mut k), [Held]);
+        k.edited(4, true);
+        assert_eq!(k.show("", None), []);
+        assert_eq!(agree(&mut k), std::slice::from_ref(done));
+        assert_eq!(agree(&mut k), []);
+    }
+
+    // An answer about another file, or about another sheet, is still one.
+    for ((input, done), (other, other_done)) in [
+        (&save, &export),
+        (&export, &save),
+        (&export, &sheet),
+        (&sheet, &export),
+    ] {
+        let mut k = asked(input);
+        assert_eq!(k.send(other.clone()), [Held]);
+        assert_eq!(agree(&mut k), [Held]);
+        k.edited(4, false);
+        assert_eq!(k.show("", None), [other_done.clone(), done.clone()]);
+    }
+
+    // With another edit before the answer, it is about a file that the save did not make.
+    let (input, done) = &save;
+    let mut k = asked(input);
+    assert_eq!(k.send(input.clone()), [Held]);
+    k.typ("7");
+    assert_eq!(k.press(key("Enter")), [FocusGrid]);
+    assert_eq!(agree(&mut k), [Held]);
+    k.edited(4, false);
+    let next = k.set(1, 0, "7");
+    assert_eq!(k.show("", None), [done.clone(), next, Sync]);
+    k.edited(5, false);
+    assert_eq!(k.show("", None), std::slice::from_ref(done));
+
+    // The same workbook as the one they were asked about, and only the view was not there yet.
+    // The save in front does not ask once more: the answer behind it is the answer to that.
+    let mut k = Keyboard::at(0, 0, false);
+    k.stale(true, true);
+    k.workbook = (3, true, true);
+    assert_eq!(k.send(input.clone()), [Held]);
+    assert_eq!(k.press(key("ArrowDown")), [Sync]);
+    assert_eq!(k.send(input.clone()), [Held]);
+    assert_eq!(agree(&mut k), [Held]);
+    assert_eq!(k.show("", None), std::slice::from_ref(done));
+    assert_eq!(k.grid.asks_about_stale(), None);
+    assert_eq!(agree(&mut k), []);
+}
+
+/// Fill Right in the first column does nothing. That is only known once it has run, and then the
+/// answer behind it would make the same file once more.
+#[test]
+fn a_key_that_edits_nothing_does_not_make_an_answer_save_the_same_again() {
+    use SheetEffect::{ExportCsv, Held, Save};
+    let (xlsx, here, there) = (LocalFormat::Xlsx, SheetId(1), SheetId(2));
+    let save = (SheetInput::Save(xlsx), Save(xlsx));
+    let ods = (SheetInput::Save(LocalFormat::Ods), Save(LocalFormat::Ods));
+    let export = (SheetInput::ExportCsv(here), ExportCsv(here));
+    let sheet = (SheetInput::ExportCsv(there), ExportCsv(there));
+    let agree = |k: &mut Keyboard| k.grid.agree_to_leave_out(&mut k.formula, k.date);
+    // Asked, then an edit the worker has not made yet, a save, a key in A2, and the answer.
+    let waiting = |input: &SheetInput, next: &SheetInput, name: &str| {
+        let mut k = Keyboard::at(0, 0, false);
+        k.stale(true, true);
+        assert_eq!(k.send(input.clone()), [Held]);
+        k.enter("6");
+        assert_eq!(k.send(next.clone()), [Held]);
+        assert_eq!(k.press(SheetKey::ctrl(name)), [Held]);
+        assert_eq!(agree(&mut k), [Held]);
+        k
+    };
+    for (input, done) in [&save, &export] {
+        let mut k = waiting(input, input, "r");
+        k.edited(4, false);
+        assert_eq!(k.show("", None), std::slice::from_ref(done));
+        assert_eq!(k.grid.asks_about_stale(), None);
+        assert_eq!(k.grid.not_saved(), None);
+        assert!(!k.grid.is_waiting());
+        assert_eq!(agree(&mut k), []);
+        assert_eq!(k.send(input.clone()), std::slice::from_ref(done));
+
+        // A save that was asked for after the answer is one of its own.
+        let mut k = waiting(input, input, "r");
+        assert_eq!(k.send(input.clone()), [Held]);
+        k.edited(4, false);
+        assert_eq!(k.show("", None), [done.clone(), done.clone()]);
+
+        // Fill Down in A2 does edit. So the answer is about another workbook.
+        let mut k = waiting(input, input, "d");
+        k.edited(4, false);
+        let fill = k.fill((1, 0, 1, 0));
+        assert_eq!(k.show("", None), [done.clone(), fill]);
+        k.edited(5, false);
+        assert_eq!(k.show("", None), std::slice::from_ref(done));
+    }
+
+    // Another format or another sheet is another file.
+    for ((input, done), (other, other_done)) in [
+        (&save, &ods),
+        (&save, &export),
+        (&export, &save),
+        (&export, &sheet),
+    ] {
+        let mut k = waiting(input, other, "r");
+        k.edited(4, false);
+        assert_eq!(k.show("", None), [other_done.clone(), done.clone()]);
+    }
+}
+
+/// A move between the repeated save and the answer keeps the answer waiting for one more view.
+#[test]
+fn a_question_does_not_come_back_while_its_answer_waits() {
+    use SheetEffect::{ExportCsv, Held, Save, Sync};
+    let (xlsx, here) = (LocalFormat::Xlsx, SheetId(1));
+    let agree = |k: &mut Keyboard| k.grid.agree_to_leave_out(&mut k.formula, k.date);
+    for (input, done) in [
+        (SheetInput::Save(xlsx), Save(xlsx)),
+        (SheetInput::ExportCsv(here), ExportCsv(here)),
+    ] {
+        let asked = || {
+            let mut k = Keyboard::at(0, 0, false);
+            k.stale(true, true);
+            k.workbook = (3, true, true);
+            assert_eq!(k.send(input.clone()), [Held]);
+            k
+        };
+        let mut k = asked();
+        let before = k.grid.questions_asked();
+        assert_eq!(k.press(key("ArrowDown")), [Sync]);
+        assert_eq!(k.send(input.clone()), [Held]);
+        assert_eq!(k.press(key("ArrowDown")), [Held]);
+        assert_eq!(agree(&mut k), [Held]);
+        assert_eq!(k.show("", None), [Sync]);
+        assert_eq!(k.grid.asks_about_stale(), None);
+        assert_eq!(k.grid.questions_asked(), before);
+        // There is nothing to confirm a second time.
+        assert_eq!(agree(&mut k), []);
+        assert_eq!(k.show("", None), std::slice::from_ref(&done));
+        assert!(!k.grid.is_waiting());
+        // The next save is asked about again.
+        assert_eq!(k.send(input.clone()), [Held]);
+        assert_eq!(k.grid.questions_asked(), before + 1);
+
+        // The edit in front left other old results. They are asked about once, by the answer.
+        let after_an_edit = || {
+            let mut k = asked();
+            k.enter("6");
+            assert_eq!(k.send(input.clone()), [Held]);
+            assert_eq!(k.press(key("ArrowDown")), [Held]);
+            assert_eq!(agree(&mut k), [Held]);
+            k
+        };
+        for is_yes in [true, false] {
+            let mut k = after_an_edit();
+            let before = k.grid.questions_asked();
+            k.edited(4, true);
+            assert_eq!(k.show("", None), [Sync]);
+            assert_eq!(k.grid.asks_about_stale(), None);
+            assert_eq!(k.show("", None), []);
+            assert!(k.grid.asks_about_stale().is_some());
+            assert_eq!(k.grid.questions_asked(), before + 1);
+            if is_yes {
+                assert_eq!(agree(&mut k), std::slice::from_ref(&done));
+            } else {
+                k.grid.do_not_save();
+            }
+            assert!(!k.grid.is_waiting());
+            assert_eq!(k.show("", None), []);
+        }
+
+        // The edit in front was refused: nothing is saved without it, and that is said.
+        let mut k = after_an_edit();
+        let refused = GridEdit::SetInput {
+            at: CellRef::new(1, 0, 0),
+            raw: "6".into(),
+            date: k.date,
+        };
+        assert!(k.grid.on_refused(vec![refused]).save);
+        assert!(k.grid.not_saved().is_some());
+        assert!(!k.acked().contains(&done));
+        assert!(!k.show("", None).contains(&done));
+        assert_eq!(k.grid.asks_about_stale(), None);
+
+        // A stalled sheet asks at once, also while an answer waits. What the user says then is
+        // what counts, and the earlier answer does not save behind it.
+        for is_yes in [true, false] {
+            let mut k = asked();
+            assert_eq!(k.press(key("ArrowDown")), [Sync]);
+            assert_eq!(agree(&mut k), [Held]);
+            k.grid.set_edit_state(&mut k.formula, false, true);
+            assert_eq!(k.send(input.clone()), []);
+            assert!(k.grid.asks_about_stale().is_some());
+            if is_yes {
+                assert_eq!(agree(&mut k), std::slice::from_ref(&done));
+            } else {
+                k.grid.do_not_save();
+            }
+            k.grid.set_edit_state(&mut k.formula, false, false);
+            assert_eq!(k.show("", None), []);
+            assert!(!k.grid.is_waiting());
+        }
+    }
+}
+
+/// An untouched file is given back past the queue.
+#[test]
+fn giving_back_the_original_ends_the_question_about_the_same_file() {
+    use SheetEffect::{ExportCsv, Held, Save, Sync};
+    let (xlsx, here) = (LocalFormat::Xlsx, SheetId(1));
+    let agree = |k: &mut Keyboard| k.grid.agree_to_leave_out(&mut k.formula, k.date);
+    let asked = |input: SheetInput| {
+        let mut k = Keyboard::at(0, 0, false);
+        k.stale(true, true);
+        k.workbook = (3, true, true);
+        assert_eq!(k.send(input), [Held]);
+        k
+    };
+    let mut k = asked(SheetInput::Save(xlsx));
+    k.grid.on_original_saved(xlsx);
+    assert_eq!(k.grid.asks_about_stale(), None);
+    assert_eq!(k.grid.not_saved(), None);
+    assert_eq!(agree(&mut k), []);
+    // The next save asks, and is answered.
+    assert_eq!(k.send(SheetInput::Save(xlsx)), [Held]);
+    assert_eq!(agree(&mut k), [Save(xlsx)]);
+
+    // The answer waits for a view.
+    let mut k = asked(SheetInput::Save(xlsx));
+    assert_eq!(k.press(key("ArrowDown")), [Sync]);
+    assert_eq!(agree(&mut k), [Held]);
+    k.grid.on_original_saved(xlsx);
+    assert_eq!(k.show("", None), []);
+
+    // A file that was made by an earlier save says nothing about a question since then, and the
+    // original is neither another format nor a CSV file of one sheet.
+    let mut k = asked(SheetInput::Save(xlsx));
+    k.grid.on_saved(xlsx);
+    assert_eq!(agree(&mut k), [Save(xlsx)]);
+    for (input, done) in [
+        (SheetInput::Save(LocalFormat::Ods), Save(LocalFormat::Ods)),
+        (SheetInput::ExportCsv(here), ExportCsv(here)),
+    ] {
+        let mut k = asked(input);
+        k.grid.on_original_saved(xlsx);
+        assert_eq!(agree(&mut k), [done]);
+    }
+}
+
+/// The notice goes by the newest that the worker has said, also if it could not describe the
+/// sheet after an edit.
+#[test]
+fn the_notice_about_old_results_follows_the_summary_when_the_view_failed() {
+    for stale in [true, false] {
+        let mut k = Keyboard::at(0, 0, false);
+        k.stale(!stale, !stale);
+        assert_eq!(k.grid.has_stale_results(), !stale);
+        k.enter("5");
+        k.edited(4, stale);
+        assert_eq!(k.fail_view(), []);
+        assert_eq!(k.grid.patch.as_ref().unwrap().recalc.stale, !stale);
+        assert_eq!(k.grid.has_stale_results(), stale);
+    }
+    assert!(!JadawelGridState::default().has_stale_results());
+}
+
+#[test]
+fn both_reasons_to_ask_are_in_one_question() {
+    use SheetEffect::{Held, Save};
+    let at = CellRef::new(1, 4, 0);
+    let save = SheetInput::Save(LocalFormat::Xlsx);
+    let mut k = set_aside();
+    k.stale(true, true);
+    assert_eq!(k.send(save.clone()), [Held]);
+    assert_eq!(k.grid.asks_to_leave_out(), [at]);
+    assert_eq!(k.grid.asks_about_stale(), Some(LocalFormat::Xlsx));
+    // Without the entry the other one is still a question.
+    k.grid.dismiss_refused();
+    assert_eq!(k.grid.asks_to_leave_out(), []);
+    assert_eq!(k.grid.asks_about_stale(), Some(LocalFormat::Xlsx));
+    assert_eq!(k.grid.not_saved(), None);
+    assert_eq!(
+        k.grid.agree_to_leave_out(&mut k.formula, k.date),
+        [Save(LocalFormat::Xlsx)]
+    );
+
+    // They agreed to leave out A5, and were not asked about the old results there are now.
+    let mut k = set_aside();
+    assert_eq!(k.send(save), [Held]);
+    assert_eq!(k.grid.asks_about_stale(), None);
+    k.stale(true, true);
+    let before = k.grid.questions_asked();
+    assert_eq!(k.grid.agree_to_leave_out(&mut k.formula, k.date), [Held]);
+    assert_eq!(k.grid.questions_asked(), before + 1);
+    assert_eq!(k.grid.asks_about_stale(), Some(LocalFormat::Xlsx));
+    assert_eq!(
+        k.grid.agree_to_leave_out(&mut k.formula, k.date),
+        [Save(LocalFormat::Xlsx)]
+    );
+}
+
+#[test]
+fn old_results_are_explained_in_both_languages() {
+    let tabs = sample_summary(false, true, false).sheets;
+    let here = SheetId(1);
+    let (b1, far) = (CellRef::new(1, 0, 1), CellRef::new(2, 0, 1));
+    for locale in [Locale::En, Locale::Ar] {
+        let s = LocaleStrings::load(locale);
+        let text = |reason: StaleReason| stale_reason_text(locale, &reason, here, &tabs);
+        let all = [
+            text(StaleReason::Function("MYSTERY".into())),
+            text(StaleReason::Name("MYSTERY".into())),
+            text(StaleReason::OtherFile),
+            text(StaleReason::TooLarge),
+            text(StaleReason::Formula),
+            text(StaleReason::Reads(b1)),
+        ];
+        let different: std::collections::BTreeSet<&String> = all.iter().collect();
+        assert_eq!(different.len(), all.len(), "{all:?}");
+        assert!(all[0].contains("MYSTERY") && all[1].contains("MYSTERY"));
+        assert!(
+            all[5].contains("B1") && !all[5].contains("Sheet1"),
+            "{}",
+            all[5]
+        );
+        assert!(text(StaleReason::Reads(far)).contains("Sheet2"));
+
+        // Read out with the cell, also when it shows nothing.
+        let label = cell_state_label(locale, CellValueState::Stale);
+        for display in ["10", ""] {
+            let said = announce_active_cell(locale, 0, 2, display, CellValueState::Stale, &all[5]);
+            assert!(said.contains(label) && said.contains(&all[5]), "{said}");
+        }
+
+        // A file that is opened again says it although nothing is incomplete.
+        let fresh = RecalcStatus {
+            cache_only: true,
+            ..RecalcStatus::default()
+        };
+        let stale = RecalcStatus {
+            stale: true,
+            ..fresh
+        };
+        let said = announce_recalc_status(locale, stale);
+        assert!(said.starts_with(&announce_recalc_status(locale, fresh)));
+        assert!(said.len() > announce_recalc_status(locale, fresh).len());
+        let calculated = RecalcStatus {
+            cache_only: false,
+            ..stale
+        };
+        assert!(said.ends_with(&announce_recalc_status(locale, calculated)));
+
+        // Only an Excel file keeps the marks. The others are named.
+        assert_eq!(sheet_stale_save(&s, LocalFormat::Xlsx), s.sheet_stale_keeps);
+        for (format, name) in [
+            (LocalFormat::Csv, "CSV"),
+            (LocalFormat::Tsv, "TSV"),
+            (LocalFormat::Ods, "ODS"),
+        ] {
+            let text = sheet_stale_save(&s, format);
+            assert!(text.contains(name) && !text.contains('{'), "{text}");
+        }
+    }
 }
 
 #[test]
@@ -2349,6 +3023,7 @@ fn moving_past_bottom_then_ctrl_home_before_patch_lands_resets_scroll_y() {
         active_display: String::new(),
         active_is_formula: false,
         active_state: CellValueState::Literal,
+        active_stale: None,
         active_merge: None,
         visible_row_start: 0,
         visible_row_end: 5,
@@ -2375,6 +3050,7 @@ fn moving_past_bottom_then_ctrl_home_before_patch_lands_resets_scroll_y() {
             end_col: 0,
         },
         has_merges: false,
+        stale_here: false,
     };
     assert!(g.on_patch(patch.clone()));
     // Move to row 6 (past visible_row_end = 5): scroll_y advances to 24.
@@ -2545,7 +3221,7 @@ fn synchronous_edit_refusal_reconciles_state_and_cancels_waiting_export() {
         view: 0,
         body: Reply::Ready(Caps {
             engine: WebEngine::Jadawel,
-            release: release_tag(WEB_RELEASE),
+            release: engine_release(WebEngine::Jadawel, release_tag(WEB_RELEASE)),
             pixel: PixelMode::Bitmap,
             frame_credits: 2,
             max_surface_px: 4_000_000,

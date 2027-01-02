@@ -19,10 +19,10 @@ use crate::compositor::{
 use crate::recovery::{recovery_for_worker, DocSource, Entry, Journal};
 use crate::small::SmallMap;
 use maktab_protocol::web::frame::{
-    check_attachment, paragraphs_tag, release_tag, Attachment, Caps, CaretAsk, CaretRequest,
-    CaretView, Command, CommandFamily, DocEdit, Envelope, FrameMeta, Meta, Op, Reply, Request,
-    SpanChange, TextEdit, Typed, Viewport, Window, MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION,
-    WEB_RELEASE,
+    check_attachment, engine_release, paragraphs_tag, release_tag, Attachment, Caps, CaretAsk,
+    CaretRequest, CaretView, Command, CommandFamily, DocEdit, Envelope, FrameMeta, Meta, Op, Reply,
+    Request, SpanChange, TextEdit, Typed, Viewport, Window, MAX_COMMAND_TEXT_BYTES,
+    PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::line::{LineAsk, LineView};
 use maktab_protocol::web::pack::{FaceFamily, PackId, PackRef};
@@ -1031,7 +1031,7 @@ impl WorkerSupervisor {
     /// same release may not know.
     fn hello(&mut self, out: &mut Vec<HostAction>, paragraphs: bool) {
         self.nosos_paragraphs_offered = paragraphs;
-        let plain = release_tag(WEB_RELEASE);
+        let plain = engine_release(self.engine, release_tag(WEB_RELEASE));
         let hello = Request::Hello {
             engine: self.engine,
             release: if paragraphs {
@@ -3606,7 +3606,7 @@ impl WorkerSupervisor {
     }
 
     fn on_ready(&mut self, out: &mut Vec<HostAction>, request: u32, caps: Caps) {
-        let plain = release_tag(WEB_RELEASE);
+        let plain = engine_release(self.engine, release_tag(WEB_RELEASE));
         let asked = if self.nosos_paragraphs_offered {
             paragraphs_tag(plain)
         } else {

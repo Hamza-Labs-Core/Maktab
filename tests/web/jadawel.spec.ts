@@ -28,6 +28,7 @@ import { holdWorker } from "./scene-kit.ts";
 import {
   buildBoldXlsx,
   buildKeyboardNavXlsx,
+  buildMysteryXlsx,
   buildSparseWorkloadXlsx,
 } from "./fixtures/generate-sparse.ts";
 import {
@@ -991,6 +992,156 @@ for (const engine of [chromium, firefox, webkit]) {
       await settled(page);
       await closeDoc(page, true);
     }
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " Jadawel: results that may be out of date are told, before saving and after reopening", async (t) => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, log, errors } = await openApp(browser, origin, false);
+    const downloads: string[] = [];
+    page.on("download", (download) => downloads.push(download.suggestedFilename()));
+    const workspace = (stale: boolean) => page.locator(`#jadawelWorkspace[data-sheet-stale="${stale}"]`);
+    const banner = page.locator("#sheetStaleBanner");
+    const question = page.locator("#sheetLeaveOutDialog");
+    const focusedCancel = page.locator("#sheetLeaveOutCancel:focus");
+    const [b1, c1] = [page.locator("#grid-cell-r0-c1"), page.locator("#grid-cell-r0-c2")];
+    await setLang(page, "en");
+    await openSheet(page, "numbers.xlsx", XLSX_MIME, buildMysteryXlsx());
+    await settled(page);
+
+    // Saved results are not old ones, and an edit that they do not read leaves them alone.
+    await workspace(false).waitFor();
+    assert.equal(await b1.getAttribute("data-cell-state"), "cached");
+    await goTo(page, "E5");
+    await page.keyboard.type("note");
+    await page.keyboard.press("Enter");
+    await settled(page);
+    await workspace(false).waitFor();
+    assert.equal(await banner.isVisible(), false);
+
+    await goTo(page, "A1");
+    await page.keyboard.type("6");
+    await page.keyboard.press("Enter");
+    await workspace(true).waitFor();
+    await banner.waitFor();
+    assert.match(await banner.innerText(), /may be out of date/);
+    assert.match((await page.locator("#sheetStaleLive").textContent())!, /may be out of date/);
+    await goTo(page, "B1");
+    await settled(page);
+    const badge = page.locator("#sheetValueStateBadge");
+    assert.equal(await badge.innerText(), "May be out of date");
+    assert.match((await badge.getAttribute("title"))!, /MYSTERY/);
+    assert.match((await b1.getAttribute("aria-description"))!, /May be out of date.*MYSTERY/);
+    await page.locator("#sheetLiveStatus").filter({ hasText: /May be out of date.*MYSTERY/ }).waitFor();
+    assert.equal(await c1.getAttribute("data-cell-state"), "stale");
+    assert.equal(await c1.getAttribute("aria-description"), "May be out of date");
+
+    // No: nothing is saved.
+    await page.locator("#btnSaveTop").click();
+    await focusedCancel.waitFor();
+    assert.match(await question.innerText(), /Save results that may be out of date\?[^]*Excel file keeps a mark/);
+    await page.keyboard.press("Escape");
+    await question.waitFor({ state: "detached" });
+    await page.locator("#sheetExportCsv").click();
+    await page.locator("#sheetCsvConfirmBtn").click();
+    await focusedCancel.waitFor();
+    assert.match(await question.innerText(), /A CSV file cannot keep the marks/);
+    await page.locator("#sheetLeaveOutCancel").click();
+    await question.waitFor({ state: "detached" });
+    await page.waitForTimeout(300);
+    assert.deepEqual(downloads, []);
+
+    // Yes, for each file.
+    await page.locator("#sheetExportCsv").click();
+    await page.locator("#sheetCsvConfirmBtn").click();
+    await focusedCancel.waitFor();
+    assert.match((await downloadClick(page, "#sheetLeaveOutConfirm")).toString("utf8"), /6,10,11/);
+    await page.locator("#btnSaveTop").click();
+    await focusedCancel.waitFor();
+    const saved = await downloadClick(page, "#sheetLeaveOutConfirm");
+    await closeDoc(page, true);
+
+    // The file itself says it, without any calculation. Untouched, it is given back as it is.
+    await openSheet(page, "numbers-again.xlsx", XLSX_MIME, saved);
+    await settled(page);
+    await page.locator('#jadawelWorkspace[data-sheet-stale="true"][data-sheet-cache-only="true"][data-sheet-incomplete="false"]').waitFor();
+    assert.ok(await banner.isVisible());
+    assert.equal(await page.locator("#sheetCacheOnlyBanner").isVisible(), false);
+    assert.equal(await b1.getAttribute("data-cell-state"), "stale");
+    assert.deepEqual(await downloadClick(page, "#btnSaveTop"), saved);
+    assert.equal(await question.count(), 0);
+    await setLang(page, "ar");
+    assert.match(await banner.innerText(), /قد تكون بعض النتائج قديمة/);
+    await setLang(page, "en");
+
+    // With a value instead of the formula nothing is old any more, and saving asks nothing.
+    await goTo(page, "B1");
+    await page.keyboard.type("1");
+    await page.keyboard.press("Enter");
+    await workspace(false).waitFor();
+    await settled(page);
+    assert.equal(await banner.isVisible(), false);
+    assert.equal(await c1.getAttribute("aria-description"), null);
+    assert.ok((await downloadClick(page, "#btnSaveTop")).length > 0);
+    assert.doesNotMatch(log.join("\n"), /MYSTERY|numbers(-again)?\.xlsx/);
+    assert.deepEqual(errors, []);
+  });
+
+  test(name + " Jadawel: a question about old results ends with the same save, and never makes a second file", async (t) => {
+    const { origin } = await serve(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const { page, errors } = await openApp(browser, origin, false);
+    let downloads = 0;
+    page.on("download", () => downloads++);
+    const workspace = (stale: boolean) => page.locator(`#jadawelWorkspace[data-sheet-stale="${stale}"]`);
+    const question = page.locator("#sheetLeaveOutDialog");
+    const original = buildMysteryXlsx();
+    const ask = async () => {
+      await goTo(page, "A1");
+      await page.keyboard.type("6");
+      await page.keyboard.press("Enter");
+      await workspace(true).waitFor();
+      await settled(page);
+      await page.locator("#btnSaveTop").click();
+      await page.locator("#sheetLeaveOutCancel:focus").waitFor();
+    };
+    await setLang(page, "en");
+    await openSheet(page, "numbers.xlsx", XLSX_MIME, original);
+    await settled(page);
+
+    // Undone, the file is the original again and is given back as it came.
+    await ask();
+    await page.locator("#sheetUndoBtn").click();
+    await settled(page);
+    assert.ok(await question.isVisible());
+    assert.deepEqual(await downloadClick(page, "#btnSaveTop"), original);
+    await question.waitFor({ state: "detached" });
+    assert.equal(downloads, 1);
+
+    // The same question later is a new one. The formula is replaced, and the save and the answer
+    // are both there before the worker can say anything.
+    await ask();
+    await goTo(page, "B1");
+    await settled(page);
+    await page.keyboard.type("1");
+    const [made] = await Promise.all([
+      page.waitForEvent("download"),
+      page.evaluate(() => {
+        for (const id of ["btnSaveTop", "sheetLeaveOutConfirm"]) document.getElementById(id)!.click();
+      }),
+    ]);
+    assert.ok(await made.path());
+    await question.waitFor({ state: "detached" });
+    await settled(page);
+    await page.waitForTimeout(500);
+    assert.equal(downloads, 2);
+
+    // And a save after that is made.
+    await downloadClick(page, "#btnSaveTop");
+    assert.equal(downloads, 3);
     assert.deepEqual(errors, []);
   });
 

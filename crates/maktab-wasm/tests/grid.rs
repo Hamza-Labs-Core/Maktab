@@ -10,7 +10,8 @@ use jadawel_core::model::{
 use jadawel_core::security::SecurityLimits;
 use jadawel_core::write::write_xlsx;
 use maktab_protocol::web::frame::{
-    release_tag, Command, Envelope, Op, Reply, Request, Viewport, PROTOCOL_VERSION, WEB_RELEASE,
+    engine_release, release_tag, Command, Envelope, Op, Reply, Request, Viewport, PROTOCOL_VERSION,
+    WEB_RELEASE,
 };
 use maktab_protocol::web::sheet::{
     CellRef, CivilDate, ColId, GridEdit, GridFillDirection, GridNavDirection, GridRange,
@@ -122,7 +123,7 @@ impl Rig {
             rig.send(
                 Request::Hello {
                     engine: WebEngine::Jadawel,
-                    release: release_tag(WEB_RELEASE),
+                    release: engine_release(WebEngine::Jadawel, release_tag(WEB_RELEASE)),
                     bitmap: false,
                 },
                 None

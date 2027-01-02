@@ -194,7 +194,16 @@ export function reorder(wasm, order) {
 }
 
 /** An order where each function is the one most like those just before it. */
-export function alikeOrder(wasm) {
+export const alikeOrder = wasm => alikeOrders(wasm, [0.6])[0];
+
+/** One such order for each of `powers`: how much less the code of a long function counts. */
+export function alikeOrders(wasm, powers) {
+  const order = alikeOrdering(wasm);
+  return powers.map(power => order(power));
+}
+
+/** Makes such an order for a power and how far back a function is compared. */
+function alikeOrdering(wasm) {
   const bodies = bodiesOf(wasm);
   // Each run of instructions that occurs: how long it is, and the functions that have it.
   const numbers = new Map(), long = [], having = [];
@@ -217,8 +226,11 @@ export function alikeOrder(wasm) {
     return [...runs];
   });
   // A long function has much in common with everything, so what it has counts for less.
-  const weight = runsOf.map(runs => (runs.reduce((sum, run) => sum + long[run], 0) + 20) ** 0.6);
+  const sizes = runsOf.map(runs => runs.reduce((sum, run) => sum + long[run], 0) + 20);
+  return (power, window = WINDOW) => placed(bodies, runsOf, having, long, sizes.map(size => size ** power), window);
+}
 
+function placed(bodies, runsOf, having, long, weight, window) {
   // For each function how much of it is in the window, which holds the last ones placed.
   const common = new Float64Array(bodies.length);
   const inWindow = new Int32Array(having.length);
@@ -232,7 +244,7 @@ export function alikeOrder(wasm) {
     order.push(next);
     size += bodies[next].length;
     for (const run of runsOf[next]) if (inWindow[run]++ === 0) count(run, 1);
-    while (size > WINDOW && oldest < order.length - 1) {
+    while (size > window && oldest < order.length - 1) {
       const gone = order[oldest++];
       size -= bodies[gone].length;
       for (const run of runsOf[gone]) if (--inWindow[run] === 0) count(run, -1);
@@ -263,26 +275,59 @@ export function shortCallOrder(wasm, order) {
   return prefix.concat(order.filter(old => old >= slots));
 }
 
-/** The module with functions that look alike side by side, if that makes it smaller. */
-export function sortFunctions(wasm, warn = console.warn, keepShortCalls = false) {
+/** The module with functions that look alike side by side, if that makes it smaller. `large` is for
+    the launcher and the largest worker, which every first sheet needs: then a few such orders are tried,
+    and the smallest module is taken. */
+export function sortFunctions(wasm, warn = console.warn, large = false) {
   if (!bodiesOf(wasm).length) return wasm;
   const packed = bytes => gzipSync(bytes, { level: 9 }).length;
-  const order = alikeOrder(wasm);
-  const sorted = checkedOrder(wasm, order);
-  let best = packed(sorted) < packed(wasm) ? sorted : wasm;
-  const short = keepShortCalls && shortCallOrder(wasm, order);
-  if (short) {
-    const candidate = checkedOrder(wasm, short);
-    if (packed(candidate) < packed(best)) best = candidate;
-  }
+  let best = wasm, size = packed(wasm);
+  const ordering = alikeOrdering(wasm);
+  let power = 0.6;
+  const consider = (next, window) => {
+    const order = ordering(next, window);
+    for (const one of [order, large && shortCallOrder(wasm, order)]) {
+      if (!one) continue;
+      const candidate = checkedOrder(wasm, one), now = packed(candidate);
+      if (now < size) [best, size, power] = [candidate, now, next];
+    }
+  };
+  for (const next of large ? [0.6, 0.5, 0.75, 0.4, 0.9] : [0.6]) consider(next);
+  // A repeat that is nearer takes fewer bits. So the best of these is also tried with less to look back at.
+  if (large) for (const window of [24_000, 16_000]) consider(power, window);
   if (best === wasm) warn("Warning: function sorting gave no gain in gzip size. Keeping the original module.");
+  return best;
+}
+
+/** What a module takes from its script. */
+const takes = wasm => JSON.stringify(WebAssembly.Module.imports(new WebAssembly.Module(wasm))
+  .map(({ module, name, kind }) => [module, name, kind].join(" ")).sort());
+
+/** Of `variants` of one module, the one that is the smallest once its functions are sorted. One that
+    takes something else from the script than the first one does not fit the script, and is left out. */
+export function smallestSorted(variants, warn = console.warn, large = false, log = _text => {}) {
+  const packed = bytes => gzipSync(bytes, { level: 9 }).length;
+  let best = null, fits = null;
+  for (const { name, code } of variants) {
+    const taken = takes(code);
+    fits ??= taken;
+    if (taken !== fits) {
+      log(name + ": left out, for it takes something else from the script");
+      continue;
+    }
+    const sorted = sortFunctions(code, warn, large);
+    const unsorted = packed(code), size = packed(sorted);
+    log(name + ": " + unsorted + " after wasm-opt, " + size + " sorted");
+    if (!best || size < best.size) best = { name, code: sorted, size, unsorted };
+  }
+  if (!best) throw Error("No module to sort");
   return best;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const path = process.argv[2];
   const wasm = readFileSync(path);
-  const sorted = sortFunctions(wasm);
+  const sorted = sortFunctions(wasm, console.warn, true);
   writeFileSync(path, sorted);
   const packed = bytes => gzipSync(bytes, { level: 9 }).length;
   console.log(`Packed: ${packed(wasm)} bytes before, ${packed(sorted)} after`);

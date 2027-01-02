@@ -62,20 +62,41 @@ pub const fn release_tag(release: &str) -> [u8; 32] {
 const PARAGRAPHS: &[u8] = b"+paragraphs";
 const _: () = assert!(WEB_RELEASE.len() + PARAGRAPHS.len() <= 32);
 
+/// What the shell and the worker of spreadsheets add to their release in `Hello`.
+const RESULTS: &[u8] = b"+results";
+const _: () = assert!(WEB_RELEASE.len() + RESULTS.len() <= 32);
+
 /// A release as a Nosos shell offers it that sets paragraphs and reads what they are set to.
 /// Both came without another release. A worker that knows them answers with the same tag, and
 /// only then the look of paragraphs is sent. One that does not refuses the tag as a release it
 /// is not, and is asked again with the plain one. A shell that says only the plain one is
 /// answered as it always was.
 pub const fn paragraphs_tag(release: [u8; 32]) -> [u8; 32] {
+    with_suffix(release, PARAGRAPHS)
+}
+
+/// The release that this engine's shell offers and its worker takes.
+///
+/// A sheet's description says which results may be out of date. That came without another
+/// release and made the description longer, so a Jadawel shell and a worker of which only one
+/// knows it cannot read each other. Unlike with [`paragraphs_tag`] there is nothing to fall
+/// back to: they refuse each other before any document is sent.
+pub const fn engine_release(engine: WebEngine, release: [u8; 32]) -> [u8; 32] {
+    match engine {
+        WebEngine::Jadawel => with_suffix(release, RESULTS),
+        _ => release,
+    }
+}
+
+const fn with_suffix(release: [u8; 32], suffix: &[u8]) -> [u8; 32] {
     let mut out = release;
     let mut at = 0;
     while at < out.len() && out[at] != 0 {
         at += 1;
     }
     let mut i = 0;
-    while i < PARAGRAPHS.len() && at + i < out.len() {
-        out[at + i] = PARAGRAPHS[i];
+    while i < suffix.len() && at + i < out.len() {
+        out[at + i] = suffix[i];
         i += 1;
     }
     out
