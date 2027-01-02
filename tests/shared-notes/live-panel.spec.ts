@@ -6246,6 +6246,42 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(bob);
   });
 
+  for(const lang of ["en","ar"]) await t.test("the copy of a tab that heard nothing names all that another one dismissed, in "+lang,{timeout:90000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store}=server.rooms.get(id);
+    server.grant(id,"dave","editor");
+    const page=await person("dave",lang,"jadawel","#live/"+id), target=server.stored(id).list().find((n:any)=>n.kind==="sheet").id, {rev}=store.row;
+    await saved(page);
+    await allowDownloads(page);
+    // Nothing reaches the room from here on, and the page does not take the connection for dead.
+    await page.evaluate(()=>{ WebSocket.prototype.send=()=>{}; WebSocket.prototype.close=()=>{}; });
+    for(const text of ["=7+9","=8+9"]) { await page.locator('[data-cell="6,8"]').click(); await page.keyboard.type(text); await page.keyboard.press("Enter"); }
+    await t.waitFor(async()=>assert.equal((await kept(page)).length,2),{timeout:20000});
+    const path=await page.evaluate(()=>performance.getEntriesByType("resource").find(e=>e.name.includes("/live-journal."))!.name);
+    // Both were dismissed in other tabs, and one of those has taken them out of the journal.
+    const other=await page.context().newPage();
+    other.setDefaultTimeout(15000);
+    await other.goto(server.origin+"/"+lang+"/jadawel?other");
+    await other.evaluate(async({id,target,path})=>{
+      const {provision}=await import(path), info=await (await fetch("/v1/live/"+id+"/room")).json(), store=await provision(id,info);
+      for(const {key} of await store.list()) await store.update(key,(value:any)=>({...value,over:[],gone:[JSON.stringify([target,"c:6:8"])],tried:true}));
+      store.close();
+    },{id,target,path});
+    await other.goto(server.origin+"/"+lang+"/jadawel?again#live/"+id);
+    await saved(other);
+    await t.waitFor(async()=>assert.equal((await kept(other)).length,0),{timeout:20000});
+    await other.close();
+    await button(page,ar?"تسجيل الخروج":"Sign out").click();
+    await button(page,ar?"حفظ نسخة منها أو تجاهلها":"Save a copy or discard them").click();
+    const card=page.getByRole("region",{name:ar?"عُثر على تعديلات لم تُرسل":"Unsent edits found"});
+    await card.getByText(ar?"تغييرات لم تُرسل: 2":"Unsent changes: 2",{exact:true}).waitFor();
+    const [copy]=await Promise.all([page.waitForEvent("download"),card.getByRole("button",{name:ar?"حفظ نسخة مستقلة":"Save a separate copy"}).click()]);
+    const {pending=null,dismissed}=JSON.parse(readFileSync(await copy.path(),"utf8"));
+    assert.deepEqual([pending,dismissed],[null,["=7+9","=8+9"].map(value=>({target,cell:"c:6:8",value}))]);
+    assert.equal(store.row.rev,rev);
+    await well(alice);
+  });
+
   for(const lang of ["en","ar"]) await t.test("edits come back from the server's copy all at once, and go out in the order in which they were written, in "+lang,{timeout:90000},async t=>{
     const {server,person,share,well}=await setup(t,browser);
     const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store}=server.rooms.get(id);
