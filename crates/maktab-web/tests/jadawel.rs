@@ -1600,9 +1600,9 @@ fn an_edit_after_the_question_about_old_results_asks_again() {
                 // Asked about the workbook as it is now, they agree once.
                 if is_view_lost {
                     assert_eq!(agree(&mut k), [Sync]);
-                    assert_eq!(answer(&mut k), [done.clone()]);
+                    assert_eq!(answer(&mut k), std::slice::from_ref(&done));
                 } else {
-                    assert_eq!(agree(&mut k), [done.clone()]);
+                    assert_eq!(agree(&mut k), std::slice::from_ref(&done));
                 }
                 assert_eq!(k.grid.asks_about_stale(), None);
             }
@@ -1628,6 +1628,61 @@ fn an_edit_after_the_question_about_old_results_asks_again() {
             [Save(xlsx)]
         );
     }
+}
+
+/// The same save went through without a question, so the one that is open is over. Answering it
+/// would save once more.
+#[test]
+fn a_save_that_needs_no_question_ends_the_open_one_about_the_same_file() {
+    use SheetEffect::{ExportCsv, Held, Save};
+    let (xlsx, here) = (LocalFormat::Xlsx, SheetId(1));
+    let save = (SheetInput::Save(xlsx), Save(xlsx));
+    let export = (SheetInput::ExportCsv(here), ExportCsv(here));
+    for ((input, done), (other, other_done)) in [(save.clone(), export.clone()), (export, save)] {
+        // The stale result is replaced by a plain value while the question is open.
+        let cleared = || {
+            let mut k = Keyboard::at(0, 0, false);
+            k.stale(true, true);
+            assert_eq!(k.send(input.clone()), [Held]);
+            k.enter("6");
+            k.edited(4, false);
+            assert_eq!(k.show("", None), []);
+            assert!(k.grid.asks_about_stale().is_some());
+            k
+        };
+        let mut k = cleared();
+        assert_eq!(k.send(input.clone()), std::slice::from_ref(&done));
+        assert_eq!(k.grid.asks_about_stale(), None);
+        assert_eq!(k.grid.agree_to_leave_out(&mut k.formula, k.date), []);
+        assert_eq!(k.grid.not_saved(), None);
+
+        // A question about another file is still one, and is answered once.
+        let mut k = cleared();
+        assert_eq!(k.send(other), std::slice::from_ref(&other_done));
+        assert!(k.grid.asks_about_stale().is_some());
+        assert_eq!(
+            k.grid.agree_to_leave_out(&mut k.formula, k.date),
+            std::slice::from_ref(&done)
+        );
+        assert_eq!(k.grid.agree_to_leave_out(&mut k.formula, k.date), []);
+    }
+}
+
+/// The notice goes by the newest that the worker has said, also if it could not describe the
+/// sheet after an edit.
+#[test]
+fn the_notice_about_old_results_follows_the_summary_when_the_view_failed() {
+    for stale in [true, false] {
+        let mut k = Keyboard::at(0, 0, false);
+        k.stale(!stale, !stale);
+        assert_eq!(k.grid.has_stale_results(), !stale);
+        k.enter("5");
+        k.edited(4, stale);
+        assert_eq!(k.fail_view(), []);
+        assert_eq!(k.grid.patch.as_ref().unwrap().recalc.stale, !stale);
+        assert_eq!(k.grid.has_stale_results(), stale);
+    }
+    assert!(!JadawelGridState::new().has_stale_results());
 }
 
 #[test]

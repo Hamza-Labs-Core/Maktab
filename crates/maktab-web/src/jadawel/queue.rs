@@ -974,6 +974,12 @@ impl JadawelGridState {
             SheetInput::Save(_) | SheetInput::ExportCsv(_) => {
                 let stale = self.holds_stale(&input);
                 if self.left_out(&input).is_empty() && stale.is_none() {
+                    // An open question about this very file is answered by it: nothing of
+                    // what it asked about is there any more. One about another file stays.
+                    let asked = &mut self.queue.asked_save;
+                    if asked.as_ref().is_some_and(|(save, _)| *save == input) {
+                        *asked = None;
+                    }
                     save_now(&input, out);
                 } else {
                     // Nothing the user typed is left out, and no result that may be out of
@@ -1011,6 +1017,19 @@ impl JadawelGridState {
         }
         self.queue.asked_save = Some((save, stale));
         self.queue.questions = self.queue.questions.wrapping_add(1);
+    }
+
+    /// Whether some results in the workbook may be out of date, for the notice above the sheet.
+    /// Without a current view the summary says it: every edit brings a new one.
+    pub fn has_stale_results(&self) -> bool {
+        let patch = self.patch.as_ref().map(|p| p.recalc.stale);
+        let summary = self.summary.as_ref().map(|s| s.recalc.stale);
+        if self.is_current() {
+            patch.or(summary)
+        } else {
+            summary.or(patch)
+        }
+        .unwrap_or(false)
     }
 
     /// The fingerprint of the workbook, if the file this input makes has results that may be

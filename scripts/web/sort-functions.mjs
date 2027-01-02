@@ -194,7 +194,10 @@ export function reorder(wasm, order) {
 }
 
 /** An order where each function is the one most like those just before it. */
-export function alikeOrder(wasm) {
+export const alikeOrder = wasm => alikeOrders(wasm, [0.6])[0];
+
+/** One such order for each of `powers`: how much less the code of a long function counts. */
+export function alikeOrders(wasm, powers) {
   const bodies = bodiesOf(wasm);
   // Each run of instructions that occurs: how long it is, and the functions that have it.
   const numbers = new Map(), long = [], having = [];
@@ -217,7 +220,11 @@ export function alikeOrder(wasm) {
     return [...runs];
   });
   // A long function has much in common with everything, so what it has counts for less.
-  const weight = runsOf.map(runs => (runs.reduce((sum, run) => sum + long[run], 0) + 20) ** 0.6);
+  const sizes = runsOf.map(runs => runs.reduce((sum, run) => sum + long[run], 0) + 20);
+  return powers.map(power => placed(bodies, runsOf, having, long, sizes.map(size => size ** power)));
+}
+
+function placed(bodies, runsOf, having, long, weight) {
 
   // For each function how much of it is in the window, which holds the last ones placed.
   const common = new Float64Array(bodies.length);
@@ -263,17 +270,20 @@ export function shortCallOrder(wasm, order) {
   return prefix.concat(order.filter(old => old >= slots));
 }
 
-/** The module with functions that look alike side by side, if that makes it smaller. */
-export function sortFunctions(wasm, warn = console.warn, keepShortCalls = false) {
+/** The module with functions that look alike side by side, if that makes it smaller. `large` is for
+    the largest worker: then a few such orders are tried, and the smallest module is taken. */
+export function sortFunctions(wasm, warn = console.warn, large = false) {
   if (!bodiesOf(wasm).length) return wasm;
   const packed = bytes => gzipSync(bytes, { level: 9 }).length;
-  const order = alikeOrder(wasm);
-  const sorted = checkedOrder(wasm, order);
-  let best = packed(sorted) < packed(wasm) ? sorted : wasm;
-  const short = keepShortCalls && shortCallOrder(wasm, order);
-  if (short) {
-    const candidate = checkedOrder(wasm, short);
-    if (packed(candidate) < packed(best)) best = candidate;
+  let best = wasm, size = packed(wasm);
+  const consider = order => {
+    const candidate = checkedOrder(wasm, order), now = packed(candidate);
+    if (now < size) [best, size] = [candidate, now];
+  };
+  for (const order of large ? alikeOrders(wasm, [0.6, 0.5, 0.75]) : [alikeOrder(wasm)]) {
+    consider(order);
+    const short = large && shortCallOrder(wasm, order);
+    if (short) consider(short);
   }
   if (best === wasm) warn("Warning: function sorting gave no gain in gzip size. Keeping the original module.");
   return best;
