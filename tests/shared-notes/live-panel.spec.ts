@@ -6585,7 +6585,8 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(bob);
   });
 
-  for(const lang of ["en","ar"]) await t.test("the copy of a tab that heard nothing names all that another one dismissed, in "+lang,{timeout:90000},async t=>{
+  for(const lang of ["en","ar"]) for(const settled of [false,true])
+  await t.test("the copy of a tab that heard nothing names all that another one dismissed"+(settled?" and put right":"")+", in "+lang,{timeout:90000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
     const {page:alice,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store}=server.rooms.get(id);
     server.grant(id,"dave","editor");
@@ -6593,9 +6594,15 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await saved(page);
     await allowDownloads(page);
     // Nothing reaches the room from here on, and the page does not take the connection for dead.
-    await page.evaluate(()=>{ WebSocket.prototype.send=()=>{}; WebSocket.prototype.close=()=>{}; });
+    // Or the room gets it, and only the page never hears that.
+    await page.evaluate(settled=>{
+      const send=WebSocket.prototype.send;
+      WebSocket.prototype.send=function(this:any,data:any){ if(settled) { this.onmessage=null; send.call(this,data); } };
+      WebSocket.prototype.close=()=>{};
+    },settled);
     for(const text of ["=7+9","=8+9"]) { await page.locator('[data-cell="6,8"]').click(); await page.keyboard.type(text); await page.keyboard.press("Enter"); }
     await t.waitFor(async()=>assert.equal((await kept(page)).length,2),{timeout:20000});
+    if(settled) await t.waitFor(()=>assert.equal(store.row.rev,rev+2),{timeout:20000});
     const path=await page.evaluate(()=>performance.getEntriesByType("resource").find(e=>e.name.includes("/live-journal."))!.name);
     // Both were dismissed in other tabs, and one of those has taken them out of the journal.
     const other=await page.context().newPage();
@@ -6608,7 +6615,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     },{id,target,path});
     await other.goto(server.origin+"/"+lang+"/jadawel?again#live/"+id);
     await saved(other);
-    await t.waitFor(async()=>assert.equal((await kept(other)).length,0),{timeout:20000});
+    await t.waitFor(async()=>assert.deepEqual([(await kept(other)).length,store.row.rev],[0,settled?rev+3:rev]),{timeout:20000});
     await other.close();
     await button(page,ar?"تسجيل الخروج":"Sign out").click();
     await button(page,ar?"حفظ نسخة منها أو تجاهلها":"Save a copy or discard them").click();
@@ -6617,7 +6624,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     const [copy]=await Promise.all([page.waitForEvent("download"),card.getByRole("button",{name:ar?"حفظ نسخة مستقلة":"Save a separate copy"}).click()]);
     const {pending=null,dismissed}=JSON.parse(readFileSync(await copy.path(),"utf8"));
     assert.deepEqual([pending,dismissed],[null,["=7+9","=8+9"].map(value=>({target,cell:"c:6:8",value}))]);
-    assert.equal(store.row.rev,rev);
+    assert.equal(store.row.rev,settled?rev+3:rev);
     await well(alice);
   });
 
