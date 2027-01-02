@@ -59,6 +59,8 @@ const WRONG={
   accountChanged:["Another account is signed in now. Nothing was shared. Check the account, then try again.",
     "سُجّل الدخول الآن بحساب آخر. لم تتم مشاركة أي شيء. تحقق من الحساب ثم أعد المحاولة."],
   whose:["Your account was still being checked. Nothing was shared. Try again.","كان حسابك لا يزال قيد التحقق. لم تتم مشاركة أي شيء. أعد المحاولة."],
+  reopened:["The panel was opened again meanwhile. Nothing was shared. Try again.","فُتحت اللوحة من جديد في هذه الأثناء. لم تتم مشاركة أي شيء. أعد المحاولة."],
+  turned:["The sign-in changed meanwhile. Try again.","تغيّر تسجيل الدخول في هذه الأثناء. أعد المحاولة."],
   unsent:["The document is not fully saved yet. Wait until it says “Saved”, then sign out.","لم يكتمل حفظ المستند بعد. انتظر حتى تظهر «تم الحفظ» ثم سجّل الخروج."],
   copy:["Save or discard your unsent edits first, then sign out.","احفظ تعديلاتك التي لم تُرسل أو تجاهلها أولًا، ثم سجّل الخروج."],
   draft:["Send or clear the comment you are writing, then sign out.","أرسل التعليق الذي تكتبه أو امسحه، ثم سجّل الخروج."],
@@ -267,8 +269,7 @@ export function mount({loro,wasm,recovery},launch) {
     try { say(); await fn(); }
     catch(error) {
       if(error.name==="AbortError") return;
-      const {message:code}=error;
-      if(code==="401") signed(false);
+      const code=codeOf(error);
       say(wrong(code),...code==="401"?[signin]:[]);
       // An owner can only invite an account that they can name.
       if(code==="403") api("/v1/live").then(({subject})=>message.append(" ",tr("Your account ID: ","معرّف حسابك: "),el("code",subject)),()=>{ signin.hidden=false; message.append(" ",signin); });
@@ -350,6 +351,23 @@ export function mount({loro,wasm,recovery},launch) {
     signin.hidden=now;
     if(companyRow) companyRow.hidden=now;
     equip();
+  }
+  // Several may ask at once who is here. What was asked first says nothing any more once a later
+  // question has its answer, in whatever order they arrive, also if the panel was opened again since.
+  let question=0, settled=0;
+  const latest=mine=>mine>=settled && !!(settled=mine);
+  /** A request of an opening that tells who is here as well. Its refusal keeps its place among the questions. */
+  async function numbered(fn) {
+    const asked=++question;
+    try { return await fn(); }
+    catch(error) { throw Object.assign(error,{asked}); }
+  }
+  /** What went wrong. With a 401 nobody is signed in, unless whoever asked later has heard otherwise. */
+  function codeOf({message:code,asked}) {
+    if(code!=="401") return code;
+    if(asked!==undefined && !latest(asked)) return "turned";
+    signed(false);
+    return code;
   }
   /** While the panel is `locked`, nothing else may begin. The button itself keeps the focus. A document
       that is covered cannot be used either, nor the tools that show it. */
@@ -1423,10 +1441,10 @@ export function mount({loro,wasm,recovery},launch) {
   const join=(id,info,before)=>inside(async()=>{
     // Only for what is said and shown when somebody else signs in later.
     before??=whoami();
-    info??=await roomInfo(id);
+    info??=await numbered(()=>roomInfo(id));
     let store;
     const refresh=(info,current)=>edits(info.role) || info.waiting?provision(id,info,current):projectionJournal(id,info,current);
-    try { store=await refresh(info); }
+    try { store=await numbered(()=>refresh(info)); }
     catch(error) {
       if(["401","403"].includes(error.message)) throw error;
       throw Error("journal");
@@ -1475,23 +1493,24 @@ export function mount({loro,wasm,recovery},launch) {
       return now===null?"out":now && mine.subject && now!==mine.subject?"other":code==="412"?"unproven":"unknown";
     }
   }
+  /** The last way back that was offered. */
+  let way=null;
   /** What is on the screen stays there to be read. The way back first asks who is signed in, and
       the words stay until it is open. */
   function again(id,...words) {
     let busy=false;
-    say(...words,signin,action(tr("Open the document again","فتح المستند من جديد"),async()=>{
+    way=action(tr("Open the document again","فتح المستند من جديد"),async()=>{
       if(busy || leaving) return;
       busy=true;
       try {
         await inside(async()=>{
-          if(await whoami()===null) throw Error("401");
+          await numbered(async()=>{ if(await whoami()===null) throw Error("401"); });
           await join(id);
         });
-      } catch(error) {
-        if(error.message==="401") signed(false);
-        again(id,wrong(error.message));
-      } finally { busy=false; }
-    }));
+      } catch(error) { again(id,wrong(codeOf(error))); }
+      finally { busy=false; }
+    });
+    say(...words,signin,way);
   }
   /** What was typed for the discussion and not sent. The words that a suggestion starts with are not. */
   const drafts=()=>[fresh,...[...entries.values()].map(answerOf)].filter(field=>field.value.trim()).concat(suggesting()?[change]:[]);
@@ -1837,46 +1856,61 @@ export function mount({loro,wasm,recovery},launch) {
   }
   /** `who` began this, and it is created for nobody else. `confirm` throws if what the server says
       now, or the page, no longer allows it. Nothing may be waited for between that and the upload.
-      `asks` is called right before each request that tells who is here. */
-  async function create(upload,who,confirm,asks) {
+      `asks` is called right before each request that tells who is here, and throws if the panel was
+      opened again since. `heard` is false if whoever asked later has an answer already. */
+  async function create(upload,who,confirm,asks,heard) {
+    const page=content.querySelector(".live-begin");
     // An older server takes no name. Then this is as close as it gets.
     if(confirm || !who.name) {
       let answer;
-      // Somebody else may have come with the window getting the focus. Then it is asked again.
-      for(let look;look!==looks;) {
-        look=looks;
-        asks?.();
+      // Somebody else may have come with the window getting the focus, or the panel has heard of them
+      // since. Then it is asked again.
+      for(;;) {
+        const look=looks;
+        asks();
         try { answer=await api("/v1/live"); }
-        catch(error) { if(look===looks) throw error; }
+        catch(error) {
+          if(look===looks) throw error;
+          continue;
+        }
+        if(look===looks && (confirm || heard(answer))) break;
       }
       if(confirm) confirm(answer);
       else if(!sameAccount(accountOf(answer),who)) throw Error("accountChanged");
     }
-    asks?.();
+    asks();
     const res=await fetch("/v1/live",{...upload,method:"POST",headers:{...upload.headers,...who.name && {"live-actor":who.name}},
       credentials:"same-origin",cache:"no-store",redirect:"error"});
     if(res.status===412) throw Error("accountChanged");
     if(!res.ok) throw Error(String(res.status));
     const {id}=await res.json();
+    // The panel was opened again meanwhile, and another document is open in it. That one stays.
+    if(session) {
+      const other=el("a",tr("Open it in a new tab","فتحه في علامة تبويب جديدة"));
+      Object.assign(other,{href:location.pathname+"#live/"+id,target:"_blank",rel:"noopener"});
+      return say(tr("The other document was shared as well.","تمت مشاركة المستند الآخر أيضًا."),other);
+    }
     // It exists from here on. Whatever happens now, there is a way to it.
     history.replaceState(null,"","#live/"+id);
     try { await join(id); }
     catch(error) {
-      const foreign=["403","404"].includes(error.message);
-      if(error.message==="401") signed(false);
+      const code=codeOf(error), foreign=["403","404"].includes(code), now=content.querySelector(".live-begin");
       if(foreign) signin.hidden=false;
-      content.replaceChildren();
+      // If the panel was opened again meanwhile, what it offers now belongs to who is here.
+      if(!now || now===page) content.replaceChildren();
       again(id,foreign?tr("The document was shared, but the account that is signed in now cannot open it. Sign in with the account that shared it.",
-        "تمت مشاركة المستند، لكن الحساب المسجّل الآن لا يستطيع فتحه. سجّل الدخول بالحساب الذي شاركه."):wrong(error.message));
+        "تمت مشاركة المستند، لكن الحساب المسجّل الآن لا يستطيع فتحه. سجّل الدخول بالحساب الذي شاركه."):
+        code==="turned"?tr("The document was shared, but the sign-in changed while it was being opened. Open it again with the account that shared it.",
+          "تمت مشاركة المستند، لكن تسجيل الدخول تغيّر أثناء فتحه. افتحه من جديد بالحساب الذي شاركه."):wrong(code));
     }
   }
-  async function shareVisible(found,who,asks) {
+  async function shareVisible(found,who,asks,heard) {
     let made;
     if(found.nodes) made=found;
     else try { made=await read(found.bytes,found.ending); }
     catch(error){ throw Error(error.message==="budget_exceeded"?"413":"unsupported"); }
     const {threads,...visible}=made;
-    await create({headers:{"content-type":"application/json"},body:JSON.stringify(visible)},who,undefined,asks);
+    await create({headers:{"content-type":"application/json"},body:JSON.stringify(visible)},who,undefined,asks,heard);
   }
   function localDownloads(app) {
     downloads.replaceChildren();
@@ -1903,10 +1937,6 @@ export function mount({loro,wasm,recovery},launch) {
     original.type="checkbox";
     // `owner` is the account that was last seen here, also while nobody is signed in.
     let offer, owner, loading=false;
-    // Several may ask at once who is here. What was asked first says nothing any more once a later
-    // question has its answer, in whatever order they arrive.
-    let question=0, settled=0;
-    const latest=mine=>mine>=settled && !!(settled=mine);
     function showOffer(found) {
       offer=found;
       original.checked=false;
@@ -1918,11 +1948,12 @@ export function mount({loro,wasm,recovery},launch) {
       if(!review.isConnected) notice.after(review);
     }
     /** What the answer to question `mine` says: who is here and what they may share, or with `out` that
-        nobody is signed in. False if a later question has its answer already, and then nothing changes.
+        nobody is signed in. False if a later question has its answer already, or if the panel was opened
+        again, and then nothing changes.
         Consent stays only with the account that gave it and with what was offered. */
     function learn(mine,answer,out=false) {
-      if(!latest(mine)) return false;
-      if(!start.isConnected || leaving) return true;
+      if(!start.isConnected || !latest(mine)) return false;
+      if(leaving) return true;
       const now=accountOf(answer), fresh=offered(answer);
       if(out || !sameAccount(now,owner) || !sameOffer(fresh,offer)) showOffer(fresh);
       owner=now??owner;
@@ -1943,16 +1974,19 @@ export function mount({loro,wasm,recovery},launch) {
       // The window got the focus meanwhile, and somebody else may be here with it.
       } while(look!==looks && start.isConnected && panel.open && !leaving);
       loading=false;
+      const now=accountOf(account), moved=!!owner && !!now && !sameAccount(now,owner), before=signedIn;
+      // This page is gone, but the way back to what was shared still depends on who is here.
+      if(!start.isConnected && !session && !leaving && (out || now) && latest(mine)) signed(!out);
       if(!start.isConnected || !panel.open || leaving) return;
       if(!out && !account) {
         if(mine>=settled && !offer) showOffer(null);
         return;
       }
-      const now=accountOf(account), moved=!!owner && !!now && !sameAccount(now,owner), before=signedIn;
       if(!learn(mine,account,out) || !out && !now) return;
-      // What was said about the account before is no longer true.
-      if(before===out) say();
-      if(moved) say(tr("Another account is signed in now. What you share from here on belongs to it.","سُجّل الدخول الآن بحساب آخر. ما تشاركه من الآن سيكون تابعًا له."));
+      // What was said about the account before is no longer true. A way back to a document stays.
+      const back=way?.isConnected?[way]:[];
+      if(before===out) say("",...back);
+      if(moved) say(tr("Another account is signed in now. What you share from here on belongs to it.","سُجّل الدخول الآن بحساب آخر. ما تشاركه من الآن سيكون تابعًا له."),...back);
     }
     /** Somebody began to share before the panel knew who they are. This finds out, and no more. */
     async function meet() {
@@ -1974,9 +2008,21 @@ export function mount({loro,wasm,recovery},launch) {
       const who=owner, had=offer, still=()=>offer===had && sameAccount(owner,who);
       let last;
       return run(who?()=>inside(async()=>{
-        try { return await fn(who,()=>{ last=++question; },answer=>learn(last,answer)); }
-        catch(error) {
+        try {
+          return await fn(who,()=>{
+            if(!start.isConnected) throw Error("reopened");
+            last=++question;
+          },answer=>learn(last,answer));
+        } catch(error) {
           const {message:code}=error;
+          // Whoever opened the panel again has a page of their own, and nothing here is about them.
+          if(!start.isConnected) {
+            const words=["401","accountChanged"].includes(code)?"reopened":code;
+            if(!session) throw Error(words);
+            // What is said about the document that is open by now stays.
+            toast(panel,wrong(words));
+            throw new DOMException("","AbortError");
+          }
           if(code!=="401" && code!=="accountChanged") throw error;
           if(code==="401" && learn(last,null,true)) throw error;
           // They are told, and the next try is a new decision. What somebody has agreed to since, for
@@ -2003,7 +2049,7 @@ export function mount({loro,wasm,recovery},launch) {
       return sharing(async(who,asks,heard)=>{
         const found=await source(given);
         if(!found) return;
-        if(!requested) return shareVisible(found,who,asks);
+        if(!requested) return shareVisible(found,who,asks,heard);
         const upload=await prepareOriginal(found,expected);
         // Recheck consent and the complete offer after everything else. Only passive discovery
         // swallows request errors. A failed upload check must still prompt sign-in or retry.
@@ -2037,7 +2083,7 @@ export function mount({loro,wasm,recovery},launch) {
         "تتم مشاركة نصوص المستند كله وخلاياه وأشكاله وملاحظاته. يمكن لكل من يحق له التعديل عرض سجله أيضًا.")),
       notice,
       ...globalThis.maktabLocalCopy?[action(tr("Share the open document","مشاركة المستند المفتوح"),share(current))]:[],
-      pick,...["nosos","jadawel","shara2e7","rosoom"].includes(app)?[action(tr("Start an empty one","بدء مستند فارغ"),sharing((who,asks)=>shareVisible(blank(app),who,asks)))]:[],signin,companyRow=companyLogin());
+      pick,...["nosos","jadawel","shara2e7","rosoom"].includes(app)?[action(tr("Start an empty one","بدء مستند فارغ"),sharing((who,asks,heard)=>shareVisible(blank(app),who,asks,heard)))]:[],signin,companyRow=companyLogin());
     companyRow.hidden=!!signedIn;
     discover();
     window.addEventListener("focus",discover);
@@ -2099,7 +2145,7 @@ export function mount({loro,wasm,recovery},launch) {
     title.textContent=label();
     const pass=input(tr("Passcode, if you were given one","رمز المرور إن أُعطيت واحدًا"),"password");
     content.append(pass,action(tr("Open the shared document","فتح المستند المشترك"),run(()=>inside(async()=>{
-      const {id,offered:more}=await api("/s/"+link[1],{password:pass.value});
+      const {id,offered:more}=await numbered(()=>api("/s/"+link[1],{password:pass.value}));
       pass.value="";
       await join(id);
       if(more) say(more==="editor"?tr("To edit, sign in and open the link again.","للتعديل، سجّل الدخول ثم افتح الرابط من جديد."):
@@ -2120,7 +2166,7 @@ export function mount({loro,wasm,recovery},launch) {
       let info;
       try {
         if(pending && await before===null) return recoverLogin();
-        info=await roomInfo(id);
+        info=await numbered(()=>roomInfo(id));
       }
       catch(error) {
         if(error.message==="401" && pending) return recoverLogin();

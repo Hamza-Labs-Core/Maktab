@@ -120,6 +120,34 @@ const noRetry=(page:Page)=>page.evaluate(()=>{
 });
 /** Nothing that a test calls a canary is in the panel, also not in a field. */
 const concealed=async(page:Page)=>assert.doesNotMatch(await page.locator("dialog.live-panel").evaluate(el=>el.textContent+[...el.querySelectorAll("input,textarea")].map(field=>(field as HTMLInputElement).value).join()),/canary/);
+/** Who is here, as the page hears it. Nothing that a test has to wait for is left to the clock. */
+function answersTo(page:Page) {
+  /** From now on every answer about who is here waits in the page, in the order of the questions. */
+  const hold=()=>page.evaluate(()=>{
+    const real=globalThis.fetch, state=globalThis as any, held:any[]=state.held=[];
+    state.open=()=>{ globalThis.fetch=real; };
+    globalThis.fetch=async(...request)=>{
+      if(String(request[0])!=="/v1/live" || (request[1]?.method??"GET")!=="GET") return real(...request);
+      const turn:any={}, go=new Promise<void>(resolve=>{ turn.go=resolve; });
+      held.push(turn);
+      const {ok,status,headers,...rest}=await real(...request).then(async answer=>({ok:answer.ok,status:answer.status,headers:answer.headers,body:await answer.json()}));
+      turn.ready=true;
+      await go;
+      // Nothing is left to read, so the page is done with it before the next task.
+      return {ok,status,headers,json:async()=>({...rest.body,...turn.formats && {originalUploadFormats:turn.formats}})} as Response;
+    };
+  });
+  /** So many were asked, and the server has answered the last one. */
+  const asked=(count:number)=>page.waitForFunction(count=>{ const {held}=globalThis as any; return held.length===count && held[count-1].ready; },count);
+  const give=(index:number,formats?:string[])=>page.evaluate(async([index,formats])=>{
+    const turn=(globalThis as any).held[index as number];
+    turn.formats=formats;
+    turn.go();
+    await new Promise(done=>setTimeout(done));
+  },[index,formats] as const);
+  const open=()=>page.evaluate(()=>{ (globalThis as any).open(); });
+  return {hold,asked,give,open};
+}
 /** Whether the browser would ask before this page is closed. */
 const warns=(page:Page)=>page.evaluate(()=>!window.dispatchEvent(new Event("beforeunload",{cancelable:true})));
 const button=(page:Page,name:string)=>page.locator("dialog").getByRole("button",{name,exact:true});
@@ -346,10 +374,11 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
         await page.unroute("**/v1/live");
       }
       await become("bella");
+      // What was refused does not wait for the lock, so nothing can be uploaded when it is free.
+      if(!known) await rooms(page,"shared","pending",0);
       await free();
       if(!known) {
-        // Long enough for an upload that had only waited for the lock.
-        await page.waitForTimeout(700);
+        await rooms(page,"exclusive","held",0);
         assert.equal(posts.length,sent);
         await send();
       }
@@ -427,16 +456,16 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     const owners=()=>[...server.rooms.values()].map(({store})=>store.row.policy.owner);
     /** The first question about the account from now on has its answer, and the page gets it when the
         test says so. All others are answered as always. */
-    const holdFirst=async(refusal?:number)=>{
+    const holdFirst=async()=>{
       const gate=Promise.withResolvers<void>(), ready=Promise.withResolvers<void>(), given=Promise.withResolvers<void>();
       let first=true;
       const turn=async(route:Route)=>{
         if(route.request().method()!=="GET" || !first) return route.fallback();
         first=false;
-        const response=refusal?undefined:await route.fetch();
+        const response=await route.fetch();
         ready.resolve();
         await gate.promise;
-        await route.fulfill(response?{response}:{status:refusal,json:{error:"login"}});
+        await route.fulfill({response});
         given.resolve();
       };
       await page.route("**/v1/live",turn);
@@ -444,22 +473,28 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     };
 
     // The answer to the first question is a no, and it comes after the panel has met Alice.
-    let held=await holdFirst(401);
+    const gate=answersTo(page);
+    await page.context().clearCookies();
+    await gate.hold();
     await page.locator("#liveShare").click();
-    await held.ready;
+    await gate.asked(1);
+    await become("alice");
     await input.setInputFiles(file);
+    await gate.asked(2);
+    await gate.give(1);
     await asked();
-    await held.give();
-    await page.waitForTimeout(300);
+    // The page is done with it when this returns.
+    await gate.give(0);
     await asked();
     assert.deepEqual([await original.count(),await out.count(),names.length],[1,1,0]);
+    await gate.open();
     await input.setInputFiles(file);
     await saved(page);
     assert.deepEqual(owners(),["alice"]);
 
     // Bella is here when the window gets the focus. The answer on its way was about Alice.
     await page.goto(server.origin+"/"+lang+"/nosos?again=1");
-    held=await holdFirst();
+    let held=await holdFirst();
     await page.locator("#liveShare").click();
     await held.ready;
     await become("bella");
@@ -504,30 +539,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     const become=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
     const focus=()=>page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
     const owners=()=>[...server.rooms.values()].map(({store})=>store.row.policy.owner);
-    /** From now on every answer about who is here waits in the page, in the order of the questions. */
-    const hold=()=>page.evaluate(()=>{
-      const real=globalThis.fetch, state=globalThis as any, held:any[]=state.held=[];
-      state.open=()=>{ globalThis.fetch=real; };
-      globalThis.fetch=async(...request)=>{
-        if(String(request[0])!=="/v1/live" || (request[1]?.method??"GET")!=="GET") return real(...request);
-        const turn:any={}, go=new Promise<void>(resolve=>{ turn.go=resolve; });
-        held.push(turn);
-        const {ok,status,headers,...rest}=await real(...request).then(async answer=>({ok:answer.ok,status:answer.status,headers:answer.headers,body:await answer.json()}));
-        turn.ready=true;
-        await go;
-        // Nothing is left to read, so the page is done with it before the next task.
-        return {ok,status,headers,json:async()=>({...rest.body,...turn.formats && {originalUploadFormats:turn.formats}})} as Response;
-      };
-    });
-    /** So many were asked, and the server has answered the last one. */
-    const asked=(count:number)=>page.waitForFunction(count=>{ const {held}=globalThis as any; return held.length===count && held[count-1].ready; },count);
-    const give=(index:number,formats?:string[])=>page.evaluate(async([index,formats])=>{
-      const turn=(globalThis as any).held[index as number];
-      turn.formats=formats;
-      turn.go();
-      await new Promise(done=>setTimeout(done));
-    },[index,formats] as const);
-    const open=()=>page.evaluate(()=>{ (globalThis as any).open(); });
+    const {hold,asked,give,open}=answersTo(page);
     const ready=async()=>{
       await become("alice");
       await page.goto(server.origin+"/"+lang+"/nosos?again="+Math.random());
@@ -694,6 +706,189 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await input.setInputFiles(file);
     await saved(page);
     assert.deepEqual([posts.slice(sent),owners().slice(count)],[["application/octet-stream"],["bella"]]);
+    await well(page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("an older question or an older page of the panel decides nothing any more, in "+lang,{timeout:240000},async t=>{
+    const {server,person,well}=await setup(t,browser), ar=lang==="ar";
+    // Two people with one subject, each from another provider.
+    server.call("bella","alice");
+    const page=await person("alice",lang), file=fixture("Loom Yard.docx"), input=page.locator('dialog input[type="file"]'), posts:string[]=[];
+    page.on("request",req=>{ if(req.url()===server.origin+"/v1/live" && req.method()==="POST") posts.push(req.headers()["content-type"]); });
+    const original=page.getByRole("checkbox",{name:ar?/الملف الأصلي/:/original file/i}), out=button(page,ar?"تسجيل الخروج":"Sign out");
+    const empty=button(page,ar?"بدء مستند فارغ":"Start an empty one"), back=button(page,ar?"فتح المستند من جديد":"Open the document again");
+    const said=(en:string,arabic:string)=>page.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const moved=()=>said("What you share from here on belongs to it.","ما تشاركه من الآن سيكون تابعًا له.");
+    const reopened=()=>said("The panel was opened again meanwhile. Nothing was shared.","فُتحت اللوحة من جديد في هذه الأثناء. لم تتم مشاركة أي شيء.");
+    const become=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const focus=()=>page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+    const owners=()=>[...server.rooms.values()].map(({store})=>store.row.policy.owner);
+    const {hold,asked,give,open}=answersTo(page);
+    const send=(how:string)=>how==="empty"?empty.click():input.setInputFiles(file);
+    const ready=async()=>{
+      await become("alice");
+      await page.goto(server.origin+"/"+lang+"/nosos?again="+Math.random());
+      await begin(page);
+    };
+    const shut=async()=>{ await page.keyboard.press("Escape"); await page.locator("dialog.live-panel").waitFor({state:"hidden"}); };
+    /** The next requests like this one are refused, when the test says so. */
+    const refuse=async(path:string,status:number)=>{
+      const arrived=Promise.withResolvers<void>(), gate=Promise.withResolvers<void>();
+      const turn=async(route:Route)=>{
+        if(route.request().method()!=="POST") return route.fallback();
+        arrived.resolve();
+        await gate.promise;
+        await route.fulfill({status,json:{error:status===401?"login":"actor"}});
+      };
+      await page.route(path,turn);
+      return {arrived:arrived.promise,now:()=>gate.resolve(),end:()=>page.unroute(path,turn)};
+    };
+
+    // A server that names nobody. The upload has asked for the last time while Alice was here, and the
+    // panel has heard of Carol before that answer arrives. It would be Carol's document.
+    server.older(true);
+    for(const how of ["visible","empty"]) {
+      await ready();
+      await hold();
+      const before=owners().length, sent=posts.length;
+      await focus();
+      await asked(1);
+      await send(how);
+      await asked(2);
+      await focus();
+      await give(1);
+      await asked(3);
+      await become("carol");
+      await give(0);
+      await asked(4);
+      await give(3);
+      await moved();
+      await original.check();
+      await give(2);
+      // The answer about Alice was not the newest, so the upload asks again, and is told of Carol.
+      await asked(5);
+      assert.deepEqual([posts.length,owners().length],[sent,before]);
+      await give(4);
+      await asked(6);
+      await give(5);
+      await said("Another account is signed in now. Nothing was shared.","سُجّل الدخول الآن بحساب آخر. لم تتم مشاركة أي شيء.");
+      assert.deepEqual([await original.isChecked(),await out.count(),posts.length,owners().length],[true,1,sent,before]);
+      await open();
+      await original.uncheck();
+      await send(how);
+      await saved(page);
+      assert.deepEqual([posts.slice(sent),owners().slice(before)],[["application/json"],["carol"]]);
+    }
+
+    // The panel is opened again before the upload has its last answer. Then it does not begin any more.
+    {
+      await ready();
+      await hold();
+      const before=owners().length, sent=posts.length;
+      await send("visible");
+      await asked(1);
+      await shut();
+      await page.locator("#liveShare").click();
+      await asked(2);
+      await give(1);
+      await original.check();
+      await give(0);
+      await reopened();
+      assert.deepEqual([await original.isChecked(),await out.count(),posts.length,owners().length],[true,1,sent,before]);
+      await open();
+    }
+    server.older(false);
+
+    // Alice closes the panel while her upload is on its way, and Bella opens it. What the server
+    // refuses then was not hers.
+    for(const how of ["visible","empty","original"]) for(const status of [401,412]) {
+      await ready();
+      if(how==="original") await original.check();
+      const before=owners().length, late=await refuse("**/v1/live",status);
+      await send(how);
+      await late.arrived;
+      await shut();
+      await become("bella");
+      await begin(page);
+      await out.waitFor();
+      await original.check();
+      late.now();
+      await reopened();
+      assert.deepEqual([await original.isChecked(),await out.count(),owners().length],[true,1,before]);
+      await late.end();
+      await send("original");
+      await saved(page);
+      assert.deepEqual(owners().slice(before),["bella"]);
+    }
+
+    // The document exists, and the panel hears of Bella while it is being opened for Alice.
+    for(const how of ["visible","empty"]) {
+      await ready();
+      const before=owners().length, sent=posts.length;
+      let late=await refuse("**/recovery/key",401);
+      await send(how);
+      await late.arrived;
+      await become("bella");
+      await focus();
+      await moved();
+      late.now();
+      await said("The document was shared, but the sign-in changed while it was being opened.","تمت مشاركة المستند، لكن تسجيل الدخول تغيّر أثناء فتحه.");
+      assert.deepEqual([await out.count(),await back.count(),owners().slice(before)],[1,1,["alice"]]);
+      assert.match(page.url(),/#live\//);
+      await late.end();
+
+      // Bella may not open it, and the way to it stays.
+      await back.click();
+      await said("You have no access to this document.","لا تملك صلاحية الوصول إلى هذا المستند.");
+      assert.deepEqual([await out.count(),await back.count()],[1,1]);
+
+      // The same for the next try: the panel was opened again and knows who is here.
+      await become("alice");
+      late=await refuse("**/recovery/key",401);
+      await back.click();
+      await late.arrived;
+      await shut();
+      await begin(page);
+      await original.check();
+      late.now();
+      await said("The sign-in changed meanwhile. Try again.","تغيّر تسجيل الدخول في هذه الأثناء. أعد المحاولة.");
+      assert.deepEqual([await original.isChecked(),await out.count(),await back.count()],[true,1,1]);
+      await late.end();
+
+      // Nobody has been here since this one. It counts, and the way stays also when Alice is back.
+      await page.context().clearCookies();
+      await back.click();
+      await said("Sign in, then try again.","سجّل الدخول ثم أعد المحاولة.");
+      assert.deepEqual([await out.count(),await back.count()],[0,1]);
+      await become("alice");
+      await focus();
+      await out.waitFor();
+      assert.equal(await back.count(),1);
+      await back.click();
+      await saved(page);
+      assert.deepEqual([posts.length,owners().slice(before)],[sent+1,["alice"]]);
+    }
+
+    // The upload arrives after all, when the panel has another document open. That one stays, and
+    // there is a way to the other.
+    {
+      await ready();
+      const before=owners().length, arrived=Promise.withResolvers<void>(), gate=Promise.withResolvers<void>();
+      server.beforeCreate(async()=>{ arrived.resolve(); await gate.promise; return "alice"; });
+      await send("visible");
+      await arrived.promise;
+      await shut();
+      await begin(page);
+      await send("empty");
+      await saved(page);
+      const url=page.url();
+      gate.resolve();
+      await said("The other document was shared as well.","تمت مشاركة المستند الآخر أيضًا.");
+      const other=await page.locator(".live-message a").getAttribute("href"), ids=[...server.rooms.keys()].slice(before);
+      assert.equal(page.url(),url);
+      assert.equal(ids.length,2);
+      assert.deepEqual([url,other].map(path=>path!.split("#live/")[1]),ids);
+    }
     await well(page);
   });
 
