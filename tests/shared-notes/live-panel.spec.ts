@@ -5431,14 +5431,19 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await saved(page);
     await t.waitFor(()=>assert.equal(here().length,1));
 
-    // If the newer one comes to nothing, the older one still opens the document.
+    // If the newer one comes to nothing, the older one has ended all the same. What was said stays, and so does the
+    // way to try again.
     old=await hold();
     await anew(page,url);
     await old.there;
     await page.route("**/v1/live/"+id+"/"+leaf,route=>route.fulfill({status:503,json:{}}),{times:1});
     await retry.click();
     await page.waitForFunction(()=>document.querySelector(".live-message")?.textContent);
+    const told=await page.locator(".live-message").textContent();
     await old.give();
+    await page.waitForTimeout(500);
+    assert.deepEqual([await page.locator(".live-message").textContent(),await page.locator(".live-tools").count()],[told,0]);
+    await retry.click();
     await saved(page);
     await page.locator('td[data-cell="40,7"]').filter({hasText:/^5$/}).waitFor();
     await well(alice,page);
