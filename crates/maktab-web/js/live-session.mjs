@@ -517,14 +517,17 @@ export class Session {
       now. And what was to put a cell right is not sent either. So what that was about is noted as it was
       before: the room has that already. Nothing else that is in the copy is ever written by this. Another tab can have
       taken the row out already, and this one has not heard of it. Then the note says what was dismissed, and
-      what became of the rest stays as it is there. That can be settled by now. Then the copy only says so. */
+      what became of the rest stays as it is there. That can be settled by now, also for some of the cells only. Then
+      the copy only says so, and that is never opened again. Fails if the row or a note of one of these cannot be
+      read: then nobody knows what was dismissed of it, and nothing goes. What else cannot be read does not matter. */
   async leftover(entries,rows,notes,sealed=false) {
     const found=new Map(), said=id=>found.get(id)??notes.get(id);
     for(const item of entries) {
-      const {op}=item, row=op && rows.find(({key})=>key===item.key)?.value, mine=!!row?.op && numbered(row)===numbered(item);
+      const {op}=item, at=op && rows.find(({key})=>key===item.key), row=at?.value, mine=!!row?.op && numbered(row)===numbered(item);
+      if(at && !row || op?.op_id && notes.get(op.op_id)?.unread) throw Error("unread");
       if(mine && row.gone) item.gone=[...new Set([...item.gone??[],...row.gone])];
       const old=op?.op_id && said(op.op_id), known=old?.late?.gone??[];
-      const heard=op?[...known,...this.heard(op,rows,notes)]:[];
+      const {open:waits,settled}=op?this.heard(op,rows,notes):{open:[],settled:[]}, heard=[...known,...waits,...settled];
       if(heard.length) item.gone=[...new Set([...item.gone??[],...heard])];
       // Without a number it was never sent. What the room has is put right in the step that notes that.
       if(!op?.op_id || !item.gone?.length || mine && row.arrived) continue;
@@ -532,30 +535,36 @@ export class Session {
       // What another tab has decided stays decided. If the room has the edit, only what the note still names is open.
       const decided=!!old?.from && !old.sealed && !item.mends;
       this.loro??=await this.load();
-      const former=this.former(mine?row:item,notes);
+      const former=this.former(mine?row:item,notes), still=[...known,...waits,...mine?row.gone??[]:[]];
+      if([...notes.values()].some(({from,unread})=>unread && former.includes(from))) throw Error("unread");
       let own;
       // The room cannot read it either.
       try { own=item.mends?.[0]??this.span(op); } catch { continue; }
-      const open=!!item.mends || !!item.tried || !!item.sent || mine && !!row.tried || !!old?.open, gone=decided && old.there?known:item.gone;
-      found.set(op.op_id,{from:own,into:decided?old.into??null:null,...(item.mends || decided && old.there) && {there:true},...open && {open},...sealed && !decided && {sealed},...old?.told && {told:old.told},
+      const open=!!item.mends || !!item.tried || !!item.sent || mine && !!row.tried || !!old?.open;
+      // If the room has the edit, only what its note still names is open, also if another copy has it already.
+      const there=!!old?.there, gone=there && !item.mends?known:item.gone.filter(one=>still.includes(one) || !settled.includes(one));
+      if(!gone.length) continue;
+      found.set(op.op_id,{from:own,into:decided || there?old.into??null:null,...(item.mends || there) && {there:true},...open && {open},...sealed && !decided && {sealed},...old?.told && {told:old.told},
         late:{base:op.base.vector,gone,mends:apart(...old?.late?.mends??[],...item.mends?.slice(1)??[],...former)}});
       for(const [id,{late,from}] of notes) if(late && former.includes(from)) {
         const {late:now,...one}=said(id);
-        found.set(id,{...one,late:{...now,gone:[...new Set([...now.gone,...item.gone])],mends:apart(...now.mends,...former,own)}});
+        found.set(id,{...one,late:{...now,gone:[...new Set([...now.gone,...gone.filter(cell=>!one.told?.gone.includes(cell))])],mends:apart(...now.mends,...former,own)}});
       }
     }
     return [...found].map(([id,note])=>({...note,id}));
   }
   /** Which cells of an edit were dismissed, by all that the journal says. That can be settled already, and the
-      edit can have become another one before, which then has what was dismissed after that. */
+      edit can have become another one before, which then has what was dismissed after that. What is `settled` needs
+      nothing any more, unless it is `open` as well. */
   heard(op,rows,notes) {
-    const own=op.peer+":"+op.counter, all=[...rows.filter(({value})=>value.op && value.gone && value.was?.includes(own)).map(({value})=>value.gone)];
-    for(const [id,{late,told}] of notes) {
-      if(told && (id===op.op_id || told.was.includes(own))) all.push(told.gone);
-      if(late?.mends?.some(from=>numbers(from)===own)) all.push(late.gone);
+    const own=op.peer+":"+op.counter, open=new Set(rows.filter(({value})=>value?.op && value.gone && value.was?.includes(own)).flatMap(({value})=>value.gone)), settled=new Set();
+    for(const [id,{late,told,there}] of notes) {
+      // Without `there` nobody knows whether it can still arrive.
+      if(told && (id===op.op_id || told.was.includes(own))) for(const one of told.gone) (there?settled:open).add(one);
+      if(late?.mends?.some(from=>numbers(from)===own)) for(const one of late.gone) open.add(one);
     }
-    const cells=new Set(all.flat());
-    return intentsOf(op).filter(({kind})=>kind==="set_attr").map(({id,key})=>spot({target:id,cell:key})).filter(one=>cells.has(one));
+    const cells=intentsOf(op).filter(({kind})=>kind==="set_attr").map(({id,key})=>spot({target:id,cell:key}));
+    return {open:cells.filter(one=>open.has(one)),settled:cells.filter(one=>settled.has(one))};
   }
   /** Include the surrounding words when one insertion spans several operations. */
   preview() {

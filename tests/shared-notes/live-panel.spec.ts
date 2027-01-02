@@ -4826,8 +4826,8 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     }
     await deny(403,actor);
     assert.match(await alert.innerText(),/no access/);
-    // Only that mark stays, and it says nothing.
-    assert.deepEqual(await counts(),[0,0,1]);
+    // Only that mark stays, and one that the journal has ended. They say nothing.
+    assert.deepEqual(await counts(),[0,0,2]);
     await deny(401);
     assert.match(await alert.innerText(),/Sign in, then try again/);
     await page.addInitScript(()=>{ IDBFactory.prototype.open=()=>{ throw new DOMException("unavailable","SecurityError"); }; });

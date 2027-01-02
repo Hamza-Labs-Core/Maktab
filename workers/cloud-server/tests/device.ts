@@ -39,7 +39,10 @@ class Transaction {
       try { next.request.result=next.answer(); }
       catch(error) {
         this.error=next.request.error=error;
-        next.request.onerror?.({target:next.request});
+        let handled=false;
+        next.request.onerror?.({target:next.request,preventDefault(){ handled=true; },stopPropagation(){}});
+        // Then the rest of it goes on, as in a browser.
+        if(handled) { this.error=null; continue; }
         this.state="aborted";
         break;
       }
