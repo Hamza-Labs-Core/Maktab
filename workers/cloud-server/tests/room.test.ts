@@ -853,6 +853,34 @@ async function watched(net:any) {
     return [...new Set([...screen,...history].filter(value=>typeof value==="string"))].sort();
   }};
 }
+/** All that a cell was in any revision of the room, and what its conflicts tell about it, in their order. */
+async function everywhere(net:any,target:string,cell:string) {
+  const model:any=new Model(loro,{id:net.id,peer:2,bytes:net.store.blobs.get(0)}), then:any[]=[];
+  for(const {update} of net.store.entries) if(update) { model.take(new Uint8Array(update)); then.push(model.get(target).attrs[cell]); }
+  const answer=await net.http("alice","/v1/live/"+net.id+"/conflicts");
+  assert.equal(answer.status,200);
+  const told=(await answer.json()).cellConflicts.filter((one:any)=>one.target===target && one.cell===cell).map(({lost,kept}:any)=>[lost,kept]);
+  return {then,told};
+}
+/** The first tab has sent `=2`, and the second one dismisses it before the room has it. `deliver` brings it
+    there. */
+async function underway(t:any) {
+  const all=await adopted(t,{sent:false,open:true}), {net,first,newest,second}=all, held:Uint8Array[]=[];
+  const normal=(path:string,protocol:string)=>first.socketEnd=net.open("bob",path,protocol);
+  let end:any, send:any;
+  first.open=(path:string,protocol:string)=>{
+    end=normal(path,protocol);
+    send=end.send.bind(end);
+    let greeted=false;
+    end.send=(data:Uint8Array)=>{ if(greeted) held.push(data); else send(data); greeted=true; };
+    return end;
+  };
+  first.socketEnd.close(1006);
+  await net.settle(()=>held.length>1);
+  first.open=normal;
+  await second.dismiss(newest.again);
+  return {...all,normal,deliver:()=>{ end.send=send; for(const data of held) send(data); }};
+}
 const nothing=(b:any)=>assert.deepEqual([b.status,b.claims.size,b.refused.size,b.owed.length,b.outbox.length,b.journal.entries.size],["saved",0,0,0,0,0]);
 
 for(const sent of [true,false]) test("what was dismissed does not come back from a tab that was closed before it heard, "+(sent?"after":"before")+" the room had it",async t=>{
@@ -1097,26 +1125,120 @@ test("a tab does not send an edit that could have been dismissed if nobody knows
 });
 
 test("what was on its way already when it was dismissed is put right",async t=>{
-  const {net,first,target,id,newest,journal,second}=await adopted(t,{sent:false,open:true}), held:Uint8Array[]=[];
-  let end:any, send:any;
-  first.open=(path:string,protocol:string)=>{
-    end=first.socketEnd=net.open("bob",path,protocol);
-    send=end.send.bind(end);
-    let greeted=false;
-    end.send=(data:Uint8Array)=>{ if(greeted) held.push(data); else send(data); greeted=true; };
-    return end;
-  };
-  first.socketEnd.close(1006);
-  await net.settle(()=>held.length>1);
-  first.open=(path:string,protocol:string)=>first.socketEnd=net.open("bob",path,protocol);
-  await second.dismiss(newest.again);
-  end.send=send;
-  for(const data of held) send(data);
+  const {net,first,target,id,journal,deliver}=await underway(t);
+  deliver();
   await net.settle(()=>first.synced && !first.outbox.length && !first.unsaved && net.store.row.rev===3);
   assert.deepEqual(await stands(net,target,"c:5:0"),["=1"]);
   await first.newer(id);
   nothing(first);
   assert.equal(journal.entries.size,0);
+  assert.deepEqual(await everywhere(net,target,"c:5:0"),{then:["=1","=2","=1"],told:[]});
+});
+
+for(const tried of [false,true]) test("what puts a dismissed value right never goes over what somebody wrote since, if it "+(tried?"may have been":"was not")+" sent before",async t=>{
+  const {net,first,target,id,journal,normal,deliver}=await underway(t), {alice}=await watched(net);
+  // It is made as soon as the room has the dismissed value, and does not get there.
+  first.open=(path:string,protocol:string)=>{
+    if(!tried) net.down.add("bob");
+    const end=normal(path,protocol), send=end.send.bind(end);
+    let greeted=false;
+    end.send=(data:Uint8Array)=>{ if(!greeted) send(data); greeted=true; };
+    return end;
+  };
+  deliver();
+  const waits=()=>[...journal.entries.values()].filter(({mends,arrived})=>mends && !arrived);
+  await net.settle(()=>alice.rev===2 && waits().length===1 && !!waits()[0].tried===tried);
+  assert.equal(net.store.row.rev,2);
+  alice.edit((m:any)=>m.set(target,{"c:5:0":"=9"}));
+  await net.settle(()=>alice.status==="saved" && net.store.row.rev===3);
+  first.open=normal;
+  net.online(first);
+  first.socketEnd?.close(1006);
+  await net.settle(()=>first.synced && !first.outbox.length && !first.unsaved && !waits().length);
+  await first.newer(id);
+  nothing(first);
+  // Not for one revision. One that was sent before can still arrive, and has lost already.
+  const {then,told}=await everywhere(net,target,"c:5:0");
+  assert.deepEqual(then,["=1","=2",...Array(tried?2:1).fill("=9")]);
+  assert.deepEqual(told,tried?[["=1","=9"]]:[]);
+  assert.deepEqual([first.view.get(target).attrs["c:5:0"],alice.view.get(target).attrs["c:5:0"]],["=9","=9"]);
+});
+
+test("what puts a dismissed value right is over once the room has it, also if the server's copy of the journal cannot be changed",async t=>{
+  const {net,first,target,id,journal,second,deliver}=await underway(t);
+  let away=true;
+  Object.assign(journal,{erase:async(key:number,value:any)=>{ if(away) throw Error("503"); await journal.remove(key,value); }});
+  deliver();
+  await net.settle(()=>first.synced && !first.outbox.length && !first.unsaved && net.store.row.rev===3);
+  await first.newer(id);
+  // The rows stay until the copy has let go of them, and say that nothing waits in them.
+  const rows=[...journal.entries.values()];
+  assert.ok(rows.some(({mends})=>mends) && rows.every(({arrived,over})=>arrived && over.length===0));
+  first.stop(); second.stop();
+  away=false;
+  const b=net.join("bob",{journal});
+  await net.settle(()=>b.synced && !journal.entries.size);
+  nothing(b);
+  assert.equal(net.store.row.rev,3);
+  assert.deepEqual((await everywhere(net,target,"c:5:0")).then,["=1","=2","=1"]);
+});
+
+test("what a tab writes on top of an edit that was dismissed and cleaned up goes out without it, also if that tab is closed first",async t=>{
+  const {net,first,target,newest,journal,second,reopen}=await adopted(t,{sent:false,open:true}), {got}=await watched(net), {rev}=net.store.row;
+  await second.dismiss(newest.again);
+  nothing(await reopen());
+  assert.equal(journal.entries.size,0);
+  // This one is offline and has heard of none of that.
+  net.offline(first);
+  await net.settle(()=>!first.synced);
+  first.edit((m:any)=>m.set(target,{"c:9:0":"on top"}));
+  await first.writing;
+  first.stop();
+  net.online(first);
+  assert.equal(journal.entries.size,1);
+  const b=net.join("bob",{journal});
+  await net.settle(()=>b.synced && !b.outbox.length && !journal.entries.size);
+  nothing(b);
+  assert.deepEqual([net.store.row.rev,await stands(net,target,"c:5:0","c:9:0")],[rev+1,["=1","on top"]]);
+  assert.deepEqual([got("c:5:0"),await everywhere(net,target,"c:5:0")],[["=1"],{then:["=1","=1"],told:[]}]);
+});
+
+test("edits of two tabs that came back in another order go out in the one in which they were written",async t=>{
+  const net=await open("jadawel");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const journal=new MemoryJournal(), first=unheard(net,journal);
+  await net.settle(()=>first.synced);
+  const target=at(first,"s1").id, cells=["c:5:0","c:6:0","c:7:0"];
+  for(const cell of cells.slice(0,2)) first.edit((m:any)=>m.set(target,{[cell]:"first"}));
+  await first.writing;
+  const second=unheard(net,journal);
+  await net.settle(()=>second.synced && second.outbox.length===2 && second.outbox.every(({fresh}:any)=>fresh));
+  second.edit((m:any)=>m.set(target,{"c:5:0":"second","c:7:0":"second"}));
+  await second.writing;
+  first.stop(); second.stop();
+  // As if only the last one was left here, and the server's copy had the others.
+  const [one,two,three]=journal.entries.values();
+  assert.notEqual(one.op.peer,three.op.peer);
+  journal.entries=new Map([[3,three],[4,two],[5,one]]);
+  const b=net.join("bob",{journal});
+  await net.settle(()=>b.status==="conflict" || b.synced && !b.outbox.length && net.store.row.rev===3);
+  nothing(b);
+  assert.deepEqual(net.store.entries.map(({id})=>id),[one,two,three].map(({op})=>op.op_id));
+  assert.deepEqual(await stands(net,target,...cells),["second","first","second"]);
+  assert.deepEqual(await everywhere(net,target,"c:5:0"),{then:["first","first","second"],told:[]});
+});
+
+test("an older value that came back behind a newer one is not asked for instead of it",async t=>{
+  const {net,journal,second,older,id,newest}=await adopted(t,{sent:true});
+  second.stop();
+  const [one,two]=[...journal.entries.values()];
+  assert.equal(one.over[0].again,older.again);
+  delete two.over[0].refused;
+  journal.entries=new Map([[2,two],[3,one]]);
+  const b=net.join("bob",{journal});
+  await net.settle(()=>b.synced);
+  assert.deepEqual([b.claims.get(id).again,b.refused.size],[newest.again,0]);
 });
 
 test("a copy of the journal on the server does not bring back what was dismissed",async t=>{

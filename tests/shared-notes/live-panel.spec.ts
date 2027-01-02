@@ -5837,6 +5837,62 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(bob);
   });
 
+  for(const lang of ["en","ar"]) await t.test("edits come back from the server's copy all at once, and go out in the order in which they were written, in "+lang,{timeout:90000},async t=>{
+    const {server,person,share,well}=await setup(t,browser);
+    const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store}=server.rooms.get(id);
+    await first.close();
+    for(const name of ["dave","bob"]) server.grant(id,name,"editor");
+    const page=await person("dave",lang,"jadawel","#live/"+id), bob=await person("bob",lang,"jadawel","#live/"+id);
+    for(const p of [page,bob]) await saved(p);
+    const cell=(p:Page,at:string)=>p.locator('[data-cell="'+at+'"]'), {rev}=store.row;
+    server.offline("dave");
+    await page.locator('output[data-state="offline"]').waitFor();
+    for(const [at,text] of [["6,8","the earlier one"],["7,8","the later one"]]) { await cell(page,at).click(); await page.keyboard.type(text); await page.keyboard.press("Enter"); }
+    await t.waitFor(async()=>assert.equal((await kept(page)).length,2),{timeout:20000});
+    const path=await page.evaluate(()=>performance.getEntriesByType("resource").find(e=>e.name.includes("/live-journal."))!.name);
+    await page.goto(server.origin+"/"+lang+"/jadawel?closed");
+    server.online("dave");
+    const counts=await page.evaluate(async({id,path})=>{
+      const {provision}=await import(path), info=await (await fetch("/v1/live/"+id+"/room")).json();
+      // What a device can lose by itself, without a word about it.
+      const lose=(all:boolean)=>new Promise<void>((ok,fail)=>{
+        const opening=indexedDB.open("maktab-live");
+        opening.onerror=()=>fail(opening.error);
+        opening.onsuccess=()=>{
+          const db=opening.result, tx=db.transaction("edits","readwrite"), edits=tx.objectStore("edits"), keys=edits.getAllKeys();
+          keys.onsuccess=()=>{ for(const key of all?keys.result:keys.result.slice(0,1)) edits.delete(key); };
+          tx.oncomplete=()=>{ db.close(); ok(); };
+          tx.onabort=()=>fail(tx.error);
+        };
+      });
+      const rows=async()=>{ const store=await provision(id,info), {length}=await store.list(); store.close(); return length; };
+      const before=await provision(id,info);
+      before.schedule();
+      while(!(await (await fetch("/v1/live/"+id+"/recovery")).json()).branches.length) await new Promise(go=>setTimeout(go,50));
+      before.close();
+      await lose(true);
+      // The second of them cannot be written. Then the first one is not here either.
+      const add=IDBObjectStore.prototype.add;
+      let adds=0;
+      IDBObjectStore.prototype.add=function(...args){ if(this.name==="edits" && ++adds===2) throw new DOMException("full","QuotaExceededError"); return add.apply(this,args); };
+      const broken=await rows();
+      IDBObjectStore.prototype.add=add;
+      const whole=await rows();
+      await lose(false);
+      return [adds,broken,whole];
+    },{id,path});
+    assert.deepEqual(counts,[2,0,2]);
+    // Only the later one is left here, so the earlier one comes back behind it.
+    assert.equal((await kept(page)).length,1);
+    await page.goto(server.origin+"/"+lang+"/jadawel?again#live/"+id);
+    await saved(page);
+    for(const p of [page,bob]) for(const [at,text] of [["6,8","the earlier one"],["7,8","the later one"]]) await cell(p,at).getByText(text,{exact:true}).waitFor();
+    assert.equal(store.row.rev,rev+2);
+    assert.deepEqual(store.entries.slice(-2).map(({update}:any)=>/the (earlier|later) one/.exec(Buffer.from(update).toString("latin1"))?.[1]),["earlier","later"]);
+    await t.waitFor(async()=>assert.deepEqual(await kept(page),[]),{timeout:20000});
+    await well(bob);
+  });
+
   for(const lang of ["en","ar"]) await t.test("what one tab asks for again stays so when another one dismisses the rest, in "+lang,{timeout:90000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
     const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx"));
