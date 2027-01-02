@@ -3,14 +3,16 @@
 import nodeTest, { after, before, type TestContext } from "node:test";
 import { strict as assert } from "node:assert";
 import { execFileSync, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
-import type { IncomingHttpHeaders } from "node:http";
-import { request } from "node:https";
-import { connect, type Socket } from "node:net";
+import type { IncomingHttpHeaders, ServerResponse } from "node:http";
+import { createServer as createSite, request } from "node:https";
+import { connect, type AddressInfo, type Socket } from "node:net";
 import { join } from "node:path";
 import { createServer } from "node:tls";
 import { fileURLToPath } from "node:url";
+import { inspect } from "node:util";
 import { chromium } from "playwright";
 import type { BrowserContext, Page } from "playwright";
 
@@ -24,29 +26,58 @@ const SESSION_COOKIE = "__Host-maktab_session", FLOW_COOKIE = "__Host-maktab_log
 const ports: Record<string, number> = { [ISSUER_HOST]: 8443 };
 const file = (name: string) => readFileSync(join(certs, name));
 
-/** What the tests were given or saw on the way: cookies, codes and what goes with them. None of
-    it may be in an output of the server, and none of it is printed here. */
-const secrets = new Set<string>();
-const secret = (value: string | null | undefined) => { if (value) secrets.add(value); };
-function secretsOf(address: string) {
-  const { searchParams } = new URL(address, ORIGIN);
-  for (const name of ["code", "state", "nonce", "code_challenge"]) secret(searchParams.get(name));
+/** An error whose words are written in this file, with nothing of a request or an answer in them. */
+class Told extends Error {}
+
+/** What the tests were given or saw on the way, by kind: cookies, codes, what goes with them and
+    who signed in. None of it may be in an output of the server, and none of it is printed here. */
+type Seen = Map<string, Set<string>>;
+type Way = "direct" | "browser";
+/** Everybody whom the issuer can name. */
+const SUBJECTS = ["alice", "bob", "mallory"];
+const secrets: Seen = new Map([["subject", new Set(SUBJECTS)]]);
+function secret(kind: string, value: string | null | undefined) {
+  if (value) secrets.set(kind, (secrets.get(kind) ?? new Set()).add(value));
 }
+const cookieSeen = (name: string, value: string, way: Way) =>
+  secret(`${name === FLOW_COOKIE ? "login cookie" : name === SESSION_COOKIE ? "session cookie" : "other cookie"}, ${way}`, value);
+function secretsOf(address: string, way: Way) {
+  let query: URLSearchParams;
+  // The error of the parser has the whole address in it.
+  try { query = new URL(address, ORIGIN).searchParams; } catch { throw new Told("an address cannot be read"); }
+  for (const name of ["code", "state", "nonce", "code_challenge"]) secret(`${name}, ${way}`, query.get(name));
+}
+/** How many different values of each kind the tests below see: six sign-ins begin without a
+    browser and four in one. A kind that is missing here or there is a hole in the search. */
+const COVERAGE: Record<string, number> = {
+  subject: SUBJECTS.length, "session cookie, direct": 1, "session cookie, browser": 3,
+  ...Object.fromEntries(["login cookie", "code", "state", "nonce", "code_challenge"].flatMap(kind =>
+    [[`${kind}, direct`, 6], [`${kind}, browser`, 4]])),
+};
+const gaps = (seen: Seen) => [...new Set([...Object.keys(COVERAGE), ...seen.keys()])].flatMap(kind => {
+  const have = seen.get(kind)?.size ?? 0, want = COVERAGE[kind] ?? 0;
+  return have === want ? [] : [`${kind}: ${have} of ${want}`];
+});
+/** The kinds of which a value is in the output. */
+const leaks = (output: string, seen: Seen) =>
+  [...seen].filter(([, values]) => [...values].some(value => output.includes(value))).map(([kind]) => kind);
+
 /** An error that is safe to print. Assertions compare cookies, addresses and bodies, and a browser
     says where it was going, so only words written in this file, the kind of error and the place
     are kept. */
 function safe(error: unknown) {
-  const { name = "Error", message = "", stack = "", generatedMessage } = error as Error & { generatedMessage?: boolean };
-  const ours = name === "AssertionError" && generatedMessage === false;
+  const { name = "Error", message = "", stack = "", generatedMessage } = (error ?? {}) as Error & { generatedMessage?: boolean };
+  const ours = error instanceof Told || name === "AssertionError" && generatedMessage === false;
   const words = ours ? message : name === "AssertionError" ? "an assertion failed" : `${/^[\w.]{1,40}$/.test(name) ? name : "Error"}, details withheld`;
   const places = stack.split("\n").flatMap(line => /^\s+at .*\blogin\.ts:(\d+:\d+)\)?$/.exec(line)?.[1] ?? []);
   const clean = new Error(words);
   clean.stack = [words, ...places.map(place => "    at login.ts:" + place)].join("\n");
   return clean;
 }
-const test = (name: string, fn: (t: TestContext) => Promise<void>) => nodeTest(name, async t => {
-  try { await fn(t); } catch (error) { throw safe(error); }
-});
+const guarded = <T extends unknown[]>(fn: (...given: T) => unknown) => async (...given: T) => {
+  try { await fn(...given); } catch (error) { throw safe(error); }
+};
+const test = (name: string, fn: (t: TestContext) => Promise<void>) => nodeTest(name, guarded(fn));
 
 /** The proxy that a region has in front: TLS ends here, and nothing is changed. */
 const open = new Set<Socket>();
@@ -61,15 +92,15 @@ const front = createServer({ key: file("front.key"), cert: file("front.crt") }, 
   client.on("close", () => server.destroy());
   client.pipe(server).pipe(client);
 });
-before(async () => {
+before(guarded(async () => {
   front.listen(0, "127.0.0.1");
   await once(front, "listening");
-  ports[HOST] = (front.address() as { port: number }).port;
-});
-after(() => {
+  ports[HOST] = (front.address() as AddressInfo).port;
+}));
+after(guarded(() => {
   front.close();
   for (const socket of open) socket.destroy();
-});
+}));
 
 /** In the throwaway database, as its administrator. */
 const sql = (statement: string) => execFileSync("docker", ["compose", "-p", "maktab-login", "-f",
@@ -78,22 +109,34 @@ const sql = (statement: string) => execFileSync("docker", ["compose", "-p", "mak
 const sessions = () => Number(sql("SELECT count(*) FROM web_sessions"));
 
 type Answer = { status: number; headers: IncomingHttpHeaders; cookies: string[]; body: string };
-/** One request that follows nothing. The certificate has to be of the test's authority and for this host. */
+/** One request that follows nothing. The certificate has to be of the test's authority and for this
+    host. What goes wrong in a callback is outside of every test, so each one rejects instead, and
+    never with the error itself. */
 function wire(url: string, cookie?: string, method = "GET", headers: Record<string, string> = {}) {
   const { hostname, pathname, search } = new URL(url);
   return new Promise<Answer>((resolve, reject) => {
+    const broken = () => reject(new Told("a request got no whole answer"));
     const req = request({
       host: "127.0.0.1", port: ports[hostname], servername: hostname, ca: file("ca.crt"), agent: false,
       method, path: pathname + search, headers: { host: hostname, ...cookie && { cookie }, ...headers }, timeout: 30000,
     }, res => {
       let body = "";
-      res.setEncoding("utf8").on("data", part => { body += part; }).on("error", reject);
-      if (res.headers.location) secretsOf(res.headers.location);
-      for (const cookie of res.headers["set-cookie"] ?? []) secret(cookie.split(";")[0].split("=")[1]);
+      res.setEncoding("utf8").on("data", part => { body += part; }).on("error", broken);
+      try {
+        for (const cookie of res.headers["set-cookie"] ?? []) {
+          const [name, value] = cookie.split(";")[0].split("=");
+          cookieSeen(name, value, "direct");
+        }
+        if (res.headers.location) secretsOf(res.headers.location, "direct");
+      } catch (error) {
+        reject(error instanceof Told ? error : new Told("an answer cannot be read"));
+        req.destroy();
+        return;
+      }
       res.on("end", () => resolve({ status: res.statusCode!, headers: res.headers, cookies: res.headers["set-cookie"] ?? [], body }));
     });
-    req.on("timeout", () => req.destroy(Error("No answer")));
-    req.on("error", reject).end();
+    req.on("timeout", () => { reject(new Told("a request got no answer in time")); req.destroy(); });
+    req.on("error", broken).end();
   });
 }
 /** What a browser would send back of a cookie that it was just given. */
@@ -126,6 +169,76 @@ function refused(answer: Answer, status: number) {
   assert.deepEqual(answer.cookies, [expired(FLOW_COOKIE)], "a refusal has to end the sign-in, and to set no other cookie");
 }
 const account = (session?: string) => wire(ORIGIN + "/v1/live", session);
+
+test("no failure shows what was asked or answered", async () => {
+  const marker = "marker" + randomBytes(16).toString("hex");
+  const hidden = (error: unknown) => {
+    assert.ok(!inspect(error, { depth: null, showHidden: true }).includes(marker), "an error shows what it is about");
+  };
+  let reply: (res: ServerResponse) => void = res => res.destroy();
+  const site = createSite({ key: file("front.key"), cert: file("front.crt") }, (_, res) => reply(res));
+  site.listen(0, "127.0.0.1");
+  await once(site, "listening");
+  const real = ports[HOST];
+  ports[HOST] = (site.address() as AddressInfo).port;
+  try {
+    for (const [words, answer] of [
+      ["an address cannot be read", res => res.writeHead(302, { location: `https://[${marker}?code=${marker}` }).end(marker)],
+      ["a request got no whole answer", res => { res.writeHead(200, { "content-length": "1000" }); res.write(marker, () => res.destroy()); }],
+      ["a request got no whole answer", res => res.destroy()],
+    ] as [string, (res: ServerResponse) => void][]) {
+      reply = answer;
+      const error = await wire(`${ORIGIN}/${marker}?state=${marker}`, "marker=" + marker)
+        .then(() => assert.fail("a broken answer was taken"), (error: unknown) => error);
+      assert.ok(error instanceof Told && error.message === words, "a broken answer fails in another way");
+      hidden(error);
+      hidden(safe(error));
+      assert.equal(safe(error).message, words);
+    }
+  } finally {
+    ports[HOST] = real;
+    site.closeAllConnections();
+    site.close();
+  }
+
+  const thrown = (fn: () => void) => { try { fn(); } catch (error) { return error; } };
+  for (const [words, error] of [
+    ["an assertion failed", thrown(() => assert.equal(marker, "another"))],
+    ["an assertion failed", thrown(() => assert.deepEqual({ [marker]: marker }, {}))],
+    ["the words of a test", thrown(() => assert.equal(marker, "another", "the words of a test"))],
+    ["TypeError, details withheld", thrown(() => new URL(`https://[${marker}`))],
+    ["Error, details withheld", Object.assign(Error(marker, { cause: Error(marker) }), { input: marker })],
+    ["Error, details withheld", marker],
+    ["Error, details withheld", undefined],
+  ] as [string, unknown][]) {
+    assert.ok(safe(error).message === words, "an error is printed in another way");
+    hidden(safe(error));
+  }
+});
+
+test("the search of the logs misses no kind of value", async () => {
+  // Made here, in the numbers that are expected of the real ones.
+  const sample = (): Seen => new Map(Object.entries(COVERAGE).map(([kind, count]) =>
+    [kind, new Set(Array.from({ length: count }, () => randomBytes(32).toString("base64url")))]));
+  const whole = sample(), all = [...whole.values()].flatMap(values => [...values]);
+  assert.deepEqual(gaps(whole), [], "the whole sample has gaps");
+  assert.deepEqual(leaks('{"event":"live.oidc.login","status":302}', whole), [], "a clean line is refused");
+  for (const [kind, values] of whole) {
+    for (const value of values) assert.deepEqual(leaks(`before ${value} after`, whole), [kind], `${kind} is not found`);
+    // As many values as before, but none of this kind.
+    const moved = new Map(whole), other = [...whole.keys()].find(name => name !== kind)!;
+    moved.delete(kind);
+    moved.set(other, new Set([...whole.get(other)!, ...values]));
+    assert.equal([...moved.values()].reduce((sum, { size }) => sum + size, 0), all.length);
+    assert.ok(gaps(moved).includes(`${kind}: 0 of ${values.size}`), `nobody notices that ${kind} is missing`);
+  }
+  // Everybody whom the issuer and the database know.
+  const people = (name: string, line: RegExp) => [...readFileSync(new URL(name, import.meta.url), "utf8").matchAll(line)].map(([, sub]) => sub);
+  const known = people("login-issuer.ts", /\bsub: "([^"]+)"/g), seeded = people("login-seed.sql", /'https:\/\/auth\.qa\.hamzalabs\.dev','([^']+)'/g);
+  assert.ok(seeded.length > 0 && seeded.every(sub => known.includes(sub)), "the database and the issuer know different people");
+  assert.deepEqual([...new Set(known)].sort(), SUBJECTS, "somebody is missing among those who are searched for");
+  assert.deepEqual(SUBJECTS.filter(sub => !leaks(`for ${sub} here`, secrets).includes("subject")), [], "somebody is not found");
+});
 
 test("a sign-in belongs to the browser that began it, and works once", async () => {
   const { flow, back } = await begin("alice"), stranger = await begin("alice"), had = sessions();
@@ -207,17 +320,19 @@ test("chromium: people sign in from the editor, write together, lose their membe
   // Any other name does not exist for this browser.
   const rules = [HOST, ISSUER_HOST].map(name => `MAP ${name}:443 127.0.0.1:${ports[name]}`);
   const browser = await chromium.launch({ args: [`--host-resolver-rules=${[...rules, "MAP * ~NOTFOUND"].join(",")}`] });
-  t.after(() => browser.close());
+  t.after(guarded(() => browser.close()));
   const wrong: string[] = [];
   const person = async () => {
     const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 800 }, ignoreHTTPSErrors: true });
     context.setDefaultTimeout(30000);
     context.on("weberror", () => wrong.push("an error in a page"));
     context.on("request", req => {
-      // Without the query, which may have a code in it.
-      const { protocol, origin, pathname } = new URL(req.url());
-      if ([ORIGIN, ISSUER].includes(origin)) secretsOf(req.url());
-      if (/^(https?|wss?):$/.test(protocol) && ![ORIGIN, ISSUER].includes(origin)) wrong.push("a request to another origin");
+      // No test would catch what this throws.
+      try {
+        const { protocol, origin } = new URL(req.url());
+        if ([ORIGIN, ISSUER].includes(origin)) secretsOf(req.url(), "browser");
+        if (/^(https?|wss?):$/.test(protocol) && ![ORIGIN, ISSUER].includes(origin)) wrong.push("a request to another origin");
+      } catch { wrong.push("a request to an address that cannot be read"); }
     });
     return context;
   };
@@ -233,8 +348,16 @@ test("chromium: people sign in from the editor, write together, lose their membe
   };
   const session = async (context: BrowserContext) => {
     const cookies = await context.cookies(ORIGIN);
-    for (const { value } of cookies) secret(value);
+    for (const { name, value } of cookies) cookieSeen(name, value, "browser");
     return cookies.find(cookie => cookie.name === SESSION_COOKIE);
+  };
+  /** On the issuer's page, before anybody is chosen: only now the browser has the login's cookie. */
+  const underway = async (context: BrowserContext, page: Page) => {
+    await page.waitForURL(url => url.origin === ISSUER && url.pathname === "/authorize");
+    secretsOf(page.url(), "browser");
+    const flow = (await context.cookies(ORIGIN)).filter(cookie => cookie.name === FLOW_COOKIE);
+    assert.equal(flow.length, 1, "the browser has no cookie of the sign-in that is under way");
+    cookieSeen(FLOW_COOKIE, flow[0].value, "browser");
   };
   /** From the panel, over the issuer's page, to the editor in the tab that this opened. */
   const signIn = async (context: BrowserContext, name: string) => {
@@ -243,6 +366,7 @@ test("chromium: people sign in from the editor, write together, lose their membe
     assert.equal(await session(context), undefined, "there is a session before the sign-in");
     await panel(page);
     const [tab] = await Promise.all([context.waitForEvent("page"), page.getByRole("link", { name: "Sign in", exact: true }).click()]);
+    await underway(context, tab);
     await tab.getByRole("link", { name, exact: true }).click();
     await tab.locator("#main-workspace").waitFor();
     assert.equal(tab.url(), ORIGIN + "/", "the sign-in ended at another address than the editor's");
@@ -287,6 +411,7 @@ test("chromium: people sign in from the editor, write together, lose their membe
   assert.equal(await status(removed, `/v1/live/${id}/people`), 403);
   const had = sessions();
   await removed.goto(LOGIN);
+  await underway(bobBrowser, removed);
   const [denied] = await Promise.all([
     removed.waitForResponse(res => res.url().startsWith(CALLBACK + "?")),
     removed.getByRole("link", { name: "bob", exact: true }).click(),
@@ -366,10 +491,10 @@ test("the server's logs say that people came and went, and nothing about them", 
   }
 
   assert.ok(text.includes("listening on port"), "the console is not the server's");
-  // Two cookies and four parameters for each way through the issuer are more than this.
-  assert.ok(secrets.size >= 40, `only ${secrets.size} values to look for`);
+  const missed = gaps(secrets);
+  assert.equal(missed.length, 0, `not the values that were expected: ${missed.join("; ")}`);
   for (const [name, output] of [["console", text], ["structured log", structured]]) {
-    const found = [...secrets, "alice", "mallory"].filter(value => output.includes(value)).length;
-    assert.equal(found, 0, `the ${name} has ${found} values of a sign-in`);
+    const found = leaks(output, secrets);
+    assert.equal(found.length, 0, `the ${name} has values of a sign-in: ${found.join("; ")}`);
   }
 });
