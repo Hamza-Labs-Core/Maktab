@@ -273,7 +273,11 @@ export function mount({loro,wasm,recovery},launch) {
       const code=codeOf(error);
       say(wrong(code),...code==="401"?[signin]:[]);
       // An owner can only invite an account that they can name.
-      if(code==="403") api("/v1/live").then(({subject})=>message.append(" ",tr("Your account ID: ","معرّف حسابك: "),el("code",subject)),()=>{ signin.hidden=false; message.append(" ",signin); });
+      if(code!=="403") return;
+      // Something else may be said by then, and that account may have signed out.
+      const line=message.firstChild, still=()=>message.firstChild===line;
+      api("/v1/live").then(({subject})=>{ if(still()) message.append(" ",tr("Your account ID: ","معرّف حسابك: "),el("code",subject)); },
+        ()=>{ if(still()) { signin.hidden=false; message.append(" ",signin); } });
     }
   };
   // The same for what stands in a window over the panel, where the line above is covered.
