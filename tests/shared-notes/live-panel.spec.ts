@@ -3095,7 +3095,10 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await press();
     await owner();
     await covered(name,before+"ع");
+    // The keys for undoing do not reach it either.
+    await page.keyboard.press("ControlOrMeta+z");
     await page.waitForTimeout(300);
+    await covered(name,before+"ع");
     assert.equal(attrs().name,before);
     await beCalled("dave");
     await focus();
