@@ -150,9 +150,31 @@ export function mount({loro,wasm,recovery},launch) {
     const {key,code}=event, letter=typeof key==="string" && /^[a-z0-9]$/i.test(key)?key.toLowerCase():{KeyZ:"z",KeyY:"y"}[code];
     return letter==="z" || (letter==="y" && event.ctrlKey && !event.shiftKey);
   };
+  // When focus fell outside the active modal (e.g. a removed control at the end of the panel left
+  // the browser's sequential focus starting point past the last stop), recover focus into the
+  // topmost modal inside `panel` on plain Tab / Shift+Tab without affecting in-panel navigation.
+  const TABBABLE='a[href],area[href],button,input:not([type="hidden"]),select,textarea,summary,[contenteditable]:not([contenteditable="false"]),[tabindex]';
+  const activeScope=()=>[...panel.querySelectorAll("dialog:modal")].at(-1)??panel;
+  function recoverFocus(scope,backward) {
+    const stops=[...scope.querySelectorAll(TABBABLE)].filter(node=>{
+      if(node.tabIndex<0 || node.matches(":disabled") || node.closest("[hidden],[inert]")) return false;
+      if(!node.getClientRects().length) return false;
+      const {visibility}=getComputedStyle(node);
+      return visibility!=="hidden" && visibility!=="collapse";
+    });
+    for(const node of backward?stops.reverse():stops) {
+      node.focus();
+      if(scope.contains(document.activeElement)) return true;
+    }
+    return false;
+  }
   const contain=event=>{
     if(!panel.isConnected || !panel.open) return shield(false);
     if(!panel.matches(":modal") || inPanel(event) || otherModal()) return;
+    if(event.type==="keydown" && event.key==="Tab" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing) {
+      if(recoverFocus(activeScope(),event.shiftKey)) event.preventDefault();
+      return event.stopPropagation();
+    }
     if(event.type==="beforeinput" || (event.type==="keydown" && isUndo(event))) event.preventDefault();
     event.stopPropagation();
   };
