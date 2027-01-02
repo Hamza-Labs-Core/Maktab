@@ -174,8 +174,7 @@ async function shows(page: Page, want: string[]) {
   }
   assert.deepEqual(seen, want);
 }
-const status = (page: Page, path: string, method = "GET") =>
-  page.evaluate(async ([path, method]) => (await fetch(path, { method })).status, [path, method] as const);
+const status = (page: Page, path: string) => page.evaluate(async path => (await fetch(path)).status, path);
 
 test("chromium: people sign in from the editor, write together, lose their membership and sign out", async t => {
   // Any other name does not exist for this browser.
@@ -265,7 +264,19 @@ test("chromium: people sign in from the editor, write together, lose their membe
 
   // Signing out takes the handle from the browser, and a copy of it is worth nothing.
   const kept = (await session(aliceBrowser))!;
-  assert.equal(await status(alice, "/v1/live/logout", "POST"), 204);
+  const beside = await visit(aliceBrowser, "/#live/" + id);
+  await saved(beside);
+  const signOut = alice.getByRole("button", { name: "Sign out", exact: true });
+  await signOut.click();
+  await alice.getByText("A shared document is open in another tab.").waitFor();
+  assert.equal(await status(alice, "/v1/live"), 200);
+  await beside.close();
+  await alice.waitForFunction(async () => (await navigator.locks.query()).held!.filter(({ name }) => name === "live-room").length === 1);
+  const [ended] = await Promise.all([alice.waitForResponse(ORIGIN + "/v1/live/logout"), signOut.click()]);
+  assert.equal(ended.status(), 204);
+  await alice.getByText("You are signed out of Maktab in this browser. You may still be signed in with your identity provider.").waitFor();
+  assert.equal(new URL(alice.url()).hash, "");
+  assert.equal(await fields(alice).count(), 0);
   assert.equal(await session(aliceBrowser), undefined);
   await alice.close();
   assert.equal((await account(`${SESSION_COOKIE}=${kept.value}`)).status, 401);
@@ -276,5 +287,12 @@ test("chromium: people sign in from the editor, write together, lose their membe
   await out.locator('dialog input[type="file"]').setInputFiles(upload);
   await out.getByText("Sign in, then try again.").waitFor();
   await out.getByRole("link", { name: "Sign in", exact: true }).waitFor();
+  await out.close();
+
+  // It ended no sharing: after another sign-in the document is there, as it was left.
+  await (await signIn(aliceBrowser, "alice")).close();
+  const again = await visit(aliceBrowser, "/#live/" + id);
+  await saved(again);
+  await shows(again, ["canary from bob", "canary two"]);
   assert.deepEqual(wrong, []);
 });

@@ -660,6 +660,89 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(owner,page);
   });
 
+  for(const lang of ["en","ar"]) await t.test("signing out waits for work that could be lost, and ends nothing for others, in "+lang,{timeout:90000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("nosos",fixture("Loom Yard.docx"));
+    await first.close();
+    server.grant(id,"bob","editor");
+    const alice=await person("alice",lang,"nosos","#live/"+id), bob=await person("bob","en","nosos","#live/"+id);
+    await same(server,id,[alice,bob]);
+    const out=button(alice,ar?"تسجيل الخروج":"Sign out"), alert=alice.locator(".live-message"), path=server.origin+"/v1/live/logout";
+    const signin=alice.locator('dialog a[href="/v1/live/login"]');
+    const said=(en:string,arabic:string)=>alert.filter({hasText:ar?arabic:en}).waitFor();
+    let asked=0;
+    alice.on("request",req=>{ if(req.url()===path) asked++; });
+    assert.equal(await out.getAttribute("title"),ar?"تسجيل الخروج":"Sign out");
+    await alice.evaluate(()=>{ (globalThis as any).sameTab=true; });
+
+    // An edit that the room has not confirmed would go with the account.
+    server.offline("alice");
+    await alice.locator('output[data-state="offline"]').waitFor();
+    await fields(alice).first().focus();
+    await alice.keyboard.type("x");
+    await t.waitFor(async()=>assert.equal((await kept(alice)).length,1));
+    await out.click();
+    await said("The document is not fully saved yet.","لم يكتمل حفظ المستند بعد.");
+    assert.equal((await kept(alice)).length,1);
+    server.online("alice");
+    await alice.evaluate(()=>window.dispatchEvent(new Event("online")));
+    assert.match((await same(server,id,[alice,bob]))[0],/x/);
+
+    const comment=alice.getByPlaceholder(ar?"علّق على التحديد":"Comment on the selection",{exact:true});
+    await comment.fill("not sent");
+    await out.click();
+    await said("Send or clear the comment","أرسل التعليق");
+    assert.equal(await comment.inputValue(),"not sent");
+    await comment.fill("");
+
+    const second=await alice.context().newPage();
+    await second.goto(server.origin+"/"+lang+"/nosos#live/"+id);
+    await saved(second);
+    await out.click();
+    await said("open in another tab","علامة تبويب أخرى");
+    await second.close();
+    await alice.waitForFunction(async()=>(await navigator.locks.query()).held!.filter(({name})=>name==="live-room").length===1);
+    assert.equal(asked,0);
+
+    // Refused by the server: still signed in, and back in the room.
+    await alice.route(path,route=>route.fulfill({status:503,json:{error:"unavailable"}}),{times:1});
+    await out.focus();
+    await alice.keyboard.press("Enter");
+    await said("You may still be signed in.","ربما لا تزال مسجّل الدخول.");
+    assert.equal(asked,1);
+    await saved(alice);
+    await fields(alice).first().fill("written after the refusal");
+    assert.equal((await same(server,id,[alice,bob]))[0],"written after the refusal");
+
+    await out.click();
+    await said("You are signed out of Maktab in this browser. You may still be signed in with your identity provider.",
+      "سُجّل خروجك من مكتب في هذا المتصفح. قد تظل مسجّل الدخول لدى مزوّد الهوية.");
+    assert.equal(asked,2);
+    assert.ok(await signin.evaluate(el=>el===document.activeElement));
+    assert.equal(await out.count(),0);
+    assert.equal(await fields(alice).count(),0);
+    assert.equal(await alice.locator("dialog > header output").innerText(),"");
+    assert.equal(await alice.locator("#liveShare").textContent(),ar?"مشاركة":"Share");
+    assert.equal(new URL(alice.url()).hash,"");
+    assert.deepEqual(await alice.context().cookies(server.origin),[]);
+    assert.ok(await alice.evaluate(()=>(globalThis as any).sameTab),"the document behind the panel was not reloaded");
+    await fields(bob).first().fill("bob goes on");
+    assert.equal((await same(server,id,[bob]))[0],"bob goes on");
+
+    // Signed out somewhere else: nothing is claimed that did not happen here.
+    await alice.context().addCookies([{name:"who",value:"alice",url:server.origin}]);
+    await alice.keyboard.press("Escape");
+    await alice.locator("#liveShare").click();
+    await out.waitFor();
+    assert.equal(await signin.isVisible(),false);
+    await alice.context().clearCookies();
+    await out.click();
+    await said("You were already signed out.","كنت قد سجّلت الخروج من قبل.");
+    await signin.waitFor();
+    assert.equal(asked,2);
+    await well(alice,bob);
+  });
+
   for(const sealed of [false,true]) await t.test("expired sign-in preserves "+(sealed?"a sealed branch":"unsent edits")+" until retry",async t=>{
     const {server,share,well}=await setup(t,browser);
     const {page,id}=await share("nosos",fixture("Loom Yard.docx"));

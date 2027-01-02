@@ -470,6 +470,8 @@ html[data-theme="light"] :is(.juice, .sheet-cell-conflict) {
 .live-head-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-inline-start: auto; }
 .live-panel > header:has(.live-head-tools > *) > button { margin-inline-start: 0; }
 .juice .btn-ghost { position: relative; block-size: 32px; padding: 0 11px; border-radius: 8px; font-size: 12.5px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; color: var(--j-body); }
+/* The arrow leaves in the direction of reading. */
+[dir="rtl"] .live-signout svg { transform: scaleX(-1); }
 .juice .btn-ghost:hover { background: var(--j-panel); color: var(--j-ink); }
 .juice .btn-share { block-size: 32px; padding: 0 14px; border-radius: 999px; background: var(--j-pill); color: var(--j-pill-ink); font-size: 12.5px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
 .juice .btn-share:hover { background: var(--j-pill-hover); }

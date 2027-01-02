@@ -53,6 +53,12 @@ const WRONG={
   noOriginal:["The original file cannot be shared here. Nothing was uploaded.","لا يمكن مشاركة الملف الأصلي هنا. لم يُرفع أي شيء."],
   offerChanged:["Your account or sharing options changed. Nothing was uploaded. Review the options and try again.",
     "تغيّر حسابك أو تغيّرت خيارات المشاركة. لم يُرفع أي شيء. راجع الخيارات وأعد المحاولة."],
+  unsent:["The document is not fully saved yet. Wait until it says “Saved”, then sign out.","لم يكتمل حفظ المستند بعد. انتظر حتى تظهر «تم الحفظ» ثم سجّل الخروج."],
+  copy:["Save or discard your unsent edits first, then sign out.","احفظ تعديلاتك التي لم تُرسل أو تجاهلها أولًا، ثم سجّل الخروج."],
+  draft:["Send or clear the comment you are writing, then sign out.","أرسل التعليق الذي تكتبه أو امسحه، ثم سجّل الخروج."],
+  tabs:["A shared document is open in another tab. Close that tab, then sign out.","يوجد مستند مشترك مفتوح في علامة تبويب أخرى. أغلقها ثم سجّل الخروج."],
+  opening:["A document is still being shared. Wait until it opens, then sign out.","ما زالت مشاركة مستند جارية. انتظر حتى يُفتح ثم سجّل الخروج."],
+  signout:["Could not confirm the sign-out. You may still be signed in. Try again.","تعذّر التأكد من تسجيل الخروج. ربما لا تزال مسجّل الدخول. أعد المحاولة."],
   nothing:["No document is open.","لا يوجد مستند مفتوح."],
   partial:["Not all of your latest edits could be read. Save the document and choose the file.","تعذّرت قراءة كل تعديلاتك الأخيرة. احفظ المستند ثم اختر الملف."]};
 
@@ -97,8 +103,9 @@ export function mount({loro,wasm,recovery},launch) {
   status.setAttribute("aria-live","polite");
   const headTools=el("div",null,"juice live-head-tools");
   headTools.setAttribute("role","group");
-  headTools.setAttribute("aria-label",tr("Document tools","أدوات المستند"));
-  head.append(title,status,headTools,action(tr("Close","إغلاق"),()=>panel.close()));
+  headTools.setAttribute("aria-label",tr("Tools","أدوات"));
+  const shut=action(tr("Close","إغلاق"),()=>panel.close());
+  head.append(title,status,headTools,shut);
   const downloads=el("section");
   side.append(downloads);
   const shareHead=el("div",null,"live-share-head"), presence=el("span",null,"live-presence");
@@ -147,9 +154,10 @@ export function mount({loro,wasm,recovery},launch) {
     catch(error) {
       if(error.name==="AbortError") return;
       const {message:code}=error;
+      if(code==="401") signed(false);
       say(tr(...WRONG[code]??["That did not work. Try again.","تعذّر إكمال الطلب. أعد المحاولة."]),...code==="401"?[signin]:[]);
       // An owner can only invite an account that they can name.
-      if(code==="403") api("/v1/live").then(({subject})=>message.append(" ",tr("Your account ID: ","معرّف حسابك: "),el("code",subject)),()=>message.append(" ",signin));
+      if(code==="403") api("/v1/live").then(({subject})=>message.append(" ",tr("Your account ID: ","معرّف حسابك: "),el("code",subject)),()=>{ signin.hidden=false; message.append(" ",signin); });
     }
   };
   // The same for what stands in a window over the panel, where the line above is covered.
@@ -210,12 +218,20 @@ export function mount({loro,wasm,recovery},launch) {
   const companyTool=picture("btn-ghost",tr("Organization","المؤسسة"),ICONS.audit,()=>openCompany({...panelTools,api,company}));
   const accessTool=press("btn-share",null,()=>openAccess(panelTools));
   accessTool.append(icon(ICONS.share),el("span",tr("Manage access","إدارة الوصول")));
+  const signOutTool=picture("btn-ghost live-signout",tr("Sign out","تسجيل الخروج"),ICONS.signout,()=>leaving || signOut());
+  let signedIn=false, leaving=false, opening=0;
+  /** What the server said last about this browser. Only one of the two ways is offered. */
+  function signed(now) {
+    signedIn=now;
+    signin.hidden=now;
+    equip();
+  }
   mentionTool.append(badge);
   badge.hidden=true;
   function equip() {
     const has=!!session?.role && !session.frozen && session.history!==undefined;
-    arrange(headTools,has?[...session.history?[historyTool]:[],...session.account?[mentionTool]:[],
-      ...company?.admin?[companyTool]:[],...session.role==="owner"?[accessTool]:[]]:[]);
+    arrange(headTools,[...has?[...session.history?[historyTool]:[],...session.account?[mentionTool]:[],
+      ...company?.admin?[companyTool]:[],...session.role==="owner"?[accessTool]:[]]:[],...signedIn?[signOutTool]:[]]);
   }
   /** Whom one can name here. Asked for again after a while: people come and go. */
   let known={at:0};
@@ -258,6 +274,7 @@ export function mount({loro,wasm,recovery},launch) {
     card?.remove();
     if(branch) return recover(branch);
     kept=true;
+    vacate();
     if(value==="revoked") say();
     else say(tr(...WRONG[reason]??["Your last changes could not be merged.","تعذّر دمج تغييراتك الأخيرة."]));
   }
@@ -310,7 +327,7 @@ export function mount({loro,wasm,recovery},launch) {
       await owner.clearBranch(branchId);
       kept=true;
       region.remove();
-      head.querySelector("button").focus();
+      shut.focus();
       if(saved) {
         status.dataset.state="saved";
         status.textContent=tr("Copy saved","تم حفظ النسخة");
@@ -695,7 +712,7 @@ export function mount({loro,wasm,recovery},launch) {
       if(shown){ shown.role(); shown.sourceRole?.(); discuss(); }
       describeRoom();
       manage();
-      equip();
+      signed(!!session.account);
       cells.draw();
     },
     refused({note,status}) {
@@ -710,6 +727,14 @@ export function mount({loro,wasm,recovery},launch) {
     },
     unsent:({count})=>say(tr(count+" changes were not sent: you can no longer edit this document.","لم يُرسل "+count+" من التغييرات: لم يعد بإمكانك تعديل هذا المستند.")),
   };
+  // Every tab with a room holds this lock, for as long as it may have something to lose.
+  const ROOM="live-room";
+  let occupied=null;
+  const occupy=()=>occupied??=new Promise(ready=>{
+    if(!navigator.locks) return ready(()=>{});
+    navigator.locks.request(ROOM,{mode:"shared"},()=>new Promise(free=>ready(free))).catch(()=>ready(()=>{}));
+  });
+  const vacate=()=>{ occupied?.then(free=>free()); occupied=null; };
   async function join(id,info) {
     info??=await api("/v1/live/"+id+"/room");
     let store;
@@ -719,13 +744,14 @@ export function mount({loro,wasm,recovery},launch) {
       if(["401","403"].includes(error.message)) throw error;
       say(tr(...WRONG.journal)); return;
     }
+    await occupy();
     shown=last=null;
     known={at:0};
-    // Only who belongs to an organization has one, and only its admins may read its log.
     company=null;
-    api("/v1/live/organization").then(found=>{ company=found.handle?found:null; equip(); }).catch(()=>{});
-    session=new Session({id,journal:store,refresh,load,request,emit:event=>heard[event.kind](event),
+    const mine=session=new Session({id,journal:store,refresh,load,request,emit:event=>{ if(mine===session) heard[event.kind](event); },
       open:(path,protocol)=>new WebSocket(location.origin.replace(/^http/,"ws")+path,protocol),later:(fn,ms)=>setTimeout(fn,ms)});
+    // Only who belongs to an organization has one, and only its admins may read its log.
+    api("/v1/live/organization").then(found=>{ if(mine!==session) return; company=found.handle?found:null; equip(); }).catch(()=>{});
     // The id alone opens nothing. It brings this tab back here after a reload.
     history.replaceState(null,"","#live/"+id);
     content.replaceChildren(el("p",tr("Opening…","جارٍ الفتح…")));
@@ -734,6 +760,74 @@ export function mount({loro,wasm,recovery},launch) {
   }
   window.addEventListener("online",()=>session?.wake());
   window.addEventListener("beforeunload",event=>{ if(session?.unsaved && !session.over || !kept){ event.preventDefault(); event.returnValue=true; } });
+
+  // ---- Signing out ----
+  const reach=(path,method)=>fetch(path,{method,credentials:"same-origin",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(10000)});
+  const isOut=()=>reach("/v1/live","GET").then(({status})=>status===401,()=>false);
+  /** A room that loses its account deletes what was not sent. So nobody signs out before that is safe. */
+  function ready() {
+    if(opening) throw Error("opening");
+    if(!kept) throw Error("copy");
+    if(!session || session.over) return;
+    if(session.status!=="saved" || session.unsaved || session.outbox.length) throw Error("unsent");
+    if([...comments.querySelectorAll("input:not([type=checkbox]),textarea")].some(box=>box.value.trim())) throw Error("draft");
+  }
+  /** Ends the session of this browser at this host, and nothing else: no sharing, and not what the
+      identity provider knows. True when it is over. */
+  async function leave() {
+    const room=session;
+    ready();
+    // Another tab has edits of its own, and only it knows whether they were sent.
+    const held=(await navigator.locks?.query())?.held.filter(({name})=>name===ROOM).length??0;
+    if(held>(occupied?1:0)) throw Error("tabs");
+    say(tr("Signing out…","جارٍ تسجيل الخروج…"));
+    const already=await isOut();
+    // Somebody may have gone on writing until here.
+    if(room!==session) throw Error("409");
+    ready();
+    const live=!!room && !room.over;
+    if(live) {
+      // Leave first: a room that hears of it on its own takes it for a revocation.
+      room.dispose();
+      freeze();
+      kept=true;
+    }
+    // An answer that got lost may have been a yes.
+    if(!already && !await reach("/v1/live/logout","POST").then(({status})=>status===204,()=>false) && !await isOut()) {
+      if(live) {
+        await join(room.id).catch(()=>{});
+        if(session===room) {
+          say(tr(...WRONG.signout),action(tr("Open the document again","فتح المستند من جديد"),run(()=>join(room.id))));
+          return false;
+        }
+      }
+      throw Error("signout");
+    }
+    clearTimeout(waiting);
+    vacate();
+    session=shown=last=company=null;
+    known={at:0};
+    marked=[];
+    if(room) history.replaceState(null,"",location.pathname+location.search);
+    status.textContent="";
+    delete status.dataset.state;
+    delete side.dataset.app;
+    launch.textContent=label();
+    side.replaceChildren(downloads);
+    signed(false);
+    begin();
+    say(already?tr("You were already signed out.","كنت قد سجّلت الخروج من قبل."):
+      tr("You are signed out of Maktab in this browser. You may still be signed in with your identity provider.",
+        "سُجّل خروجك من مكتب في هذا المتصفح. قد تظل مسجّل الدخول لدى مزوّد الهوية."));
+    return true;
+  }
+  const signOut=run(async()=>{
+    const busy=now=>{ leaving=content.inert=side.inert=now; signOutTool.setAttribute("aria-disabled",String(now)); };
+    let out=false;
+    busy(true);
+    try { out=await leave(); } finally { busy(false); }
+    if(out) signin.focus();
+  });
 
   // ---- The beginning ----
   /** What the application has open, with everything that was typed. */
@@ -747,8 +841,9 @@ export function mount({loro,wasm,recovery},launch) {
   }
   // Older hosts only return the account. Never infer upload support from the page or a room.
   const nativeExtensions=Object.values(nativeFormats);
-  async function originalUploads() {
-    const {subject,originalUploadFormats:allowed}=await api("/v1/live")??{};
+  const originalUploads=async()=>offered(await api("/v1/live"));
+  function offered(account) {
+    const {subject,originalUploadFormats:allowed}=account??{};
     if(typeof subject!=="string" || !subject.trim() || !Array.isArray(allowed) || !allowed.length ||
       allowed.length>nativeExtensions.length || new Set(allowed).size!==allowed.length ||
       !allowed.every(ext=>nativeExtensions.includes(ext))) return null;
@@ -808,11 +903,19 @@ export function mount({loro,wasm,recovery},launch) {
     async function discover() {
       if(loading || offer || !panel.open || !start.isConnected) return;
       loading=true;
-      const found=await originalUploads().catch(()=>null);
+      let out=false;
+      const account=await api("/v1/live").catch(error=>{ out=error.message==="401"; });
       loading=false;
-      if(start.isConnected && panel.open) showOffer(found);
+      if(!start.isConnected || !panel.open) return;
+      showOffer(offered(account));
+      if(out || account?.subject) signed(!out);
     }
-    const share=source=>run(async()=>{
+    /** Signing out waits for a document that is on its way. */
+    const sharing=fn=>run(async()=>{
+      opening++;
+      try { await fn(); } finally { opening--; }
+    });
+    const share=source=>sharing(async()=>{
       const requested=original.checked, expected=offer;
       const found=await source();
       if(!found) return;
@@ -851,7 +954,7 @@ export function mount({loro,wasm,recovery},launch) {
         "تتم مشاركة نصوص المستند كله وخلاياه وأشكاله وملاحظاته. يمكن لكل من يحق له التعديل عرض سجله أيضًا.")),
       notice,
       ...globalThis.maktabLocalCopy?[action(tr("Share the open document","مشاركة المستند المفتوح"),share(current))]:[],
-      pick,...["nosos","jadawel","shara2e7","rosoom"].includes(app)?[action(tr("Start an empty one","بدء مستند فارغ"),run(()=>shareVisible(blank(app))))]:[],signin,companyLogin());
+      pick,...["nosos","jadawel","shara2e7","rosoom"].includes(app)?[action(tr("Start an empty one","بدء مستند فارغ"),sharing(()=>shareVisible(blank(app))))]:[],signin,companyLogin());
     discover();
     window.addEventListener("focus",discover);
     panel.addEventListener("close",()=>window.removeEventListener("focus",discover),{once:true});
@@ -891,10 +994,10 @@ export function mount({loro,wasm,recovery},launch) {
     title.textContent=label();
     const pass=input(tr("Passcode, if you were given one","رمز المرور إن أُعطيت واحدًا"),"password");
     content.append(pass,action(tr("Open the shared document","فتح المستند المشترك"),run(async()=>{
-      const {id,offered}=await api("/s/"+link[1],{password:pass.value});
+      const {id,offered:more}=await api("/s/"+link[1],{password:pass.value});
       pass.value="";
       await join(id);
-      if(offered) say(offered==="editor"?tr("To edit, sign in and open the link again.","للتعديل، سجّل الدخول ثم افتح الرابط من جديد."):
+      if(more) say(more==="editor"?tr("To edit, sign in and open the link again.","للتعديل، سجّل الدخول ثم افتح الرابط من جديد."):
         tr("To comment, sign in and open the link again.","للتعليق، سجّل الدخول ثم افتح الرابط من جديد."),signin);
     })));
   } else if(invited) {

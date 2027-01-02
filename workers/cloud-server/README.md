@@ -36,6 +36,8 @@ The `cloud-dry-run` job in the edge workflow installs the schema twice on dispos
 - A link to a document of an organization leads only its own accounts there, also for reading. Everybody else gets `403 denied` and no cookie.
 - `GET /v1/live/<id>/people` lists who may read the document, for the names after `@`. It goes to the owner, editors and commenters.
 
+- "Sign out" at the top of the panel ends the session of this browser at this host with `POST /v1/live/logout`. It ends no sharing, and not the session at the identity provider. It first asks the user to wait for unsaved edits, or to close a shared document in another tab.
+
 ## Organizations and the audit log
 
 Somebody can sign in with the identity provider of their organization at `/v1/live/login?org=<handle>`. Whoever runs the service adds the organization in the panel, with "Organizations" on its first page, or with `POST /v1/live/organization`. Their account IDs are in the binding `LIVE_OPERATORS`, a JSON array, and they need a session with a second factor. Accounts of an organization are never operators. The admins of an organization find the same form under "Organization", next to the audit log, for everything but the issuer and the switch: with another issuer all its accounts would be others, and nobody could sign in to undo it. The service asks a new issuer for its discovery document before it saves it. A change is one statement with its record in the audit log, and it is refused with `409 changed` when somebody else has changed the settings since. The settings are in `maktab_live.organizations`:

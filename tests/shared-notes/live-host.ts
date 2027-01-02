@@ -87,6 +87,9 @@ export async function host(out:string) {
         open(id,store);
         reply=respond({id},201);
       } catch(error) { reply=fault(error); }
+    } else if(url.pathname==="/v1/live/logout") {
+      reply=req.method!=="POST" || request.headers.get("origin")!==origin?denied():
+        new Response(null,{status:204,headers:{"Set-Cookie":"who=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0"}});
     } else if(url.pathname==="/v1/live/organization") {
       const company=name?companies.get(name):undefined, handle=url.searchParams.get("handle"), asked=req.method==="POST" || handle!==null;
       const [status,body]=asked?company?.ask?.(handle,req.method==="POST"?await request.json():undefined)??[403,{error:"denied"}]:[200,company?.about??{handle:null}];
