@@ -135,13 +135,20 @@ export function mount({loro,wasm,recovery},launch) {
   for(const event of isolated) panel.addEventListener(event,e=>e.stopPropagation());
   // When focus falls outside the open modal (for example, a focused control is removed or made
   // inert), events target the page behind it and never pass through `panel`. Contain them at
-  // `window` only while `panel` is the active modal, leaving `panel` and other modals untouched.
+  // `window` only while `panel` is the active modal, leaving `panel` and modals above it untouched.
   let guard=null;
+  const under=new Set(), watchUnder=new MutationObserver(records=>{ for(const {target} of records) under.delete(target); });
   const inPanel=event=>event.composedPath?.().includes(panel) || (event.target instanceof Node && panel.contains(event.target));
-  const otherModal=()=>[...document.querySelectorAll("dialog:modal")].some(box=>!panel.contains(box));
+  const otherModal=()=>{
+    if(under.size) for(const {target} of watchUnder.takeRecords()) under.delete(target);
+    return [...document.querySelectorAll("dialog:modal")].some(box=>!panel.contains(box) && !under.has(box));
+  };
+  // Match `commands.rs::step_key`: Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, and Ctrl+Y (not Cmd+Y,
+  // Ctrl+Shift+Y, Alt, both modifiers, or composing).
   const isUndo=event=>{
-    const {key,code}=event, letter=typeof key==="string" && /^[a-z]$/i.test(key)?key.toLowerCase():{KeyZ:"z",KeyY:"y"}[code];
-    return (event.ctrlKey || event.metaKey) && !event.altKey && (letter==="z" || letter==="y");
+    if(event.isComposing || event.altKey || event.ctrlKey===event.metaKey) return false;
+    const {key,code}=event, letter=typeof key==="string" && /^[a-z0-9]$/i.test(key)?key.toLowerCase():{KeyZ:"z",KeyY:"y"}[code];
+    return letter==="z" || (letter==="y" && event.ctrlKey && !event.shiftKey);
   };
   const contain=event=>{
     if(!panel.isConnected || !panel.open) return shield(false);
@@ -155,11 +162,13 @@ export function mount({loro,wasm,recovery},launch) {
       guard=new AbortController();
       for(const event of isolated) window.addEventListener(event,contain,{capture:true,signal:guard.signal});
     } else {
+      watchUnder.disconnect();
+      under.clear();
       guard.abort();
       guard=null;
     }
   }
-  panel.addEventListener("close",event=>{ if(event.target===panel) shield(false); });
+  panel.addEventListener("close",event=>{ if(event.target===panel && (!panel.open || !panel.isConnected)) shield(false); });
   // Safari lets waiting work run between this event and the change it announces, and forgets the
   // change when that work touches the field. So what others write waits until the key is through.
   // It has to be the first listener that hears of it: the work begins when one is done.
@@ -894,7 +903,19 @@ export function mount({loro,wasm,recovery},launch) {
       start.append(row);
     }).catch(()=>{});
   }
-  function show(){ if(!panel.open) panel.showModal(); shield(true); }
+  function show() {
+    if(!panel.open) {
+      watchUnder.disconnect();
+      under.clear();
+      const below=[...document.querySelectorAll("dialog:modal")].filter(box=>!panel.contains(box));
+      panel.showModal();
+      for(const box of below) {
+        under.add(box);
+        watchUnder.observe(box,{attributes:true,attributeFilter:["open"]});
+      }
+    }
+    shield(true);
+  }
   function open(){ show(); if(!session) begin(); }
   launch.onclick=open;
   /** For who signs in with their organization: its name decides where they are sent. */
