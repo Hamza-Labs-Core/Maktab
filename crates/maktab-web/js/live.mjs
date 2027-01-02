@@ -1217,6 +1217,7 @@ export function mount({loro,wasm,recovery},launch) {
     mention:()=>void calls.refresh(),
     conflicts:()=>void cells.refresh(),
     arrived:cells.arrived,
+    claims:cells.adopt,
     policy() {
       equip();
       if(!session.history) past?.close();

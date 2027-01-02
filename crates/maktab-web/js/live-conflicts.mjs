@@ -1,6 +1,7 @@
 // Two people wrote one cell at the same time, and one formula won. The cell says so to those who
 // may decide it, and the card beside it has both.
 import { cellNumber } from "./live-document.mjs";
+import { edits as writes } from "./live-session.mjs";
 import { cellName, el, reword, tr } from "./live-view.mjs";
 import { press, toast } from "./live-tools.mjs";
 
@@ -45,25 +46,47 @@ export function conflicts({panel,ctx,run}) {
   // its number: only there is it known what the cell has by then, and nothing comes in between. What
   // this person wrote in the cell since may not have got there yet, so that is noted here.
   const watched=new Set(), sleep=ms=>new Promise(go=>setTimeout(go,ms));
-  /** What was just written here. */
+  /** What was just written here. If it may have to go on top of an undoing, it says so itself: then the
+      journal keeps it until that is known. */
   function edited(ops) {
-    if(watched.size) for(const {intent} of ops) {
-      const all=JSON.parse(new TextDecoder().decode(intent));
+    if(watched.size) for(const op of ops) {
+      const all=JSON.parse(new TextDecoder().decode(op.intent));
       for(const {kind,id,key:cell,value} of all.intents??[all]) for(const mine of watched)
-        if(kind==="set_attr" && id===mine.item.target && cell===mine.item.cell) {
+        if(!mine.done && mine.session===ctx.session && kind==="set_attr" && id===mine.item.target && cell===mine.item.cell) {
           mine.typed={value};
-          if(mine.asked && !mine.wanted) void sure(mine);
+          if(!mine.asked) continue;
+          (op.over??=[]).push({id:mine.id,undo:mine.op,...mine.item,value});
+          if(!mine.wanted) void sure(mine);
         }
     }
   }
+  /** What was written over an undoing and is not settled, from before the page was loaded again. */
+  function adopt() {
+    const {session}=ctx;
+    for(const {id,undo,target,cell,value,settled} of session.claims.values()) if(!settled && ![...watched].some(mine=>mine.id===id && mine.session===session)) {
+      const mine={session,item:{target,cell},op:undo,id,typed:{value},wanted:false,asked:true,done:false,note:undefined};
+      watched.add(mine);
+      void sure(mine);
+    }
+  }
+  /** False if nobody waits for it any more: the document is closed, or this person may not edit it.
+      Somebody who waits for a place among those who edit still may. */
+  const on=mine=>watched.has(mine) && stays(mine.session) && !(mine.session.role && !writes(mine.session.role) && !mine.session.waiting);
+  function drop(mine) {
+    watched.delete(mine);
+    mine.note?.remove();
+  }
+  /** Whether this page has all that the room had by then, with what this person wrote. Before that what
+      is newer than the undoing may not be here yet, and nothing goes on top of it. */
+  const whole=({session},rev)=>session.synced && session.model && may() && session.rev>=rev && !session.unsaved && session.outbox.every(({op,fresh})=>!op || fresh);
   /** If the cell has what the undoing put there, what this person wrote goes on top of it, also if they
       emptied the cell. That wrote without knowing of the other one, and lost to it only by the clock.
       What anybody else wrote there stays. */
   function onTop({session,typed,item},by) {
     const {target,cell}=item, {model}=session;
-    if(!typed || !by || !may() || !model?.get(target)) return;
+    if(!typed || !by || !model.get(target)) return;
     const [now]=model.wrote([item]);
-    if(now && now.peer===Number(by.peer) && (by.counter===undefined || now.counter===by.counter)) ctx.write(model=>model.set(target,{[cell]:typed.value}));
+    if(now && now.peer===Number(by.peer) && (by.counter===undefined || now.counter===by.counter)) return ctx.write(model=>model.set(target,{[cell]:typed.value}));
   }
   /** The answer got lost, and this person has written in the cell since. Nobody else says whether it was
       undone, if that comes in one piece with other changes. So the room is asked under the same number,
@@ -71,50 +94,60 @@ export function conflicts({panel,ctx,run}) {
   async function sure(mine) {
     if(mine.sure) return;
     mine.sure=true;
-    const {session}=mine, on=()=>watched.has(mine) && stays(session);
-    for(let wait=250;on();await sleep(wait)) {
+    const {session}=mine;
+    for(let wait=250;on(mine) && !mine.done;await sleep(wait)) {
       if(mine.wanted || session.status!=="saved" || !may()) continue;
       let answer;
       try { answer=await session.undoSettled(mine.item,mine.op,mine.id); }
       catch(error) {
-        if(error.reason==="changed" || ["400","403","404"].includes(error.message)) break;
+        if(error.reason==="changed" || ["400","404"].includes(error.message)) {
+          // It was never undone, and never will be under this number.
+          void session.release(mine.id);
+          break;
+        }
         wait=Math.min(wait*2,30000);
         continue;
       }
-      await reached(mine,answer);
+      await finish(mine,answer);
       break;
     }
-    if(!on()) return;
-    watched.delete(mine);
-    mine.note?.remove();
+    if(!mine.wanted) drop(mine);
   }
-  /** Wait until the undoing is here. It may come by itself, which `arrived` hears of, or in a newer copy
-      of the whole document, and nobody says then what is in it. */
-  async function reached(mine,{rev,by}) {
-    const {session}=mine, on=()=>watched.has(mine) && stays(session);
-    while(on() && session.rev<rev) await sleep(50);
-    if(on() && !mine.done) onTop(mine,by);
+  /** Wait until the undoing is here, and settle what this person wrote over it. It may come by itself,
+      which `arrived` hears of, or in a newer copy of the whole document, and nobody says then what is
+      in it. Somebody who waits for a place to edit sees it and can write nothing: then it is over
+      only if there is nothing to go on top. */
+  async function finish(mine,{rev=0,by}) {
+    const {session}=mine, seen=()=>!mine.typed && session.waiting && session.synced && session.rev>=rev;
+    while(on(mine) && !mine.done && !whole(mine,rev) && !seen()) await sleep(50);
+    if(on(mine) && !mine.done) {
+      mine.done=true;
+      // What could not be written stays in the journal, for the next time that the document is opened.
+      if(onTop(mine,by)!==false) void session.release(mine.id);
+    }
+    // It was done although the answer got lost.
+    if(!mine.wanted) drop(mine);
   }
   /** A change of the room is here. If it undoes a formula, and something was written in the cell before
-      that was seen, the newer words of this person go on top of it. */
+      that was seen, the newer words of this person go on top of it. Whether the cell has it from there
+      is only seen now: what the room writes later may have the same writer. */
   function arrived({id,peer}) {
-    for(const mine of watched) if(mine.id===id && mine.session===ctx.session) {
-      mine.done=true;
-      onTop(mine,{peer});
-      // It was done although the answer got lost.
-      if(!mine.wanted){ watched.delete(mine); mine.note.remove(); }
+    for(const mine of watched) if(mine.id===id && mine.session===ctx.session && !mine.done) {
+      const {model}=mine.session, [now]=model.get(mine.item.target)?model.wrote([mine.item]):[];
+      void finish(mine,{by:now?.peer===Number(peer)?now:null});
     }
   }
   function offer(mine,words) {
     const note=mine.note=undoing=toast(panel,words,()=>{ if(!mine.wanted) void back(mine,note); return false; });
   }
   async function back(mine,note) {
-    const {session,item}=mine, on=()=>watched.has(mine) && stays(session), end=words=>{
-      watched.delete(mine);
+    const {session,item}=mine, end=words=>{
+      void session.release(mine.id);
+      drop(mine);
       note.remove();
       if(words) toast(panel,words);
     };
-    if(!on() || !may()) return;
+    if(!on(mine) || !may()) return;
     const changed=tr("This cell was changed meanwhile. Nothing was undone.","تغيّرت هذه الخلية في هذه الأثناء. لم يُتراجع عن شيء.");
     if(mine.typed) {
       if(!mine.asked) return end(changed);
@@ -129,7 +162,7 @@ export function conflicts({panel,ctx,run}) {
     // Asked again under the same number, it is done once.
     try { answer=await session.undoSettled(item,mine.op,mine.id); }
     catch(error) {
-      if(!on()) return;
+      if(!on(mine)) return;
       mine.wanted=false;
       if(mine.done) return end();
       if(error.reason==="changed") return end(changed);
@@ -138,8 +171,8 @@ export function conflicts({panel,ctx,run}) {
       if(mine.typed) void sure(mine);
       return offer(mine,tr("That did not work. Try again.","تعذّر إكمال الطلب. أعد المحاولة."));
     }
-    await reached(mine,answer);
-    if(on()) end();
+    await finish(mine,answer);
+    drop(mine);
   }
   const other=press("btn-other","",run(async()=>{
     const {session}=ctx, item=here(), {target,cell}=item;
@@ -197,7 +230,7 @@ export function conflicts({panel,ctx,run}) {
     list=found.filter(item=>!later.has(key(item)));
     draw();
   }
-  return {draw,refresh,arrived,edited,
+  return {draw,refresh,arrived,edited,adopt,
     /** After others wrote: at most once in a while, however much they write. */
     soon(){ if(may()) timer??=setTimeout(()=>{ timer=undefined; refresh(); },800); },
     clear(){ clearTimeout(timer); timer=undefined; turn++; list=[]; later.clear(); card.remove(); undoing?.remove(); undoing=undefined; watched.clear(); }};

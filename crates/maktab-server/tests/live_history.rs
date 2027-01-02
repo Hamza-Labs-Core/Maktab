@@ -405,8 +405,9 @@ fn a_viewer_brings_nothing_back() {
     assert!(room
         .bring_back(viewer.clone(), op, &empty, &OsRandom)
         .is_err());
+    let at = (TABLE, "c:0:0");
     assert!(room
-        .write_attribute(viewer, op, TABLE, "c:0:0", Some("1"), &OsRandom)
+        .write_attribute(viewer, op, PeerId(301), at, Some("1"), &OsRandom)
         .is_err());
     assert_eq!(room.past(2), Err(WireErrorCode::InvalidFrame));
     assert_eq!(room.receipt(op), Ok(None));
@@ -468,8 +469,16 @@ fn only_cells_written_without_knowing_of_each_other_are_reported() {
     let op = OperationId(Uuid::from_u128(0x0D01));
     let person = session(92, 13, 0, DocumentRole::Editor);
     let settled = room
-        .write_attribute(person, op, TABLE, "c:0:0", Some(&lost), &OsRandom)
+        .write_attribute(
+            person,
+            op,
+            PeerId(302),
+            (TABLE, "c:0:0"),
+            Some(&lost),
+            &OsRandom,
+        )
         .unwrap();
+    assert_eq!(room.writer(settled), Ok(PeerId(302)));
     assert_eq!(settled, quiet + 1);
     let doc = room.project().unwrap();
     assert_eq!(value(&doc, "c:0:0"), Some(lost.as_str()));

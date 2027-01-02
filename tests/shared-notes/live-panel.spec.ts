@@ -4302,6 +4302,113 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(page,bob);
   });
 
+  for(const lang of ["en","ar"]) await t.test("what was written over an undoing outlasts a reload and a full room, in "+lang,{timeout:360000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store,sockets,room}=server.rooms.get(id);
+    await first.close();
+    // An owner never waits for a place among those who edit, and an editor does.
+    for(const name of ["dave","bob"]) server.grant(id,name,"editor");
+    const [page,bob]=[await person("dave",lang,"jadawel","#live/"+id),await person("bob",lang,"jadawel","#live/"+id)];
+    await saved(page); await saved(bob);
+    const cell=(p:Page,at:string)=>p.locator('[data-cell="'+at+'"]');
+    const put=async(p:Page,at:string,text:string|null)=>{
+      await cell(p,at).click();
+      if(text===null) return p.keyboard.press("Delete");
+      await p.keyboard.type(text);
+      await p.keyboard.press("Enter");
+    };
+    const reads=(p:Page,at:string,text:string)=>cell(p,at).getByText(text,{exact:true}).waitFor();
+    const has=(p:Page,at:string,text:string)=>t.waitFor(async()=>assert.equal(await cell(p,at).textContent(),text),{timeout:20000});
+    const undo=page.locator(".juice-toast").getByRole("button",{name:ar?"تراجع":"Undo",exact:true}), pending=page.locator(".juice-toast").getByText(ar?"سيتم التراجع فور وصول التغيير…":"Undoing as soon as the change is here…",{exact:true});
+    const online=(name:string,p:Page)=>{ server.online(name); return p.evaluate(()=>{ window.dispatchEvent(new Event("online")); }); };
+    /** Dave puts back the formula that lost, and takes that back. Nothing of the room has got to him
+        since before the first of the two, and its clock is far ahead of his. */
+    const undone=async(row:number)=>{
+      const at=row+",8", his="=1+"+row, hers="=2+"+row;
+      server.offline("bob");
+      await bob.locator('output[data-state="offline"]').waitFor();
+      await put(bob,at,his);
+      await page.waitForTimeout(5);
+      await put(page,at,hers);
+      await saved(page);
+      await online("bob",bob);
+      await saved(bob);
+      await cell(page,at).and(page.locator(".sheet-cell-conflict")).waitFor();
+      await saved(page);
+      const won=(await cell(page,at).textContent())!;
+      await cell(page,at).click();
+      late(sockets,"dave");
+      await page.getByRole("button",{name:ar?"استعادة الصيغة الأخرى":"Restore other formula",exact:true}).click();
+      await undo.waitFor();
+      await reads(bob,at,won===his?hers:his);
+      for(const text of ["a","b","c"]) await put(bob,row+",9",text);
+      await saved(bob);
+      await undo.click();
+      await pending.waitFor();
+      await reads(bob,at,won);
+      assert.equal(await cell(page,at).textContent(),won);
+      return {at,won,rev:store.row.rev};
+    };
+    /** Everybody has it, once, and nothing is left on the device. */
+    const settled=async(at:string,text:string,rev:number)=>{
+      for(const p of [page,bob]) { await has(p,at,text); await saved(p); }
+      await t.waitFor(()=>assert.equal(store.row.rev,rev),{timeout:20000});
+      await t.waitFor(async()=>assert.deepEqual(await kept(page),[]),{timeout:20000});
+      await page.waitForTimeout(600);
+      assert.equal(store.row.rev,rev);
+      for(const p of [page,bob]) assert.equal(await cell(p,at).textContent(),text);
+      assert.equal(await undo.count(),0);
+    };
+
+    // The room has taken it and Dave has not heard so. It lost to the undoing, and the page is loaded
+    // again at a copy that has all of it in one piece. In the last case Bob has written there since.
+    for(const [row,text,newer] of [[2,null,null],[3,"=7+9",null],[4,null,"=9+9"]] as [number,string|null,string|null][]) {
+      const {at,won,rev}=await undone(row);
+      await put(page,at,text);
+      await t.waitFor(()=>assert.equal(store.row.rev,rev+1),{timeout:20000});
+      await reads(bob,at,won);
+      assert.equal((await kept(page)).length,1);
+      if(newer) { await put(bob,at,newer); await saved(bob); }
+      await room.save(store.row);
+      assert.equal(store.row.checkpoint.rev,store.row.rev);
+      await page.reload();
+      await settled(at,newer??text??"",rev+2);
+    }
+
+    // All places are taken when Dave comes back. He watches until there is one. What he wrote waits on
+    // the device, or has lost in the room already.
+    for(const [row,text,taken] of [[5,null,false],[6,"=7+9",false],[7,null,true]] as [number,string|null,boolean][]) {
+      const {at,won,rev}=await undone(row);
+      if(taken) {
+        await put(page,at,text);
+        await t.waitFor(()=>assert.equal(store.row.rev,rev+1),{timeout:20000});
+      }
+      server.offline("dave");
+      await page.locator('output[data-state="offline"]').waitFor();
+      if(!taken) await put(page,at,text);
+      await t.waitFor(async()=>assert.equal((await kept(page)).length,1),{timeout:20000});
+      const like=[...sockets].find((end:any)=>end.who==="bob").deserializeAttachment();
+      const seats=Array.from({length:99},()=>{
+        let held={...like,session:crypto.randomUUID(),heard:0,at:undefined};
+        const end:any={who:"seat",ws:{terminate(){},close(){}},send(){},close(){ sockets.delete(end); },
+          serializeAttachment(value:any){ held=structuredClone(value); },deserializeAttachment:()=>structuredClone(held)};
+        sockets.add(end);
+        return end;
+      });
+      await online("dave",page);
+      await page.locator(".live-message").filter({hasText:ar?"يحرّر ١٠٠ شخص الآن.":"100 people are editing."}).waitFor();
+      // He sees the undoing by now. That settles nothing.
+      await has(page,at,won);
+      await page.waitForTimeout(600);
+      assert.equal((await kept(page)).length,1);
+      assert.equal(store.row.rev,rev+(taken?1:0));
+      for(const end of seats) { sockets.delete(end); end.close(); }
+      await room.left(seats[0]);
+      await settled(at,text??"",rev+2);
+    }
+    await well(page,bob);
+  });
+
   for(const lang of ["en","ar"]) await t.test("versions and conflicts are decided by the account that is here, in "+lang,{timeout:120000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
     const {page:alice,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store}=server.rooms.get(id);
