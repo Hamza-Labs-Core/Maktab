@@ -166,7 +166,17 @@ export function mount({loro,wasm,recovery},launch) {
   // Safari lets waiting work run between this event and the change it announces, and forgets the
   // change when that work touches the field. So what others write waits until the key is through.
   // It has to be the first listener that hears of it: the work begins when one is done.
-  window.addEventListener("beforeinput",event=>{ const go=panel.contains(event.target) && session?.hold(); if(go) setTimeout(go); },true);
+  window.addEventListener("beforeinput",event=>{
+    // Undo reaches the last field that was written in, also when it is inert and has no focus.
+    if(locked() && panel.open) return event.preventDefault();
+    const go=panel.contains(event.target) && session?.hold();
+    if(go) setTimeout(go);
+  },true);
+  // Not every browser asks before it undoes something. So the keys for it do nothing either.
+  window.addEventListener("keydown",event=>{
+    const {key,code}=event, letter=/^[a-z]$/i.test(key)?key.toLowerCase():{KeyZ:"z",KeyY:"y"}[code];
+    if(locked() && panel.open && (event.ctrlKey || event.metaKey) && (letter==="z" || letter==="y")) event.preventDefault();
+  },true);
   const signin=el("a",tr("Sign in","تسجيل الدخول"));
   // In a tab of its own: this one may hold a document that is not saved.
   Object.assign(signin,{href:"/v1/live/login",target:"_blank",rel:"noopener"});
@@ -202,6 +212,8 @@ export function mount({loro,wasm,recovery},launch) {
     edits:()=>edits(session.role) && !!session.model && !session.frozen,
     look(anchor){ session.look(anchor); shown?.looked?.(); about(); cells.draw(); },
     write(change) {
+      // Whatever it comes from. A field shows again what the document has.
+      if(locked()) return false;
       try { return session.edit(change); }
       catch(error){ say(tr(...WRONG[error.message]??WRONG.invalid)); return false; }
     },
@@ -258,8 +270,10 @@ export function mount({loro,wasm,recovery},launch) {
   }
   /** While somebody signs out or ends the sharing, nothing else may begin. The button for signing out
       keeps the focus meanwhile. */
+  const locked=()=>leaving || stopping;
   function hush() {
-    content.inert=side.inert=heldBox.inert=leaving || stopping;
+    content.inert=side.inert=heldBox.inert=locked();
+    for(const note of panel.querySelectorAll(".juice-toast")) note.inert=locked();
     for(const tool of headTools.children) tool.inert=stopping || leaving && tool!==signOutTool;
     signOutTool.setAttribute("aria-disabled",String(leaving));
   }
@@ -880,6 +894,8 @@ export function mount({loro,wasm,recovery},launch) {
       await settled();
       const end=act(async()=>{
         const at=document.activeElement;
+        // A word that is being written is finished first. It counts as an edit like any other.
+        at?.blur();
         // Nothing new may begin between the last look and the answer.
         stopping=true;
         hush();

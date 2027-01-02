@@ -46,7 +46,7 @@ export function conflicts({panel,ctx,run}) {
     if(!stays(session)) return;
     undoing=toast(panel,tr("Other formula restored","استُعيدت الصيغة الأخرى"),()=>{
       // Only back to what this undoes. Somebody may have written there since.
-      if(stays(session) && may() && value(item)===item.lost) ctx.write(model=>model.set(target,{[cell]:before}));
+      if(stays(session) && may() && value(item)===item.lost) return ctx.write(model=>model.set(target,{[cell]:before}));
     });
   }));
   const keep=press("btn-keep",tr("Keep current","إبقاء الحالية"),run(async()=>{

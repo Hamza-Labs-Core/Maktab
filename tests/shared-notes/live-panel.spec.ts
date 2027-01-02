@@ -3506,6 +3506,125 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(page);
   });
 
+  for(const lang of ["en","ar"]) await t.test("nothing is undone while the end of sharing has no answer, in "+lang,{timeout:180000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const sure=(page:Page)=>button(page,ar?"لديّ الملف. أوقف المشاركة":"I have the file. Stop sharing");
+    /** Stops sharing up to the request. That is answered when the test says so: by the room, or with this refusal. */
+    const stop=async(page:Page,status=0)=>{
+      await tab(page,ar?"الغرفة":"Room").click();
+      await button(page,ar?"حفظ وإيقاف المشاركة":"Save and stop sharing").click();
+      await sure(page).waitFor();
+      await page.evaluate(status=>{
+        const real=globalThis.fetch, state=globalThis as any;
+        state.answer=null;
+        globalThis.fetch=async(...request)=>{
+          if(!String(request[0]).endsWith("/stop")) return real(...request);
+          globalThis.fetch=real;
+          await new Promise<void>(go=>{ state.answer=go; });
+          return status?Response.json({error:"busy"},{status}):real(...request);
+        };
+      },status);
+      await sure(page).click();
+      await answerHeld(page);
+    };
+    const shut=(page:Page)=>page.evaluate(()=>[...document.querySelectorAll("dialog .live-content,dialog aside,.juice-toast")].every(el=>(el as HTMLElement).inert));
+    const failed=async(page:Page)=>{
+      await giveAnswer(page);
+      await page.waitForFunction(()=>!(document.querySelector("dialog .live-content") as HTMLElement).inert);
+      await page.locator(".live-message").filter({hasText:/\S/}).waitFor();
+      await saved(page);
+    };
+    /** The keys for it, and what a browser says first when it is chosen from a menu. */
+    const undoing=async(page:Page)=>{
+      for(const key of ["Control+z","Meta+z","Control+Shift+z","Meta+Shift+z","Control+y"]) await page.keyboard.press(key);
+      assert.deepEqual(await page.evaluate(()=>["historyUndo","historyRedo","insertText"].flatMap(inputType=>[document.querySelector("dialog .live-text textarea"),document.activeElement,document.body].map(at=>
+        !at || !at.dispatchEvent(new InputEvent("beforeinput",{inputType,bubbles:true,cancelable:true}))))),Array(9).fill(true));
+    };
+
+    // Words: what the browser itself would take back.
+    const {page:first,id}=await share("nosos",fixture("Loom Yard.docx")), {store}=server.rooms.get(id);
+    await first.close();
+    const page=await person("alice",lang,"nosos","#live/"+id);
+    await saved(page);
+    await allowDownloads(page);
+    const field=fields(page).first(), before=await field.inputValue();
+    await field.focus();
+    await page.keyboard.press("End");
+    await page.keyboard.type("new");
+    const written=await field.inputValue();
+    assert.notEqual(written,before);
+    await same(server,id,[page]);
+    const now=()=>JSON.stringify([store.row.rev,store.entries.length,!!store.row.policy.stopped]), was=now();
+    await stop(page,503);
+    assert.equal(await shut(page),true);
+    await undoing(page);
+    assert.equal(await field.inputValue(),written);
+    await failed(page);
+    assert.equal(now(),was);
+    assert.equal((await same(server,id,[page]))[0],written);
+    // It did not stop. Nothing is lost, and undo is there again.
+    await field.focus();
+    await page.evaluate(()=>document.execCommand("undo"));
+    await page.waitForFunction(written=>(document.querySelector("dialog .live-text textarea") as HTMLTextAreaElement).value!==written,written);
+    const undone=await field.inputValue();
+    assert.equal((await same(server,id,[page]))[0],undone);
+
+    // A change of the field that no browser asked about does not reach the document either.
+    const then=now();
+    await stop(page);
+    await undoing(page);
+    await page.evaluate(()=>{ document.execCommand("undo"); document.execCommand("redo"); });
+    await field.evaluate((area:HTMLTextAreaElement)=>{ area.value="changed"; area.dispatchEvent(new InputEvent("input",{inputType:"historyUndo",bubbles:true})); });
+    assert.equal(await field.inputValue(),undone);
+    assert.equal((await kept(page)).length,0);
+    assert.equal(now(),then);
+    await giveAnswer(page);
+    await page.locator('output[data-state="revoked"]').waitFor();
+    assert.equal(server.stored(id).list().find(({kind}:any)=>kind==="paragraph").text,undone);
+
+    // A formula that was put back: the button beside the words.
+    const {page:second,id:sheet}=await share("jadawel",fixture("sales-en-light.xlsx")), {store:cells}=server.rooms.get(sheet);
+    await second.close();
+    server.grant(sheet,"bob","editor");
+    const [alice,bob]=[await person("alice",lang,"jadawel","#live/"+sheet),await person("bob",lang,"jadawel","#live/"+sheet)];
+    await saved(alice); await saved(bob);
+    await allowDownloads(alice);
+    // The way back is there for twelve seconds. Here it stays as long as the test needs it.
+    await alice.evaluate(()=>{ const real=globalThis.setTimeout; globalThis.setTimeout=((fn:any,ms=0,...rest:any[])=>ms===12000?0:real(fn,ms,...rest)) as any; });
+    const cell=(p:Page)=>p.locator('[data-cell="2,8"]');
+    const put=async(p:Page,text:string)=>{ await cell(p).click(); await p.keyboard.type(text); await p.keyboard.press("Enter"); };
+    server.offline("bob");
+    await bob.locator('output[data-state="offline"]').waitFor();
+    await put(bob,"=1+1");
+    await alice.waitForTimeout(5);
+    await put(alice,"=2+2");
+    await saved(alice);
+    server.online("bob");
+    await bob.evaluate(()=>window.dispatchEvent(new Event("online")));
+    await saved(bob);
+    await cell(alice).and(alice.locator(".sheet-cell-conflict")).waitFor();
+    const won=await cell(alice).textContent(), lost=won==="=1+1"?"=2+2":"=1+1";
+    await cell(alice).click();
+    await alice.getByRole("button",{name:ar?"استعادة الصيغة الأخرى":"Restore other formula",exact:true}).click();
+    const undo=alice.locator(".juice-toast").getByRole("button",{name:ar?"تراجع":"Undo",exact:true});
+    await undo.waitFor();
+    await cell(alice).getByText(lost,{exact:true}).waitFor();
+    await saved(alice);
+    const rev=cells.row.rev;
+    await stop(alice,503);
+    assert.equal(await shut(alice),true);
+    await alice.evaluate(()=>(document.querySelector(".juice-toast .juice-undo") as HTMLElement).click());
+    assert.equal(await cell(alice).textContent(),lost);
+    assert.equal((await kept(alice)).length,0);
+    await failed(alice);
+    assert.deepEqual([cells.row.rev,!!cells.row.policy.stopped],[rev,false]);
+    await undo.click();
+    for(const p of [alice,bob]) await cell(p).getByText(won!,{exact:true}).waitFor();
+    await undo.waitFor({state:"detached"});
+    await saved(alice);
+    await well(page,alice,bob);
+  });
+
   for(const lang of ["en","ar"]) await t.test("the window for access says nothing about a document that is closed, in "+lang,{timeout:120000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
     const {page:first,id}=await share("nosos",fixture("Loom Yard.docx")), {store,sockets}=server.rooms.get(id);
