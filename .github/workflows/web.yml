@@ -326,6 +326,16 @@ jobs:
         run: bash crates/maktab-server/tests/image/editor.sh maktab-server "$WEB" us
         env:
           WEB: ${{ steps.archives.outputs.us }}
+      - name: Sign in to the EU editor with a synthetic issuer, and out again
+        timeout-minutes: 10
+        run: bash crates/maktab-server/tests/image/login.sh maktab-server "$WEB" eu
+        env:
+          WEB: ${{ steps.archives.outputs.eu }}
+      - name: Sign in to the US editor with a synthetic issuer, and out again
+        timeout-minutes: 10
+        run: bash crates/maktab-server/tests/image/login.sh maktab-server "$WEB" us
+        env:
+          WEB: ${{ steps.archives.outputs.us }}
 
   # Keeps the archives of a commit on main after its tests passed, one artifact for each host.
   # It deploys nothing, opens no region and has no secrets.
