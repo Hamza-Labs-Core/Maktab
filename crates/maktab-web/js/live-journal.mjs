@@ -138,7 +138,8 @@ function local(db,room,name,key) {
   };
 }
 
-const identity=item=>item.op?.op_id??item.note?.id;
+// An edit that the device could not take may not have its number yet. It is of one place all the same.
+const identity=({op,note})=>op?op.op_id??op.peer+":"+op.counter:note?.id;
 const indexName=room=>"maktab-live-index-"+room;
 const options={credentials:"same-origin",cache:"no-store",redirect:"error"};
 // Which rows this tab wrote last, and as whom: one entry, so that the two cannot come apart. A

@@ -1,7 +1,7 @@
 import { createRemoteJWKSet, errors, jwtVerify } from "jose";
 import { append, logged, organizationOf } from "./audit.ts";
 import type { Entry } from "./audit.ts";
-import { identify, tenantOf } from "./live.ts";
+import { SESSION, identify, nameOf, tenantOf } from "./live.ts";
 import type { Env } from "./index.ts";
 import { neon } from "@neondatabase/serverless";
 import type { Sql } from "./store.ts";
@@ -88,6 +88,19 @@ export async function auth(request:Request,env:Env) {
     return Response.json({error:status===400?"invalid":status===403?"denied":"unavailable"},{status,headers:{"Cache-Control":"no-store",
       "Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","Set-Cookie":cookie(transaction,"",0)}});
   }
+}
+/** Ends the session that the browser names in `SESSION`, or none, and says why not. The browser may
+    belong to somebody else since it asked for that name, and may again before the answer arrives.
+    So another session is left alone, and no answer touches the cookie: that of an ended session is
+    worth nothing, and a newer one is not ours to take. */
+export async function signOut(request:Request,env:Env):Promise<[string,number]|null> {
+  const meant=request.headers.get(SESSION)??"", value=read(request,session);
+  if (!/^[0-9a-f]{64}$/.test(meant)) return ["invalid",400];
+  if (!/^[0-9a-f]{64}$/.test(value)) return ["login",401];
+  const digest=await identify(value);
+  if (await nameOf(digest)!==meant) return ["session",412];
+  await database(env)`DELETE FROM maktab_live.sessions WHERE digest=${digest}`;
+  return null;
 }
 async function visit(request:Request,env:Env) {
   const url = new URL(request.url);

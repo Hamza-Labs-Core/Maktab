@@ -1,10 +1,10 @@
 import { DurableObject } from "cloudflare:workers";
 import * as loro from "loro-crdt";
 import { append, page } from "./audit.ts";
-import { account, auth, organization } from "./auth.ts";
+import { account, auth, organization, signOut } from "./auth.ts";
 import { configure, settings } from "./organization.ts";
+import { SESSION, identify, nameOf } from "./live.ts";
 import { allows } from "./policy.ts";
-import { identify } from "./live.ts";
 import { ACTOR, Room, TOKEN, denied, fault, respond, roomOf } from "./room.ts";
 import { connect, database, share, sweep } from "./store.ts";
 import { genesis } from "./genesis.ts";
@@ -49,6 +49,11 @@ export default {
     if((req.method!=="GET" || req.headers.has("upgrade")) && req.headers.get("origin")!==env.ORIGIN) return denied();
     try {
       if(/^\/v1\/live\/(login|callback|logout)$/.test(url.pathname)) return await auth(req,env);
+      if(url.pathname==="/v1/live/signout") {
+        if(req.method!=="POST") return respond({error:"method"},405);
+        const [error,status]=await signOut(req,env)??[];
+        return error?respond({error},status):new Response(null,{status:204,headers:{"Cache-Control":"no-store","Referrer-Policy":"no-referrer"}});
+      }
       // The regional servers have their log at /v1/audit too. The other name is an older one.
       if(["/v1/audit","/v1/live/audit"].includes(url.pathname)) return req.method==="GET"?await audit(req,env,url):respond({error:"method"},405);
       if(url.pathname==="/v1/live/organization") {
@@ -65,10 +70,14 @@ export default {
           console.info("live.create.ok");
           return respond({id},201);
         };
-        // A new document is of the account that began it, or of nobody. Nothing is read before that.
         // Whoever wants to be invited has to know what to tell the owner: that is the subject.
-        const answer=meant!==null && meant!==name?respond({error:"actor"},412):req.method==="POST"?await create().catch(fault):
-          respond({subject:owner.sub,account:name,originalUploadFormats:Object.values(nativeFormats)});
+        const known=async()=>{
+          const answer=respond({subject:owner.sub,account:name,originalUploadFormats:Object.values(nativeFormats)});
+          answer.headers.set(SESSION,await nameOf(owner.digest));
+          return answer;
+        };
+        // A new document is of the account that began it, or of nobody. Nothing is read before that.
+        const answer=meant!==null && meant!==name?respond({error:"actor"},412):req.method==="POST"?await create().catch(fault):await known();
         answer.headers.set(ACTOR,name);
         return answer;
       }

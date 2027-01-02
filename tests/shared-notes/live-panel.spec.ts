@@ -93,7 +93,7 @@ async function holdLogout(page:Page) {
   await page.evaluate(()=>{ AbortSignal.timeout=()=>new AbortController().signal; });
   let arrived:(route:Route)=>void=()=>{};
   const held=new Promise<Route>(resolve=>{ arrived=resolve; });
-  await page.route("**/v1/live/logout",route=>arrived(route),{times:1});
+  await page.route("**/v1/live/signout",route=>arrived(route),{times:1});
   return {route:held};
 }
 const rooms=(page:Page,mode:string,state:"held"|"pending",count:number)=>page.waitForFunction(async([mode,state,count])=>
@@ -255,6 +255,47 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     assert.deepEqual(owners().slice(count),["alice"]);
     assert.equal(names.at(-1),undefined);
     assert.ok(names.slice(0,-1).every(name=>/^[0-9a-f]{12}$/.test(name!)));
+    await well(page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("whoever shared a document signs out nobody who has the same name, in "+lang,{timeout:90000},async t=>{
+    const {server,person,well}=await setup(t,browser), ar=lang==="ar";
+    server.call("bella","alice");
+    const page=await person("alice",lang), become=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const said=(en:string,arabic:string)=>page.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const unsure=()=>said("The server has not confirmed the sign-out.","لم يؤكد الخادم تسجيل الخروج.");
+    const here=()=>page.evaluate(async()=>(await fetch("/v1/live")).status);
+    const out=button(page,ar?"تسجيل الخروج":"Sign out"), retry=button(page,ar?"إعادة محاولة تسجيل الخروج":"Try to sign out again");
+    let logouts=0;
+    page.on("request",req=>{ if(req.url().endsWith("/v1/live/signout")) logouts++; });
+    await page.locator("#liveShare").click();
+    await button(page,ar?"بدء مستند فارغ":"Start an empty one").click();
+    await saved(page);
+
+    // Bella is here when the request arrives. Her provider calls her what Alice's calls Alice.
+    server.beforeSignOut(async()=>{ await become("bella"); return "bella"; });
+    await out.click();
+    await said("The document changed meanwhile.","تغيّر المستند في هذه الأثناء.");
+    assert.deepEqual([logouts,await here()],[1,200]);
+    await become("alice");
+    assert.equal(await here(),200);
+    await button(page,ar?"فتح المستند من جديد":"Open the document again").click();
+    await saved(page);
+
+    // The request got lost, and Bella is here before the next try. Then none is sent.
+    await page.route("**/v1/live/signout",async route=>{ await become("bella"); await route.abort(); },{times:1});
+    await out.click();
+    await unsure();
+    await retry.click();
+    await unsure();
+    assert.deepEqual([logouts,await here()],[2,200]);
+    await become("alice");
+    await retry.click();
+    await said("You are signed out of Maktab in this browser.","سُجّل خروجك من مكتب في هذا المتصفح.");
+    assert.deepEqual([logouts,await here()],[3,401]);
+    await become("bella");
+    assert.equal(await here(),200);
+    assert.deepEqual([...server.rooms.values()].map(({store})=>store.row.policy.owner),["alice"]);
     await well(page);
   });
 
@@ -976,7 +1017,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     server.grant(id,"bob","editor");
     const alice=await person("alice",lang,"nosos","#live/"+id), bob=await person("bob","en","nosos","#live/"+id);
     await same(server,id,[alice,bob]);
-    const out=button(alice,ar?"تسجيل الخروج":"Sign out"), alert=alice.locator(".live-message"), path=server.origin+"/v1/live/logout";
+    const out=button(alice,ar?"تسجيل الخروج":"Sign out"), alert=alice.locator(".live-message"), path=server.origin+"/v1/live/signout";
     const signin=alice.locator('dialog a[href="/v1/live/login"]');
     const said=(en:string,arabic:string)=>alert.filter({hasText:ar?arabic:en}).waitFor();
     let asked=0;
@@ -1034,12 +1075,15 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     assert.equal(await alice.locator("dialog > header output").innerText(),"");
     assert.equal(await alice.locator("#liveShare").textContent(),ar?"مشاركة":"Share");
     assert.equal(new URL(alice.url()).hash,"");
-    assert.deepEqual(await alice.context().cookies(server.origin),[]);
+    // The cookie stays, because a newer one could be there by now. It is worth nothing.
+    assert.deepEqual((await alice.context().cookies(server.origin)).map(({value})=>value),["alice"]);
+    assert.equal(await alice.evaluate(async()=>(await fetch("/v1/live")).status),401);
     assert.ok(await alice.evaluate(()=>(globalThis as any).sameTab),"the document behind the panel was not reloaded");
     await fields(bob).first().fill("bob goes on");
     assert.equal((await same(server,id,[bob]))[0],"bob goes on");
 
     // Signed out somewhere else: nothing is claimed that did not happen here.
+    server.signIn("alice");
     await alice.context().addCookies([{name:"who",value:"alice",url:server.origin}]);
     await alice.keyboard.press("Escape");
     await alice.locator("#liveShare").click();
@@ -1108,7 +1152,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     const second=await alice.context().newPage(), out=button(alice,"Sign out");
     let asked=0, arrived:(route:Route)=>void=()=>{};
     const held=new Promise<Route>(resolve=>{ arrived=resolve; });
-    alice.on("request",req=>{ if(req.url().endsWith("/v1/live/logout")) asked++; });
+    alice.on("request",req=>{ if(req.url().endsWith("/v1/live/signout")) asked++; });
     await second.route("**/v1/live/*/room",route=>arrived(route),{times:1});
     await second.goto(server.origin+"/en/nosos#live/"+id);
     const room=await held;
@@ -1133,7 +1177,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     const stored=()=>server.stored(id).list().find((n:any)=>n.kind==="paragraph").text;
     const before=stored();
     let asked=0;
-    await alice.route("**/v1/live/logout",route=>{ asked++; return route.abort(); });
+    await alice.route("**/v1/live/signout",route=>{ asked++; return route.abort(); });
     await button(alice,ar?"تسجيل الخروج":"Sign out").click();
     await said("The server has not confirmed the sign-out. Editing is paused here","لم يؤكد الخادم تسجيل الخروج. التحرير متوقف هنا");
     assert.equal(asked,2);
@@ -1153,6 +1197,28 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     assert.equal(stored(),before);
     assert.equal((await texts(alice))[0],late);
     assert.equal(await warns(alice),false);
+
+    // What she wrote is still on the screen. It is not for whoever opens the panel next.
+    const page=alice.locator("dialog .live-content"), show=button(alice,ar?"إظهار ما كان يُكتب":"Show what was being written");
+    const beCalled=(value:string)=>alice.context().addCookies([{name:"who",value,url:server.origin}]);
+    const reopen=async()=>{
+      await alice.evaluate(()=>{ document.querySelector(".live-content")!.closest("dialog")!.close(); });
+      await alice.locator("#liveShare").click();
+      await show.waitFor();
+    };
+    await beCalled("carol");
+    await reopen();
+    assert.equal(await page.isVisible(),false);
+    await show.click();
+    await said("Sign in with the account that wrote this","سجّل الدخول بالحساب الذي كتب هذا");
+    assert.equal(await page.isVisible(),false);
+    await button(alice,ar?"فتح المستند من جديد":"Open the document again").waitFor();
+    server.signIn("alice");
+    await beCalled("alice");
+    await show.click();
+    await page.waitFor();
+    assert.equal((await texts(alice))[0],late);
+    server.signOut("alice");
     await button(alice,ar?"فتح المستند من جديد":"Open the document again").click();
     await said("Sign in, then try again.","سجّل الدخول ثم أعد المحاولة.");
     assert.equal((await kept(alice)).length,rows.length);
@@ -1181,7 +1247,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       else proto.request=function(name:string,...rest:any[]){ return name==="live-room" && rest[0]?.mode!=="shared"?refused():request.call(this,name,...rest); };
     },how);
     let asked=0;
-    page.on("request",req=>{ if(req.url().endsWith("/v1/live/logout")) asked++; });
+    page.on("request",req=>{ if(req.url().endsWith("/v1/live/signout")) asked++; });
     await page.reload();
     await saved(page);
     await button(page,"Sign out").click();
@@ -1226,7 +1292,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     const back=button(page,ar?"فتح المستند من جديد":"Open the document again"), message=page.locator(".live-message");
     // A server that does not answer is given up on sooner here.
     await page.evaluate(()=>{ const real=AbortSignal.timeout.bind(AbortSignal); AbortSignal.timeout=ms=>real(Math.min(ms,2000)); });
-    await page.route("**/v1/live/logout",route=>route.fulfill({status:403,json:{error:"denied"}}),{times:1});
+    await page.route("**/v1/live/signout",route=>route.fulfill({status:403,json:{error:"denied"}}),{times:1});
     let asked=0;
     await page.route(room,route=>{ asked++; return how==="fails"?route.abort():undefined; });
     await button(page,ar?"تسجيل الخروج":"Sign out").click();
@@ -2307,7 +2373,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await page.locator(".live-message").filter({hasText:ar?"سُجّل خروجك من مكتب في هذا المتصفح.":"You are signed out of Maktab in this browser."}).waitFor();
     await concealed(page);
     assert.equal(await card.count(),0);
-    const back=async(name:string)=>{ await beCalled(name); await page.goto(url); await page.reload(); };
+    const back=async(name:string)=>{ server.signIn(name); await beCalled(name); await page.goto(url); await page.reload(); };
     await back("erin");
     await saved(page);
     await concealed(page);
@@ -2879,7 +2945,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     /** The words are there, for nobody to see, and no part of a comment. */
     const hidden=async(checked=false)=>assert.deepEqual([await suggestion.isVisible(),await suggestion.inputValue(),await box.isChecked(),await warns(page)],[false,"one",checked,true]);
     let logouts=0;
-    page.on("request",req=>{ if(req.url().endsWith("/v1/live/logout")) logouts++; });
+    page.on("request",req=>{ if(req.url().endsWith("/v1/live/signout")) logouts++; });
     await select(4);
     await box.check();
     await suggestion.fill("one");
@@ -3090,7 +3156,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     const said=(en:string,arabic:string)=>page.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
     const owner=()=>said("Sign in with the account that wrote this","سجّل الدخول بالحساب الذي كتب هذا");
     let logouts=0;
-    page.on("request",req=>{ if(req.url().endsWith("/v1/live/logout")) logouts++; });
+    page.on("request",req=>{ if(req.url().endsWith("/v1/live/signout")) logouts++; });
     await comment.fill("a draft");
 
     // The no is for Erin. She closes the panel before it arrives, and Dave opens it again.
@@ -3214,7 +3280,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     };
     const quiet=()=>page.locator(".live-message").evaluate(el=>{ el.replaceChildren(); });
     let logouts=0;
-    page.on("request",req=>{ if(req.url().endsWith("/v1/live/logout")) logouts++; });
+    page.on("request",req=>{ if(req.url().endsWith("/v1/live/signout")) logouts++; });
 
     // One character is in no event that a browser reports as a change.
     await start("7");
@@ -3515,7 +3581,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       assert.deepEqual([await comment.inputValue(),await warns(page)],["a draft",true]);
     };
     let logouts=0;
-    page.on("request",req=>{ if(req.url().endsWith("/v1/live/logout")) logouts++; });
+    page.on("request",req=>{ if(req.url().endsWith("/v1/live/signout")) logouts++; });
     await comment.fill("a draft");
 
     // The last answers were about Erin: which account this is, and then that it is not the writer.
@@ -3549,7 +3615,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
 
     // The first request got lost, and Dave is back before the second one.
     await refused();
-    await page.route("**/v1/live/logout",async route=>{ await beCalled("dave"); await route.abort(); },{times:1});
+    await page.route("**/v1/live/signout",async route=>{ await beCalled("dave"); await route.abort(); },{times:1});
     await leave.click();
     await unsure();
     assert.equal(logouts,1);
@@ -3557,19 +3623,20 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
 
     // While it is still Erin, the second one is sent.
     await refused();
-    await page.route("**/v1/live/logout",route=>route.abort(),{times:1});
+    await page.route("**/v1/live/signout",route=>route.abort(),{times:1});
     await leave.click();
     await said("You are signed out of Maktab in this browser.","سُجّل خروجك من مكتب في هذا المتصفح.");
     assert.equal(logouts,3);
+    server.signIn("erin");
 
     // Dave signs out himself, and the second request would have been about somebody else.
     await beCalled("dave");
     const own=await page.context().newPage();
     own.setDefaultTimeout(15000);
-    own.on("request",req=>{ if(req.url().endsWith("/v1/live/logout")) logouts++; });
+    own.on("request",req=>{ if(req.url().endsWith("/v1/live/signout")) logouts++; });
     await own.goto(server.origin+"/"+lang+"/nosos#live/"+id);
     await saved(own);
-    await own.route("**/v1/live/logout",async route=>{ await beCalled("erin"); await route.abort(); },{times:1});
+    await own.route("**/v1/live/signout",async route=>{ await beCalled("erin"); await route.abort(); },{times:1});
     await button(own,ar?"تسجيل الخروج":"Sign out").click();
     await own.locator(".live-message").filter({hasText:ar?"لم يؤكد الخادم تسجيل الخروج.":"The server has not confirmed the sign-out."}).waitFor();
     assert.equal(logouts,4);
@@ -3595,11 +3662,192 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await button(page,ar?"اتركها دون إرسال وسجّل الخروج":"Leave them unsent and sign out").click();
     await page.waitForFunction(()=>(globalThis as any).writing);
     assert.deepEqual([await warns(page),(await kept(page)).length],[true,0]);
+    // Nobody signs out in another way meanwhile, and the other tabs are not told that it is over.
+    let logouts=0;
+    page.on("request",req=>{ if(req.url().endsWith("/v1/live/signout")) logouts++; });
+    const out=button(page,ar?"تسجيل الخروج":"Sign out");
+    assert.equal(await out.getAttribute("aria-disabled"),"true");
+    await out.evaluate((el:HTMLElement)=>el.click());
+    await page.waitForTimeout(300);
+    assert.equal(logouts,0);
+    await rooms(page,"shared","held",1);
     await page.waitForTimeout(300);
     assert.equal(await warns(page),true);
     await page.evaluate(()=>(globalThis as any).release());
     await said("You are signed out of Maktab in this browser.","سُجّل خروجك من مكتب في هذا المتصفح.");
     assert.deepEqual([(await kept(page)).length,await warns(page)],[1,false]);
+    await well(alice,page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("a request to sign out ends no other sign-in, whenever it arrives, in "+lang,{timeout:240000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,"commenter");
+    // Only the session tells them apart. Their providers call both the same.
+    server.namesakes("dave","erin");
+    const page=await person("dave",lang,"nosos","#live/"+id), out=button(page,ar?"تسجيل الخروج":"Sign out");
+    await saved(page);
+    const again=button(page,ar?"فتح المستند من جديد":"Open the document again"), retry=button(page,ar?"إعادة محاولة تسجيل الخروج":"Try to sign out again");
+    const leave=button(page,ar?"اتركها دون إرسال وسجّل الخروج":"Leave them unsent and sign out"), comment=page.getByPlaceholder(ar?"علّق على التحديد":"Comment on the selection",{exact:true});
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const said=(en:string,arabic:string)=>page.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const changed=()=>said("The document changed meanwhile.","تغيّر المستند في هذه الأثناء."), unsure=()=>said("The server has not confirmed the sign-out.","لم يؤكد الخادم تسجيل الخروج.");
+    const here=()=>page.evaluate(async()=>(await fetch("/v1/live")).status);
+    const back=async(name:string)=>{ server.signIn(name); await beCalled(name); await again.click(); await saved(page); };
+    const lost=(then?:()=>Promise<void>)=>page.route("**/v1/live/signout",async route=>{ await then?.(); await route.abort(); },{times:1});
+    let logouts=0;
+    page.on("request",req=>{ if(req.url().endsWith("/v1/live/signout")) logouts++; });
+
+    // Erin is here when the request arrives, after the last look.
+    server.beforeSignOut(async()=>{ await beCalled("erin"); return "erin"; });
+    await out.click();
+    await changed();
+    assert.deepEqual([logouts,await here()],[1,200]);
+    await back("dave");
+    assert.equal(await here(),200);
+
+    // Dave himself signed in anew. That is not the sign-in that he wanted to end.
+    server.beforeSignOut(async()=>{ server.renew("dave"); return "dave"; });
+    await out.click();
+    await changed();
+    assert.deepEqual([logouts,await here()],[2,200]);
+    await back("dave");
+
+    // The first request got lost, and Erin is here before the second. It is not sent, nor is another try.
+    await lost(()=>beCalled("erin"));
+    await out.click();
+    await unsure();
+    assert.equal(logouts,3);
+    await retry.click();
+    await unsure();
+    assert.deepEqual([logouts,await here()],[3,200]);
+    // For Dave it is, and then it is his own.
+    await beCalled("dave");
+    await retry.click();
+    await said("You are signed out of Maktab in this browser.","سُجّل خروجك من مكتب في هذا المتصفح.");
+    assert.deepEqual([logouts,await here()],[4,401]);
+    await beCalled("erin");
+    assert.equal(await here(),200);
+
+    // Nobody can tell who is here: before the first request none is sent, and after it no second one.
+    server.signIn("dave");
+    await beCalled("dave");
+    await page.goto(server.origin+"/"+lang+"/nosos?again#live/"+id);
+    await saved(page);
+    await page.route("**/v1/live",route=>route.fulfill({status:503,json:{}}));
+    await out.click();
+    await said("Could not check who is signed in, so nobody was signed out.","لذا لم يُسجّل خروج أحد.");
+    assert.equal(logouts,4);
+    await page.unroute("**/v1/live");
+    await back("dave");
+    await lost(async()=>{ await page.route("**/v1/live",route=>route.fulfill({status:503,json:{}})); });
+    await out.click();
+    await unsure();
+    await page.waitForTimeout(1500);
+    assert.equal(logouts,5);
+    await page.unroute("**/v1/live");
+    await back("dave");
+
+    // An older server cannot end one session alone. Nothing is sent, and the way back is there.
+    server.unnamed(true);
+    await out.click();
+    await said("You are still signed in. Try again later","ما زلت مسجّل الدخول. أعد المحاولة لاحقًا");
+    assert.deepEqual([logouts,await here()],[5,200]);
+    server.unnamed(false);
+    await back("dave");
+
+    // Erin leaves what Dave was writing, and he is back when the request arrives.
+    await comment.fill("a draft");
+    await beCalled("erin");
+    await out.click();
+    await leave.waitFor();
+    server.beforeSignOut(async()=>{ await beCalled("dave"); return "dave"; });
+    await leave.click();
+    await changed();
+    assert.deepEqual([logouts,await here(),await warns(page)],[6,200,true]);
+    await back("dave");
+    await comment.waitFor();
+    assert.equal(await comment.inputValue(),"a draft");
+    await comment.fill("");
+
+    // It ended, and Erin signs in before the answer arrives. Nobody says that she is signed out.
+    server.afterSignOut(()=>beCalled("erin"));
+    await out.click();
+    await said("Somebody has signed in again in this browser since then","سجّل أحدهم الدخول من جديد في هذا المتصفح بعد ذلك");
+    assert.deepEqual([logouts,await here()],[7,200]);
+    assert.deepEqual((await page.context().cookies(server.origin)).map(({value})=>value),["erin"]);
+    assert.ok(await out.isVisible());
+    assert.equal(await fields(page).count(),0);
+    await beCalled("dave");
+    assert.equal(await here(),401);
+    await well(alice,page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("what was typed and not entered stays for its writer when the session ends, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("jadawel",fixture("sales-ar-light.xlsx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,"editor");
+    const page=await person("dave",lang,"jadawel","#live/"+id), content=page.locator("dialog .live-content");
+    await saved(page);
+    await allowDownloads(page);
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const card=page.getByRole("region",{name:ar?"عمل لم يُرسل في علامة التبويب هذه":"Unsent work in this tab"}), save=card.getByRole("button",{name:ar?"حفظ نسخة مستقلة":"Save a separate copy"});
+    const waits=()=>card.getByText(ar?"لم تُرسل: 1.":"were not sent: 1.").waitFor();
+    const close=()=>page.evaluate(()=>{ document.querySelector(".live-content")!.closest("dialog")!.close(); });
+    let files=0;
+    page.on("download",()=>{ files++; });
+    await page.locator('td[data-cell="40,7"]').click();
+    await page.keyboard.type("half");
+    server.signOut("dave");
+    [...server.rooms.get(id).sockets].find((s:any)=>s.who==="dave").ws.close(4003);
+    await page.locator(".live-message").filter({hasText:ar?"سُجّل خروجك.":"You are signed out."}).waitFor();
+    await waits();
+    assert.deepEqual([await warns(page),server.stored(id).list()[0].attrs["c:40:7"]],[true,undefined]);
+    assert.ok(!(await card.innerText()).includes("half"));
+
+    // Nobody else sees it or gets it.
+    await beCalled("erin");
+    await close();
+    await page.locator("#liveShare").click();
+    await waits();
+    assert.equal(await content.isVisible(),false);
+    await save.click();
+    await card.locator('output[data-state="error"]').filter({hasText:ar?"سجّل الدخول بالحساب الذي كتب هذا":"Sign in with the account that wrote this"}).waitFor();
+    assert.deepEqual([files,await warns(page)],[0,true]);
+
+    // The last yes before the file is for Dave, who closes the panel. Erin has it open when it arrives,
+    // with a document of her own in it, so that nothing else is asked then.
+    await button(page,ar?"فتح المستند من جديد":"Open the document again").click();
+    await saved(page);
+    await waits();
+    server.signIn("dave");
+    await beCalled("dave");
+    let seen=0, go=()=>{}, arrived=()=>{};
+    const gate=new Promise<void>(resolve=>{ go=resolve; }), held=new Promise<void>(resolve=>{ arrived=resolve; }), room="**/v1/live/"+id+"/room";
+    await page.route(room,async route=>{
+      const response=await route.fetch();
+      if(++seen===2) { arrived(); await gate; }
+      await route.fulfill({response});
+    });
+    await save.click();
+    await held;
+    await close();
+    await beCalled("erin");
+    await page.locator("#liveShare").click();
+    await waits();
+    go();
+    await page.waitForTimeout(700);
+    await page.unroute(room);
+    assert.deepEqual([files,await warns(page)],[0,true]);
+    await waits();
+
+    // Dave gets it, and then nothing waits any more.
+    await beCalled("dave");
+    const [copy]=await Promise.all([page.waitForEvent("download"),save.click()]);
+    assert.deepEqual(JSON.parse(readFileSync(await copy.path(),"utf8")).pending.map(({kind,text}:any)=>[kind,text]),[["entry","half"]]);
+    await card.getByRole("button",{name:ar?"لديّ النسخة":"I have the copy"}).click();
+    await card.waitFor({state:"detached"});
+    assert.equal(await warns(page),false);
     await well(alice,page);
   });
 
@@ -3731,7 +3979,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
 
     const {page:alice}=await share("nosos",fixture("Loom Yard.docx")), leave=button(alice,"Sign out");
     let asked=0;
-    alice.on("request",req=>{ if(req.url().endsWith("/v1/live/logout")) asked++; });
+    alice.on("request",req=>{ if(req.url().endsWith("/v1/live/signout")) asked++; });
     const held=await holdLogout(alice);
     await leave.click();
     const route=await held.route;

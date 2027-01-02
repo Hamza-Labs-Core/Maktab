@@ -307,6 +307,7 @@ mod tests {
             "/v1/live/login",
             "/v1/live/callback",
             "/v1/live/logout",
+            "/v1/live/signout",
             "/v1/live/c048c763-31c3-4a92-8d46-4e1872a11da9/room",
             "/v1/live/unknown",
             oidc::START_PATH,
