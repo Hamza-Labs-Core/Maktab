@@ -331,6 +331,31 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     }
   });
 
+  for(const lang of ["en","ar"]) await t.test("a formula that a protected sheet hides never leaves the device in "+lang,async t=>{
+    const {pack}=await import("../../workers/cloud-server/tests/office.ts");
+    const {server,person,well}=await setup(t,browser), ar=lang==="ar";
+    const rel=(id:string,type:string,target:string)=>`<Relationship Id="${id}" Type="http://x/${type}" Target="${target}"/>`;
+    const book=(result:string)=>({name:"book.xlsx",mimeType:"application/octet-stream",buffer:Buffer.from(pack({
+      "xl/workbook.xml":'<workbook><sheets><sheet name="S" sheetId="1" r:id="a"/></sheets></workbook>',
+      "xl/_rels/workbook.xml.rels":"<Relationships>"+rel("a","worksheet","worksheets/sheet1.xml")+rel("b","styles","styles.xml")+"</Relationships>",
+      "xl/styles.xml":'<styleSheet><cellXfs><xf/><xf><protection hidden="1"/></xf></cellXfs></styleSheet>',
+      "xl/worksheets/sheet1.xml":`<worksheet><sheetData><row r="1"><c r="A1" s="1"><f>SECRET(1)</f>${result}</c><c r="B1"><f>SUM(1,2)</f><v>3</v></c></row></sheetData><sheetProtection sheet="1"/></worksheet>`}))});
+    const page=await person("alice",lang,"jadawel"), input=page.locator('dialog input[type="file"]'), sent:string[]=[];
+    page.on("request",req=>{ if(req.url()===server.origin+"/v1/live" && req.method()==="POST") sent.push(req.postData()??""); });
+    await page.locator("#liveShare").click();
+    await input.setInputFiles(book(""));
+    await page.getByText(ar?/يخفي هذا المصنف صيغة ليست لها نتيجة محفوظة/:/hides a formula that has no saved result\. Nothing was uploaded/).waitFor();
+    assert.deepEqual([sent.length,server.rooms.size],[0,0]);
+    await input.setInputFiles(book("<v>7</v>"));
+    await saved(page);
+    assert.equal(await page.locator('[data-cell="0,0"]').textContent(),"7");
+    assert.equal(await page.locator('[data-cell="0,1"]').textContent(),"=SUM(1,2)");
+    assert.equal(sent.length,1);
+    assert.match(sent[0],/SUM\(1,2\)/);
+    assert.doesNotMatch(sent[0],/SECRET/);
+    await well(page);
+  });
+
   await t.test("original sharing refuses non-native and unreadable files before upload",async t=>{
     const {person,well}=await setup(t,browser);
     const page=await person("alice");

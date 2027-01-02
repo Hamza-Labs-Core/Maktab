@@ -103,6 +103,61 @@ test("shared formulas, dates and text that looks like a formula read as a person
   assert.deepEqual(table.nodes[0].attrs,{name:"Sheet1","c:0:0":"الاسم","c:0:1":"القيمة","c:1:0":"a;b","c:1:1":'say "hi"',"c:2:1":"3"});
 });
 
+const SHEET="application/vnd.openxmlformats-officedocument.spreadsheetml.";
+/** A workbook whose formats 1 and 2 hide formulas, the second through its named style. Format 3 is unlocked. */
+const guarded=(rows:string,protection='<sheetProtection sheet="1"/>')=>pack({
+  "[Content_Types].xml":`<Types><Default Extension="rels" ContentType="r"/><Override PartName="/xl/workbook.xml" ContentType="${SHEET}sheet.main+xml"/>
+    <Override PartName="/xl/styles.xml" ContentType="${SHEET}styles+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${SHEET}worksheet+xml"/></Types>`,
+  "_rels/.rels":rels(["r","officeDocument","xl/workbook.xml"]),
+  "xl/workbook.xml":'<workbook><sheets><sheet name="S" sheetId="1" r:id="a"/></sheets></workbook>',
+  "xl/_rels/workbook.xml.rels":rels(["a","worksheet","worksheets/sheet1.xml"],["c","styles","styles.xml"]),
+  "xl/styles.xml":`<styleSheet><cellStyleXfs><xf/><xf><protection hidden="1"/></xf></cellStyleXfs><cellXfs><xf xfId="0"/>
+    <xf xfId="0" applyProtection="1"><protection hidden="true"/></xf><xf xfId="1"/><xf xfId="0" applyProtection="1"><protection locked="0"/></xf></cellXfs></styleSheet>`,
+  "xl/worksheets/sheet1.xml":`<worksheet><sheetData>${rows}</sheetData>${protection}</worksheet>`});
+
+test("formulas that a protected sheet hides are shared as their results",async()=>{
+  const rows=`<row r="1"><c r="A1" s="1"><f>SECRET(1)</f><v>7</v></c><c r="B1" s="2"><f>SECRET(2)</f><v>8</v></c><c r="C1"><f>OPEN(3)</f><v>9</v></c>
+      <c r="D1" s="1" t="str"><f>SECRET(4)</f><v>=1+1</v></c><c r="E1" s="1" t="str"><f>SECRET(5)</f><v></v></c><c r="F1" s="1" t="b"><f>SECRET(6)</f><v>1</v></c>
+      <c r="G1" s="1" t="e"><f>SECRET(7)</f><v>#DIV/0!</v></c><c r="H1" s="1"><v>5</v></c></row>
+    <row r="2"><c r="A2" s="1"><f t="shared" ref="A2:C2" si="0">B9*2</f><v>1</v></c><c r="B2"><f t="shared" si="0"/><v>2</v></c><c r="C2" s="1"><f t="shared" si="0"/><v>3</v></c></row>
+    <row r="3"><c r="A3" s="1"><f t="array" ref="A3:B3">SECRET(8)</f><v>4</v></c><c r="B3" s="1"><v>6</v></c><c r="C3"><f t="array" ref="C3">OPEN(9)</f><v>1</v></c></row>`;
+  const doc:any=await read(guarded(rows),"xlsx");
+  // A shared formula still reaches a cell that does not hide it.
+  assert.deepEqual(doc.nodes[0].attrs,{name:"S","c:0:0":"7","c:0:1":"8","c:0:2":"=OPEN(3)","c:0:3":"'=1+1","c:0:5":"TRUE","c:0:6":"#DIV/0!","c:0:7":"5",
+    "c:1:0":"1","c:1:1":"=C9*2","c:1:2":"3","c:2:0":"4","c:2:1":"6","c:2:2":"=OPEN(9)"});
+  assert.doesNotMatch(JSON.stringify(doc)+JSON.stringify({...doc}),/SECRET|B9|D9/);
+  const {convertLocal}=await import("../../../crates/maktab-web/js/live-files.mjs");
+  assert.doesNotMatch(new TextDecoder().decode(await convertLocal(guarded(rows),"xlsx","csv")),/SECRET|B9|D9/);
+  // Hiding means nothing until the sheet is protected.
+  for(const protection of ["",'<sheetProtection sheet="0"/>',"<sheetProtection/>"]) {
+    const {attrs}=(await read(guarded(rows,protection),"xlsx")).nodes[0] as any;
+    assert.deepEqual([attrs["c:0:0"],attrs["c:0:1"],attrs["c:0:3"],attrs["c:1:2"],attrs["c:2:0"]],["=SECRET(1)","=SECRET(2)","=SECRET(4)","=D9*2","=SECRET(8)"]);
+  }
+});
+
+test("a hidden formula without a saved result stops the import, also of an original",async()=>{
+  const {nativeSource}=await import("../../../crates/maktab-web/js/live-files.mjs");
+  for(const empty of ["","<v/>","<v></v>"]) {
+    const bytes=guarded(`<row r="1"><c r="A1" s="1"><f>SECRET(1)</f>${empty}</c></row>`);
+    await assert.rejects(read(bytes,"xlsx"),{message:"hidden"});
+    await assert.rejects(nativeSource(bytes,"xlsx"),{message:"hidden"});
+    const open=guarded(`<row r="1"><c r="A1"><f>OPEN(1)</f>${empty}</c></row>`);
+    assert.equal((await read(open,"xlsx")).nodes[0].attrs["c:0:0"],"=OPEN(1)");
+  }
+});
+
+test("a saved original must still have its hidden formulas, whatever their new results",async()=>{
+  const {verifyNative}=await import("../../../crates/maktab-web/js/live-files.mjs");
+  const book=(input:number,cell:string)=>guarded(`<row r="1"><c r="A1" s="3"><v>${input}</v></c>${cell}</row>`);
+  const kept=(result:number)=>`<c r="B1" s="1"><f>A1*3</f><v>${result}</v></c>`;
+  const before:any=await read(book(2,kept(6)),"xlsx"), list=structuredClone(before.nodes);
+  list[0].attrs["c:0:0"]="5";
+  await verifyNative(book(5,kept(15)),"xlsx",list,before.hidden);
+  for(const cell of ["",'<c r="B1" s="1"><v>6</v></c>','<c r="B1"><f>A1*3</f><v>15</v></c>','<c r="B1" s="1"><f>A1*4</f><v>20</v></c>'])
+    await assert.rejects(verifyNative(book(5,cell),"xlsx",list,before.hidden),{message:"changed"});
+  await assert.rejects(verifyNative(book(4,kept(12)),"xlsx",list,before.hidden),{message:"changed"});
+});
+
 test("compressed diagrams, damaged and unknown files, and empty documents",async()=>{
   const model='<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><UserObject id="u" label="&lt;b&gt;A&lt;/b&gt;&lt;br&gt;ب"><mxCell vertex="1" parent="1" style="ellipse;html=1;"><mxGeometry x="5" y="6" width="7" height="8"/></mxCell></UserObject>'+
     '<mxCell id="k" vertex="1" parent="u"><mxGeometry x="1" y="1" width="2" height="2"/></mxCell><mxCell id="e" edge="1" parent="1" source="u"><mxGeometry><mxPoint x="50" y="60" as="targetPoint"/></mxGeometry></mxCell>'+
@@ -157,6 +212,22 @@ test("OpenFormula, repeated cells and TSV use the live grid with bounded expansi
   await assert.rejects(read(sheet("1000000000"),"ods"),{message:"too_large"});
   for(const ext of ["ods","csv","tsv"]) assert.deepEqual(cells((await read(await saved(doc,ext),ext)).nodes[0]),cells(doc.nodes[0]));
   assert.equal((await read(encode('"a,b,c"\tz'),"tsv")).nodes[0].attrs["c:0:1"],"z");
+});
+test("OpenDocument sheets keep hidden formulas to themselves too",async()=>{
+  const style=(name:string,more:string,lock="")=>`<style:style style:name="${name}" style:family="table-cell" ${more}>${lock && `<style:table-cell-properties style:cell-protect="${lock}"/>`}</style:style>`;
+  const book=(cells:string,locked="true")=>pack({
+    "styles.xml":`<office:document-styles><office:styles>${style("Secret","","protected formula-hidden")}</office:styles></office:document-styles>`,
+    "content.xml":`<office:document-content><office:automatic-styles>${style("own","","hidden-and-protected")}${style("child",'style:parent-style-name="Secret"')}${style("open",'style:parent-style-name="Secret"',"protected")}</office:automatic-styles>
+      <office:body><office:spreadsheet><table:table table:name="S" table:protected="${locked}"><table:table-column table:number-columns-repeated="4"/><table:table-column table:default-cell-style-name="own"/>
+      <table:table-row>${cells}</table:table-row></table:table></office:spreadsheet></office:body></office:document-content>`});
+  const cell=(look:string,formula:string,result:string,text="")=>`<table:table-cell ${look} table:formula="of:=${formula}" ${result}>${text && `<text:p>${text}</text:p>`}</table:table-cell>`;
+  const number='office:value-type="float" office:value="7"', words='office:value-type="string"';
+  const cells=cell('table:style-name="child" table:number-columns-repeated="2"',"SECRET([.A9])",number)+cell('table:style-name="open"',"OPEN([.A9])",number)+
+    cell('table:style-name="own"',"SECRET(1)",words,"=1+1")+cell("","SECRET(2)",words+' office:string-value=""',"#DIV/0!")+cell("","OPEN(2)",number);
+  const {nodes}=await read(book(cells),"ods");
+  assert.deepEqual(nodes[0].attrs,{name:"S","c:0:0":"7","c:0:1":"7","c:0:2":"=OPEN(A9)","c:0:3":"'=1+1","c:0:4":"#DIV/0!","c:0:5":"=OPEN(2)"});
+  assert.equal((await read(book(cells,"false"),"ods")).nodes[0].attrs["c:0:1"],"=SECRET(B9)");
+  await assert.rejects(read(book(cell('table:style-name="own"',"SECRET(1)","")),"ods"),{message:"hidden"});
 });
 test("ODF slides and drawings retain text, geometry and connector references",async()=>{
   const page='<draw:page draw:name="First"><draw:frame draw:id="a" svg:x="1in" svg:y="2pt" svg:width="40pt" svg:height="30pt"><draw:text-box><text:p>A &amp; B</text:p></draw:text-box></draw:frame><draw:rect draw:id="b"/><draw:connector draw:start-shape="a" draw:end-shape="b"><text:p>link</text:p></draw:connector></draw:page>';

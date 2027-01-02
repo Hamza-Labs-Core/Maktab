@@ -49,6 +49,8 @@ const WRONG={
   budget_exceeded:["The shared document is full. This change was not made.","المستند المشترك ممتلئ. لم يتم هذا التغيير."],
   invalid:["This value is not possible here.","هذه القيمة غير ممكنة هنا."],
   unreadable:["This file could not be read.","تعذّرت قراءة هذا الملف."],
+  hidden:["This workbook hides a formula that has no saved result. Nothing was uploaded. Open the workbook, save it again and retry.",
+    "يخفي هذا المصنف صيغة ليست لها نتيجة محفوظة. لم يُرفع أي شيء. افتح المصنف واحفظه من جديد ثم أعد المحاولة."],
   unsupported:["This kind of file cannot be shared yet.","لا يمكن مشاركة هذا النوع من الملفات بعد."],
   noOriginal:["The original file cannot be shared here. Nothing was uploaded.","لا يمكن مشاركة الملف الأصلي هنا. لم يُرفع أي شيء."],
   offerChanged:["Your account or sharing options changed. Nothing was uploaded. Review the options and try again.",
@@ -826,7 +828,7 @@ export function mount({loro,wasm,recovery},launch) {
     let made;
     if(found.nodes) made=found;
     else try { made=await read(found.bytes,found.ending); }
-    catch(error){ throw Error(error.message==="budget_exceeded"?"413":"unsupported"); }
+    catch(error){ throw Error({budget_exceeded:"413",hidden:"hidden"}[error.message]??"unsupported"); }
     const {threads,...visible}=made;
     await join((await api("/v1/live",visible)).id);
   }
@@ -845,8 +847,8 @@ export function mount({loro,wasm,recovery},launch) {
       link.click();
       setTimeout(()=>URL.revokeObjectURL(link.href),60000);
     }));
-    downloads.append(el("p",tr("A local copy keeps visible content. Formatting, notes and comments may be lost.",
-      "تحتفظ النسخة المحلية بالمحتوى الظاهر وقد تفقد التنسيق والملاحظات والتعليقات.")),output,save);
+    downloads.append(el("p",tr("A local copy keeps visible content. Hidden formulas become their results. Formatting, notes and comments may be lost.",
+      "تحتفظ النسخة المحلية بالمحتوى الظاهر، وتحل النتائج محل الصيغ المخفية، وقد تفقد التنسيق والملاحظات والتعليقات.")),output,save);
   }
   function begin() {
     const app=document.querySelector("#main-workspace")?.dataset.editor, file=el("input"), pick=el("label",tr("Share a file: ","مشاركة ملف: "));
@@ -859,8 +861,8 @@ export function mount({loro,wasm,recovery},launch) {
       original.checked=false;
       notice.textContent=offer?byDefault:historyNotice()+" "+tr("Only visible content is uploaded.","يُرفع المحتوى المرئي فقط.");
       if(!offer) return review.remove();
-      review.replaceChildren(original,tr("Share the original file with editors, including deleted revisions, speaker notes and properties.",
-        "مشاركة الملف الأصلي مع المحررين، بما فيه المراجعات المحذوفة وملاحظات المتحدث والخصائص."));
+      review.replaceChildren(original,tr("Share the original file with editors, including hidden formulas, deleted revisions, speaker notes and properties.",
+        "مشاركة الملف الأصلي مع المحررين، بما فيه الصيغ المخفية والمراجعات المحذوفة وملاحظات المتحدث والخصائص."));
       if(offer.allowed.length<nativeExtensions.length) review.append(" ("+offer.allowed.join(", ").toUpperCase()+")");
       if(!review.isConnected) notice.after(review);
     }
@@ -907,8 +909,8 @@ export function mount({loro,wasm,recovery},launch) {
     pick.append(file);
     content.replaceChildren(start);
     start.append(
-      el("p",tr("The text, cells, shapes and notes of the whole document are shared. Everybody who may edit can also see its history.",
-        "تتم مشاركة نصوص المستند كله وخلاياه وأشكاله وملاحظاته. يمكن لكل من يحق له التعديل عرض سجله أيضًا.")),
+      el("p",tr("The text, cells, shapes and notes of the whole document are shared. Formulas that a protected sheet hides are shared as results only. Everybody who may edit can also see its history.",
+        "تتم مشاركة نصوص المستند كله وخلاياه وأشكاله وملاحظاته. أما الصيغ التي تخفيها ورقة محمية فتُشارك نتائجها فقط. يمكن لكل من يحق له التعديل عرض سجله أيضًا.")),
       notice,
       ...globalThis.maktabLocalCopy?[action(tr("Share the open document","مشاركة المستند المفتوح"),share(current))]:[],
       pick,...["nosos","jadawel","shara2e7","rosoom"].includes(app)?[action(tr("Start an empty one","بدء مستند فارغ"),run(()=>shareVisible(blank(app))))]:[],signin,companyLogin());

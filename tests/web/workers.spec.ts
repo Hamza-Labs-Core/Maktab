@@ -592,6 +592,43 @@ for (const engine of [chromium, firefox, webkit]) {
   });
 }
 
+test("chromium a shared original keeps its hidden formulas when it is saved",async t=>{
+  const {pack}=await import("../../workers/cloud-server/tests/office.ts");
+  const {origin}=await serve(t), browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const {page}=await open(browser,origin);
+  await page.route(/\/live-(files|engine)\.mjs$/,route=>route.fulfill({
+    contentType:"text/javascript",body:readFileSync("crates/maktab-web/js/"+new URL(route.request().url()).pathname.slice(1))
+  }));
+  const ns="http://schemas.openxmlformats.org/", main=ns+"spreadsheetml/2006/main", links=ns+"officeDocument/2006/relationships";
+  const type=(part:string,kind:string)=>`<Override PartName="/xl/${part}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.${kind}+xml"/>`;
+  const rels=(...all:string[][])=>`<Relationships xmlns="${ns}package/2006/relationships">${all.map(([id,kind,target])=>`<Relationship Id="${id}" Type="${links}/${kind}" Target="${target}"/>`).join("")}</Relationships>`;
+  const font='<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders>';
+  const xf='<xf numFmtId="0" fontId="0" fillId="0" borderId="0"';
+  const original=Buffer.from(pack({
+    "[Content_Types].xml":`<Types xmlns="${ns}package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>${type("workbook","sheet.main")}${type("styles","styles")}${type("worksheets/sheet1","worksheet")}</Types>`,
+    "_rels/.rels":rels(["r","officeDocument","xl/workbook.xml"]),
+    "xl/workbook.xml":`<workbook xmlns="${main}" xmlns:r="${links}"><sheets><sheet name="S" sheetId="1" r:id="a"/></sheets></workbook>`,
+    "xl/_rels/workbook.xml.rels":rels(["a","worksheet","worksheets/sheet1.xml"],["b","styles","styles.xml"]),
+    "xl/styles.xml":`<styleSheet xmlns="${main}">${font}<cellStyleXfs count="1">${xf}/></cellStyleXfs><cellXfs count="3">${xf} xfId="0"/>${xf} xfId="0" applyProtection="1"><protection hidden="1"/></xf>${xf} xfId="0" applyProtection="1"><protection locked="0"/></xf></cellXfs></styleSheet>`,
+    "xl/worksheets/sheet1.xml":`<worksheet xmlns="${main}"><sheetData><row r="1"><c r="A1" s="2"><v>2</v></c><c r="B1" s="1"><f>A1*3</f><v>6</v></c></row></sheetData><sheetProtection sheet="1"/></worksheet>`,
+  })).toString("base64");
+  const result=await page.evaluate(async data=>{
+    const {nativeSource,read,exportNative,unzip}=await import("/live-files.mjs");
+    const original=Uint8Array.from(atob(data),c=>c.charCodeAt(0)), {headers}=await nativeSource(original,"xlsx");
+    const {nodes}=await read(original,"xlsx"), cells=nodes[0].attrs, shown=cells["c:0:1"];
+    const view={app:"jadawel",list:()=>nodes.map(({ref,attrs,...n}:any)=>({...n,id:ref,attrs:{...attrs,ref}}))};
+    const save=()=>exportNative(view,"xlsx",{profile:"preserve",source:async()=>new Response(original,{headers})});
+    cells["c:0:0"]="5";
+    const sheet=await unzip(await save()).text("xl/worksheets/sheet1.xml");
+    // The shared document cannot say that a formula is here, so a save must not replace it.
+    cells["c:0:1"]="9";
+    const refused=await save().then(()=>"saved",error=>error.message);
+    return {shown,kept:/<f[^>]*>A1\*3<\/f>/.test(sheet),edited:/<c r="A1"[^>]*><v>5<\/v>/.test(sheet),refused};
+  },original);
+  assert.deepEqual(result,{shown:"6",kept:true,edited:true,refused:"loss"});
+});
+
 test("chromium live native exports reopen in each pinned worker after an edit",async t=>{
   const {origin}=await serve(t), browser=await chromium.launch();
   t.after(()=>browser.close());
