@@ -257,7 +257,8 @@ function sheet(ctx,busy) {
     where.value=cellName(row,col);
   }
   const commit=()=>{
-    if(!typing) return;
+    // A document that has ended takes nothing any more. What was typed stays, for its writer.
+    if(!typing || ctx.frozen) return;
     typing=false;
     if(value.value!==at(row,col)) ctx.write(model=>model.set(id,{["c:"+row+":"+col]:value.value===""?null:value.value}));
   };
@@ -568,8 +569,8 @@ export function view(ctx) {
   root.addEventListener("change",event=>{
     const {target}=event;
     // Some browsers report a change when the page is paused. Nobody has left the field, and nothing
-    // can be written now.
-    if(target.localName==="input" && target.closest("[inert]")) {
+    // can be written now. Nor can it once the document has ended, and what is said about that stays.
+    if(target.localName==="input" && (ctx.frozen || target.closest("[inert]"))) {
       event.stopPropagation();
       if(single(target)) draft=target;
       return;
