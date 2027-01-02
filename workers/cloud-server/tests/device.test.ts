@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Net } from "./harness.ts";
 import { clearEnded } from "../../../crates/maktab-web/js/live-journal.mjs";
+import { remains } from "../../../crates/maktab-web/js/live-session.mjs";
 import { fresh, refresh, visit } from "./device.ts";
 
 const at=(s:any,ref:string)=>s.view.list().find((n:any)=>n.attrs.ref===ref), A="c:5:0", B="c:7:0";
@@ -221,6 +222,146 @@ test("a tab that is open does not send what another tab has set aside in a recov
   end.close(1006);
   await net.settle(()=>!!first.branch);
   assert.deepEqual([first.branch.branchId,first.frozen,net.store.row.rev],[second.branch.branchId,true,0]);
+});
+
+/** A new tab that has looked for copies and said hello, and for which the answer of the room waits until `go`. */
+async function greeting(t:any,net:any) {
+  const tab=net.join("bob",{journal:await visit(net)}), go=tab.hold(), posted:string[]=[], request=tab.request;
+  tab.request=(path:string,body:any,...rest:any[])=>{ if(body && path.endsWith("comments")) posted.push(body.id); return request(path,body,...rest); };
+  await t.waitFor(()=>assert.ok(tab.peer && tab.head===0 && !tab.synced));
+  return {tab,go,posted};
+}
+for(const what of ["an edit","a comment","what an edit was replaced with"]) for(const then of ["is there","is gone again"])
+test(what+" does not go out if its copy is made right after a tab has looked for copies, and that "+then,async t=>{
+  const replaced=what.startsWith("what"), {net,first,second,target,dismiss,linger}=await underway(t);
+  linger();
+  if(replaced) {
+    await dismiss();
+    // Another tab replaces it, and is closed before the room hears of that.
+    const third=unheard(net,await visit(net));
+    await net.settle(()=>third.synced && !third.asking && !!third.outbox[0]?.was);
+    third.stop();
+  } else {
+    if(what==="a comment") {
+      const request=first.request;
+      first.request=(path:string,body:any,...rest:any[])=>body && path.endsWith("comments")?new Promise(()=>{}):request(path,body,...rest);
+      void first.note({kind:"comment",text:"only in the copy",anchor:{target,start:0,end:0}});
+      await net.settle(()=>!first.unsaved && first.outbox.length===2);
+    }
+  }
+  second.stop();
+  const {tab,go,posted}=await greeting(t,net);
+  assert.equal(tab.outbox.length,what==="a comment"?2:1);
+  if(replaced) assert.deepEqual([!!tab.outbox[0].was,tab.outbox[0].gone],[true,undefined]);
+  // The first tab has what it wrote itself, whatever that is by now.
+  await first.sealConflict("aside");
+  assert.equal(!!first.branch.unsealed,false);
+  const {branchId,entries}=first.branch;
+  assert.equal(entries.length,what==="a comment"?2:1);
+  if(then==="is gone again") await first.clearBranch(branchId);
+  go();
+  if(then==="is there") {
+    await net.settle(()=>!!tab.branch);
+    assert.deepEqual([tab.branch.branchId,tab.frozen,tab.view??null],[branchId,true,null]);
+  } else {
+    await net.settle(()=>calm(tab));
+    assert.deepEqual([tab.branch??null,tab.frozen,tab.view.get(target).attrs[B]],[null,false,undefined]);
+  }
+  assert.deepEqual([net.store.row.rev,posted,await stands(net,target,A,B)],[1,[],["=1",undefined]]);
+});
+
+test("a tab with edits that nobody has set aside sends them once, and what is written then does not wait for the journal",async t=>{
+  fresh();
+  const net:any=await Net.create("jadawel",[{ref:"s1",kind:"sheet",attrs:{name:"Sales"}}]);
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const first=net.join("bob",{journal:await visit(net)});
+  await net.settle(()=>calm(first));
+  const target=at(first,"s1").id;
+  first.socketEnd.send=()=>{};
+  for(const cell of [A,B]) first.edit((m:any)=>m.set(target,{[cell]:"=2"}));
+  await net.settle(()=>!first.unsaved && first.outbox.length===2);
+  first.stop();
+  const {tab,go}=await greeting(t,net);
+  go();
+  await net.settle(()=>calm(tab) && net.store.row.rev===2);
+  const real=tab.journal.exchange;
+  let asked=0;
+  tab.journal.exchange=(turn:any)=>{ asked++; return real(turn); };
+  tab.edit((m:any)=>m.set(target,{"c:9:0":"on"}));
+  await net.settle(()=>calm(tab) && net.store.row.rev===3);
+  assert.deepEqual([asked,await stands(net,target,A,B,"c:9:0")],[0,["=2","=2","on"]]);
+});
+
+test("a tab that is open shows the copy of another one as that is, with what it never had itself",async t=>{
+  fresh();
+  const net:any=await Net.create("jadawel",[{ref:"s1",kind:"sheet",attrs:{name:"Sales"}}]);
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const first=net.join("bob",{journal:await visit(net)});
+  await net.settle(()=>calm(first));
+  const end=first.socketEnd, target=at(first,"s1").id, write=async(cell:string)=>{ first.edit((m:any)=>m.set(target,{[cell]:"=2"})); await first.writing; };
+  end.send=()=>{};
+  await write(A);
+  const second=unheard(net,await visit(net));
+  await net.settle(()=>second.synced && second.outbox.length===1);
+  // That tab hears nothing of this one.
+  await write(B);
+  await first.sealConflict("aside");
+  assert.equal(first.branch.entries.length,2);
+  second.socketEnd.close(1006);
+  await net.settle(()=>!!second.branch);
+  assert.deepEqual([second.branch.branchId,second.view??null],[first.branch.branchId,null]);
+  assert.deepEqual(second.branch.entries.map((item:any)=>second.shows(item)),[false,false]);
+  second.openBranch();
+  const {attrs}=second.view.get(target);
+  assert.deepEqual([attrs[A],attrs[B]],["=2","=2"]);
+  assert.deepEqual(second.branch.entries.map((item:any)=>second.shows(item)),[true,true]);
+  // What was in the copy is not shown any more once that is gone.
+  await second.clearBranch(second.branch.branchId);
+  assert.deepEqual([second.view??null,net.store.row.rev],[null,0]);
+});
+
+test("an edit that one tab has set aside and another one has replaced is lost once",async t=>{
+  const {net,first,second,dismiss,linger}=await underway(t);
+  await dismiss();
+  second.stop();
+  let end:any;
+  const tab=net.join("bob",{journal:await visit(net),refresh:refresh(net),open:(path:string,protocol:string)=>{
+    end=net.open("bob",path,protocol);
+    const send=end.send.bind(end);
+    let greeted=false;
+    end.send=(data:Uint8Array)=>{ if(!greeted) send(data); greeted=true; };
+    return end;
+  }});
+  await net.settle(()=>tab.synced && !tab.asking && !!tab.outbox[0]?.was);
+  linger();
+  await first.sealConflict("aside");
+  assert.equal(first.branch.entries[0].was,undefined);
+  net.grant("bob","viewer");
+  end.close(1006);
+  await net.settle(()=>tab.role==="viewer" && tab.synced);
+  assert.deepEqual(tab.events.filter((e:any)=>e.kind==="unsent").map(({count}:any)=>count),[1]);
+});
+
+test("of one edit in two forms only the newer one counts, whichever side has it, and what is another edit counts for itself",()=>{
+  const spots=[A,B].map(cell=>JSON.stringify(["s",cell])), claim=(again:string,cell:string)=>({id:"u",target:"s",cell,again,over:[]});
+  const row=(counter:number,cells:string[],more:any={})=>({op:{peer:7,counter,intent:new TextEncoder().encode(JSON.stringify({intents:cells.map(key=>({kind:"set_attr",id:"s",key,value:"=2"}))}))},...more});
+  const lost=(rows:any[],items:any[],{owed=[],claims=[]}:any={})=>{ const {lost,open}=remains(rows,{items,owed,claims}); return [lost,!!open]; };
+  const old=()=>row(0,[A,B],{gone:[spots[0]]}), next=(more:any={})=>row(5,[B],{was:["7:0"],...more});
+  for(const [rows,items] of [[[old()],[next()]],[[next()],[old()]],[[old(),next()],[]],[[],[old(),next()]]]) assert.deepEqual(lost(rows,items),[1,false]);
+  // Through all that was between them.
+  assert.deepEqual(lost([old()],[row(9,[B],{was:["7:0","7:5"]}),next()]),[1,false]);
+  // The older form can say that the rest was dismissed as well, and the tab with the newer one has not heard of it.
+  const known=claim("a",B);
+  assert.deepEqual(lost([row(0,[A,B],{gone:spots})],[next({over:[known]})],{claims:[known]}),[0,false]);
+  // The room has the newer one.
+  assert.deepEqual(lost([old()],[],{owed:[next()]}),[0,false]);
+  // Another edit is no form of it, also if it is about the same cell. And what puts a cell right is nobody's loss.
+  assert.deepEqual(lost([old()],[next(),row(20,[B])]),[2,false]);
+  const mends=row(0,[A],{op:{...row(0,[A]).op,peer:3},gone:[spots[0]],mends:[[7,0,1]]});
+  assert.deepEqual(lost([old(),mends],[next()]),[1,false]);
+  assert.deepEqual(lost([mends],[]),[0,false]);
 });
 
 for(const sealer of ["the tab that wrote it","the tab that replaced it"])

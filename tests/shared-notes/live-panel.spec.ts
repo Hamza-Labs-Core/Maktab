@@ -6937,6 +6937,78 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(bob);
   });
 
+  for(const lang of ["en","ar"]) await t.test("the copy of another tab is saved with all that it has, and is not left on the screen after that, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("jadawel",fixture("sales-en-light.xlsx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,"editor");
+    const first=await person("dave",lang,"jadawel","#live/"+id), second=await first.context().newPage();
+    second.setDefaultTimeout(15000);
+    await saved(first);
+    /** Nothing that this tab writes gets to the room. */
+    const mute=(page:Page)=>page.evaluate(()=>{ WebSocket.prototype.send=()=>{}; });
+    const write=async(cell:string,text:string,rows:number)=>{
+      await first.locator('[data-cell="'+cell+'"]').click();
+      await first.keyboard.type(text);
+      await first.keyboard.press("Enter");
+      await t.waitFor(async()=>assert.equal((await kept(first)).length,rows),{timeout:20000});
+    };
+    await mute(first);
+    await write("6,8","canary one",1);
+    await second.addInitScript(()=>{
+      const real=WebSocket.prototype.send, greeted=new WeakSet();
+      WebSocket.prototype.send=function(this:WebSocket,data:any){ if(!greeted.has(this)) { greeted.add(this); real.call(this,data); } };
+    });
+    await second.goto(server.origin+"/"+lang+"/jadawel#live/"+id);
+    await second.locator('td[data-cell="6,8"]').filter({hasText:"canary one"}).waitFor();
+    // Only the first tab has this one, and then it sets both aside.
+    await write("7,8","canary two",2);
+    const sockets=server.rooms.get(id).sockets, daves=()=>[...sockets].filter((s:any)=>s.who==="dave");
+    assert.equal(daves().length,2);
+    daves()[0].ws.close(4002);
+    await first.locator(".recovery-prompt").waitFor();
+    await t.waitFor(async()=>assert.equal((await kept(first)).length,0),{timeout:20000});
+    await first.close();
+    const open=button(second,ar?"فتح نسخة الاسترداد":"Open recovery copy"), save=button(second,ar?"حفظ نسخة مستقلة":"Save a separate copy");
+    for(const end of daves()) end.ws.close(1011);
+    await open.waitFor();
+    // What was open here is another document than the copy.
+    assert.deepEqual([await second.locator(".live-content td[data-cell]").count(),await save.count()],[0,0]);
+    await allowDownloads(second);
+    await open.click();
+    await second.locator('td[data-cell="7,8"]').filter({hasText:"canary two"}).waitFor();
+    const [copy]=await Promise.all([second.waitForEvent("download"),save.click()]);
+    const text=readFileSync(await copy.path(),"utf8"), {pending=null}=JSON.parse(text);
+    assert.deepEqual([pending,...["canary one","canary two"].map(word=>text.includes(word))],[null,true,true]);
+
+    // Dave has it. The copy goes, and then the room cannot be opened again.
+    const room="**/v1/live/"+id+"/room", arrived=Promise.withResolvers<void>(), go=Promise.withResolvers<void>();
+    let asked=0;
+    // The first of these questions are still about whose copy it is.
+    await second.route(room,async route=>{
+      if(await second.locator(".recovery-prompt").count()) return route.fallback();
+      if(!asked++) arrived.resolve();
+      await go.promise;
+      await route.abort();
+    });
+    await button(second,ar?"لديّ النسخة":"I have the copy").click();
+    await arrived.promise;
+    const nothing=async()=>{ await concealed(second); assert.equal(await second.locator(".live-content td[data-cell]").count(),0); };
+    await nothing();
+    go.resolve();
+    await button(second,ar?"فتح المستند من جديد":"Open the document again").waitFor();
+    await nothing();
+    // Somebody else comes, and there is nothing of it for them either.
+    await second.context().addCookies([{name:"who",value:"erin",url:server.origin}]);
+    await second.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+    await nothing();
+    await second.unroute(room);
+    await button(second,ar?"فتح المستند من جديد":"Open the document again").click();
+    await second.locator(".live-content td[data-cell]").first().waitFor();
+    await concealed(second);
+    for(const cell of ["c:6:8","c:7:8"]) assert.ok(!/canary/.test(server.stored(id).list()[0].attrs[cell]??""));
+    await well(alice,second);
+  });
+
   for(const lang of ["en","ar"]) await t.test("the saved copy names a dismissed value that its document shows, in "+lang,{timeout:90000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
     const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store}=server.rooms.get(id);
