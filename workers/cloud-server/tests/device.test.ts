@@ -638,3 +638,66 @@ test("no right to a journal is asked for before the other tabs can know of the v
   await net.settle(()=>calm(tab) && net.store.row.rev===1);
   assert.deepEqual(await stands(net,target,B),["=5"]);
 });
+
+/** What the server keeps of Bob's devices. */
+const kept=(net:any):Map<string,Uint8Array>=>net.store.envelopes.get("bob").branches;
+/** Only the server has this in its copy of the journal. It is encrypted with the right key, whatever it says. */
+async function leave(net:any,journal:any,value:any) {
+  const {name}=journal, id=[name.slice(0,8),name.slice(8,12),"4"+name.slice(13,16),"8"+name.slice(17,20),name.slice(20,32)].join("-");
+  const {iv,bytes}=await journal.encrypt(value,"queue",id);
+  kept(net).set(id,new Uint8Array([1,...new TextEncoder().encode(name),...iv,...new Uint8Array(bytes)]));
+  return id;
+}
+const comment=(journal:any,text:string)=>({actor:journal.actor,note:{id:crypto.randomUUID(),kind:"comment",text}});
+/** Longer than what is written waits before it goes to the server. */
+const quiet=()=>new Promise(next=>setTimeout(next,700));
+const texts=async(journal:any)=>(await journal.list()).map(({value}:any)=>value.note.text).sort();
+async function until(there:()=>any) {
+  for(const end=Date.now()+8000;!await there();) { assert.ok(Date.now()<end,"not in time"); await new Promise(next=>setTimeout(next,20)); }
+}
+async function alone(t:any) {
+  fresh();
+  const net:any=await Net.create("jadawel",[{ref:"s1",kind:"sheet",attrs:{name:"Sales"}}]);
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  return net;
+}
+/** What no tab ever writes there. */
+const spoiled:Record<string,(actor:string)=>any>={
+  "a row without a number":()=>({op:{}}),
+  "a row without a number that names its writer":actor=>({actor,op:{}}),
+  "a row without its writer":()=>({note:{id:crypto.randomUUID(),kind:"comment",text:"whose?"}}),
+  "a comment without a number":actor=>({actor,note:{text:"which?"}}),
+  "an edit without what it does":actor=>({actor,op:{op_id:crypto.randomUUID(),peer:7,counter:0}}),
+  "nothing in place of a row":()=>null,
+};
+/** The list of copies has one without a name, for as long as this is on. */
+function unnamed(t:any) {
+  const real=globalThis.fetch, own={on:true};
+  t.mock.method(globalThis,"fetch",async(path:any,init:any={})=>{
+    const answer=await real(path,init);
+    if(!own.on || (init.method??"GET")!=="GET" || !String(path).endsWith("/recovery")) return answer;
+    return Response.json({branches:["",...(await answer.json()).branches]});
+  });
+  return own;
+}
+
+for(const what of [...Object.keys(spoiled),"a copy without a name in the list"])
+test("nothing of the server's copy is passed over or written over while there is "+what,async t=>{
+  const net=await alone(t), first=await visit(net), good=comment(first,"only on the server"), bad=spoiled[what];
+  const id=await leave(net,first,bad?[good,bad(first.actor)]:[good]), copy=kept(net).get(id), list=bad?null:unnamed(t);
+  first.close();
+  const journal=await visit(net);
+  await quiet();
+  assert.deepEqual(await texts(journal),[]);
+  // What is written here meanwhile stays here.
+  await journal.add(comment(journal,"only here"));
+  await quiet();
+  assert.deepEqual([await texts(journal),kept(net).get(id)===copy],[["only here"],true]);
+  // It can be read again. Then nothing is missing.
+  if(list) list.on=false; else await leave(net,journal,[good]);
+  journal.schedule();
+  await until(async()=>(await journal.list()).length===2);
+  assert.deepEqual(await texts(journal),["only here","only on the server"]);
+  journal.close();
+});

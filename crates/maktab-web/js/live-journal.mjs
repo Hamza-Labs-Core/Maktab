@@ -408,6 +408,17 @@ export function spent(value) {
 }
 // An edit that the device could not take may not have its number yet. It is of one place all the same.
 const identity=({op,note})=>op?op.op_id??op.peer+":"+op.counter:note?.id;
+const isBytes=value=>value instanceof Uint8Array;
+/** Whether a row of the server's copy is one that a tab has written, so that nothing in it is passed over without
+    a word. What the room has already is not sent again, and needs no more than its number. */
+function legible(value) {
+  const {op,note,arrived}=value??{}, id=value && identity(value);
+  if(typeof id!=="string" || !id) return false;
+  if(!op) return note.id===id;
+  return /^\d+$/.test(op.peer) && Number.isSafeInteger(op.counter) && op.counter>=0 &&
+    (!!arrived || [op.update,op.intent,op.base?.vector].every(isBytes));
+}
+const isBranch=id=>typeof id==="string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
 const decided=value=>({id:identity(value),there:!!value.arrived});
 const indexName=room=>"maktab-live-index-"+room;
 const options={credentials:"same-origin",cache:"no-store",redirect:"error"};
@@ -721,7 +732,9 @@ async function checkpoints(store,path,generation,name,actor,bound) {
   };
   const read=async id=>{
     const bytes=new Uint8Array(await (await remote("GET",id)).arrayBuffer());
-    if(bytes[0]!==1 || !tag.every((b,i)=>bytes[i+1]===b)) return;
+    // Too short to say whose it is.
+    if(bytes[0]!==1 || bytes.length<77) throw Error("unread");
+    if(!tag.every((b,i)=>bytes[i+1]===b)) return;
     return store.decrypt({version:4,branchId:id,iv:bytes.slice(65,77),bytes:bytes.slice(77)},id===queue?"queue":"branch");
   };
   let timer, stopped=false, chain=Promise.resolve();
@@ -795,17 +808,18 @@ async function checkpoints(store,path,generation,name,actor,bound) {
     const branches=await store.listBranches();
     const localIds=new Set(branches.map(b=>b.branchId));
     const {branches:ids}=await (await remote("GET")).json()??{};
-    if(!Array.isArray(ids) || !ids.every(id=>typeof id==="string")) throw Error("unread");
+    if(!Array.isArray(ids) || !ids.every(isBranch)) throw Error("unread");
     uploaded=ids.includes(queue);
     const past=new Set(ids), gone=await store.buried();
     for(const id of ids) {
       if(id===queue || localIds.has(id)) continue;
       if(gone.has(id)) { await remote("DELETE",id); continue; }
       const branch=await read(id);
-      if(branch?.branchId===id && branch.actor===actor) {
-        await store.sealBranch(branch,{restoring:true});
-        branches.push(branch);
-      }
+      // Another device has that one.
+      if(branch===undefined) continue;
+      if(branch?.branchId!==id || branch.actor!==actor || !Array.isArray(branch.entries) || !branch.entries.every(legible)) throw Error("unread");
+      await store.sealBranch(branch,{restoring:true});
+      branches.push(branch);
     }
     // A seal may have committed locally just as the connection went away.
     // Never replay entries already set aside in a conflict copy.
@@ -818,11 +832,11 @@ async function checkpoints(store,path,generation,name,actor,bound) {
       const back=new Map();
       // It has the name of this device. If it is anything else than its rows, nobody knows what was in it.
       const there=await read(queue);
-      if(!Array.isArray(there) || !there.every(value=>value && identity(value))) throw Error("unread");
+      if(!Array.isArray(there) || !there.every(value=>legible(value) && value.actor===actor)) throw Error("unread");
       for(const value of there) {
         const id=identity(value);
         past.add(id);
-        if(value.actor===actor && !seen.has(id) && !dealt.has(id) && !gone.has(id) && !finished(value) && !known(value)) back.set(id,value);
+        if(!seen.has(id) && !dealt.has(id) && !gone.has(id) && !finished(value) && !known(value)) back.set(id,value);
       }
       if(early && back.size) return false;
       await store.revive([...back.values()]);
