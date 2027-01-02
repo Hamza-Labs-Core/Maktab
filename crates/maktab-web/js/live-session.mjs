@@ -1291,7 +1291,8 @@ export class Session {
       }
     }));
     this.unsaved--;
-    if(failed) void this.sealConflict(failed);
+    // If there is nothing to put right, only the note is missing. Then the next visit hears it again.
+    if(failed==="need_base" || failed && rows.length) void this.sealConflict(failed);
     if(done && rows.length) console.debug("live.dismissed.mend",{cells:rows.length});
     return done;
   }
@@ -1522,12 +1523,14 @@ export class Session {
     if(item.op) this.heed(item.op.update);
     if(list===this.withheld) this.emit({kind:"withheld",count:list.length});
     // Something of it may have been dismissed in another tab while it was on its way.
-    if(item.op && (item.over || item.gone) && !await this.repair(item)) return;
-    // If this fails it is sent once more after a reload, and the room knows it by its id.
+    // If this fails it is sent once more after a reload, and the room knows it by its id. Until then its row
+    // does not say that the room has it: something in it may still have to be put right.
+    const noted=!item.op || !item.over && !item.gone || await this.repair(item);
+    if(!noted && this.frozen) return;
     if(this.owes(item)) {
       this.owed.push(item);
-      await this.noteConfirmed(item).catch(()=>{});
-    } else await (item.over || item.gone?this.revise(item,()=>undefined,{arrived:true}):this.drop({...item,...item.op && {arrived:true}})).catch(()=>{});
+      if(noted) await this.noteConfirmed(item).catch(()=>{});
+    } else if(noted) await (item.over || item.gone?this.revise(item,()=>undefined,{arrived:true}):this.drop({...item,...item.op && {arrived:true}})).catch(()=>{});
     if(this.frozen) return;
     this.flush();
     this.tell();
