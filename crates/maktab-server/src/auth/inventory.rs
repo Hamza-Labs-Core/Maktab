@@ -1,6 +1,9 @@
 //! Independent evidence for offline regional membership observations.
 //! There is deliberately no source backed by PostgreSQL or the ledger directories.
 
+mod durable;
+pub use durable::{AtomicInventoryStorage, DurableInventories, InventoryState};
+
 use super::store::StoreError;
 use crate::clock::Clock;
 use crate::ledger_io::write_once;
@@ -8,12 +11,13 @@ use maktab_crypto::sha256;
 use maktab_protocol::auth::{AuthEnvironment, UnixTime};
 use maktab_protocol::drive::DriveScope;
 use maktab_protocol::{HomeRegion, TenantId, WorkspaceId};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
 pub enum HistoryKind {
     Identity,
     DriveMembership(WorkspaceId),
@@ -21,7 +25,8 @@ pub enum HistoryKind {
 
 /// Look up the active history by deployment. Never select a potentially
 /// retired history by a UUID or digest from the restored files.
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InventoryScope {
     pub environment: AuthEnvironment,
     pub region: HomeRegion,
@@ -31,23 +36,26 @@ pub struct InventoryScope {
 
 /// Canonical file names in their respective namespaces. Regional includes
 /// both enrollment removals and organization membership changes.
-#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub enum InventoryFile {
     Binding(Uuid),
     Regional(Uuid),
     DriveMembership(u64),
 }
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HistoryInventory {
     pub scope: InventoryScope,
     pub history_id: Uuid,
     pub manifest_sha256: [u8; 32],
     /// SHA-256 over each complete canonical file, including stored checksums.
+    #[serde(with = "durable::files")]
     pub files: BTreeMap<InventoryFile, [u8; 32]>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CurrentInventory {
     pub inventory: HistoryInventory,
     pub valid_from: UnixTime,
@@ -67,6 +75,14 @@ pub trait TrustedInventories {
 pub struct InventoryUpdate<'a> {
     pub previous: Option<&'a HistoryInventory>,
     pub next: &'a HistoryInventory,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl<'a> InventoryUpdate<'a> {
+    /// Reconstruct a request inside the disposable authority process.
+    pub fn for_test(previous: Option<&'a HistoryInventory>, next: &'a HistoryInventory) -> Self {
+        Self { previous, next }
+    }
 }
 
 /// Independently administered, linearizable storage. Each call must release
