@@ -98,6 +98,28 @@ async function holdLogout(page:Page) {
 }
 const rooms=(page:Page,mode:string,state:"held"|"pending",count:number)=>page.waitForFunction(async([mode,state,count])=>
   (await navigator.locks.query())[state as "held"]!.filter(lock=>lock.name==="live-room" && lock.mode===mode).length===count,[mode,state,count] as const);
+/** The next answer to this leaf of the document is there, and the page gets it when the test says so. */
+const holdAnswer=(page:Page,leaf:string)=>page.evaluate(leaf=>{
+  const real=globalThis.fetch, state=globalThis as any;
+  state.answer=null;
+  globalThis.fetch=async(...request)=>{
+    if(!String(request[0]).endsWith(leaf)) return real(...request);
+    globalThis.fetch=real;
+    const answer=await real(...request);
+    await new Promise<void>(go=>{ state.answer=go; });
+    return answer;
+  };
+},leaf);
+const answerHeld=(page:Page)=>page.waitForFunction(()=>(globalThis as any).answer);
+const giveAnswer=(page:Page)=>page.evaluate(()=>{ (globalThis as any).answer(); });
+/** A page that lost its connection comes back only when it hears that it is online. */
+const noRetry=(page:Page)=>page.evaluate(()=>{
+  const real=globalThis.setTimeout, state=globalThis as any;
+  state.retry=()=>{ globalThis.setTimeout=real; };
+  globalThis.setTimeout=((fn:any,ms=0,...rest:any[])=>ms>500 && ms<=800?0:real(fn,ms,...rest)) as any;
+});
+/** Nothing that a test calls a canary is in the panel, also not in a field. */
+const concealed=async(page:Page)=>assert.doesNotMatch(await page.locator("dialog.live-panel").evaluate(el=>el.textContent+[...el.querySelectorAll("input,textarea")].map(field=>(field as HTMLInputElement).value).join()),/canary/);
 /** Whether the browser would ask before this page is closed. */
 const warns=(page:Page)=>page.evaluate(()=>!window.dispatchEvent(new Event("beforeunload",{cancelable:true})));
 const button=(page:Page,name:string)=>page.locator("dialog").getByRole("button",{name,exact:true});
@@ -717,6 +739,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     const again=await reopen();
     if(sealed) {
       await button(again,"Open recovery copy").click();
+      await button(again,"Save a separate copy").waitFor();
       assert.equal((await texts(again))[0],canary);
       await button(again,"Discard").click();
       await again.getByRole("dialog",{name:"Discard these edits?"}).getByRole("button",{name:"Discard",exact:true}).click();
@@ -819,6 +842,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     assert.equal(await card.evaluate(el=>getComputedStyle(el).direction),ar?"rtl":"ltr");
     assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth));
     await card.getByRole("button",{name:ar?"فتح نسخة الاسترداد":"Open recovery copy"}).press("Enter");
+    await card.getByRole("button",{name:ar?"حفظ نسخة مستقلة":"Save a separate copy"}).waitFor();
     assert.equal((await texts(page))[0],canary);
     const save=card.getByRole("button",{name:ar?"حفظ نسخة مستقلة":"Save a separate copy"});
     await page.evaluate(()=>{ (window as any).showSaveFilePicker=async()=>{throw new DOMException("cancel","AbortError");}; });
@@ -1948,6 +1972,176 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(alice,dave);
   });
 
+  for(const lang of ["en","ar"]) await t.test("a copy that was begun is not for the account that comes next, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,"commenter");
+    const page=await person("dave",lang,"nosos","#live/"+id), open=button(page,ar?"فتح المستند من جديد":"Open the document again");
+    await same(server,id,[alice,page]);
+    await allowDownloads(page);
+    let files=0;
+    page.on("download",()=>{ files++; });
+    const card=page.getByRole("region",{name:ar?"عمل لم يُرسل في علامة التبويب هذه":"Unsent work in this tab"}), save=card.getByRole("button",{name:ar?"حفظ نسخة مستقلة":"Save a separate copy"});
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const failed=(en:string,arabic:string)=>card.locator('output[data-state="error"]').filter({hasText:ar?arabic:en}).waitFor();
+    const changed=()=>failed("The document changed meanwhile.","تغيّر المستند في هذه الأثناء."), owner=()=>failed("Sign in with the account that wrote this","سجّل الدخول بالحساب الذي كتب هذا");
+    const waits=()=>card.getByText(ar?"لم تُرسل: 1.":"were not sent: 1.").waitFor();
+    const comment=page.getByPlaceholder(ar?"علّق على التحديد":"Comment on the selection",{exact:true});
+
+    // The session of Dave ends with a comment that was not sent.
+    server.offline("dave");
+    await page.locator('output[data-state="offline"]').waitFor();
+    await fields(page).nth(1).evaluate((area:HTMLTextAreaElement)=>{ area.focus(); area.setSelectionRange(0,4); area.dispatchEvent(new Event("select")); });
+    await comment.fill("canary of dave");
+    await button(page,ar?"تعليق":"Comment").click();
+    await t.waitFor(async()=>assert.equal(await comment.inputValue(),""));
+    server.signOut("dave");
+    server.online("dave");
+    await page.evaluate(()=>window.dispatchEvent(new Event("online")));
+    await waits();
+    server.signIn("dave");
+
+    // The server says that it is Dave, and by the time the page hears it Erin is signed in.
+    await holdAnswer(page,"/room");
+    await save.click();
+    await answerHeld(page);
+    await beCalled("erin");
+    await giveAnswer(page);
+    await owner();
+
+    // The same, and she has opened the document as well.
+    await beCalled("dave");
+    await holdAnswer(page,"/room");
+    await save.click();
+    await answerHeld(page);
+    await beCalled("erin");
+    await open.click();
+    await saved(page);
+    await giveAnswer(page);
+    await changed();
+    await concealed(page);
+
+    // While the window for the file is open, in an older and in the same session of the panel.
+    await page.evaluate(()=>{
+      const state=globalThis as any;
+      state.written=0;
+      state.showSaveFilePicker=()=>new Promise(done=>{ state.choose=()=>done({createWritable:async()=>{
+        await state.writable?.();
+        return {write:async()=>{ state.written++; },close:async()=>{ state.written++; },abort:async()=>{}};
+      }}); });
+    });
+    const choose=async()=>{ await page.waitForFunction(()=>(globalThis as any).choose); await page.evaluate(()=>{ const state=globalThis as any, {choose}=state; state.choose=null; choose(); }); };
+    await beCalled("dave");
+    await save.click();
+    await page.waitForFunction(()=>(globalThis as any).choose);
+    await beCalled("erin");
+    await choose();
+    await owner();
+    await beCalled("dave");
+    await save.click();
+    await page.waitForFunction(()=>(globalThis as any).choose);
+    await beCalled("erin");
+    [...server.rooms.get(id).sockets].find((s:any)=>s.who==="erin").ws.close(4003);
+    await open.click();
+    await saved(page);
+    await choose();
+    await changed();
+    assert.deepEqual([files,await page.evaluate(()=>(globalThis as any).written)],[0,0]);
+
+    // Nobody else decides that it is not needed either, and no answer is not a yes.
+    const discard=async()=>{
+      await card.getByRole("button",{name:ar?"تجاهل":"Discard",exact:true}).click();
+      await page.getByRole("dialog",{name:ar?"هل تريد تجاهل هذه التعديلات؟":"Discard these edits?"}).getByRole("button",{name:ar?"تجاهل":"Discard",exact:true}).click();
+    };
+    await discard();
+    await owner();
+    await beCalled("dave");
+    await page.route("**/v1/live/"+id+"/room",route=>route.fulfill({status:503,json:{}}),{times:1});
+    await discard();
+    await failed("Could not check who is signed in","تعذّر التحقق من الحساب المسجّل دخوله");
+    await waits();
+    await concealed(page);
+
+    // Its writer still gets it, once the file is offered and they say that it is there.
+    await allowDownloads(page);
+    const [copy]=await Promise.all([page.waitForEvent("download"),save.click()]);
+    assert.deepEqual(JSON.parse(readFileSync(await copy.path(),"utf8")).pending.map(({text}:any)=>text),["canary of dave"]);
+    await card.getByRole("button",{name:ar?"لديّ النسخة":"I have the copy"}).click();
+    await card.waitFor({state:"detached"});
+    assert.equal(server.stored(id).threads().length,0);
+    await well(alice,page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("signing out shows unsent work only to its writer, and lets others leave it, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,"commenter");
+    const page=await person("dave",lang,"nosos","#live/"+id), out=button(page,ar?"تسجيل الخروج":"Sign out"), aside=button(page,ar?"حفظ نسخة منها أو تجاهلها":"Save a copy or discard them");
+    await same(server,id,[alice,page]);
+    await allowDownloads(page);
+    const sealed=page.getByRole("region",{name:ar?"عُثر على تعديلات لم تُرسل":"Unsent edits found"}), card=page.getByRole("region",{name:ar?"عمل لم يُرسل في علامة التبويب هذه":"Unsent work in this tab"});
+    const said=(en:string,arabic:string)=>page.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const comment=page.getByPlaceholder(ar?"علّق على التحديد":"Comment on the selection",{exact:true}), leave=button(page,ar?"اتركها دون إرسال وسجّل الخروج":"Leave them unsent and sign out");
+    const error=(en:string,arabic:string)=>sealed.locator('output[data-state="error"]').filter({hasText:ar?arabic:en}).waitFor();
+
+    await noRetry(page);
+    server.offline("dave");
+    await page.locator('output[data-state="offline"]').waitFor();
+    await fields(page).nth(1).evaluate((area:HTMLTextAreaElement)=>{ area.focus(); area.setSelectionRange(0,4); area.dispatchEvent(new Event("select")); });
+    await comment.fill("canary of dave");
+    await button(page,ar?"تعليق":"Comment").click();
+    await t.waitFor(async()=>assert.equal(await comment.inputValue(),""));
+
+    // Without a connection nobody can tell who is here, so it stays queued.
+    await out.click();
+    await said("The document is not fully saved yet.","لم يكتمل حفظ المستند بعد.");
+    await aside.click();
+    await said("Could not check who is signed in","تعذّر التحقق من الحساب المسجّل دخوله");
+    assert.deepEqual([await sealed.count(),await leave.count()],[0,0]);
+    await concealed(page);
+    assert.equal(await warns(page),true);
+
+    // Erin is signed in by now, and the document has not noticed.
+    await beCalled("erin");
+    await aside.click();
+    await said("Sign in with the account that wrote this","سجّل الدخول بالحساب الذي كتب هذا");
+    await leave.waitFor();
+    assert.equal(await sealed.count(),0);
+    await concealed(page);
+
+    // Dave is back and sets it aside. Then it is Erin again: she gets none of it, and can go.
+    server.online("dave");
+    await beCalled("dave");
+    await aside.click();
+    await sealed.getByText("canary of dave").waitFor();
+    await beCalled("erin");
+    const save=sealed.getByRole("button",{name:ar?"حفظ نسخة مستقلة":"Save a separate copy"});
+    let files=0;
+    const count=()=>{ files++; };
+    page.on("download",count);
+    await save.click();
+    await error("Sign in with the account that wrote this","سجّل الدخول بالحساب الذي كتب هذا");
+    await sealed.getByRole("button",{name:ar?"تجاهل":"Discard",exact:true}).click();
+    await page.getByRole("dialog",{name:ar?"هل تريد تجاهل هذه التعديلات؟":"Discard these edits?"}).getByRole("button",{name:ar?"تجاهل":"Discard",exact:true}).click();
+    await t.waitFor(async()=>assert.equal(await sealed.count(),1));
+    await out.click();
+    await leave.click();
+    await said("You are signed out of Maktab in this browser.","سُجّل خروجك من مكتب في هذا المتصفح.");
+    await card.getByText(ar?"لم تُرسل: 1.":"were not sent: 1.").waitFor();
+    await concealed(page);
+    assert.deepEqual([files,await sealed.count(),server.stored(id).threads().length,await warns(page)],[0,0,0,true]);
+
+    // It was lost for nobody.
+    await beCalled("dave");
+    const [copy]=await Promise.all([page.waitForEvent("download"),card.getByRole("button",{name:ar?"حفظ نسخة مستقلة":"Save a separate copy"}).click()]);
+    assert.deepEqual(JSON.parse(readFileSync(await copy.path(),"utf8")).pending.map(({text}:any)=>text),["canary of dave"]);
+    await card.getByRole("button",{name:ar?"لديّ النسخة":"I have the copy"}).click();
+    await card.waitFor({state:"detached"});
+    assert.equal(await warns(page),false);
+    await well(alice,page);
+  });
+
   await t.test("comments are sent, saved or discarded before signing out, and suggestions stay whole",{timeout:120000},async t=>{
     const {server,person,share,well}=await setup(t,browser);
     const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
@@ -1967,16 +2161,19 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       await dave.waitForFunction(()=>!(document.querySelector('[placeholder="Comment on the selection"]') as HTMLInputElement).value);
     };
 
+    await noRetry(dave);
     await queue("queued words");
     assert.equal(await warns(dave),true);
     await out.click();
     await message.filter({hasText:"not fully saved yet"}).waitFor();
+    // Who is here can be asked again, and the document has not come back yet.
+    server.online("dave");
     await button(dave,"Save a copy or discard them").click();
     await card.getByText("These edits are only in this tab.").waitFor();
     assert.equal(await warns(dave),true);
     const [download]=await Promise.all([dave.waitForEvent("download"),card.getByRole("button",{name:"Save a separate copy"}).click()]);
     assert.ok(readFileSync(await download.path(),"utf8").includes("queued words"));
-    server.online("dave");
+    await dave.evaluate(()=>(globalThis as any).retry());
     await card.getByRole("button",{name:"I have the copy"}).click();
     await saved(dave);
     assert.equal(await warns(dave),false);
@@ -2148,6 +2345,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await button(page,"Try again").click();
     if(sealed) {
       await card.getByRole("button",{name:"Open recovery copy"}).click();
+      await card.getByRole("button",{name:"Save a separate copy"}).waitFor();
       assert.equal(room.store.row.rev,0);
     } else {
       await saved(page);

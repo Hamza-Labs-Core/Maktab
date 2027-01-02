@@ -73,6 +73,8 @@ const WRONG={
   place:["Select the words that your suggestion replaces, then send it again.","حدّد الكلمات التي يحل اقتراحك محلها، ثم أرسله من جديد."],
   owner:["Sign in with the account that wrote this and can still open the document, then try again.","سجّل الدخول بالحساب الذي كتب هذا ولا يزال بإمكانه فتح المستند، ثم أعد المحاولة."],
   unproven:["It cannot be confirmed that the account that is signed in now wrote this. It stays in this tab, and its words are not shown.","لا يمكن التأكد من أن الحساب المسجّل دخوله الآن هو الذي كتب هذا. سيبقى في علامة التبويب هذه، ولن تُعرض كلماته."],
+  identity:["Could not check who is signed in, so nothing was shown, saved or deleted. Try again when you are online.",
+    "تعذّر التحقق من الحساب المسجّل دخوله، لذا لم يُعرض شيء ولم يُحفظ ولم يُحذف. أعد المحاولة عند الاتصال بالإنترنت."],
   signout:["Could not confirm the sign-out. You may still be signed in. Try again.","تعذّر التأكد من تسجيل الخروج. ربما لا تزال مسجّل الدخول. أعد المحاولة."],
   nothing:["No document is open.","لا يوجد مستند مفتوح."],
   partial:["Not all of your latest edits could be read. Save the document and choose the file.","تعذّرت قراءة كل تعديلاتك الأخيرة. احفظ المستند ثم اختر الملف."]};
@@ -361,16 +363,11 @@ export function mount({loro,wasm,recovery},launch) {
     region.setAttribute("aria-label",name);
     result.setAttribute("role","status");
     let busy=false;
-    // Only for whoever wrote it, and only while they may open the document. A copy needs proof. So
-    // does sending where there can be one. Otherwise the word of whoever looks at it has to do, for
-    // what was written on this very connection.
-    const own=async(copy=false)=>{
-      const info=await roomInfo(hold.room,hold.bound??hold.actor).catch(({message:code})=>{
-        throw Error(code==="412" && !hold.bound?"unproven":["401","403","404","412"].includes(code)?"owner":code);
-      });
-      if(!isOf(info,hold)) throw Error(!hold.bound===!info.bound?"owner":"unproven");
-      if(copy?!await proves(info,hold):!info.bound && hold.generation!==undefined && !await proves(info,{...hold,doubt:false})) throw Error("unproven");
-      return info;
+    /** Throws if another session or account is here than now. An answer that comes later is about
+        somebody who may have left. */
+    const staying=()=>{
+      const room=session, page=writer, link=room?.link, over=room?.over, mine=hold===page && !hold.bound;
+      return ()=>{ if(room!==session || page!==writer || over!==room?.over || mine && link!==room?.link) throw Error("409"); };
     };
     const attempt=fn=>async()=>{
       if(busy) return;
@@ -384,22 +381,28 @@ export function mount({loro,wasm,recovery},launch) {
       }
       finally { busy=false; }
     };
+    /** Only its writer decides that it is not needed. Without proof, that is for what was written on
+        this very connection, as with sending. */
+    const discard=async items=>{
+      const same=staying(), here=hold===writer && session && !session.over && !session.known?session.sendable():[];
+      const chosen=here.length?items.filter(item=>here.includes(item)):items;
+      await owned(hold,!here.length);
+      same();
+      drop(hold,chosen);
+    };
     let confirmCopy;
     const save=action(tr("Save a separate copy","حفظ نسخة مستقلة"),attempt(async()=>{
-      // What is there now, and while the same connection lasts: the answer is about who is here now.
-      const room=session, link=room?.link, mine=hold===writer, items=stuck(hold);
-      const same=()=>{ if(mine && (hold!==writer || room!==session || !hold.bound && room?.link!==link)) throw Error("409"); };
-      const info=await own(true);
-      same();
+      const same=staying(), items=stuck(hold), prove=async()=>{ same(); const info=await owned(hold); same(); return info; };
+      const info=await prove();
       const text=new TextEncoder().encode(JSON.stringify({app:info.app,pending:items.map(intended)}));
       const suggestedName="unsent-"+info.app+".json";
       const fileHandle=await window.showSaveFilePicker?.({suggestedName});
-      same();
-      if(await deliver(fileHandle,suggestedName,text)) return drop(hold,items);
+      // The window for it may have been open for long.
+      if(await deliver(fileHandle,suggestedName,text,same,prove)) return drop(hold,items);
       result.dataset.state="warning";
       result.textContent=tr("Download offered","التنزيل متاح");
       confirmCopy?.remove();
-      confirmCopy=action(tr("I have the copy","لديّ النسخة"),()=>drop(hold,items));
+      confirmCopy=action(tr("I have the copy","لديّ النسخة"),attempt(()=>discard(items)));
       buttons.append(confirmCopy);
       confirmCopy.focus();
     }));
@@ -408,19 +411,26 @@ export function mount({loro,wasm,recovery},launch) {
       const room=session;
       if(hold!==writer || !room || room.over) throw Error("409");
       // It is about what waits now. The answer to the question below may come much later.
-      const word=room.offer(), {role}=await own();
+      const word=room.offer(), {role}=await owned(hold,false);
       if(hold!==writer || room!==session) throw Error("409");
       if(role==="viewer") throw Error("403");
       await room.release(word);
       shelve();
     }));
-    buttons.append(discarding(region,()=>busy,()=>drop(hold,stuck(hold))),save,sendNow);
+    buttons.append(discarding(region,()=>busy,attempt(()=>discard(stuck(hold)))),save,sendNow);
     actions.append(buttons);
     region.append(el("h3",name,"recovery-title-group"),desc,actions,result);
     return {region,desc,sendNow};
   }
   function recover(branch) {
-    const owner=session, {branchId,entries,reason}=branch;
+    const owner=session, work=workOf(owner), {branchId,entries,reason}=branch;
+    /** Nothing of it is shown, saved or deleted for anybody but its writer, each time anew. */
+    const prove=async()=>{
+      const same=()=>{ if(session!==owner || owner.branch!==branch) throw Error("409"); };
+      same();
+      await owned(work);
+      same();
+    };
     const region=card=el("section",null,"recovery-prompt");
     region.setAttribute("role","region");
     region.setAttribute("aria-labelledby","recovery-heading");
@@ -441,7 +451,8 @@ export function mount({loro,wasm,recovery},launch) {
     const diff=el("div",null,"recovery-diff"), preview=el("span"), marker=el("span","+","diff-marker");
     marker.setAttribute("aria-hidden","true");
     preview.dir="auto";
-    preview.textContent=branch.preview || tr("Unsent changes: ","تغييرات لم تُرسل: ")+entries.length;
+    preview.textContent=tr("Unsent changes: ","تغييرات لم تُرسل: ")+entries.length;
+    if(branch.preview) prove().then(()=>{ preview.textContent=branch.preview; },()=>{});
     diff.append(marker,preview);
     const actions=el("div",null,"recovery-actions"), buttons=el("div",null,"recovery-btns");
     const meta=el("span",new Date(branch.createdAt).toLocaleString(document.documentElement.lang),"recovery-meta");
@@ -461,11 +472,14 @@ export function mount({loro,wasm,recovery},launch) {
       if(busy || owner.branch!==branch) return;
       busy=true;
       try { await fn(); }
-      catch(error) { report("error",error.name==="AbortError"?offered:tr("Could not verify the copy. Try again.","تعذّر التحقق من النسخة. أعد المحاولة.")); }
+      catch(error) {
+        report("error",error.name==="AbortError"?offered:["owner","unproven","identity","409"].includes(error.message)?wrong(error.message):
+          tr("Could not verify the copy. Try again.","تعذّر التحقق من النسخة. أعد المحاولة."));
+      }
       finally { busy=false; }
     };
     async function finish(saved) {
-      if(owner.branch!==branch) return;
+      await prove();
       await owner.clearBranch(branchId);
       kept=true;
       region.remove();
@@ -479,13 +493,15 @@ export function mount({loro,wasm,recovery},launch) {
     }
     const confirmCopy=action(tr("I have the copy","لديّ النسخة"),attempt(()=>finish(true)));
     const save=action(tr("Save a separate copy","حفظ نسخة مستقلة"),attempt(async()=>{
-      const verified=await keep("json",{branch});
+      await prove();
+      const verified=await keep("json",{branch,prove});
       if(verified) return finish(true);
       report("warning",offered);
       buttons.append(confirmCopy);
       confirmCopy.focus();
     }));
     const open=action(tr("Open recovery copy","فتح نسخة الاسترداد"),attempt(async()=>{
+      await prove();
       owner.openBranch();
       open.replaceWith(save);
       save.focus();
@@ -685,7 +701,7 @@ export function mount({loro,wasm,recovery},launch) {
 
   // ---- Who may do what ----
   /** A copy as a file. True if it is known to be there. */
-  async function keep(ext="json",{profile="preserve",branch}={}) {
+  async function keep(ext="json",{profile="preserve",branch,prove}={}) {
     const room=session, {rev,role,id}=room, current=ctx.view(), native=nativeFormats[room.app]===ext;
     const suggestedName="shared-"+room.app+"."+ext;
     const frontier=()=>native && room.model?.stamp().frontier.join(",");
@@ -707,13 +723,15 @@ export function mount({loro,wasm,recovery},launch) {
         text=new TextEncoder().encode(JSON.stringify({...copy,pending}));
       }
     }
-    return deliver(fileHandle,suggestedName,text);
+    return deliver(fileHandle,suggestedName,text,check,async()=>{ await prove?.(); check(); });
   }
   /** What somebody did, as it can be read in a file. */
   const intended=item=>item.op?JSON.parse(new TextDecoder().decode(item.op.intent)):item.note??item;
-  /** True if the file is known to be there, with just these bytes. */
-  async function deliver(fileHandle,suggestedName,text) {
+  /** True if the file is known to be there, with just these bytes. `prove` asks right before anything
+      gets out whether it still may, and `check` once more before the file counts. Both throw. */
+  async function deliver(fileHandle,suggestedName,text,check,prove) {
     if(!fileHandle) {
+      await prove();
       const link=el("a");
       Object.assign(link,{href:URL.createObjectURL(new Blob([text])),download:suggestedName});
       link.click();
@@ -721,8 +739,15 @@ export function mount({loro,wasm,recovery},launch) {
       return false;
     }
     const file=await fileHandle.createWritable();
-    await file.write(text);
-    await file.close();
+    try {
+      await prove();
+      await file.write(text);
+      check();
+      await file.close();
+    } catch(error) {
+      try { await file.abort?.(); } catch { /* It was never there. */ }
+      throw error;
+    }
     const saved=new Uint8Array(await (await fileHandle.getFile()).arrayBuffer());
     if(saved.length!==text.length || !saved.every((byte,i)=>text[i]===byte)) throw Error("changed");
     return true;
@@ -1007,6 +1032,18 @@ export function mount({loro,wasm,recovery},launch) {
     if(info.bound) return info.sole===true;
     return generation!==undefined && !doubt && await generationOf(room,actor).catch(()=>null)===generation;
   }
+  /** Who is here, if the server says that they wrote this work and may still open the document. A copy
+      needs proof, and so does deleting. So does sending where there can be one (`copy` is false).
+      "identity" if nobody can tell now. Then the work stays as it is. */
+  async function owned(work,copy=true) {
+    const {room,bound,actor,generation}=work;
+    const info=await roomInfo(room,bound??actor).catch(({message:code})=>{
+      throw Error(code==="412" && !bound?"unproven":["401","403","404","412"].includes(code)?"owner":"identity");
+    });
+    if(!isOf(info,work)) throw Error(!bound===!info.bound?"owner":"unproven");
+    if(copy?!await proves(info,work):!info.bound && generation!==undefined && !await proves(info,{...work,doubt:false})) throw Error("unproven");
+    return info;
+  }
   const workOf=({id,actor,bound,journal})=>({room:id,actor,bound,generation:journal.generation,doubt:journal.page?.doubt});
   window.addEventListener("focus",async()=>{
     const room=session;
@@ -1152,19 +1189,62 @@ export function mount({loro,wasm,recovery},launch) {
     if(opening) return "opening";
     if(!kept) return "copy";
     if(!session || session.over) return;
-    if(writer?.refused.size || session.withheld.length) return "copy";
+    // What nobody here can decide about stays in the tab, behind its count.
+    if(session.known?writer?.refused.size || session.withheld.length:session.sendable().length) return "copy";
     if(session.unsaved || session.outbox.length) return "unsent";
     if(drafts().some(field=>comments.contains(field))) return "draft";
   }
+  /** The way on for somebody who cannot show that the work of the open document is theirs. */
+  const behind=room=>action(tr("Leave them unsent and sign out","اتركها دون إرسال وسجّل الخروج"),run(async()=>{
+    if(room!==session || leaving) return;
+    const other=await foreign(room);
+    if(room!==session || leaving) return;
+    if(!other) {
+      const why=blocked();
+      if(why) return refuse(why);
+    } else {
+      await room.leaveBehind();
+      if(room!==session) return;
+      // Its fields go to what is kept for its writer.
+      handOver(null);
+      freeze();
+      card?.remove();
+      conceal();
+      kept=true;
+      paused=room.id;
+      status.textContent=tr("Closed","مغلق");
+      shelve();
+      await vacate();
+    }
+    await signOut();
+  }));
+  const foreign=room=>owned(workOf(room)).then(()=>false,({message})=>["owner","unproven"].includes(message));
   /** Says so, and offers the way on. */
-  function refuse(why) {
+  async function refuse(why) {
     const room=session, more=[];
-    if(why==="unsent") more.push(action(tr("Save a copy or discard them","حفظ نسخة منها أو تجاهلها"),run(async()=>{
-      // Meanwhile all of it may have arrived.
-      if(room!==session || room.over || !room.unsaved && !room.outbox.length) return;
-      if(drafts().some(field=>comments.contains(field))) return refuse("draft");
-      await room.sealConflict("aside");
-    })));
+    if(why==="copy" && room?.branch && await foreign(room)) {
+      if(room!==session) return;
+      more.push(behind(room));
+    }
+    if(why==="unsent") {
+      const ready=()=>{
+        // Meanwhile all of it may have arrived.
+        if(room!==session || room.over || !room.unsaved && !room.outbox.length) return false;
+        if(!drafts().some(field=>comments.contains(field))) return true;
+        void refuse("draft");
+      };
+      const aside=action(tr("Save a copy or discard them","حفظ نسخة منها أو تجاهلها"),run(async()=>{
+        if(!ready()) return;
+        // It is about to be shown. Until somebody can tell who is here it goes on waiting as it is.
+        try { await owned(workOf(room)); }
+        catch({message:code}) {
+          if(room===session && !room.over) say(wrong(code),aside,...code==="identity"?[]:[behind(room)]);
+          return;
+        }
+        if(ready()) await room.sealConflict("aside");
+      }));
+      more.push(aside);
+    }
     if(why==="draft") {
       const field=drafts().find(field=>comments.contains(field));
       selectTab(tabs.firstChild);
@@ -1255,7 +1335,12 @@ export function mount({loro,wasm,recovery},launch) {
     let next;
     leaving=true;
     hush();
-    try { next=await leave(); } finally { leaving=false; hush(); }
+    try { next=await leave(); }
+    catch(error) {
+      // The document was left already, and the way back has to stay.
+      if(!paused || session && !session.over) throw error;
+      next=()=>again(paused,wrong(error.message));
+    } finally { leaving=false; hush(); }
     await next();
   });
 
