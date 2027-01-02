@@ -1297,6 +1297,60 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(alice,bob,carol,dora,guest);
   });
 
+  for(const lang of ["en","ar"]) await t.test("an editor can settle a cell conflict after reopening a refused sheet in "+lang,{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser);
+    const {page:alice,id}=await share("jadawel",fixture("sales-en-light.xlsx"));
+    server.grant(id,"bob","editor");
+    const bob=await person("bob",lang,"jadawel","#live/"+id), ar=lang==="ar";
+    await saved(bob);
+    const cell=(page:Page)=>page.locator('[data-cell="2,8"]');
+    const put=async(page:Page,text:string)=>{
+      await cell(page).click();
+      await page.keyboard.type(text);
+      await page.keyboard.press("Enter");
+    };
+    // Refuse only this connection, leaving the edit on Bob's device.
+    const original=await cell(alice).textContent();
+    const {ws}=[...server.rooms.get(id).sockets].find(s=>s.who==="bob");
+    ws.removeAllListeners("message");
+    await put(bob,"77");
+    await bob.locator('output[data-state="local"]').waitFor();
+    await bob.locator(".live-sheet .conflict-card[hidden]").waitFor({state:"attached"});
+    ws.close(4002);
+    const recovery=bob.locator(".recovery-prompt"), discard=ar?"تجاهل":"Discard";
+    await recovery.waitFor();
+    assert.equal(await button(bob,ar?"إضافة ورقة":"Add sheet").isDisabled(),true);
+    assert.equal(await bob.locator(".live-sheet .conflict-card").count(),0);
+    await recovery.getByRole("button",{name:discard,exact:true}).click();
+    const confirm=bob.getByRole("dialog",{name:ar?"هل تريد تجاهل هذه التعديلات؟":"Discard these edits?"});
+    await confirm.getByRole("button",{name:discard,exact:true}).click();
+    await saved(bob);
+    assert.equal(await cell(bob).textContent(),original);
+
+    server.offline("bob");
+    await bob.locator('output[data-state="offline"]').waitFor();
+    await put(bob,"=1+1");
+    await put(alice,"=2+2");
+    await saved(alice);
+    server.online("bob");
+    await saved(bob);
+    const marked=(page:Page)=>cell(page).and(page.locator(".sheet-cell-conflict"));
+    for(const page of [alice,bob]) await marked(page).waitFor();
+    await cell(bob).click();
+    const card=bob.locator(".conflict-card"), keep=ar?"إبقاء الحالية":"Keep current";
+    await card.waitFor();
+    for(const name of [keep,ar?"استعادة الصيغة الأخرى":"Restore other formula",ar?"تجاهل":"Dismiss"]) {
+      assert.ok(await card.getByRole("button",{name,exact:true}).isEnabled(),name);
+    }
+    const current=await cell(bob).textContent();
+    await card.getByRole("button",{name:keep,exact:true}).click();
+    for(const page of [alice,bob]) {
+      await marked(page).waitFor({state:"detached"});
+      assert.equal(await cell(page).textContent(),current);
+    }
+    await well(alice,bob);
+  });
+
   await t.test("two formulas for one cell: keep one, take the other, or leave it",{timeout:60000},async t=>{
     const {server,person,share,well}=await setup(t,browser);
     const {page:alice,id}=await share("jadawel",fixture("sales-en-light.xlsx"));

@@ -240,12 +240,13 @@ export function mount({loro,wasm,recovery},launch) {
   // ---- People and state ----
   function freeze() {
     kept=false;
+    // Detach the reusable conflict card before disabling the outgoing view's buttons.
+    cells.clear();
     shown?.freeze();
     side.replaceChildren();
     for(const part of [downloads,comments,admin,people,revoke,stopArea]) part.replaceChildren();
     chips.clear();
     calls.clear();
-    cells.clear();
     for(const open of panel.querySelectorAll("dialog.juice")) open.close();
     equip();
   }
