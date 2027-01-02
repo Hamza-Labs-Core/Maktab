@@ -1044,6 +1044,8 @@ for (const engine of [chromium, firefox, webkit]) {
     assert.ok(await resume() > 0);
     await page.waitForFunction(() => document.body.innerText.includes("Table created."));
     await settled(page);
+    // The revision update must leave the confirmation in the live status bar.
+    assert.equal(await page.locator("#statusFile").textContent(), "Table created. Save as XLSX to keep it.");
     await holdWorker(page);
     await grid.press("Control+ArrowUp");
     assert.ok(await page.evaluate(() => (window as unknown as { __break: () => number }).__break()) > 0);
@@ -1090,6 +1092,7 @@ for (const engine of [chromium, firefox, webkit]) {
     await headers.uncheck();
     await create.click();
     await settled(page);
+    assert.equal(await page.locator("#statusFile").textContent(), "أُنشئ الجدول. احفظ الملف بصيغة XLSX للاحتفاظ به.");
     const both = tables(await save());
     assert.equal(both.length, 2);
     assert.ok(both.some(xml => /<table [^>]*ref="E8:E9"[^>]*headerRowCount="0"/.test(xml)));

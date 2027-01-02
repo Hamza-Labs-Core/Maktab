@@ -937,7 +937,7 @@ mod wired {
                     return false;
                 }
                 EngineEvent::ViewFailed(ask, code) => self.doc.write_value().failed(*ask, *code),
-                EngineEvent::Advanced { idle } => self.doc.write_value().advanced(*idle),
+                EngineEvent::Advanced { idle, .. } => self.doc.write_value().advanced(*idle),
                 EngineEvent::Rejected(code) => {
                     let lost = self.host.get_value().take_refused_edits();
                     lost_one = *code != WebErrorCode::Conflict || !only_history(&lost);

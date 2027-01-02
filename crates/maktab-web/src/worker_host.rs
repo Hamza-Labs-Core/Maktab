@@ -79,6 +79,8 @@ pub enum EngineEvent {
     /// The worker acknowledged edits. `idle` when none is left in flight or queued.
     Advanced {
         idle: bool,
+        /// Announce the table only after the shell has synchronized this revision.
+        table_created: bool,
     },
     /// The worker refused an edit and left the document as it was.
     Rejected(WebErrorCode),
@@ -124,7 +126,6 @@ pub enum PdfHostEvent {
 /// Events delivered from the engine host to Jadawel grid and formula-bar state.
 #[derive(Clone, Debug)]
 pub enum SheetHostEvent {
-    TableCreated,
     Workbook(WorkbookSummary),
     Grid(GridPatch),
     /// Where click `id` landed, if anywhere.
@@ -2330,6 +2331,7 @@ impl EngineHost {
         let mut queue: std::collections::VecDeque<HostAction> = actions.into();
         let mut consumed = payload.is_none();
         let mut events = Vec::new();
+        let mut table_created = false;
         loop {
             let Some(action) = queue.pop_front() else {
                 let more = self.flush_text();
@@ -2872,7 +2874,7 @@ impl EngineHost {
                 HostAction::SheetGrid(patch) => {
                     self.emit_sheet(SheetHostEvent::Grid(patch));
                 }
-                HostAction::SheetTableCreated => self.emit_sheet(SheetHostEvent::TableCreated),
+                HostAction::SheetTableCreated => table_created = true,
                 HostAction::SheetHit { id, hit } => {
                     self.emit_sheet(SheetHostEvent::Hit { id, hit });
                 }
@@ -2946,7 +2948,10 @@ impl EngineHost {
                 .supervisor
                 .as_ref()
                 .is_some_and(WorkerSupervisor::is_idle);
-            events.push(EngineEvent::Advanced { idle });
+            events.push(EngineEvent::Advanced {
+                idle,
+                table_created,
+            });
         }
         self.publish();
         // Handlers run with no borrow held, so they may call back into the host.
