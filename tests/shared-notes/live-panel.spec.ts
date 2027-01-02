@@ -3953,6 +3953,103 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(page);
   });
 
+  for(const lang of ["en","ar"]) await t.test("a refusal and the account that it names are not for whoever comes next, in "+lang,{timeout:120000},async t=>{
+    const {server,person,well}=await setup(t,browser), ar=lang==="ar";
+    const page=await person("alice",lang), line=page.locator(".live-message"), named=line.locator("code");
+    const refusal=ar?"لا تملك صلاحية الوصول إلى هذا المستند.":"You have no access to this document.";
+    const become=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const focus=()=>page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+    const shut=async()=>{ await page.keyboard.press("Escape"); await page.locator("dialog.live-panel").waitFor({state:"hidden"}); };
+    const reopen=async()=>{
+      await page.locator("#liveShare").click();
+      await page.getByRole("checkbox",{name:ar?/الملف الأصلي/:/original file/i}).waitFor();
+    };
+    const gone=()=>page.waitForFunction(words=>!document.querySelector(".live-message")!.textContent!.includes(words),refusal);
+    /** From now on the page notes each account that the line names, however short. */
+    const note=()=>page.evaluate(()=>{
+      const all:string[]=(globalThis as any).names=[], line=document.querySelector(".live-message")!;
+      new MutationObserver(()=>{ const code=line.querySelector("code"); if(code) all.push(code.textContent!); }).observe(line,{childList:true,subtree:true,characterData:true});
+    });
+    const names=()=>page.evaluate(()=>(globalThis as any).names);
+    await page.route("**/v1/live",route=>route.request().method()==="POST"?route.fulfill({status:403,json:{error:"denied"}}):route.fallback());
+    /** Alice is refused. With `held` the answer that says who she is waits. */
+    const refused=async(held:boolean)=>{
+      await become("alice");
+      await page.goto(server.origin+"/"+lang+"/nosos?again="+Math.random());
+      await reopen();
+      if(held) await page.evaluate(()=>{
+        const real=globalThis.fetch, state=globalThis as any;
+        state.answer=null;
+        globalThis.fetch=async(...request)=>{
+          if(String(request[0])!=="/v1/live" || (request[1]?.method??"GET")!=="GET") return real(...request);
+          globalThis.fetch=real;
+          const answer=await real(...request);
+          await new Promise<void>(go=>{ state.answer=go; });
+          return answer;
+        };
+      });
+      await button(page,ar?"بدء مستند فارغ":"Start an empty one").click();
+      await line.filter({hasText:refusal}).waitFor();
+      if(held) await answerHeld(page);
+      else {
+        await named.waitFor();
+        assert.equal(await named.textContent(),"alice");
+      }
+    };
+
+    // Her name is still on its way when the panel is closed, and Carol opens it. Or Carol comes back to the window.
+    for(const how of ["panel","window"]) {
+      await refused(true);
+      await note();
+      if(how==="panel") {
+        await shut();
+        await become("carol");
+        await reopen();
+      } else {
+        await become("carol");
+        await focus();
+      }
+      await giveAnswer(page);
+      await gone();
+      assert.deepEqual([await named.count(),await names()],[0,[]],how);
+    }
+
+    // It is there already. Carol does not find it, nor what was refused to somebody else.
+    for(const how of ["panel","window"]) {
+      await refused(false);
+      if(how==="panel") {
+        await shut();
+        await named.waitFor({state:"detached"});
+        await become("carol");
+        await note();
+        await reopen();
+      } else {
+        await become("carol");
+        // The name goes before anybody has answered.
+        await focus();
+        await note();
+      }
+      await gone();
+      assert.deepEqual([await named.count(),await names()],[0,[]],how);
+    }
+
+    // For Alice herself it stays, also if its first answer comes after she has opened the panel again.
+    for(const held of [true,false]) {
+      await refused(held);
+      await shut();
+      await reopen();
+      if(held) await giveAnswer(page);
+      await named.waitFor();
+      assert.equal(await named.textContent(),"alice");
+      await line.filter({hasText:refusal}).waitFor();
+      await focus();
+      await named.waitFor();
+      assert.equal(await named.textContent(),"alice");
+    }
+    assert.equal(server.rooms.size,0);
+    await well(page);
+  });
+
   await t.test("the panel follows the account, and nothing else begins while it signs out",{timeout:60000},async t=>{
     const {server,person,share,well}=await setup(t,browser);
     const page=await person("alice"), out=button(page,"Sign out"), signin=page.locator('dialog a[href="/v1/live/login"]');
