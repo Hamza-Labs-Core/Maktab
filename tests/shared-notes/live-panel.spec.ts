@@ -1686,23 +1686,28 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     assert.deepEqual(await active(page),{tag:"BODY",inPanel:false,open:true});
     assert.deepEqual(await hostEvents(page),[]);
 
-    // Plain Tab and Shift+Tab recover focus cleanly into the modal from body (even when the removed
-    // control was at the end of the panel's tab order) without leaking to the host.
+    // Plain Tab and Shift+Tab recover focus to the specific first and last rendered controls of the
+    // modal from body (even when the removed control was at the end of the panel's tab order).
+    const firstPanelControl=button(page,"Version history"), lastPanelControl=button(page,"Create view link");
     await page.keyboard.press("Tab");
     const afterTab=await active(page);
     assert.deepEqual([afterTab.inPanel,afterTab.open],[true,true]);
-    await page.evaluate(()=>{ (globalThis as any).firstPanelStop=document.activeElement; (document.activeElement as HTMLElement).blur(); });
+    assert.equal(await firstPanelControl.evaluate(el=>el===document.activeElement),true);
+    await firstPanelControl.blur();
     assert.deepEqual(await active(page),{tag:"BODY",inPanel:false,open:true});
     await page.keyboard.press("Shift+Tab");
     const afterShiftTab=await active(page);
     assert.deepEqual([afterShiftTab.inPanel,afterShiftTab.open],[true,true]);
-    assert.equal(await page.evaluate(()=>document.activeElement!==(globalThis as any).firstPanelStop),true);
+    assert.equal(await lastPanelControl.evaluate(el=>el===document.activeElement),true);
     assert.deepEqual(await hostEvents(page),[]);
 
     // Nested dialogs inside the panel keep working (typing, body-focus containment, Tab/Shift+Tab, Escape).
     await button(page,"Manage access").click();
     const access=page.getByRole("dialog",{name:"Share this document",exact:true});
     await access.waitFor();
+    await access.getByRole("listitem").first().waitFor();
+    const nestedClose=access.getByRole("button",{name:"Close",exact:true});
+    const nestedHistory=access.getByRole("checkbox",{name:"Viewers can see earlier versions",exact:true});
     const account=access.getByLabel("Account ID");
     await account.focus();
     await page.keyboard.type("bob");
@@ -1712,11 +1717,11 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await page.keyboard.type("nested");
     await page.keyboard.press("Control+z");
     await page.keyboard.press("Tab");
-    assert.equal(await access.evaluate(box=>box.contains(document.activeElement)),true);
-    await page.evaluate(()=>{ (globalThis as any).firstNestedStop=document.activeElement; (document.activeElement as HTMLElement).blur(); });
+    assert.equal(await nestedClose.evaluate(el=>el===document.activeElement),true);
+    await nestedClose.blur();
     assert.deepEqual(await active(page),{tag:"BODY",inPanel:false,open:true});
     await page.keyboard.press("Shift+Tab");
-    assert.equal(await access.evaluate(box=>box.contains(document.activeElement) && document.activeElement!==(globalThis as any).firstNestedStop),true);
+    assert.equal(await nestedHistory.evaluate(el=>el===document.activeElement),true);
     await page.keyboard.press("Escape");
     await access.waitFor({state:"detached"});
     assert.equal((await active(page)).open,true);
