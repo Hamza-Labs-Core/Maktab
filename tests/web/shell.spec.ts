@@ -13,7 +13,7 @@ import {
 import { dropClasses, dropImports } from "../../scripts/web/drop-unused.mjs";
 import { checkRelease, simdIn } from "../../scripts/web/no-simd.mjs";
 import { shorten, sized, toLeb } from "../../scripts/web/shorten-imports.mjs";
-import { alikeOrder, reorder, shortCallOrder, sortFunctions } from "../../scripts/web/sort-functions.mjs";
+import { alikeOrder, alikeOrders, reorder, shortCallOrder, sortFunctions } from "../../scripts/web/sort-functions.mjs";
 import { crateOf, functionSizes, sizeList } from "../../scripts/web/wasm-sizes.mjs";
 
 describe("Maktab Web shell golden RTL/LTR, CSP hygiene, and transfer gates", () => {
@@ -279,6 +279,8 @@ it("preserves WASM features until binding generation and strips worker metadata 
   const workers = source("scripts/web/build-workers.mjs");
   assert.match(workers, /run\("wasm-bindgen".*--remove-name-section.*--remove-producers-section/);
   assert.match(workers, /"--strip-target-features"/);
+  // Each worker gets its short names together with its own script, and only after that is measured.
+  assert.match(workers, /shorten\(glue, best\)[\s\S]*writeFileSync\(script, text\);\s*writeFileSync\(path, named\);/);
   assert.match(source(".github/workflows/edge.yml"), /wasm-bindgen .*--remove-name-section.*--remove-producers-section/);
 });
 
@@ -521,6 +523,12 @@ it("preserves calls across the one-byte index boundary in the sheet worker sort"
   ]);
   const order = shortCallOrder(wasm, alikeOrder(wasm));
   assert.ok(order);
+  const orders = alikeOrders(wasm, [0.6, 0.5, 0.75]);
+  assert.deepEqual(orders[0], alikeOrder(wasm));
+  for (const one of orders) {
+    const { exports } = new WebAssembly.Instance(new WebAssembly.Module(reorder(wasm, one)));
+    assert.equal((exports.go as () => number)(), 42);
+  }
   assert.deepEqual(order, [...Array(128).keys(), 129, 128]);
   // Exercise the candidate even if gzip prefers the original for this tiny module.
   const candidate = reorder(wasm, order);

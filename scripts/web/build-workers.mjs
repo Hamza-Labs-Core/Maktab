@@ -9,6 +9,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
+import { shorten } from "./shorten-imports.mjs";
 import { sortFunctions } from "./sort-functions.mjs";
 
 export const ENGINES = ["nosos", "wathaeq", "jadawel", "rosoom", "shara2e7"];
@@ -50,27 +51,39 @@ const wasm = "target/wasm32-unknown-unknown/wasm-release/maktab-wasm.wasm";
 
 // Optimize every worker before staging computes its integrity pins.
 // Use the same WebAssembly features and gzip measurement as the launcher.
-function optimizeWorker(engine, path) {
+function optimizeWorker(engine, path, script) {
   const packed = code => gzipSync(code, { level: 9 }).length;
   const original = readFileSync(path);
   const before = packed(original);
-  run(wasmOpt, ["-Oz", "--converge", "--one-caller-inline-max-function-size=40",
-    "--merge-similar-functions", "--reorder-functions", "--optimize-stack-ir",
-    "--strip-debug", "--strip-producers", "--strip-target-features",
-    "--enable-bulk-memory", "--enable-mutable-globals", "--enable-nontrapping-float-to-int",
-    "--enable-sign-ext", "--enable-reference-types", "--enable-multivalue", path, "-o", path]);
-  const optimized = readFileSync(path);
-  const afterOpt = packed(optimized);
+  const optimize = (...passes) => {
+    run(wasmOpt, [...passes, "--one-caller-inline-max-function-size=40",
+      "--merge-similar-functions", "--reorder-functions", "--optimize-stack-ir",
+      "--strip-debug", "--strip-producers", "--strip-target-features",
+      "--enable-bulk-memory", "--enable-mutable-globals", "--enable-nontrapping-float-to-int",
+      "--enable-sign-ext", "--enable-reference-types", "--enable-multivalue", path, "-o", path]);
+    return readFileSync(path);
+  };
+  let optimized = optimize("-Oz", "--converge");
+  let afterOpt = packed(optimized);
+  // A first sheet is the closest to the 4 MiB limit. So its worker is gone through once more, by what
+  // can get to each place in the whole module, and that is taken only if it is smaller to download.
+  if (engine === "jadawel") {
+    const again = optimize("--gufa-optimizing", "-Oz"), size = packed(again);
+    console.log(engine + " gzip bytes: " + afterOpt + " after one pass, " + size + " after another");
+    if (size < afterOpt) [optimized, afterOpt] = [again, size];
+  }
   // Large engine modules have many similar functions. The launcher sorter checks
   // that the permutation is reversible and keeps it only if gzip gets smaller.
   const sorted = sortFunctions(optimized, console.warn, engine === "jadawel");
   const afterSort = packed(sorted);
-  const [best, bestSize] = afterSort <= before
-    ? [sorted, afterSort]
-    : [original, before];
-  writeFileSync(path, best);
+  const best = afterSort <= before ? sorted : original;
+  // Short names for what the module takes from its script, as in the launcher.
+  const glue = readFileSync(script, "utf8"), [text, named] = shorten(glue, best);
+  writeFileSync(script, text);
+  writeFileSync(path, named);
   console.log(engine + " gzip bytes: " + before + " before, " + afterOpt +
-    " after wasm-opt, " + bestSize + " staged");
+    " after wasm-opt, " + afterSort + " sorted, " + packed(named) + " staged, and its script " +
+    packed(glue) + " before, " + packed(text) + " staged");
 }
 
 for (const engine of ENGINES) {
@@ -80,7 +93,7 @@ for (const engine of ENGINES) {
   run("wasm-bindgen", ["--target", "web", "--remove-name-section", "--remove-producers-section",
     "--out-dir", out, "--out-name", "maktab-wasm-" + engine, wasm]);
   const path = join(out, `maktab-wasm-${engine}_bg.wasm`);
-  optimizeWorker(engine, path);
+  optimizeWorker(engine, path, join(out, `maktab-wasm-${engine}.js`));
   const code = readFileSync(path);
   if (!WebAssembly.validate(code)) throw Error("Invalid worker WASM: " + engine);
   // Single-threaded MVP workers: no shared memory, so no cross-origin isolation.

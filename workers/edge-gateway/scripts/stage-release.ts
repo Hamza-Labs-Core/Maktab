@@ -67,6 +67,9 @@ const ARABIC = "U+600-6FF,U+750-77F,U+870-88E,U+890-891,U+898-8E1,U+8E3-8FF,U+20
 
 export const ENGINES = ["nosos", "wathaeq", "jadawel", "rosoom", "shara2e7"] as const;
 
+/** One of our own small modules without the lines that are only a note to who reads the source. */
+const withoutNotes = (source: string) => source.replace(/^[ \t]*\/\/.*\r?\n/gm, "");
+
 /** Lazy document runtime: per-engine wasm-bindgen output and the pinned upstream fonts. */
 export interface EngineInputs {
   readonly workers: string;
@@ -218,7 +221,7 @@ ${liveBoot}
   const packs: PackEntry[] = [];
   if (engines) {
     const sources = fileURLToPath(new URL("../../../crates/maktab-wasm/js/", import.meta.url));
-    const bootstrap = emitLazy("worker-boot", "js", jsType, readFileSync(join(sources, "bootstrap.mjs"), "utf8"));
+    const bootstrap = emitLazy("worker-boot", "js", jsType, withoutNotes(readFileSync(join(sources, "bootstrap.mjs"), "utf8")));
     for (const engine of ENGINES) {
       const name = "maktab-wasm-" + engine;
       const code = readFileSync(join(engines.workers, name + "_bg.wasm"));
@@ -228,7 +231,7 @@ ${liveBoot}
       if (/\bfrom\s*["']\.|\bimport\s*\(/.test(bindings)) throw Error("Worker glue must be self-contained: " + engine);
       const gluePath = emitLazy(name, "js", jsType, bindings.replaceAll(name + "_bg.wasm", wasmPath));
       // Each entry module names exactly its own three pinned assets.
-      const entry = readFileSync(join(sources, engine + ".mjs"), "utf8")
+      const entry = withoutNotes(readFileSync(join(sources, engine + ".mjs"), "utf8"))
         .replace('"./bootstrap.mjs"', JSON.stringify(bootstrap))
         .replace(`"./${name}.js"`, JSON.stringify(gluePath))
         .replace(`"./${name}_bg.wasm"`, JSON.stringify(wasmPath))

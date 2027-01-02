@@ -1381,7 +1381,7 @@ pub fn JadawelWorkspaceView(
                     let zoom = g.zoom_percent();
                     let cache_only = g.patch.as_ref().is_some_and(|p| p.recalc.cache_only);
                     let incomplete = g.patch.as_ref().is_some_and(|p| p.recalc.incomplete);
-                    let stale = g.patch.as_ref().is_some_and(|p| p.recalc.stale);
+                    let stale = g.has_stale_results();
                     let active_state = g
                         .patch
                         .as_ref()
