@@ -7,9 +7,10 @@ import { Model, Outline } from "./live-document.mjs";
 const LIVE="maktab.live.v1";
 const encoder=new TextEncoder(), decoder=new TextDecoder("utf-8",{fatal:true});
 export const edits=role=>role==="owner" || role==="editor";
-/** Whether an answer of the room is about the account of `one`, as far as anybody can know. A server
-    that cannot tell accounts apart gives no `bound`. What comes from there has only the older name,
-    and on a server that can tell this proves something only if it is `sole`: of no other account. */
+/** Whether an answer of the room may be about the account of `one`, so that an open document goes on.
+    A server that cannot tell accounts apart gives no `bound`. What comes from there has only the older
+    name, and on a server that can tell this proves something only if it is `sole`: of no other
+    account. Without `bound` it proves nothing: see `proves` in the panel for who gets kept work. */
 export const isOf=({actor,bound,sole},one)=>one.bound?bound===one.bound:actor===one.actor && (!bound || sole===true);
 /** Numbers of writers are never used again, so a tab that was copied is no danger. What another
     tab left in the journal still goes out under the number of that tab: see `rebind`. */
@@ -29,7 +30,7 @@ export class Session {
     Object.assign(this,{id,journal,refresh,load,request,open,emit,lapsed,later,path:"/v1/live/"+id+"/",status:"pending",reason:null,
       role:null,waiting:false,app:null,actor:null,rev:-1,head:0,model:null,outline:null,notes:[],outbox:[],withheld:[],bound:undefined,unsaved:0,
       others:new Map(),socket:null,own:null,peer:null,synced:false,lost:false,frozen:false,over:false,attempt:0,turn:0,at:null,
-      chain:Promise.resolve(),writing:Promise.resolve(),gate:null,holds:new Set(),told:new Set(),named:null,beside:[],gathering:0});
+      chain:Promise.resolve(),writing:Promise.resolve(),marks:new WeakMap(),shed:false,parting:false,gate:null,holds:new Set(),told:new Set(),named:null,beside:[],gathering:0});
   }
   /** What the others call this person. */
   get name(){ return this.bound??this.actor; }
@@ -72,6 +73,12 @@ export class Session {
         info=await res.json();
         if(!current()) return;
         if(this.actor && !isOf(info,this)) return this.revoke();
+        // Only the key of an editor shows whose work this is where a server cannot tell accounts
+        // apart. Somebody who gets none may be another one of that name: nothing is deleted or shown.
+        if(this.actor && !info.bound && this.journal.generation && !edits(info.role) && !info.waiting) {
+          this.parting=true;
+          return this.revoke();
+        }
         // The same account may have lost and regained its grant while offline.
         // Never replay an old generation into that new grant.
         if(this.refresh && this.actor===info.actor && (edits(info.role) || info.waiting)) {
@@ -95,7 +102,7 @@ export class Session {
     this.bound=info.bound||undefined;
     const collab=edits(info.role), waiting=info.role==="viewer" && info.waiting===true;
     const wasWaiting=this.waiting;
-    let unsent=0, notes=[];
+    let unsent=0, notes=[], cleared;
     Object.assign(this,{role:info.role,waiting,app:info.app,actor:info.actor,policy:info.policy_rev,history:info.history,
       account:info.account??info.role!=="viewer"});
     if(!waiting && info.role!=="viewer" && this.journal.listBranches) {
@@ -115,30 +122,39 @@ export class Session {
       // A projection's revision says nothing about the new model's checkpoint.
       if(!this.model) this.rev=-1;
       this.outline=null;
+      this.shed=false;
       if(wasWaiting) console.debug("live.outbox.resume",{queued:this.outbox.length});
     } else {
       // Watch the projection only. Finish saving edits made just before the role changed.
       const hadModel=!!this.model;
       if(hadModel) this.replaceModel(null);
+      // If another turn takes over while this one waits, it has to know.
+      if(!waiting) this.shed||=hadModel;
       await this.writing;
       if(!current()) return;
       if(waiting) {
         console.debug("live.outbox.pause",{queued:this.outbox.length});
-      } else if(hadModel || [...this.outbox,...this.withheld].some(item=>item.op || info.role==="viewer")) {
+      } else if(this.shed || [...this.outbox,...this.withheld].some(item=>item.op || info.role==="viewer")) {
         unsent=this.outbox.filter(item=>item.op).length;
         notes=[...this.outbox,...this.withheld].filter(item=>item.note);
         console.debug("live.outbox.discard",{reason:"downgrade",queued:this.outbox.length+this.withheld.length});
         this.outbox=[];
         this.withheld=[];
-        await this.journal.clear({activeOnly:!this.journal.generation}).catch(()=>{});
-        if(!current()) return;
+        this.shed=false;
+        // Not waited for before the notes are handed over below: a turn that comes meanwhile finds
+        // empty queues, and this one would not go on. The journal first lets go of what the page has.
+        cleared=this.journal.clear({activeOnly:!this.journal.generation}).catch(()=>{});
       }
     }
     if(!collab && !waiting && this.journal.generation) {
-      this.journal=this.refresh(info);
+      this.journal=this.refresh(info,this.journal);
     }
     this.emit({kind:"role"});
     if(unsent || notes.length) this.emit({kind:"unsent",count:unsent,...notes.length && {notes}});
+    if(cleared) {
+      await cleared;
+      if(!current()) return;
+    }
     const socket=this.socket=this.open(this.path+"room"+(this.bound?"?actor="+this.bound:""),collab?COLLAB:LIVE);
     socket.binaryType="arraybuffer";
     this.inbound=new Inbound(this.id);
@@ -216,8 +232,9 @@ export class Session {
     console.debug("live.outbox.retire",{why:why||"revoked",queued:outbox.length+this.outbox.length});
     const items=[...outbox,...this.outbox], over=!why || why==="reduced";
     if(over) await journal.clear().catch(()=>{});
-    // What the device could not store stays in this page.
-    else journal.hold?.(items.filter(({key})=>key===undefined));
+    // What the device could not store stays in this page. So do the comments of somebody
+    // who may not open the journal again.
+    else journal.hold?.(items.filter(({key,note})=>key===undefined || note && this.parting));
     const kept=!over && !!journal.generation && await journal.hasPending().catch(()=>false);
     this.emit({kind:"ended",why,kept,lost:over?items.length:0,notes:why==="reduced"?items.filter(({note})=>note):[]});
   }
@@ -325,11 +342,20 @@ export class Session {
     const waits=({note,unsure})=>note && (!this.bound || unsure), notes=this.outbox.filter(waits);
     if(notes.length) {
       this.outbox=this.outbox.filter(item=>!waits(item));
-      for(const item of notes) Object.assign(item,{sent:false,unsure:true});
+      for(const item of notes) {
+        // One from before there was such a mark, or from a tab that was to send it at once.
+        if(!item.unsure) this.marks.set(item,this.mark(item));
+        Object.assign(item,{sent:false,unsure:true});
+      }
       this.withheld.push(...notes);
       this.emit({kind:"withheld",count:this.withheld.length});
     }
     this.recognize();
+  }
+  /** The journal knows that it waits for somebody's word, also after a reload. False if it does not. */
+  async mark({key,fresh,sent,...value}) {
+    if(key===undefined) return true;
+    try { await this.journal.change(key,{...value,unsure:true}); return true; } catch { return false; }
   }
   /** A comment whose answer was lost may be in the room all the same. Then nobody is asked. */
   recognize() {
@@ -338,11 +364,21 @@ export class Session {
     for(const {note} of [...this.withheld]) if(here.has(note.id)) void this.confirm(note.id);
   }
   /** Somebody has looked at it and wants it sent. That settles in whose name only if the server
-      can tell. Otherwise it is for this one attempt. */
-  release() {
-    if(this.frozen || !this.synced) throw Error("409");
-    for(const item of this.withheld) item.unsure=!this.bound;
-    this.outbox.push(...this.withheld.splice(0));
+      can tell. Otherwise it is for this one attempt. Nothing goes out before the journal knows that
+      somebody has to be asked again if nobody hears what became of it. */
+  async release() {
+    const ready=()=>{ if(this.frozen || !this.synced) throw Error("409"); }, asked=[...this.withheld];
+    ready();
+    for(const item of asked) if(this.marks.has(item) && !await this.marks.get(item)) {
+      const again=this.mark(item);
+      this.marks.set(item,again);
+      if(!await again) throw Error("journal");
+    }
+    ready();
+    const items=this.withheld.filter(item=>asked.includes(item));
+    this.withheld=this.withheld.filter(item=>!items.includes(item));
+    for(const item of items) item.unsure=!this.bound;
+    this.outbox.push(...items);
     this.flush();
     this.tell();
   }
