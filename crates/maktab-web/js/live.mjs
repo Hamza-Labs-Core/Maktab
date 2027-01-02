@@ -618,7 +618,7 @@ export function mount({loro,wasm,recovery},launch) {
       const suggestedName="unsent-"+info.app+".json";
       const fileHandle=await window.showSaveFilePicker?.({suggestedName});
       // The window for it may have been open for long.
-      if(await deliver(fileHandle,suggestedName,text,same,prove)) return drop(hold,items);
+      if(await deliver(fileHandle,suggestedName,text,prove)) return drop(hold,items);
       result.dataset.state="warning";
       result.textContent=tr("Download offered","التنزيل متاح");
       confirmCopy?.remove();
@@ -823,8 +823,10 @@ export function mount({loro,wasm,recovery},launch) {
   curtain.append(el("p",tr("What was being written here is hidden, because nobody could confirm that its writer is still signed in.","أُخفي ما كان يُكتب هنا لأنه تعذّر التأكد من أن كاتبه لا يزال مسجّل الدخول.")),
     action(tr("Show what was being written","إظهار ما كان يُكتب"),()=>{ if(session?.status!=="revoked") say(); void lift(); }));
   const typed=()=>!!fresh.value.trim() || suggest.checked && !covered && suggesting() || replies.size>0 || [...entries.values()].some(entry=>answerOf(entry).value.trim());
+  /** Whether the document of a room, and so every copy of it, has edits that the room has not confirmed. */
+  const unconfirmed=room=>room.over?room.unsent:room.unsaved>0 || room.outbox.some(({op})=>op);
   /** Whether the document shows something that only this page or this device has. */
-  const unsentHere=()=>!!shown && !!session && (!!shown.pending() || (session.over?session.unsent:session.unsaved>0 || session.outbox.some(({op})=>op)));
+  const unsentHere=()=>!!shown && !!session && (!!shown.pending() || unconfirmed(session));
   function drape() {
     const on=!!masked, all=!!shrouded;
     // First it cannot be used. A field that only loses the focus would enter what is in it.
@@ -1066,9 +1068,25 @@ export function mount({loro,wasm,recovery},launch) {
   }
 
   // ---- Who may do what ----
-  /** A copy as a file. True if it is known to be there. */
+  /** A copy as a file. True if it is known to be there. Whoever exports a recovery copy has shown that
+      it is theirs, and gives the way to ask again (`prove`). Any other copy may have edits that the room
+      has not confirmed, and those are for their writer only, in every format. So it is asked who is
+      here before anything else, and again right before anything gets out. */
   async function keep(ext="json",{profile="preserve",branch,prove}={}) {
-    const room=session, {rev,role,id}=room, current=ctx.view(), native=nativeFormats[room.app]===ext;
+    const room=session, {role,id}=room, page=writer, {link}=room, {visit}=turn, work=workOf(room);
+    const own=async()=>{
+      const same=()=>{
+        if(session!==room || room.frozen || room.role!==role || writer!==page || visit.over || !room.bound && link!==room.link) throw Error("409");
+      };
+      same();
+      await owned(work);
+      same();
+    };
+    if(!branch && room.frozen) throw Error("409");
+    let guarded=!branch && unconfirmed(room);
+    if(guarded) await own();
+    // Only now: what was on its way may have arrived while that was asked.
+    const {rev}=room, current=ctx.view(), native=nativeFormats[room.app]===ext;
     const suggestedName="shared-"+room.app+"."+ext;
     const frontier=()=>native && room.model?.stamp().frontier.join(",");
     const pinned=frontier();
@@ -1089,13 +1107,20 @@ export function mount({loro,wasm,recovery},launch) {
         text=new TextEncoder().encode(JSON.stringify({...copy,pending}));
       }
     }
-    return deliver(fileHandle,suggestedName,text,check,async()=>{ await prove?.(); check(); });
+    // What was written since the export began is in the text as well. What was confirmed meanwhile is
+    // asked about all the same.
+    guarded||=!branch && unconfirmed(room);
+    return deliver(fileHandle,suggestedName,text,async()=>{
+      if(branch) await prove(); else if(guarded) await own();
+      check();
+    });
   }
   /** What somebody did, as it can be read in a file. */
   const intended=item=>item.op?JSON.parse(new TextDecoder().decode(item.op.intent)):item.note??item;
   /** True if the file is known to be there, with just these bytes. `prove` asks right before anything
-      gets out whether it still may, and `check` once more before the file counts. Both throw. */
-  async function deliver(fileHandle,suggestedName,text,check,prove) {
+      gets out whether it still may, and throws if not. A file is there only once it is closed, and
+      writing can take long, so it is asked again before that. */
+  async function deliver(fileHandle,suggestedName,text,prove) {
     if(!fileHandle) {
       await prove();
       const link=el("a");
@@ -1108,7 +1133,7 @@ export function mount({loro,wasm,recovery},launch) {
     try {
       await prove();
       await file.write(text);
-      check();
+      await prove();
       await file.close();
     } catch(error) {
       try { await file.abort?.(); } catch { /* It was never there. */ }

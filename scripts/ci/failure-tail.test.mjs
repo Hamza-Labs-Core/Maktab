@@ -45,7 +45,7 @@ test("early failures retain their browser and ordinal after hundreds of passes",
   assert.match(result.stdout, /tests 334 passed 328 failed 6/);
   for (const engine of ["chromium", "webkit"]) {
     for (const ordinal of [1, 2]) {
-      assert.match(result.stdout, new RegExp(`^FAIL ${engine} case #${ordinal} live-panel\\.spec\\.ts:4:\\d+ error at 8:\\d+$`, "m"));
+      assert.match(result.stdout, new RegExp(`^FAIL ${engine} case #${ordinal} live-panel\\.spec\\.ts:4:\\d{1,6} error at 8:\\d{1,6}$`, "m"));
     }
   }
   assert.ok(result.stdout.length < 600);
@@ -68,8 +68,8 @@ test("lines of a message that look like frames of the suite are not taken for wh
     });
   `);
   assert.equal(result.status, 1);
-  assert.match(result.stdout, /^FAIL chromium case #1 live-panel\.spec\.ts:8:\d+ error at 9:\d+$/m);
-  assert.match(result.stdout, /^FAIL chromium case #2 live-panel\.spec\.ts:11:\d+ assert at 12:\d+$/m);
+  assert.match(result.stdout, /^FAIL chromium case #1 live-panel\.spec\.ts:8:\d{1,6} error at 9:\d{1,6}$/m);
+  assert.match(result.stdout, /^FAIL chromium case #2 live-panel\.spec\.ts:11:\d{1,6} assert at 12:\d{1,6}$/m);
   assert.doesNotMatch(result.stdout + result.stderr, /12345|654321/);
 });
 
@@ -111,16 +111,16 @@ test("a message cut right before lines that look like real frames does not add a
   const others = { "node_modules/playwright-core/call.mjs": call };
   const result = run(t, file, source, { others });
   assert.equal(result.status, 1);
-  assert.match(result.stdout, /^FAIL firefox case #1 live-panel\.spec\.ts:7:\d+ error at 8:\d+$/m);
+  assert.match(result.stdout, /^FAIL firefox case #1 live-panel\.spec\.ts:7:\d{1,6} error at 8:\d{1,6}$/m);
   // What Playwright wrote into a stack is text and never counts, whether the message was cut or not. If the
   // engine itself has the line that waits for the call, that is of this very error.
-  assert.match(result.stdout, /^FAIL firefox case #2 live-panel\.spec\.ts:13:\d+(?: timeout at 14:\d+(?: 13:\d+)?)?$/m);
-  assert.match(result.stdout, /^FAIL firefox case #3 live-panel\.spec\.ts:16:\d+(?: timeout at 17:\d+(?: 16:\d+)?)?$/m);
+  assert.match(result.stdout, /^FAIL firefox case #2 live-panel\.spec\.ts:13:\d{1,6}(?: timeout at 14:\d{1,6}(?: 13:\d{1,6})?)?$/m);
+  assert.match(result.stdout, /^FAIL firefox case #3 live-panel\.spec\.ts:16:\d{1,6}(?: timeout at 17:\d{1,6}(?: 16:\d{1,6})?)?$/m);
   // Without the evidence every failure still has its row, and no place.
   const bare = run(t, file, source, { evidence: false, others });
   assert.equal(bare.status, 1);
   for (const [ordinal, line] of [[1, 7], [2, 13], [3, 16]])
-    assert.match(bare.stdout, new RegExp(`^FAIL firefox case #${ordinal} live-panel\\.spec\\.ts:${line}:\\d+$`, "m"));
+    assert.match(bare.stdout, new RegExp(`^FAIL firefox case #${ordinal} live-panel\\.spec\\.ts:${line}:\\d{1,6}$`, "m"));
 });
 
 test("a worker exiting before registration still fails the command", t => {
