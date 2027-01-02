@@ -1,5 +1,4 @@
-//! A disposable writer fixture. Capture manifests at provisioning and each
-//! specific durable append at write time. Reads have no access to any path.
+//! Static reader fixtures for independent corruption and legacy ledger tests.
 use super::*;
 use maktab_crypto::sha256;
 use maktab_protocol::drive::DriveScope;
@@ -20,6 +19,13 @@ pub(super) struct FixtureInventories {
 }
 
 impl FixtureInventories {
+    pub(super) fn snapshot(identity: CurrentInventory, drive: CurrentInventory) -> Self {
+        Self {
+            identity: RefCell::new(identity),
+            drive: RefCell::new(drive),
+        }
+    }
+
     pub(super) fn provisioned(scope: DriveScope, identity: &Path, drive: &Path) -> Self {
         let capture = |root: &Path, kind, key: &str| {
             let manifest = fs::read(root.join("manifest")).unwrap();
@@ -124,6 +130,59 @@ where
     fn current(&self, scope: InventoryScope) -> Result<Option<CurrentInventory>, StoreError> {
         (self.0)(scope)
     }
+}
+
+#[test]
+fn legacy_identity_scan_checks_each_digest_and_directory_without_a_writer() {
+    let scope = DriveScope {
+        region: HomeRegion::Eu,
+        tenant_id: TenantId(T),
+        workspace_id: WorkspaceId(fresh()),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    for name in ["identity-revocations", "regional-binding-removals"] {
+        fs::create_dir(root.join(name)).unwrap();
+    }
+    let ledger = Arc::new(
+        SingleTenantBindingLedger::provision(
+            &root,
+            scope.region,
+            AuthEnvironment::Qa,
+            scope.tenant_id,
+            fresh(),
+        )
+        .unwrap(),
+    );
+    let (workspace, _drive) = workspace_ledger(scope);
+    let source = FixtureInventories::provisioned(scope, &root, workspace.path());
+    let recorder = IdentityRecorder::new(ledger.clone(), Arc::new(OsRandom));
+    let binding = fresh();
+    let removal = fresh();
+    let at = UnixTime(support::START_TIME);
+    recorder
+        .append(
+            binding,
+            IdentityRevocation::Binding {
+                tenant: scope.tenant_id,
+                binding_ver: 2,
+                enabled: false,
+            },
+            at,
+        )
+        .unwrap();
+    source.record(&root, InventoryFile::Binding(binding));
+    recorder
+        .append(removal, regional_removal(fresh()), at)
+        .unwrap();
+    source.record(&root, InventoryFile::Regional(removal));
+
+    // No attached authority can reject altered evidence ahead of the scan.
+    source.require_every_file(|reader| {
+        ledger
+            .read_verified(&reader.identity.borrow().inventory)
+            .map(|_| ())
+    });
 }
 
 #[test]

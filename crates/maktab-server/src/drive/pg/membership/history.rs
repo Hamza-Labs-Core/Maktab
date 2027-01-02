@@ -1,10 +1,12 @@
 //! An ordered, independently pinned history for exactly one workspace.
 use super::{unavailable, Restriction, UNAVAILABLE};
-use crate::auth::inventory::{HistoryInventory, InventoryFile};
+use crate::auth::inventory::{
+    HistoryInventory, HistoryKind, InventoryFile, InventoryScope, InventoryWriter,
+};
 use crate::drive::DriveError;
 use crate::ledger_io::{directory, read, write_once};
 use maktab_crypto::sha256;
-use maktab_protocol::{drive::DriveScope, ActorId, HomeRegion};
+use maktab_protocol::{auth::AuthEnvironment, drive::DriveScope, ActorId, HomeRegion};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -16,6 +18,10 @@ struct Manifest {
     format: &'static str,
     scope: DriveScope,
     history: Uuid,
+    // Keep the original bytes for nonparticipating workspaces. A legacy
+    // handle cannot open a history requiring independent publication.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    environment: Option<AuthEnvironment>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -66,10 +72,16 @@ pub struct MembershipLedger {
     history: Uuid,
     manifest: Vec<u8>,
     head: [u8; 32],
+    writer: Option<InventoryWriter>,
 }
 
 impl MembershipLedger {
-    fn configured(root: &Path, scope: DriveScope, history: Uuid) -> Result<Self, DriveError> {
+    fn configured(
+        root: &Path,
+        scope: DriveScope,
+        history: Uuid,
+        writer: Option<InventoryWriter>,
+    ) -> Result<Self, DriveError> {
         if !matches!(
             scope.region,
             HomeRegion::MeKsa | HomeRegion::Eu | HomeRegion::Us
@@ -83,6 +95,7 @@ impl MembershipLedger {
             format: "drive-workspace-membership-v2",
             scope,
             history,
+            environment: writer.as_ref().map(|w| w.environment),
         })
         .map_err(unavailable)?;
         Ok(Self {
@@ -91,19 +104,64 @@ impl MembershipLedger {
             history,
             head: sha256(&manifest),
             manifest,
+            writer,
         })
     }
 
     /// Once, before enrollment. The empty directory must already be mounted.
     pub fn provision(root: &Path, scope: DriveScope, history: Uuid) -> Result<Self, DriveError> {
-        let ledger = Self::configured(root, scope, history)?;
-        let _lock = ledger.lock()?;
-        if fs::read_dir(root).map_err(unavailable)?.next().is_some() {
+        Self::configured(root, scope, history, None)?.initialize()
+    }
+
+    /// Provision a separately authorized, unused history on an empty mount.
+    pub fn provision_with_inventory(
+        root: &Path,
+        scope: DriveScope,
+        history: Uuid,
+        writer: InventoryWriter,
+    ) -> Result<Self, DriveError> {
+        Self::configured(root, scope, history, Some(writer))?.initialize()
+    }
+
+    fn inventory_scope(&self, writer: &InventoryWriter) -> InventoryScope {
+        InventoryScope {
+            environment: writer.environment,
+            region: self.scope.region,
+            tenant: self.scope.tenant_id,
+            kind: HistoryKind::DriveMembership(self.scope.workspace_id),
+        }
+    }
+
+    pub(super) fn current(&self) -> Result<Option<HistoryInventory>, DriveError> {
+        self.writer
+            .as_ref()
+            .map(|w| w.current(self.inventory_scope(w)).map_err(unavailable))
+            .transpose()
+    }
+
+    fn initialize(self) -> Result<Self, DriveError> {
+        let _lock = self.lock()?;
+        if fs::read_dir(&self.root)
+            .map_err(unavailable)?
+            .next()
+            .is_some()
+        {
             return Err(UNAVAILABLE);
         }
-        write_once(root, "manifest", &ledger.manifest).map_err(unavailable)?;
-        ledger.scan()?;
-        Ok(ledger)
+        if let Some(writer) = &self.writer {
+            writer
+                .provision(
+                    self.inventory_scope(writer),
+                    self.history,
+                    &self.root,
+                    &self.manifest,
+                )
+                .map_err(unavailable)?;
+        } else {
+            write_once(&self.root, "manifest", &self.manifest).map_err(unavailable)?;
+        }
+        self.scan()?;
+        Ok(self)
     }
 
     /// Require the exact independently verified inventory through the last
@@ -114,11 +172,25 @@ impl MembershipLedger {
         history: Uuid,
         head: [u8; 32],
     ) -> Result<Self, DriveError> {
-        let mut ledger = Self::configured(root, scope, history)?;
-        ledger.head = head;
-        let _lock = ledger.lock()?;
-        ledger.scan()?;
-        Ok(ledger)
+        Self::configured(root, scope, history, None)?.reopen(head)
+    }
+
+    /// Require both the pinned head and the authority's complete inventory.
+    pub fn open_with_inventory(
+        root: &Path,
+        scope: DriveScope,
+        history: Uuid,
+        head: [u8; 32],
+        writer: InventoryWriter,
+    ) -> Result<Self, DriveError> {
+        Self::configured(root, scope, history, Some(writer))?.reopen(head)
+    }
+
+    fn reopen(mut self, head: [u8; 32]) -> Result<Self, DriveError> {
+        self.head = head;
+        let _lock = self.lock()?;
+        self.scan()?;
+        Ok(self)
     }
 
     pub fn head(&self) -> [u8; 32] {
@@ -134,7 +206,7 @@ impl MembershipLedger {
     // Sequence is the canonical filename. Each digest covers the preceding
     // digest back to the manifest. A missing tail also fails on a fresh open.
     pub(super) fn scan(&self) -> Result<Vec<Receipt>, DriveError> {
-        self.scan_inventory(None)
+        self.scan_inventory(self.current()?.as_ref())
     }
 
     pub(super) fn scan_inventory(
@@ -207,9 +279,25 @@ impl MembershipLedger {
         Ok(entries)
     }
 
-    pub(super) fn append(&mut self, sequence: usize, entry: &Receipt) -> Result<(), DriveError> {
+    pub(super) fn append(
+        &mut self,
+        sequence: usize,
+        entry: &Receipt,
+        current: Option<&HistoryInventory>,
+    ) -> Result<(), DriveError> {
         let bytes = serde_json::to_vec(entry).map_err(unavailable)?;
-        write_once(&self.root, &format!("{sequence:020}"), &bytes).map_err(unavailable)?;
+        if let Some(writer) = &self.writer {
+            writer
+                .append(
+                    current.ok_or(UNAVAILABLE)?,
+                    InventoryFile::DriveMembership(sequence as u64),
+                    &self.root,
+                    &bytes,
+                )
+                .map_err(unavailable)?;
+        } else {
+            write_once(&self.root, &format!("{sequence:020}"), &bytes).map_err(unavailable)?;
+        }
         self.head = sha256(&bytes);
         Ok(())
     }

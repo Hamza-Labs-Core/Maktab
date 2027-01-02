@@ -3,7 +3,9 @@ use super::{
     unavailable, FileIdentityLedger, IdentityLedgerEntry, IdentityLedgerSink, IdentityRevocation,
     Record, StoreError, MAX_BYTES,
 };
-use crate::auth::inventory::{HistoryInventory, HistoryKind, InventoryFile, InventoryScope};
+use crate::auth::inventory::{
+    HistoryInventory, HistoryKind, InventoryFile, InventoryScope, InventoryWriter,
+};
 use crate::auth::ledger::{
     validate_regional_history, RegionalBindingRemoval, RegionalBindingScope,
 };
@@ -59,7 +61,7 @@ struct StoredRemoval {
     checksum: [u8; 32],
 }
 
-// Keep the v1 manifest and original removal bytes. Older readers reject
+// Keep the original removal encoding. Older readers reject
 // these files as unknown records in the same mandatory directory.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -175,6 +177,7 @@ impl RegionalFiles {
 pub struct SingleTenantBindingLedger {
     organization: FileIdentityLedger,
     regional: RegionalFiles,
+    writer: Option<InventoryWriter>,
     // Reject disappearance or replacement during this handle's lifetime.
     // This is not an independent inventory across restarts.
     seen: Mutex<HashMap<Uuid, [u8; 32]>>,
@@ -190,14 +193,43 @@ impl SingleTenantBindingLedger {
         tenant: TenantId,
         history_id: Uuid,
     ) -> Result<Self, StoreError> {
-        let ledger = Self::configured(root, region, environment, tenant, history_id)?;
-        {
-            let _lock = ledger.lock()?;
-            ledger.scan(false, None)?;
-            write_once(&ledger.regional.root, MANIFEST, &ledger.regional.manifest)
-                .map_err(unavailable)?;
+        Self::configured(root, region, environment, tenant, history_id, None)?.initialize()
+    }
+
+    /// Provision only a separately authorized, unused history on empty mounts.
+    pub fn provision_with_inventory(
+        root: &Path,
+        region: HomeRegion,
+        tenant: TenantId,
+        history_id: Uuid,
+        writer: InventoryWriter,
+    ) -> Result<Self, StoreError> {
+        Self::configured(
+            root,
+            region,
+            writer.environment,
+            tenant,
+            history_id,
+            Some(writer),
+        )?
+        .initialize()
+    }
+
+    fn initialize(self) -> Result<Self, StoreError> {
+        let _lock = self.lock()?;
+        self.scan(false, None)?;
+        let regional = &self.regional;
+        if let Some(writer) = &self.writer {
+            writer.provision(
+                self.scope(),
+                regional.history_id,
+                &regional.root,
+                &regional.manifest,
+            )?;
+        } else {
+            write_once(&regional.root, MANIFEST, &regional.manifest).map_err(unavailable)?;
         }
-        Ok(ledger)
+        Ok(self)
     }
 
     /// Open against the expected history ID from outside the restore domain.
@@ -208,7 +240,27 @@ impl SingleTenantBindingLedger {
         tenant: TenantId,
         history_id: Uuid,
     ) -> Result<Self, StoreError> {
-        let ledger = Self::configured(root, region, environment, tenant, history_id)?;
+        let ledger = Self::configured(root, region, environment, tenant, history_id, None)?;
+        ledger.read_all()?;
+        Ok(ledger)
+    }
+
+    /// Reopen only against the authority's complete current history.
+    pub fn open_with_inventory(
+        root: &Path,
+        region: HomeRegion,
+        tenant: TenantId,
+        history_id: Uuid,
+        writer: InventoryWriter,
+    ) -> Result<Self, StoreError> {
+        let ledger = Self::configured(
+            root,
+            region,
+            writer.environment,
+            tenant,
+            history_id,
+            Some(writer),
+        )?;
         ledger.read_all()?;
         Ok(ledger)
     }
@@ -219,13 +271,15 @@ impl SingleTenantBindingLedger {
         environment: AuthEnvironment,
         tenant: TenantId,
         history_id: Uuid,
+        writer: Option<InventoryWriter>,
     ) -> Result<Self, StoreError> {
         if tenant.0.is_nil() || history_id.is_nil() {
             return Err(UNAVAILABLE);
         }
         let client = registered_client(environment, region).ok_or(UNAVAILABLE)?;
         let manifest = serde_json::to_vec(&Manifest {
-            version: 1,
+            // An untracked handle must not open a participating history.
+            version: if writer.is_some() { 2 } else { 1 },
             scope: REGIONAL,
             region,
             environment,
@@ -242,7 +296,24 @@ impl SingleTenantBindingLedger {
                 manifest,
             },
             seen: Mutex::default(),
+            writer,
         })
+    }
+
+    fn scope(&self) -> InventoryScope {
+        InventoryScope {
+            environment: self.regional.client.environment,
+            region: self.region(),
+            tenant: self.organization.tenant,
+            kind: HistoryKind::Identity,
+        }
+    }
+
+    fn current(&self) -> Result<Option<HistoryInventory>, StoreError> {
+        self.writer
+            .as_ref()
+            .map(|w| w.current(self.scope()))
+            .transpose()
     }
 
     // A separate descriptor per operation serializes cooperating handles,
@@ -339,6 +410,13 @@ impl SingleTenantBindingLedger {
     ) -> Result<Vec<IdentityLedgerEntry>, StoreError> {
         let mut entries = Vec::new();
         let mut inventory = HashMap::new();
+        if expected.is_some_and(|e| {
+            e.scope != self.scope()
+                || e.history_id != self.regional.history_id
+                || e.manifest_sha256 != sha256(&self.regional.manifest)
+        }) {
+            return Err(UNAVAILABLE);
+        }
         if provisioned
             && read(&self.regional.root.join(MANIFEST)).map_err(unavailable)?
                 != self.regional.manifest
@@ -422,40 +500,45 @@ impl IdentityLedgerSink for SingleTenantBindingLedger {
     fn append_locked(&self, entry: &IdentityLedgerEntry) -> Result<(), StoreError> {
         let (root, bytes) = self.encode(entry)?;
         let _lock = self.lock()?;
-        let mut history = self.scan(true, None)?;
+        let current = self.current()?;
+        let mut history = self.scan(true, current.as_ref())?;
         history.push(entry.clone());
         validate_regional_history(&history, self.organization.tenant, self.regional.client)?;
         let mut seen = self.seen.lock().map_err(unavailable)?;
         if seen.contains_key(&entry.entry_id) {
             return Err(UNAVAILABLE);
         }
-        write_once(root, &entry.entry_id.to_string(), &bytes).map_err(unavailable)?;
+        if let Some(writer) = &self.writer {
+            let file = if root == self.regional.root.as_path() {
+                InventoryFile::Regional(entry.entry_id)
+            } else {
+                InventoryFile::Binding(entry.entry_id)
+            };
+            writer.append(current.as_ref().ok_or(UNAVAILABLE)?, file, root, &bytes)?;
+        } else {
+            write_once(root, &entry.entry_id.to_string(), &bytes).map_err(unavailable)?;
+        }
         seen.insert(entry.entry_id, sha256(&bytes));
         Ok(())
     }
 
     fn read_all(&self) -> Result<Vec<IdentityLedgerEntry>, StoreError> {
         let _lock = self.lock()?;
-        self.scan(true, None)
+        self.scan(true, self.current()?.as_ref())
     }
 
     fn read_verified(
         &self,
         expected: &HistoryInventory,
     ) -> Result<Vec<IdentityLedgerEntry>, StoreError> {
-        let scope = InventoryScope {
-            environment: self.regional.client.environment,
-            region: self.region(),
-            tenant: self.organization.tenant,
-            kind: HistoryKind::Identity,
-        };
-        if expected.scope != scope
-            || expected.history_id != self.regional.history_id
-            || expected.manifest_sha256 != sha256(&self.regional.manifest)
+        let _lock = self.lock()?;
+        if self
+            .current()?
+            .as_ref()
+            .is_some_and(|active| active != expected)
         {
             return Err(UNAVAILABLE);
         }
-        let _lock = self.lock()?;
         self.scan(true, Some(expected))
     }
 }
