@@ -1444,7 +1444,12 @@ fn a_protected_sheet_shows_the_result_of_a_hidden_formula_and_never_its_text() {
 
     // The saved file still has it, and still hides it.
     let saved = saved_xlsx(&mut rig);
-    let book = jadawel_core::parser::parse_bytes(&saved).unwrap();
+    let book = jadawel_core::parser::parse_bytes(
+        &saved,
+        Some("protected.xlsx"),
+        &jadawel_core::SecurityLimits::default(),
+    )
+    .unwrap();
     let sheet = &book.sheets[0];
     for row in [0, 1] {
         let cell = sheet.get_cell(row, 0).unwrap();
