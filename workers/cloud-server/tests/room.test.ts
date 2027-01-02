@@ -490,6 +490,53 @@ test("a reload in a full room defers both a comment and an edit until promotion"
   assert.equal(journal.entries.size,0);
 });
 
+test("an edit over an undoing stays in the journal until that is settled, also through a reload and a full room",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const journal=new MemoryJournal(), first=net.join("bob",{journal}), claim={id:crypto.randomUUID(),undo:crypto.randomUUID(),target:"t",cell:"c:0:0",value:null};
+  await net.settle();
+  const write=(s:any,text:string,over?:any[])=>{ for(const op of s.edit((m:any)=>m.edit(at(s,"p1").id,text))) if(over) op.over=over; };
+  write(first,"Not over anything");
+  write(first,"Over the undoing",[{...claim,value:"older"}]);
+  write(first,"Over the undoing again",[claim]);
+  await net.settle(()=>first.status==="saved" && net.store.row.rev===3);
+  // The room has all of them, and the journal the two that are about it.
+  assert.deepEqual([...journal.entries.values()].map(({arrived,actor})=>[arrived,actor]),[[true,first.actor],[true,first.actor]]);
+  assert.equal(first.outbox.length,0);
+  first.stop();
+
+  // Whoever loads the page again in a full room hears of it once, and sends nothing twice.
+  const seats=await fillSeats(net,100), b=net.join("bob",{journal});
+  await net.settle(()=>b.waiting && b.synced);
+  assert.deepEqual([...b.claims.values()],[claim]);
+  assert.equal(journal.entries.size,2);
+  seats[0].close();
+  await net.settle(()=>b.role==="editor" && b.status==="saved");
+  assert.ok(b.events.some((event:any)=>event.kind==="claims"));
+  assert.deepEqual([[...b.claims.values()],journal.entries.size,net.store.row.rev],[[claim],2,3]);
+
+  // What goes on top is in the journal before the others leave it.
+  const write2=delayWrite(journal);
+  write(b,"On top");
+  await write2.started;
+  const released=b.release(claim.id);
+  await new Promise(resolve=>setTimeout(resolve,20));
+  assert.equal(journal.entries.size,2);
+  write2.finish();
+  await released;
+  await net.settle(()=>b.status==="saved" && net.store.row.rev===4);
+  assert.deepEqual([journal.entries.size,b.claims.size,b.owed.length],[0,0,0]);
+
+  // It ends with the right to edit, like all that is kept.
+  write(b,"Over another one",[{...claim,id:crypto.randomUUID()}]);
+  await net.settle(()=>b.status==="saved" && net.store.row.rev===5);
+  assert.equal(journal.entries.size,1);
+  b.revoke();
+  await net.settle(()=>b.status==="revoked" && !journal.entries.size);
+  assert.deepEqual([b.claims.size,b.owed.length],[0,0]);
+});
+
 function delayWrite(journal:MemoryJournal) {
   const started=Promise.withResolvers<void>(), release=Promise.withResolvers<void>();
   const add=journal.add.bind(journal);

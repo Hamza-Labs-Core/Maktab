@@ -1648,7 +1648,7 @@ fn grants_versions_and_mentions(addr: &Server) {
 }
 
 /// A sheet in which two people write the same cells at the same time.
-fn cells_written_at_once(addr: &Server) {
+fn cells_written_at_once(addr: &Server, owner: &mut Client) {
     let create = json!({"app":"jadawel","nodes":[{"ref":"s","kind":"sheet",
         "attrs":{"name":"One","c:0:0":"1","c:1:0":"1"}}]});
     let created = http(addr, OWNER, "/v1/live", Some(create), 201);
@@ -1846,6 +1846,51 @@ fn cells_written_at_once(addr: &Server) {
         let refused = ask(addr, EDITOR, &path("settle"), body, 409);
         assert_eq!(refused, json!({"error":"changed"}));
         assert_eq!(held(key), now);
+    }
+
+    // The value could not be put back, and the same number is used once more. Nobody writes to
+    // another document in the meantime.
+    for (key, op, reused) in [("c:5:0", 40, true), ("c:6:0", 42, false)] {
+        let mine = one.write(cell(key, "=5"));
+        let other = two.write(cell(key, "=6"));
+        one.send(&mine);
+        let head = two.send(&other);
+        let clash = open(EDITOR)[0].take();
+        assert_eq!(clash["cell"], key);
+        owner
+            .batch_execute(&format!(
+                "CREATE FUNCTION parity_settle() RETURNS trigger LANGUAGE plpgsql AS $$
+                 BEGIN RAISE EXCEPTION 'stopped'; END $$;
+                 CREATE TRIGGER parity_settle BEFORE INSERT ON collab_changes FOR EACH ROW
+                 WHEN (NEW.lsn={}) EXECUTE FUNCTION parity_settle()",
+                head + 1
+            ))
+            .unwrap();
+        let body = || settle(op, &clash, &clash["kept"], true);
+        http(addr, EDITOR, &path("settle"), body(), 503);
+        owner
+            .batch_execute(
+                "DROP TRIGGER parity_settle ON collab_changes; DROP FUNCTION parity_settle()",
+            )
+            .unwrap();
+        assert_eq!(held(key), clash["kept"]);
+        if reused {
+            // A version is brought back under it, which changes just this cell.
+            let body = json!({"id":operation(op),"rev":head - 2,"expected":head});
+            let made = ask(addr, EDITOR, &path("restore"), Some(body), 200);
+            assert_eq!(made, json!({"rev":head + 1}));
+            assert_eq!(held(key), Value::Null);
+            let refused = ask(addr, EDITOR, &path("settle"), undo(op + 1, op, key), 409);
+            assert_eq!(refused, json!({"error":"changed"}));
+            assert_eq!(held(key), Value::Null);
+        } else {
+            // The same request again is what it was, and can be undone.
+            let made = ask(addr, EDITOR, &path("settle"), body(), 200);
+            assert_eq!(made, json!({"rev":head + 1,"undo":operation(op)}));
+            assert_eq!(held(key), clash["lost"]);
+            ask(addr, EDITOR, &path("settle"), undo(op + 1, op, key), 200);
+            assert_eq!(held(key), clash["kept"]);
+        }
     }
 }
 
@@ -2789,7 +2834,7 @@ fn share_edit_restart_replay_export_and_stop() {
     drop(reader);
     mentions_and_downgrades(addr, &mut owner, &config, &db);
     grants_versions_and_mentions(addr);
-    cells_written_at_once(addr);
+    cells_written_at_once(addr, &mut owner);
     drafts_belong_to_one_grant(addr, dir.path());
     drafts_end_when_a_grant_runs_out(addr, dir.path(), &mut owner);
     drafts_need_an_unbroken_right(addr, dir.path(), &mut owner);

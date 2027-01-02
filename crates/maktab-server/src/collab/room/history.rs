@@ -149,18 +149,19 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
         self.commit_as(session, peer, op_id, batches, rng).map(Some)
     }
 
-    /// Write one attribute in the name of somebody and return the new revision.
+    /// Write one attribute in the name of somebody and return the new revision. `peer` is a
+    /// fresh writer number. Nothing else is ever written under it, so [`Self::writer`] of a
+    /// revision tells whether it was this very attempt, also if `op_id` was used for another one.
     pub fn write_attribute(
         &mut self,
         session: AuthenticatedSession,
         op_id: OperationId,
-        id: EntityId,
-        key: &str,
+        peer: PeerId,
+        (id, key): (EntityId, &str),
         value: Option<&str>,
         rng: &dyn SecureRandom,
     ) -> Result<u64, WireErrorCode> {
         let head = self.head_checkpoint()?;
-        let peer = mint_random_peer_id().map_err(code)?;
         let mut engine = open_engine(self.config(peer), self.caps).map_err(code)?;
         engine.restore(&head).map_err(code)?;
         let origin = LocalOrigin {

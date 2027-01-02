@@ -28,7 +28,7 @@ export class Session {
       that refuses anybody else. `actor` is the older one that what was kept here goes by. */
   constructor({id,journal,refresh,load,request,open,emit,lapsed,later=setTimeout}) {
     Object.assign(this,{id,journal,refresh,load,request,open,emit,lapsed,later,path:"/v1/live/"+id+"/",status:"pending",reason:null,
-      role:null,waiting:false,app:null,actor:null,rev:-1,head:0,model:null,outline:null,notes:[],outbox:[],withheld:[],bound:undefined,unsaved:0,
+      role:null,waiting:false,app:null,actor:null,rev:-1,head:0,model:null,outline:null,notes:[],outbox:[],withheld:[],owed:[],claims:new Map(),bound:undefined,unsaved:0,
       others:new Map(),socket:null,own:null,peer:null,synced:false,lost:false,frozen:false,over:false,attempt:0,turn:0,at:null,
       chain:Promise.resolve(),writing:Promise.resolve(),marks:new WeakMap(),line:null,lines:new WeakMap(),link:null,links:new WeakMap(),waited:new WeakSet(),shed:false,parting:false,gate:null,holds:new Set(),told:new Set(),named:null,beside:[],gathering:0});
   }
@@ -60,7 +60,8 @@ export class Session {
 
   // ---- Connection ----
   async start(info) {
-    try { for(const {key,value} of await this.journal.list()) this.outbox.push({...value,key,fresh:false}); }
+    // What the room has already is there only for what it may still have to go on top of: see `claims`.
+    try { for(const {key,value} of await this.journal.list()) (value.arrived?this.owed:this.outbox).push({...value,key,fresh:false}); }
     catch { return this.sealConflict("journal"); }
     return this.connect(info);
   }
@@ -99,7 +100,13 @@ export class Session {
     if(!current()) return;
     // A tab can change accounts while signed out. Only replay the returning writer's queue.
     // Older journal rows predate actor tags and retain their original tab scope.
-    if(!this.actor) this.outbox=this.outbox.filter(item=>item.actor===undefined || item.actor===info.actor);
+    if(!this.actor) {
+      const own=item=>item.actor===undefined || item.actor===info.actor;
+      this.outbox=this.outbox.filter(own);
+      this.owed=this.owed.filter(own);
+      // The last one counts: this person wrote it after the others.
+      for(const {over} of [...this.owed,...this.outbox]) for(const claim of over??[]) this.claims.set(claim.id,claim);
+    }
     // The server has learned to tell accounts apart, and this is still the same one.
     if(this.actor && !this.bound && info.bound) this.emit({kind:"bound",info});
     this.bound=info.bound||undefined;
@@ -141,9 +148,7 @@ export class Session {
         unsent=this.outbox.filter(item=>item.op).length;
         notes=[...this.outbox,...this.withheld].filter(item=>item.note);
         console.debug("live.outbox.discard",{reason:"downgrade",queued:this.outbox.length+this.withheld.length});
-        this.outbox=[];
-        this.withheld=[];
-        this.shed=false;
+        Object.assign(this,{outbox:[],withheld:[],owed:[],claims:new Map(),shed:false});
         // Not waited for before the notes are handed over below: a turn that comes meanwhile finds
         // empty queues, and this one would not go on. The journal first lets go of what the page has.
         cleared=this.journal.clear({activeOnly:!this.journal.generation}).catch(()=>{});
@@ -153,6 +158,7 @@ export class Session {
       this.journal=this.refresh(info,this.journal);
     }
     this.emit({kind:"role"});
+    if(this.claims.size) this.emit({kind:"claims"});
     if(unsent || notes.length) this.emit({kind:"unsent",count:unsent,...notes.length && {notes}});
     if(cleared) {
       await cleared;
@@ -221,7 +227,7 @@ export class Session {
     const {journal}=this, outbox=[...this.outbox,...this.withheld];
     if(!this.lapsed) console.debug("live.outbox.discard",{reason:"revoked",queued:outbox.length});
     this.dispose();
-    Object.assign(this,{status:"revoked",model:null,outline:null,notes:[],beside:[],outbox:[],withheld:[],branch:null});
+    Object.assign(this,{status:"revoked",model:null,outline:null,notes:[],beside:[],outbox:[],withheld:[],owed:[],claims:new Map(),branch:null});
     if(!this.lapsed) journal.clear().catch(()=>{});
     this.emit({kind:"status",value:"revoked"});
     if(this.lapsed) void this.retire(journal,outbox);
@@ -593,8 +599,10 @@ export class Session {
     for(const {changes} of ops) this.emit({kind:"patch",local:true,...changes});
     this.keep(async()=>{
       const items=[];
-      for(const {base,intent,update,counter} of ops)
-        items.push({op:{op_id:await opId(this.id,peer,counter),peer,counter,base,intent,update,sha256:await sha256(update)}});
+      for(const {base,intent,update,counter,over} of ops) {
+        for(const claim of over??[]) this.claims.set(claim.id,claim);
+        items.push({op:{op_id:await opId(this.id,peer,counter),peer,counter,base,intent,update,sha256:await sha256(update)},...over && {over}});
+      }
       return items;
     });
     return ops;
@@ -797,6 +805,25 @@ export class Session {
     }
     await this.confirm(item.note.id);
   }
+  /** An edit may be `over` something that this person did not see when they wrote: the undoing of a
+      formula, which they had asked for. It names it with the cell and what they wrote. If the room
+      puts the undoing later, the edit loses only by the clock. So the journal keeps it, encrypted
+      like the others and for the same grant, until that is settled: also when the room has it, and
+      also if the page is loaded again or waits for a place among those who edit. `claims` has each
+      undoing with the last of these values, and `owed` the edits that the room has. This one is
+      settled, and what has to go on top of it was written. */
+  async release(id) {
+    const claim=this.claims.get(id);
+    if(claim) claim.settled=true;
+    // First the journal has to have what went on top.
+    await this.writing;
+    if(this.frozen) return;
+    this.claims.delete(id);
+    const gone=this.owed.filter(item=>!this.owes(item));
+    this.owed=this.owed.filter(item=>!gone.includes(item));
+    for(const {key} of gone) await this.journal.remove(key).catch(()=>{});
+  }
+  owes({over}){ return !!over?.some(({id})=>this.claims.has(id)); }
   async confirm(id) {
     if(this.frozen) return;
     const is=({op,note})=>(op?.op_id??note.id)===id, list=[this.outbox,this.withheld].find(items=>items.some(is));
@@ -804,7 +831,11 @@ export class Session {
     const [item]=list.splice(list.findIndex(is),1);
     if(list===this.withheld) this.emit({kind:"withheld",count:list.length});
     // If this fails it is sent once more after a reload, and the room knows it by its id.
-    await this.journal.remove(item.key).catch(()=>{});
+    if(this.owes(item)) {
+      const {key,fresh,sent,...value}=item;
+      this.owed.push(item);
+      await this.journal.change(key,{...value,actor:this.actor,arrived:true}).catch(()=>{});
+    } else await this.journal.remove(item.key).catch(()=>{});
     this.flush();
     this.tell();
   }

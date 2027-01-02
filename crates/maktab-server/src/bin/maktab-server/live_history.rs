@@ -3,6 +3,7 @@
 //! in the log of the room. All the rest is one record, sealed like the comments.
 use super::policy::{handle, only, Visitor};
 use super::*;
+use maktab_collab::identity::mint_random_peer_id;
 use maktab_crypto::{KeyPurpose, SealedBox};
 use maktab_protocol::OperationId;
 use serde::{Deserialize, Serialize};
@@ -81,6 +82,15 @@ struct Restoring {
     at: u64,
 }
 
+/// A change that puts the other value of a conflict back. It is noted before it is written, and
+/// that may fail. Its number can be used again then, for a change of any kind. `peer` cannot: only
+/// what this attempt has written is from that writer.
+#[derive(Clone, Deserialize, Serialize)]
+struct PutBack {
+    op: Uuid,
+    peer: PeerId,
+}
+
 fn cell<'a>(doc: &'a SemanticDoc, target: EntityId, key: &str) -> Option<&'a str> {
     Some(doc.nodes.get(&target)?.attrs.get(key)?.as_str())
 }
@@ -108,9 +118,8 @@ pub(super) struct History {
     reviewed: u64,
     restoring: Option<Restoring>,
     /// The changes that put the other value of a conflict back into its cell, as they were asked
-    /// for. Only such a change can be undone by its number. Each is noted before it is written, and
-    /// one that was not written has no receipt.
-    put_back: Vec<Uuid>,
+    /// for. Only such a change can be undone by its number.
+    put_back: Vec<PutBack>,
 }
 
 impl History {
@@ -676,16 +685,17 @@ impl Room {
         }
         let rev = if restore {
             let session = who.session(&self.actor, uuid()?, PeerId(2))?;
+            let peer = mint_random_peer_id().map_err(|_| BUSY)?;
             store.note(id, |history| {
-                history.put_back.retain(|held| *held != op);
-                history.put_back.push(op);
+                history.put_back.retain(|held| held.op != op);
+                history.put_back.push(PutBack { op, peer });
                 Ok(())
             })?;
             self.actor.write_attribute(
                 session,
                 OperationId(op),
-                target,
-                key,
+                peer,
+                (target, key),
                 Some(lost),
                 &OsRandom,
             )?
@@ -725,8 +735,11 @@ impl Room {
             return self.undone(rev);
         }
         let rev = self.made(undo, who)?.ok_or(CHANGED)?;
-        // An edit, a version that was brought back and another undoing have numbers as well.
-        if !store.history(id)?.put_back.contains(&undo) {
+        // An edit, a version that was brought back and another undoing have numbers as well. They
+        // can even have this one, if putting the value back failed when it was first asked for.
+        let writer = self.actor.writer(rev)?;
+        let held = store.history(id)?.put_back;
+        if !held.iter().any(|it| it.op == undo && it.peer == writer) {
             return Err(CHANGED);
         }
         let earlier = rev.saturating_sub(1);
@@ -739,11 +752,12 @@ impl Room {
         }
         let was = cell(&self.actor.past(earlier)?, target, key).map(str::to_owned);
         let session = who.session(&self.actor, uuid()?, PeerId(2))?;
+        let peer = mint_random_peer_id().map_err(|_| BUSY)?;
         let next = self.actor.write_attribute(
             session,
             OperationId(op),
-            target,
-            key,
+            peer,
+            (target, key),
             was.as_deref(),
             &OsRandom,
         )?;
