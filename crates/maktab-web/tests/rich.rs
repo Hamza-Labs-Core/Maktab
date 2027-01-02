@@ -7,7 +7,8 @@
 
 use maktab_protocol::web::frame::{
     marks, Caret, CaretAsk, CaretView, CellAt, Command, DocEdit, FormatPatch, MarkRun, Motion,
-    Point, SpanChange, SpanEdit, TextEdit, Trail, Typed, Unit, MAX_PARAGRAPH_BYTES,
+    ParagraphFormat, ParagraphLook, Point, SpanChange, SpanEdit, TextEdit, Trail, Typed, Unit,
+    MAX_PARAGRAPH_BYTES,
 };
 use maktab_protocol::web::patch::{Affinity, PatchStatus, Selection, TextPoint};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
@@ -69,6 +70,7 @@ fn view(caret: Caret) -> CaretView {
         trail: Trail::default(),
         marks: 0,
         rects: Vec::new(),
+        look: None,
     }
 }
 
@@ -3825,5 +3827,341 @@ fn a_fitted_page_has_no_more_pixels_than_its_scale_allows() {
         for (px, css) in [(w, css.0), (h, css.1)] {
             assert!((f64::from(px) - f64::from(css) * ratio).abs() <= 1.0);
         }
+    }
+}
+
+/// A button of the toolbar sets every selected paragraph in one edit, which undo selects them
+/// for again. The engine says where they are then, and what is typed meanwhile waits for it.
+#[test]
+fn paragraphs_are_set_in_one_edit_and_a_list_goes_when_all_are_in_it() {
+    use ParagraphFormat::{Bullets, Heading1, NoList, Numbers};
+    let look = |any: &[ParagraphFormat], all: &[ParagraphFormat]| {
+        let bits = |of: &[ParagraphFormat]| of.iter().fold(0, |bits, one| bits | one.bit());
+        Some(ParagraphLook {
+            any: bits(any),
+            all: bits(all),
+        })
+    };
+    let select = across().surface().unwrap().select;
+    assert_eq!(across().paragraph_look(), ParagraphLook::default());
+    for (known, key, sent_as) in [
+        (None, Heading1, Heading1),
+        (look(&[Bullets], &[]), Bullets, Bullets),
+        (look(&[Bullets], &[Bullets]), Numbers, Numbers),
+        (look(&[Numbers], &[Numbers]), Numbers, NoList),
+        (look(&[Heading1], &[Heading1]), Heading1, Heading1),
+    ] {
+        let mut doc = across();
+        let answer = CaretView {
+            look: known,
+            ..chosen(point(1, 4), caret(3, 3, "Fourth"), 0)
+        };
+        doc.select_all(select);
+        doc.viewed(doc.asked(), answer.clone());
+        assert_eq!(doc.paragraph_look(), known.unwrap_or_default());
+        let step = doc.key(Key::Paragraph(key), select);
+        assert_eq!(step.notice, Some(Notice::Paragraph(sent_as)));
+        let [Command::Over(selection, edit)] = &sent(&step)[..] else {
+            panic!("{step:?}");
+        };
+        assert_eq!(
+            (selection.anchor, selection.focus),
+            (point(1, 4), point(3, 3))
+        );
+        assert_eq!(
+            **edit,
+            Command::Span(SpanEdit {
+                from: (1, 4),
+                to: (3, 3),
+                change: SpanChange::Paragraph(sent_as),
+            })
+        );
+        assert!(doc.text("x", select).intents.is_empty(), "it waits");
+        let step = doc.advanced(true);
+        assert!(matches!(asks(&step)[..], [CaretAsk::Changed(_)]));
+        let step = doc.viewed(doc.asked(), answer);
+        assert_eq!(edits(&step).len(), 1, "and goes in now");
+    }
+
+    // At a caret it is the paragraph the caret is in, also in a cell.
+    let mut doc = placed(3, 1, 2, "text");
+    let step = doc.key(Key::Paragraph(Heading1), (2, 2));
+    assert_eq!(
+        sent(&step),
+        [Command::Span(SpanEdit {
+            from: (1, 2),
+            to: (1, 2),
+            change: SpanChange::Paragraph(Heading1),
+        })]
+    );
+}
+
+/// What cannot be set is said in words of its own, and the text is read again.
+#[test]
+fn paragraphs_that_cannot_be_set_say_so() {
+    let mut doc = across();
+    let step = doc.key(Key::Paragraph(ParagraphFormat::Bullets), (0, 3));
+    let step = doc.rejected(WebErrorCode::Unsupported, &sent(&step));
+    assert_eq!(step.notice, Some(Notice::Unset));
+    assert_eq!(asks(&step).len(), 1);
+    located(&mut doc, caret(3, 3, "Fourth"));
+    // The next refusal is not about paragraphs.
+    let step = doc.key(Key::Clear, (0, 3));
+    let step = doc.rejected(WebErrorCode::Unsupported, &sent(&step));
+    assert_eq!(step.notice, Some(Notice::Rejected));
+    for locale in [Locale::En, Locale::Ar] {
+        let strings = LocaleStrings::load(locale);
+        let said = |notice| semantics::notice_text(notice, &strings, locale);
+        assert_eq!(
+            said(Notice::Paragraph(ParagraphFormat::Heading2)),
+            Some(strings.rich_heading2.clone())
+        );
+        assert_eq!(said(Notice::Unset), None, "it is shown");
+    }
+}
+
+/// A paragraph made a list item with the caret behind its second letter, and a letter typed
+/// behind that. The bullet takes four bytes, which only the engine knows.
+fn listed() -> RichDocument {
+    let mut doc = placed(3, 1, 2, "text");
+    let step = doc.key(Key::Paragraph(ParagraphFormat::Bullets), (2, 2));
+    assert_eq!(sent(&step).len(), 1);
+    assert!(doc.text("x", (2, 2)).intents.is_empty(), "it waits");
+    doc
+}
+
+fn item() -> Caret {
+    caret(1, 6, "\u{2022} text")
+}
+
+/// The worker stops after the edit is in and before it said where the caret is. The next one is
+/// asked the same, as often as it takes, and what waits goes in there.
+#[test]
+fn a_letter_behind_a_new_list_item_goes_in_there_also_after_a_restart() {
+    let mut doc = listed();
+    let asked = asks(&doc.advanced(true));
+    assert!(matches!(asked[..], [CaretAsk::Changed(at)] if (at.block, at.byte) == (1, 2)));
+    for _ in 0..2 {
+        doc.suspend();
+        assert_eq!(asks(&doc.resume()), asked);
+    }
+    assert_eq!(
+        edits(&located(&mut doc, item())),
+        [text(1, 6, 6, "x")],
+        "behind the letter it was typed behind"
+    );
+
+    // Joined to the paragraph before it, the caret is where the two meet.
+    let mut doc = placed(3, 1, 0, "text");
+    doc.key(Key::Backspace, (0, 0));
+    doc.advanced(true);
+    doc.suspend();
+    doc.resume();
+    let step = located(&mut doc, caret(0, 9, "Firsttext"));
+    assert_eq!(locates(&step), [point(0, 5)]);
+}
+
+/// The worker stops before the edit is in. What the engine says last is about another edit
+/// then, so it is asked only once this one was sent again, and never if it was dropped.
+#[test]
+fn a_letter_behind_an_edit_that_was_lost_waits_for_what_becomes_of_it() {
+    for sent_again in [true, false] {
+        let mut doc = listed();
+        doc.block(true, false);
+        doc.suspend();
+        let step = doc.resume();
+        assert!(matches!(asks(&step)[..], [CaretAsk::Show(_)]));
+        let step = located(&mut doc, caret(1, 2, "text"));
+        assert!(step.intents.is_empty(), "nothing goes in yet");
+        if sent_again {
+            doc.block(false, true);
+        }
+        let step = doc.block(false, false);
+        assert_eq!(locates(&step), [point(1, 2)]);
+        let changed = matches!(asks(&step)[..], [CaretAsk::Changed(_)]);
+        assert_eq!(changed, sent_again);
+        let (answer, at) = if sent_again {
+            let step = doc.advanced(true);
+            assert!(matches!(asks(&step)[..], [CaretAsk::Changed(_)]));
+            (item(), 6)
+        } else {
+            (caret(1, 2, "text"), 2)
+        };
+        assert_eq!(
+            edits(&located(&mut doc, answer)),
+            [text(1, at, at, "x")],
+            "sent again: {sent_again}"
+        );
+    }
+
+    // Sent again by itself, with nothing to decide. An answer from before it is in is late.
+    let mut doc = listed();
+    doc.suspend();
+    doc.resume();
+    let early = doc.asked();
+    let step = doc.advanced(true);
+    assert!(matches!(asks(&step)[..], [CaretAsk::Changed(_)]));
+    let step = doc.viewed(early, view(caret(1, 2, "\u{2022} text")));
+    assert!(step.intents.is_empty());
+    assert_eq!(edits(&located(&mut doc, item())), [text(1, 6, 6, "x")]);
+}
+
+/// What was selected still is after a restart, so what is typed takes its place.
+#[test]
+fn a_selection_is_still_there_after_a_restart() {
+    let mut doc = across();
+    let select = doc.surface().unwrap().select;
+    doc.suspend();
+    doc.text("x", select);
+    let step = doc.resume();
+    let [CaretAsk::Show(selection)] = &asks(&step)[..] else {
+        panic!("{step:?}");
+    };
+    let ends = [selection.anchor, selection.focus].map(|at| (at.block, at.byte));
+    assert_eq!(ends, [(1, 4), (3, 3)]);
+    let answer = chosen(point(1, 4), caret(3, 3, "Fourth"), 0);
+    let step = doc.viewed(doc.asked(), answer);
+    assert_eq!(
+        edits(&step),
+        [Command::Span(SpanEdit {
+            from: (1, 4),
+            to: (3, 3),
+            change: SpanChange::Replace("x".to_owned()),
+        })]
+    );
+}
+
+/// The question for a selection, from where to where it was selected.
+fn shown(step: &Step) -> [(u32, u32); 2] {
+    let [CaretAsk::Show(selection)] = &asks(step)[..] else {
+        panic!("{step:?}");
+    };
+    [selection.anchor, selection.focus].map(|at| (at.block, at.byte))
+}
+
+/// Several paragraphs are selected and made a list, and a letter is typed before the engine has
+/// said anything about that.
+fn listed_across() -> (RichDocument, Vec<Command>) {
+    let mut doc = across();
+    let select = doc.surface().unwrap().select;
+    let lost = sent(&doc.key(Key::Paragraph(ParagraphFormat::Bullets), select));
+    assert_eq!(lost.len(), 1);
+    assert!(doc.text("x", select).intents.is_empty(), "it waits");
+    (doc, lost)
+}
+
+/// The worker stops before it has made the list. Whether that is dropped then or done again,
+/// what was typed behind it takes the place of all that was selected.
+#[test]
+fn a_letter_replaces_the_whole_selection_also_when_what_was_set_on_it_is_lost() {
+    let ends = [(1, 4), (3, 3)];
+    let plain = || chosen(point(1, 4), caret(3, 3, "Fourth"), 0);
+    let items = || chosen(point(1, 8), caret(3, 7, "\u{2022} Fourth"), 0);
+    for sent_again in [true, false] {
+        for blocked_first in [true, false] {
+            let (mut doc, _) = listed_across();
+            if blocked_first {
+                doc.block(true, false);
+                doc.suspend();
+            } else {
+                doc.suspend();
+                doc.block(true, false);
+            }
+            // Another worker that stops at once changes nothing about it.
+            doc.resume();
+            doc.suspend();
+            assert_eq!(shown(&doc.resume()), ends);
+            let step = doc.viewed(doc.asked(), plain());
+            assert!(step.intents.is_empty(), "nothing goes in yet");
+            if sent_again {
+                doc.block(false, true);
+            }
+            let step = doc.block(false, false);
+            let (answer, replaced) = if sent_again {
+                assert!(matches!(asks(&step)[..], [CaretAsk::Changed(_)]));
+                (items(), span((1, 8), (3, 7), "x"))
+            } else {
+                assert_eq!(shown(&step), ends);
+                (plain(), span((1, 4), (3, 3), "x"))
+            };
+            let step = doc.viewed(doc.asked(), answer);
+            assert_eq!(edits(&step), [replaced], "sent again: {sent_again}");
+        }
+    }
+
+    // Bold is no other than a list there.
+    let mut doc = across();
+    let select = doc.surface().unwrap().select;
+    doc.key(Key::Bold, select);
+    doc.suspend();
+    assert_eq!(shown(&doc.resume()), ends);
+}
+
+/// The same when the engine refuses it, or when it does not get as far as the engine.
+#[test]
+fn a_letter_replaces_the_whole_selection_also_when_what_was_set_on_it_is_refused() {
+    let ends = [(1, 4), (3, 3)];
+    for refused in [true, false] {
+        let (mut doc, lost) = listed_across();
+        let step = if refused {
+            doc.refused(&lost, WebErrorCode::Unsupported)
+        } else {
+            doc.rejected(WebErrorCode::Unsupported, &lost)
+        };
+        assert_eq!(step.notice, Some(Notice::Unset));
+        assert!(doc.draft().is_none(), "the letter still waits for its turn");
+        assert_eq!(shown(&step), ends);
+        let step = doc.viewed(doc.asked(), chosen(point(1, 4), caret(3, 3, "Fourth"), 0));
+        assert_eq!(edits(&step), [span((1, 4), (3, 3), "x")]);
+    }
+
+    // Done again after a restart, and refused then.
+    let (mut doc, lost) = listed_across();
+    doc.block(true, false);
+    doc.suspend();
+    doc.resume();
+    let answer = chosen(point(1, 4), caret(3, 3, "Fourth"), 0);
+    doc.viewed(doc.asked(), answer.clone());
+    doc.block(false, true);
+    let step = doc.rejected(WebErrorCode::Unsupported, &lost);
+    assert_eq!(shown(&step), ends);
+    doc.viewed(doc.asked(), answer.clone());
+    let mut step = doc.block(false, false);
+    if edits(&step).is_empty() {
+        assert_eq!(shown(&step), ends);
+        step = doc.viewed(doc.asked(), answer);
+    }
+    assert_eq!(edits(&step), [span((1, 4), (3, 3), "x")]);
+
+    // Behind a letter that is in, and that the selection was made after.
+    let mut doc = placed(3, 1, 4, "text");
+    assert_eq!(edits(&doc.input("texts", (5, 5))).len(), 1);
+    let lost = sent(&doc.key(Key::Paragraph(ParagraphFormat::Bullets), (1, 3)));
+    assert!(doc.text("y", (1, 3)).intents.is_empty());
+    let step = doc.refused(&lost, WebErrorCode::Unsupported);
+    assert!(asks(&step).is_empty(), "the letter is not answered yet");
+    assert_eq!(shown(&doc.advanced(true)), [(1, 1), (1, 3)]);
+    let step = doc.viewed(doc.asked(), chosen(point(1, 1), caret(1, 3, "texts"), 0));
+    assert_eq!(edits(&step), [text(1, 1, 3, "y")]);
+}
+
+/// A selection made in text that is lost is none any more: its place could be any other text.
+#[test]
+fn a_selection_in_a_letter_that_was_lost_goes_with_it() {
+    for suspended in [true, false] {
+        let mut doc = placed(3, 1, 4, "text");
+        let mut lost = sent(&doc.input("texts", (5, 5)));
+        lost.extend(sent(
+            &doc.key(Key::Paragraph(ParagraphFormat::Bullets), (1, 5)),
+        ));
+        assert_eq!(lost.len(), 2);
+        let step = if suspended {
+            doc.suspend();
+            doc.resume()
+        } else {
+            doc.rejected(WebErrorCode::Limit, &lost)
+        };
+        let [anchor, focus] = shown(&step);
+        assert_eq!(anchor, focus, "suspended: {suspended}");
     }
 }

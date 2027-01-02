@@ -21,8 +21,8 @@ use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{checked_len, Surface};
 use maktab_protocol::web::frame::{
     marks, Caret, CaretRequest, CaretView, CellAt, Command, DocEdit, FormatPatch, MarkRun, Meta,
-    Op, Point, SpanChange, SpanEdit, TextEdit, Typed, Viewport, Window, MAX_CARET_TEXT_BYTES,
-    MAX_LIST_LEVEL, MAX_TYPED_RUN_BYTES,
+    Op, ParagraphFormat, Point, SpanChange, SpanEdit, TextEdit, Typed, Viewport, Window,
+    MAX_CARET_TEXT_BYTES, MAX_LIST_LEVEL, MAX_TYPED_RUN_BYTES,
 };
 use maktab_protocol::web::patch::{
     Affinity, Node, Patch, PatchStatus, Role, Selection, TextPoint, MAX_NODE_TEXT_BYTES,
@@ -31,17 +31,19 @@ use maktab_protocol::web::patch::{
 use maktab_protocol::web::studio::{StudioAsk, StudioView};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use nosos_core::edit::{
-    next_paragraph_format, typed_format, DocPos, DocRange, EditChange, EditSession,
+    list_kind, next_paragraph_format, typed_format, DocPos, DocRange, EditChange, EditSession,
     ParaFormatPatch, RunFormatPatch, MAX_INSERT_BYTES,
 };
 use nosos_core::{Block, Cell as TableCell, Document, DocumentLayout, Format, Paragraph};
 use std::cell::{Cell, OnceCell, Ref, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::AtomicBool;
 use unicode_segmentation::UnicodeSegmentation;
 
 mod caret;
 mod merge;
+mod typing;
 use caret::{Drawn, Place};
 
 /// The shell cuts a long text into parts of this size.
@@ -105,6 +107,8 @@ struct Open {
     session: EditSession,
     /// The file as it was opened, returned by an export until something changes.
     original: Vec<u8>,
+    /// The [`shape`] of an OpenDocument text then.
+    shape: u64,
     editable: bool,
     /// Why the document is only read, when its author or a signature is the reason.
     held: Option<PatchStatus>,
@@ -118,6 +122,8 @@ struct Open {
     /// By revision, where the edit made from there was and where the one that led there.
     left: HashMap<u64, Trace>,
     reached: HashMap<u64, Trace>,
+    /// The revisions that paragraphs were set on the way to. Undo leads out of them.
+    set: HashSet<u64>,
     /// The last thing done was to take an edit back or do one again, or one that the
     /// engine does in its own way: where it was.
     undone: Option<Trace>,
@@ -192,7 +198,7 @@ fn in_own_way<'a>(command: &Command, paragraph: impl Fn(usize) -> Option<&'a Par
         }
         // The numbers and bullets at both ends change with it.
         Command::Span(SpanEdit {
-            change: SpanChange::Shift(_),
+            change: SpanChange::Shift(_) | SpanChange::Paragraph(_),
             ..
         }) => return true,
         Command::Span(edit) => (edit.from.0, edit.to.0),
@@ -270,13 +276,109 @@ fn typing_format(
     format
 }
 
-fn paragraph_rtl(paragraph: &Paragraph, text: &str) -> bool {
-    paragraph.format.bidi.unwrap_or(false)
-        || paragraph.format.rtl
-        || text
-            .chars()
-            .find(|ch| ch.is_alphabetic())
-            .is_some_and(is_rtl)
+/// The direction the letters of a paragraph give it, and nothing when none of them has one. It
+/// is found as the engine finds it for the lines: in the text it lays out, without what is
+/// hidden or floats beside it, and by the first strong character of Unicode, so that a mark
+/// such as LRM counts like a letter.
+fn letters_rtl(paragraph: &Paragraph) -> Option<bool> {
+    let laid = |run: &&nosos_core::Run| {
+        let floats = |picture: &nosos_core::Picture| picture.anchor.is_some();
+        !run.format.hidden && !run.picture.as_ref().is_some_and(floats)
+    };
+    let runs = paragraph.runs.iter().filter(laid);
+    let text: String = runs.map(|run| run.text.as_str()).collect();
+    match unicode_bidi::get_base_direction(text.as_str()) {
+        unicode_bidi::Direction::Ltr => Some(false),
+        unicode_bidi::Direction::Rtl => Some(true),
+        unicode_bidi::Direction::Mixed => None,
+    }
+}
+
+/// The direction the pages of a block have: what a paragraph that says none is laid out by.
+fn section_rtl(doc: &Document, block: usize) -> Option<bool> {
+    let section = doc.sections.iter().find(|(end, _)| block < *end);
+    section.map_or(doc.section.rtl, |(_, section)| section.rtl)
+}
+
+/// Where the direction of the pages is known from while text is edited.
+#[derive(Clone, Copy)]
+enum Pages {
+    /// The text is the one of the pages.
+    Own,
+    /// The text is the one of a cell on pages with this direction, which it does not know.
+    Around(Option<bool>),
+}
+
+impl Pages {
+    fn rtl(self, doc: &Document, block: usize) -> Option<bool> {
+        match self {
+            Self::Own => section_rtl(doc, block),
+            Self::Around(rtl) => rtl,
+        }
+    }
+}
+
+/// Whether a paragraph runs from right to left: what it says itself, or else its pages, or
+/// else its letters. The engine lays it out the same way.
+fn runs_rtl(paragraph: &Paragraph, section: Option<bool>) -> bool {
+    let declared = paragraph.format.bidi.or(section);
+    declared.unwrap_or_else(|| letters_rtl(paragraph) == Some(true))
+}
+
+/// Where the lines of a paragraph are drawn, by the way its text runs. In a file `left` is
+/// where a paragraph starts that says it runs from right to left, and the left of the page
+/// in any other.
+fn alignment(paragraph: &Paragraph, section: Option<bool>) -> ParagraphFormat {
+    let right = match &*paragraph.format.align {
+        "center" => return ParagraphFormat::AlignCenter,
+        "both" | "justify" | "distribute" => return ParagraphFormat::Justify,
+        "end" => return ParagraphFormat::AlignEnd,
+        "left" => paragraph.format.bidi == Some(true),
+        "right" => paragraph.format.bidi != Some(true),
+        "physical-left" => false,
+        "physical-right" => true,
+        _ => return ParagraphFormat::AlignStart,
+    };
+    if right == runs_rtl(paragraph, section) {
+        ParagraphFormat::AlignStart
+    } else {
+        ParagraphFormat::AlignEnd
+    }
+}
+
+/// What a paragraph is set to, as [`ParagraphFormat::bit`]s. `section` is the direction of
+/// the pages it is on.
+fn paragraph_bits(doc: &Document, paragraph: &Paragraph, section: Option<bool>) -> u16 {
+    let format = &paragraph.format;
+    let heading = match format.heading {
+        0 => {
+            // A title or a quote is no heading, and not plain text either.
+            let id = &format.style_id;
+            let plain = match &doc.styles {
+                Some(styles) if !id.is_empty() => id == styles.plain() || styles.name(id).is_none(),
+                _ => true,
+            };
+            plain.then_some(ParagraphFormat::Normal)
+        }
+        1 => Some(ParagraphFormat::Heading1),
+        2 => Some(ParagraphFormat::Heading2),
+        3 => Some(ParagraphFormat::Heading3),
+        _ => None,
+    };
+    let direction = if runs_rtl(paragraph, section) {
+        ParagraphFormat::Rtl
+    } else {
+        ParagraphFormat::Ltr
+    };
+    let list = match list_kind(doc, paragraph) {
+        "" => ParagraphFormat::NoList,
+        "bullet" => ParagraphFormat::Bullets,
+        _ => ParagraphFormat::Numbers,
+    };
+    heading.map_or(0, ParagraphFormat::bit)
+        | alignment(paragraph, section).bit()
+        | direction.bit()
+        | list.bit()
 }
 
 /// True when a caret may rest at byte `at`, by the segmentation layout shapes with.
@@ -304,7 +406,7 @@ fn error_code(message: &str) -> WebErrorCode {
 fn document_rtl(doc: &Document) -> bool {
     doc.section.rtl.unwrap_or_else(|| {
         doc.blocks.iter().any(|block| match block {
-            Block::Paragraph(paragraph) => paragraph_rtl(paragraph, &paragraph_text(paragraph)),
+            Block::Paragraph(paragraph) => runs_rtl(paragraph, None),
             _ => false,
         })
     })
@@ -329,7 +431,12 @@ fn across(doc: &Document) -> [u32; 4] {
 
 /// Canonical state of the document: its blocks in order with their text and the
 /// character formatting an edit can change. Local only, never logged.
-fn fingerprint(format: LocalFormat, doc: &Document) -> [u8; 32] {
+///
+/// A document can outlive its worker and be brought back by one from before paragraphs could
+/// be set, or the other way round. Both have to find the same state after the same edits, so
+/// this part never changes. With `set`, paragraphs were set on the way here: what they are set
+/// to is a part of the state then. Only a worker that sets them gets that far.
+fn fingerprint(format: LocalFormat, doc: &Document, set: bool) -> [u8; 32] {
     fn paragraph(bytes: &mut Vec<u8>, paragraph: &Paragraph) {
         bytes.extend_from_slice(&(paragraph.runs.len() as u64).to_le_bytes());
         for run in &paragraph.runs {
@@ -373,6 +480,23 @@ fn fingerprint(format: LocalFormat, doc: &Document) -> [u8; 32] {
             Block::Break => bytes.push(3),
         }
     }
+    if set {
+        bytes.extend_from_slice(b"paragraphs");
+        for (_, paragraph, _) in on_pages(doc) {
+            let format = &paragraph.format;
+            bytes.extend_from_slice(&[
+                format.heading,
+                format.bidi.map_or(2, u8::from),
+                list_kind(doc, paragraph).len() as u8,
+                format.level.min(usize::from(u8::MAX)) as u8,
+            ]);
+            // A title or a quote can look like plain text and is another style in the file.
+            for name in [&format.align, &format.style_id] {
+                bytes.extend_from_slice(&(name.len() as u64).to_le_bytes());
+                bytes.extend_from_slice(name.as_bytes());
+            }
+        }
+    }
     sha256(&bytes)
 }
 
@@ -390,11 +514,15 @@ fn clip(mut text: String) -> (String, bool) {
 /// rows then columns. False, with `clipped` set, once the patch holds as many
 /// nodes as it may.
 fn push_block_nodes(
+    doc: &Document,
     index: usize,
-    block: &Block,
     upserts: &mut Vec<Node>,
     clipped: &mut bool,
 ) -> bool {
+    let section = section_rtl(doc, index);
+    let Some(block) = doc.blocks.get(index) else {
+        return true;
+    };
     match block {
         Block::Paragraph(paragraph) => {
             if upserts.len() == MAX_PATCH_NODES {
@@ -405,6 +533,7 @@ fn push_block_nodes(
                 index as u64,
                 Role::Paragraph,
                 &[&**paragraph],
+                section,
                 clipped,
             ));
         }
@@ -415,7 +544,7 @@ fn push_block_nodes(
                         *clipped = true;
                         return false;
                     }
-                    upserts.push(cell_node((index, row, col), cell, clipped));
+                    upserts.push(cell_node((index, row, col), cell, section, clipped));
                 }
             }
         }
@@ -424,17 +553,28 @@ fn push_block_nodes(
     true
 }
 
-fn cell_node(at: (usize, usize, usize), cell: &TableCell, clipped: &mut bool) -> Node {
+fn cell_node(
+    at: (usize, usize, usize),
+    cell: &TableCell,
+    section: Option<bool>,
+    clipped: &mut bool,
+) -> Node {
     let (block, row, col) = at;
     let id = CELL_NODE
         | ((block as u64 & 0xFFFF_FFFF) << 28)
         | ((row as u64 & 0x3FFF) << 14)
         | (col as u64 & 0x3FFF);
     let paragraphs: Vec<&Paragraph> = cell.paragraphs.iter().collect();
-    paragraph_node(id, Role::Cell, &paragraphs, clipped)
+    paragraph_node(id, Role::Cell, &paragraphs, section, clipped)
 }
 
-fn paragraph_node(id: u64, role: Role, paragraphs: &[&Paragraph], clipped: &mut bool) -> Node {
+fn paragraph_node(
+    id: u64,
+    role: Role,
+    paragraphs: &[&Paragraph],
+    section: Option<bool>,
+    clipped: &mut bool,
+) -> Node {
     let mut text = String::new();
     for (index, paragraph) in paragraphs.iter().enumerate() {
         if index > 0 {
@@ -442,9 +582,16 @@ fn paragraph_node(id: u64, role: Role, paragraphs: &[&Paragraph], clipped: &mut 
         }
         text.push_str(&paragraph_text(paragraph));
     }
-    let rtl = paragraphs
-        .first()
-        .is_some_and(|paragraph| paragraph_rtl(paragraph, &text));
+    let rtl = paragraphs.first().is_some_and(|paragraph| {
+        // Of several that say nothing, the first with letters speaks for the cell.
+        let letters = || {
+            paragraphs
+                .iter()
+                .find_map(|paragraph| letters_rtl(paragraph))
+        };
+        let declared = paragraph.format.bidi.or(section);
+        declared.or_else(letters).unwrap_or(false)
+    });
     let (text, cut) = clip(text);
     *clipped |= cut;
     Node {
@@ -536,6 +683,7 @@ fn fill_edge(
 
 /// The look text takes in a paragraph that Enter started, as long as nothing else is done.
 /// The paragraph itself has it nowhere: it has no text yet.
+#[derive(Clone)]
 struct NextLook {
     cell: Option<CellAt>,
     block: usize,
@@ -634,6 +782,22 @@ impl Trace {
         }
     }
 
+    /// The same once the numbers and bullets are the ones of the whole document. `by` gives
+    /// how much longer the one of a paragraph is than it was when this was made, and how long
+    /// it was then. `back` is the way to before the edit, where nothing was counted yet.
+    fn renumbered(mut self, back: bool, by: impl Fn(usize) -> (isize, isize)) -> Self {
+        let (longer, mark) = by(self.place.block);
+        if self.look.is_some() {
+            self.longer += if back { -longer } else { longer };
+            for (block, more) in self.ends.iter_mut().flatten() {
+                *more += by(*block).0;
+            }
+        } else if !back && self.place.byte as isize >= mark {
+            self.place.byte = self.place.byte.saturating_add_signed(longer);
+        }
+        self
+    }
+
     /// The same in the text of a cell, whose paragraphs were counted as blocks.
     fn within(self, at: CellAt) -> Self {
         let place = Place {
@@ -653,6 +817,52 @@ fn mark_of(session: &EditSession, block: usize) -> isize {
     }
 }
 
+/// A number or bullet: the row, column and paragraph it is in, all 0 outside a table, and how
+/// it reads.
+type Mark = (usize, usize, usize, String);
+
+/// The numbers and bullets of every block, for telling which of them read differently after
+/// an edit.
+fn marks_of(doc: &Document) -> Vec<Vec<Mark>> {
+    let mark = |paragraph: &Paragraph| -> Option<String> {
+        let runs = paragraph.runs.iter();
+        let marks = runs.filter(|run| run.format.generated_marker);
+        let text: String = marks.map(|run| run.text.as_str()).collect();
+        (!text.is_empty()).then_some(text)
+    };
+    let of = |block: &Block| {
+        let mut marks = Vec::new();
+        match block {
+            Block::Paragraph(paragraph) => {
+                marks.extend(mark(paragraph).map(|text| (0, 0, 0, text)));
+            }
+            Block::Table(rows) => {
+                for (row, cells) in rows.iter().enumerate() {
+                    for (col, cell) in cells.iter().enumerate() {
+                        for (at, paragraph) in cell.paragraphs.iter().enumerate() {
+                            marks.extend(mark(paragraph).map(|text| (row, col, at, text)));
+                        }
+                    }
+                }
+            }
+            Block::Break => {}
+        }
+        marks
+    };
+    doc.blocks.iter().map(of).collect()
+}
+
+/// Whether an edit can change the numbers of a list, which goes on over the whole document.
+/// Letters, and how they look, cannot.
+fn renumbers(command: &Command) -> bool {
+    match command {
+        Command::Text(edit) => edit.text.contains(['\n', '\r']),
+        Command::Type(_) | Command::Doc(DocEdit::Format { .. } | DocEdit::Erase { .. }) => false,
+        Command::Span(edit) => !matches!(edit.change, SpanChange::Format(_)),
+        _ => true,
+    }
+}
+
 fn text_of(session: &EditSession, block: usize) -> Result<String, WebErrorCode> {
     match session.document().blocks.get(block) {
         Some(Block::Paragraph(paragraph)) => Ok(paragraph_text(paragraph)),
@@ -663,13 +873,16 @@ fn text_of(session: &EditSession, block: usize) -> Result<String, WebErrorCode> 
 }
 
 /// Do one edit of the shell, in the document or in the text of one cell. Everything is
-/// validated first: a refused edit leaves the text untouched. `typing` is the look
-/// chosen for the run that is being typed, `next` the one it has after Enter.
+/// validated first: a refused edit leaves the text untouched, and the word that is being typed
+/// goes on after it as the same undo step. `typing` is the look
+/// chosen for the run that is being typed, `next` the one it has after Enter, and `pages`
+/// tells the direction of the pages.
 fn change(
     session: &mut EditSession,
     command: &Command,
     typing: &mut Option<(FormatPatch, Format)>,
     next: Option<Format>,
+    pages: Pages,
 ) -> Result<Did, WebErrorCode> {
     match command {
         Command::Text(edit) => {
@@ -687,7 +900,7 @@ fn change(
         }
         Command::Span(edit) => {
             *typing = None;
-            change_span(session, edit)
+            change_span(session, edit, pages)
         }
         _ => Err(WebErrorCode::Unsupported),
     }
@@ -720,11 +933,6 @@ fn replace(
         return Err(WebErrorCode::Conflict);
     }
     let before = session.block_count();
-    // Letters typed at the caret start a typing run, or continue the run when the
-    // shell says so. Anything else stands alone.
-    if !join {
-        session.break_typing_coalesce();
-    }
     let explicit = match (chosen, session.document().blocks.get(block)) {
         (Some((_, look)), _) => Some(look),
         (None, Some(Block::Paragraph(paragraph))) if !format.is_empty() || next.is_some() => {
@@ -736,24 +944,11 @@ fn replace(
         if text.len() + edit.text.len() > MAX_INSERT_BYTES {
             return Err(WebErrorCode::Limit);
         }
-        // One after the other, as if each had come by itself: the engine joins letters only.
         let first = DocPos::new(block, start);
-        let mut at = first;
-        for letter in edit.text.graphemes(true) {
-            match session.insert_text(at, letter, explicit.as_ref(), true) {
-                Ok(next) => at = next,
-                Err(message) => {
-                    if at != first {
-                        // The document is full. None of it stays.
-                        let _ = session.delete_range(DocRange::new(first, at));
-                    }
-                    return Err(error_code(message));
-                }
-            }
-        }
-        at
+        let letters = edit.text.graphemes(true);
+        typing::type_letters(session, first, &edit.text, letters, explicit.as_ref(), join)
+            .map_err(error_code)?
     } else {
-        session.break_typing_coalesce();
         let range = DocRange::new(DocPos::new(block, start), DocPos::new(block, end));
         let caret = session
             .replace_selection(range, &edit.text, explicit.as_ref())
@@ -781,6 +976,17 @@ fn makes_paragraphs(command: &Command) -> bool {
             change: SpanChange::Replace(text) | SpanChange::More(text),
             ..
         }) if text.contains('\n')
+    )
+}
+
+/// Whether an edit sets paragraphs.
+fn sets_paragraphs(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Span(SpanEdit {
+            change: SpanChange::Paragraph(_),
+            ..
+        })
     )
 }
 
@@ -816,7 +1022,11 @@ fn is_run(edit: &TextEdit) -> bool {
 
 /// Change a stretch of text that can begin and end in different paragraphs, as one
 /// undo step.
-fn change_span(session: &mut EditSession, edit: &SpanEdit) -> Result<Did, WebErrorCode> {
+fn change_span(
+    session: &mut EditSession,
+    edit: &SpanEdit,
+    pages: Pages,
+) -> Result<Did, WebErrorCode> {
     let place = |(block, byte): (u32, u32)| {
         let text = text_of(session, block as usize)?;
         if is_stop(&text, byte as usize) {
@@ -829,7 +1039,6 @@ fn change_span(session: &mut EditSession, edit: &SpanEdit) -> Result<Did, WebErr
     let (from, to) = (edit.from.0 as usize, edit.to.0 as usize);
     let end = edit.to.1 as usize;
     let look = Trace::look(from, to, end);
-    session.break_typing_coalesce();
     let did = match &edit.change {
         SpanChange::Replace(text) | SpanChange::More(text) => {
             if text.len() > MAX_INSERT_BYTES {
@@ -894,6 +1103,7 @@ fn change_span(session: &mut EditSession, edit: &SpanEdit) -> Result<Did, WebErr
             }
         }
         SpanChange::Shift(deeper) => shift_items(session, range, *deeper)?,
+        SpanChange::Paragraph(format) => set_paragraphs(session, range, *format, pages)?,
     };
     session.break_typing_coalesce();
     Ok(did)
@@ -909,12 +1119,7 @@ fn shift_items(
     let (from, to) = (range.anchor.block, range.focus.block);
     let end = range.focus.offset;
     let before = [from, to].map(|block| (block, mark_of(session, block)));
-    // A selection that ends before the text of a paragraph does not mean that one.
-    let last = if to > from && end as isize <= before[1].1 {
-        to - 1
-    } else {
-        to
-    };
+    let last = last_meant(from, to, end, before[1].1 as usize);
     let mut lists = Vec::new();
     let mut items = Vec::new();
     let blocks = session.document().blocks.iter().enumerate();
@@ -959,11 +1164,35 @@ fn shift_items(
         session.commit_transaction();
     }
     result.map_err(error_code)?;
+    Ok(beside_marks(session, before, end, &lists))
+}
+
+/// The last paragraph that is meant by a selection from one to another. One that ends at
+/// `end`, before the text of its last paragraph, does not mean that one. `mark` is the
+/// length of the number or bullet there.
+fn last_meant(from: usize, to: usize, end: usize, mark: usize) -> usize {
+    if to > from && end <= mark {
+        to - 1
+    } else {
+        to
+    }
+}
+
+/// What a change of whole paragraphs did, when the numbers and bullets at both ends may
+/// have changed with it. `before` has how long they were, and `end` is where the
+/// selection ended.
+fn beside_marks(
+    session: &EditSession,
+    before: [(usize, isize); 2],
+    end: usize,
+    lists: &[std::sync::Arc<str>],
+) -> Did {
+    let [(from, _), (to, _)] = before;
     let ends = before.map(|(block, was)| (block, mark_of(session, block) - was));
     let look = Trace::look(from, to, end);
     let longer = ends[1].1;
-    let (first, last) = renumbered(session.document(), &lists, (from, to));
-    Ok(Did {
+    let (first, last) = renumbered(session.document(), lists, (from, to));
+    Did {
         from: first,
         count: last - first + 1,
         focus: Some(to),
@@ -978,7 +1207,112 @@ fn shift_items(
                 ..look
             },
         )),
-    })
+    }
+}
+
+/// Set the paragraphs of a stretch, as one undo step. Nothing is left out without a word:
+/// a stretch with a table in it is refused, and so is what the engine cannot record in a
+/// document that keeps track of its changes.
+fn set_paragraphs(
+    session: &mut EditSession,
+    range: DocRange,
+    format: ParagraphFormat,
+    pages: Pages,
+) -> Result<Did, WebErrorCode> {
+    let (from, to) = (range.anchor.block, range.focus.block);
+    let end = range.focus.offset;
+    let before = [from, to].map(|block| (block, mark_of(session, block)));
+    let last = last_meant(from, to, end, before[1].1 as usize);
+    let doc = session.document();
+    let mut lists = Vec::new();
+    // What to patch: the paragraph, its direction and its alignment.
+    let mut patches: Vec<(usize, Option<bool>, Option<&'static str>)> = Vec::new();
+    for (at, block) in doc.blocks.iter().enumerate().take(last + 1).skip(from) {
+        let paragraph = match block {
+            Block::Paragraph(paragraph) => paragraph,
+            Block::Table(_) => return Err(WebErrorCode::Unsupported),
+            Block::Break => continue,
+        };
+        lists.push(paragraph.format.list.clone());
+        let section = pages.rtl(doc, at);
+        let now = alignment(paragraph, section);
+        // `left` and `right` mean sides of the page where no direction is declared.
+        let side = |align, turned| match (align, turned) {
+            (ParagraphFormat::AlignCenter, _) => "center",
+            (ParagraphFormat::Justify, _) => "both",
+            (ParagraphFormat::AlignEnd, false) => "right",
+            (ParagraphFormat::AlignEnd, true) => "physical-left",
+            (_, false) => "left",
+            (_, true) => "physical-right",
+        };
+        match format {
+            ParagraphFormat::AlignStart
+            | ParagraphFormat::AlignCenter
+            | ParagraphFormat::AlignEnd
+            | ParagraphFormat::Justify
+                if format != now =>
+            {
+                let turned = paragraph.format.bidi.is_none() && runs_rtl(paragraph, section);
+                patches.push((at, None, Some(side(format, turned))));
+            }
+            ParagraphFormat::Ltr | ParagraphFormat::Rtl => {
+                // Text at its start stays at its start when that is the other side.
+                let sided = ["left", "right", "physical-left", "physical-right"]
+                    .contains(&&*paragraph.format.align);
+                let rtl = format == ParagraphFormat::Rtl;
+                patches.push((at, Some(rtl), sided.then(|| side(now, false))));
+            }
+            _ => {}
+        }
+    }
+    let style = match format {
+        ParagraphFormat::Normal => Some(0),
+        ParagraphFormat::Heading1 => Some(1),
+        ParagraphFormat::Heading2 => Some(2),
+        ParagraphFormat::Heading3 => Some(3),
+        _ => None,
+    };
+    let list = match format {
+        ParagraphFormat::Bullets => Some("bullet"),
+        ParagraphFormat::Numbers => Some("decimal"),
+        ParagraphFormat::NoList => Some(""),
+        _ => None,
+    };
+    if doc.track_changes && (style.is_some() || list.is_some()) {
+        return Err(WebErrorCode::Unsupported);
+    }
+    session
+        .edit_together(|session| {
+            if let Some(level) = style {
+                let key = session.styles().heading(level);
+                let all = DocRange::new(DocPos::new(from, 0), DocPos::new(last, 0));
+                return session.apply_style(all, &key);
+            }
+            if let Some(kind) = list {
+                return session.set_list(from, last, kind);
+            }
+            let same = patches.chunk_by(|a, b| a.0 + 1 == b.0 && (a.1, a.2) == (b.1, b.2));
+            for run in same {
+                let patch = ParaFormatPatch {
+                    rtl: run[0].1,
+                    align: run[0].2.map(Into::into),
+                    ..ParaFormatPatch::default()
+                };
+                session.apply_paragraph_format(run[0].0, run[run.len() - 1].0, &patch)?;
+            }
+            Ok(())
+        })
+        .map_err(error_code)?;
+    let blocks = session.document().blocks.get(from..=last);
+    for block in blocks.unwrap_or_default() {
+        if let Block::Paragraph(paragraph) = block {
+            lists.push(paragraph.format.list.clone());
+        }
+    }
+    lists.sort_unstable();
+    lists.dedup();
+    lists.retain(|list| !matches!(&**list, "" | "0"));
+    Ok(beside_marks(session, before, end, &lists))
 }
 
 /// The first and the last block with an item of `lists`, and at least `range`. The engine
@@ -1007,7 +1341,6 @@ fn renumbered(
 /// Split, join, format, undo or redo. Each one is a single undo step.
 fn restructure(session: &mut EditSession, edit: DocEdit) -> Result<Did, WebErrorCode> {
     let stop = |text: &str, at: u32| is_stop(text, at as usize);
-    session.break_typing_coalesce();
     let mut traces = None;
     let (from, count, focus) = match edit {
         DocEdit::Split { block, offset } => {
@@ -1172,6 +1505,186 @@ fn restructure(session: &mut EditSession, edit: DocEdit) -> Result<Did, WebError
     })
 }
 
+/// Where a paragraph that is written into a file stands.
+#[derive(Clone, Copy)]
+enum Spot {
+    /// A block of the pages, and the place in it when it is a table.
+    Page(usize, Option<caret::InCell>),
+    Footnote(usize),
+    Endnote(usize),
+    Comment(usize),
+}
+
+impl Spot {
+    fn find(self, doc: &mut Document) -> Option<&mut Paragraph> {
+        match self {
+            Self::Page(block, cell) => match (doc.blocks.get_mut(block)?, cell) {
+                (Block::Paragraph(paragraph), None) => Some(paragraph),
+                (Block::Table(rows), Some((row, col, at))) => {
+                    let cell = rows.get_mut(row)?.get_mut(col)?;
+                    cell.paragraphs.get_mut(at)
+                }
+                _ => None,
+            },
+            Self::Footnote(at) => doc.footnotes.get_mut(at),
+            Self::Endnote(at) => doc.endnotes.get_mut(at),
+            Self::Comment(at) => doc.comments.get_mut(at),
+        }
+    }
+}
+
+/// The paragraphs of the pages and their tables, with the direction of their pages.
+fn on_pages(doc: &Document) -> Vec<(Spot, &Paragraph, Option<bool>)> {
+    let mut found = Vec::new();
+    for (block, what) in doc.blocks.iter().enumerate() {
+        let section = section_rtl(doc, block);
+        match what {
+            Block::Paragraph(paragraph) => {
+                found.push((Spot::Page(block, None), &**paragraph, section));
+            }
+            Block::Table(rows) => {
+                for (row, cells) in rows.iter().enumerate() {
+                    for (col, cell) in cells.iter().enumerate() {
+                        for (at, paragraph) in cell.paragraphs.iter().enumerate() {
+                            let spot = Spot::Page(block, Some((row, col, at)));
+                            found.push((spot, paragraph, section));
+                        }
+                    }
+                }
+            }
+            Block::Break => {}
+        }
+    }
+    found
+}
+
+/// What is written besides the text of the pages: notes and comments. A footnote is laid out
+/// on the page that refers to it, and the others behind the last one.
+fn beside_pages<'a>(
+    doc: &'a Document,
+    pages: &[(Spot, &'a Paragraph, Option<bool>)],
+) -> Vec<(Spot, &'a Paragraph, Option<bool>)> {
+    let last = doc.section.rtl;
+    let mut cited = HashMap::new();
+    if !doc.footnotes.is_empty() {
+        for (_, paragraph, section) in pages {
+            let notes = paragraph.runs.iter();
+            for id in notes.filter_map(|run| run.format.note.as_deref()) {
+                cited.entry(id).or_insert(*section);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for (at, note) in doc.footnotes.iter().enumerate() {
+        let id = note.format.note.as_deref();
+        let section = id.and_then(|id| cited.get(id).copied()).unwrap_or(last);
+        found.push((Spot::Footnote(at), note, section));
+    }
+    for (at, note) in doc.endnotes.iter().enumerate() {
+        found.push((Spot::Endnote(at), note, last));
+    }
+    for (at, comment) in doc.comments.iter().enumerate() {
+        found.push((Spot::Comment(at), comment, last));
+    }
+    found
+}
+
+/// What the engine compares before it changes only the words in the file an OpenDocument text
+/// came in. Once one of these is another, it writes the whole text anew. Alignments it writes
+/// alike are one here.
+fn shape(doc: &Document) -> u64 {
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    doc.blocks.len().hash(&mut hash);
+    for (_, paragraph, _) in on_pages(doc) {
+        let format = &paragraph.format;
+        let align = match &*format.align {
+            "physical-left" => 1,
+            "physical-right" => 2,
+            "left" | "start" => 3,
+            "right" | "end" => 4,
+            "center" => 5,
+            "both" | "justify" => 6,
+            _ => 0,
+        };
+        (&*format.list, format.level, format.heading).hash(&mut hash);
+        (format.bidi, align).hash(&mut hash);
+    }
+    hash.finish()
+}
+
+/// The way each paragraph runs and the side its lines are on, as they are shown.
+fn sides(
+    pages: &[(Spot, &Paragraph, Option<bool>)],
+    beside: &[(Spot, &Paragraph, Option<bool>)],
+) -> Vec<(bool, ParagraphFormat)> {
+    let all = pages.iter().chain(beside);
+    all.map(|(_, paragraph, section)| {
+        (
+            runs_rtl(paragraph, *section),
+            alignment(paragraph, *section),
+        )
+    })
+    .collect()
+}
+
+/// Write an OpenDocument text that reads the way it is shown. A paragraph that says no
+/// direction is laid out by its letters, but the engine writes one for every paragraph of a
+/// text it writes anew: the one of the page. So it is said here, in a copy. The document stays
+/// as its author left it, and so does a text whose file the engine keeps and only changes the
+/// words of: it says nothing there either.
+///
+/// `opened` is the [`shape`] the text had in its file. With another one it is written anew for
+/// certain, and only once. Otherwise only the file that was written tells, so a text with such
+/// paragraphs is read once more, and written again if it does not read the same. That is not
+/// only so when its text was written anew: a file without page styles gets some, and the pages
+/// the engine puts there always say a direction.
+fn write_odt(doc: &Document, opened: u64) -> nosos_core::Result<Vec<u8>> {
+    let usual = doc.section.rtl == Some(true);
+    let pages = on_pages(doc);
+    let beside = beside_pages(doc, &pages);
+    let silent =
+        |(_, paragraph, _): &&(Spot, &Paragraph, Option<bool>)| paragraph.format.bidi.is_none();
+    // Those that would be shown differently with the direction of the first page.
+    let told: Vec<(Spot, bool)> = pages
+        .iter()
+        .chain(&beside)
+        .filter(silent)
+        .filter_map(|(spot, paragraph, section)| {
+            let rtl = runs_rtl(paragraph, *section);
+            // A side of the page here, and the start or the end of a line there.
+            let sided = rtl && matches!(&*paragraph.format.align, "left" | "right");
+            (rtl != usual || sided).then_some((*spot, rtl))
+        })
+        .collect();
+    if told.is_empty() {
+        return nosos_core::write::write_odt(doc);
+    }
+    if doc.odt_origin.is_some() && shape(doc) == opened {
+        let bytes = nosos_core::write::write_odt(doc)?;
+        let written = nosos_core::parse(&bytes)?;
+        let again = on_pages(&written);
+        if sides(&again, &beside_pages(&written, &again)) == sides(&pages, &beside) {
+            return Ok(bytes);
+        }
+    }
+    let mut copy = doc.clone();
+    for (spot, rtl) in told {
+        let Some(Paragraph { format, .. }) = spot.find(&mut copy) else {
+            continue;
+        };
+        format.bidi = Some(rtl);
+        if rtl {
+            let side = match &*format.align {
+                "left" => "physical-left",
+                "right" => "physical-right",
+                _ => continue,
+            };
+            format.align = side.into();
+        }
+    }
+    nosos_core::write::write_odt(&copy)
+}
+
 impl Open {
     fn doc(&self) -> &Document {
         self.session.document()
@@ -1181,7 +1694,10 @@ impl Open {
     fn fingerprint(&self) -> [u8; 32] {
         match &self.draft {
             Some(draft) => draft.fingerprint,
-            None => fingerprint(self.format, self.doc()),
+            None => {
+                let set = self.set.contains(&self.session.revision());
+                fingerprint(self.format, self.doc(), set)
+            }
         }
     }
 
@@ -1189,7 +1705,7 @@ impl Open {
     fn saved(&self) -> nosos_core::Result<Vec<u8>> {
         let write = |doc: &Document| {
             if self.format == LocalFormat::Odt {
-                nosos_core::write::write_odt(doc)
+                write_odt(doc, self.shape)
             } else {
                 nosos_core::write::write_docx(doc)
             }
@@ -1254,6 +1770,26 @@ impl Open {
         self.reached.retain(|revision, _| kept.contains(revision));
     }
 
+    /// An edit led here from `before`. It set paragraphs, or goes on where some were set. Undo
+    /// can also stop between the two, where an edit is several steps to the engine, such as
+    /// letters that came together where changes are tracked. Only as many revisions are kept
+    /// as there are steps to undo or to do again.
+    fn keep_set(&mut self, before: u64, command: &Command) {
+        let now = self.session.revision();
+        if now == before {
+            return;
+        }
+        if sets_paragraphs(command) || self.set.contains(&before) {
+            // Every new revision has a higher number than the ones there were.
+            let steps = self.session.checkpoint_revisions().chain([now]);
+            self.set.extend(steps.filter(|revision| *revision > before));
+        }
+        if !self.set.is_empty() {
+            let kept: HashSet<u64> = self.session.checkpoint_revisions().chain([now]).collect();
+            self.set.retain(|revision| kept.contains(revision));
+        }
+    }
+
     /// The next part of a long text, at the place where the part before it ended: only the
     /// engine knows how long the number or bullet of a new paragraph is.
     fn next_part(&self, command: &Command, cell: Option<CellAt>) -> Option<Command> {
@@ -1278,8 +1814,19 @@ impl Open {
         }))
     }
 
-    /// Apply one edit and describe what it changed.
+    /// Apply one edit and describe what it changed. A refused one leaves no trace, also in what
+    /// is typed next: the shell does not keep it, so a worker that does the edits once more
+    /// never sees it.
     fn change(&mut self, command: &Command) -> Result<Patch, WebErrorCode> {
+        let before = (self.next.clone(), self.typing.clone(), self.over);
+        let result = self.change_now(command);
+        if result.is_err() {
+            (self.next, self.typing, self.over) = before;
+        }
+        result
+    }
+
+    fn change_now(&mut self, command: &Command) -> Result<Patch, WebErrorCode> {
         self.drop_draft();
         if let Command::Over(selection, command) = command {
             let (before, cell) = (
@@ -1308,7 +1855,9 @@ impl Open {
         let kept = self.next.take().and_then(|next| next.of(None, command));
         let next = look_after(&self.session, command, kept.as_ref());
         let goes_on = self.over.take() == Some(revision) && goes_on(command);
-        let did = change(&mut self.session, command, &mut self.typing, kept);
+        let marks_before = renumbers(command).then(|| marks_of(self.doc()));
+        let (session, typing) = (&mut self.session, &mut self.typing);
+        let did = change(session, command, typing, kept, Pages::Own);
         if did.is_err() && is_more(command) {
             // The parts before it are in: the caret goes to their end.
             self.undone = self.reached.get(&revision).copied();
@@ -1335,7 +1884,10 @@ impl Open {
         match command {
             Command::Doc(DocEdit::Undo) => self.turned(true),
             Command::Doc(DocEdit::Redo) => self.turned(false),
-            _ => self.trace(revision, traces),
+            _ => {
+                self.trace(revision, traces);
+                self.keep_set(revision, command);
+            }
         }
         if told {
             self.undone = traces.map(|(_, reached)| reached);
@@ -1345,8 +1897,20 @@ impl Open {
         let after = doc.blocks.len();
         let mut clipped = false;
         let mut upserts: Vec<Node> = Vec::new();
-        for (index, block) in doc.blocks.iter().enumerate().skip(from).take(count) {
-            if !push_block_nodes(index, block, &mut upserts, &mut clipped) {
+        // With as many blocks as before, those whose number reads differently now are
+        // described too. Otherwise the shell describes the document again.
+        let marks = marks_before
+            .filter(|_| after == before)
+            .map(|old| (old, marks_of(doc)));
+        let renumbered = |at: usize| {
+            let marks = marks.as_ref();
+            marks.is_some_and(|(old, new)| old.get(at) != new.get(at))
+        };
+        let range = from..from.saturating_add(count);
+        for index in 0..after {
+            if (range.contains(&index) || renumbered(index))
+                && !push_block_nodes(doc, index, &mut upserts, &mut clipped)
+            {
                 break;
             }
         }
@@ -1384,6 +1948,11 @@ impl Open {
         let (block, row, col) = (at.block as usize, at.row as usize, at.col as usize);
         let part = self.next_part(command, Some(at));
         let command = part.as_ref().unwrap_or(command);
+        let sets = sets_paragraphs(command);
+        if sets && self.doc().track_changes {
+            // The engine does not record it in a cell.
+            return Err(WebErrorCode::Unsupported);
+        }
         if let Command::Doc(DocEdit::MergePrevious { block: paragraph }) = command {
             let before = (paragraph.checked_sub(1)).ok_or(WebErrorCode::Conflict)? as usize;
             if !self
@@ -1405,9 +1974,15 @@ impl Open {
         let mut typing = self.typing.take();
         let kept = self.next.take().and_then(|next| next.of(Some(at), command));
         let mut next = None;
+        let section = section_rtl(self.doc(), block);
+        let marks_before = renumbers(command).then(|| marks_of(self.doc()));
+        // How long the numbers and bullets of the cell are while it is edited by itself.
+        let mut alone: Vec<isize> = Vec::new();
         let did = self.session.edit_cell(block, (row, col), |cell| {
             next = look_after(cell, command, kept.as_ref());
-            change(cell, command, &mut typing, kept).map_err(|code| {
+            let did = change(cell, command, &mut typing, kept, Pages::Around(section));
+            alone.extend((0..cell.block_count()).map(|at| mark_of(cell, at)));
+            did.map_err(|code| {
                 failed = Some(code);
                 "refused"
             })
@@ -1420,41 +1995,67 @@ impl Open {
             (Err(message), _) => return Err(error_code(message)),
             (Ok(did), _) => did,
         };
+        // By itself a cell is numbered from its own start. Only now the numbers go on from the
+        // text before it, and `1.` can be `10.`.
+        let by = |at: usize| {
+            let was = alone.get(at).copied().unwrap_or_default();
+            let paragraph = caret::paragraph_at(self.doc(), block, Some((row, col, at)));
+            let now = paragraph.map_or(was, |paragraph| caret::mark_len(paragraph) as isize);
+            (now - was, was)
+        };
+        let traces = did
+            .traces
+            .map(|(left, reached)| (left.renumbered(true, by), reached.renumbered(false, by)));
         self.typing = typing;
         self.mark(self.session.last_change());
         // Every edit of a cell is a step of its own. Those of a typed run are one.
         if goes_on(command) || is_more(command) {
             self.session.join_steps();
         }
-        self.next = next.zip(did.traces).map(|(look, (_, reached))| NextLook {
+        self.next = next.zip(traces).map(|(look, (_, reached))| NextLook {
             cell: Some(at),
             block: reached.place.block,
             offset: reached.place.byte,
             look,
         });
-        let traces = did
-            .traces
-            .map(|(left, reached)| (left.within(at), reached.within(at)));
+        let traces = traces.map(|(left, reached)| (left.within(at), reached.within(at)));
         self.trace(revision, traces);
+        self.keep_set(revision, command);
         if told {
             self.undone = traces.map(|(_, reached)| reached);
         }
 
+        let doc = self.doc();
+        // The numbers of a list go on over the whole document: in this table, around it and
+        // in other tables. What reads differently now is described with the cell.
+        let marks = marks_before.map(|old| (old, marks_of(doc)));
+        let renumbered = |at: usize| {
+            let marks = marks.as_ref();
+            marks.is_some_and(|(old, new)| old.get(at) != new.get(at))
+        };
+        let whole = sets
+            || renumbered(block)
+            || matches!(command, Command::Doc(edit) if !matches!(edit, DocEdit::Erase { .. }));
         let mut clipped = false;
         let mut upserts = Vec::new();
-        match self.doc().blocks.get(block) {
-            Some(Block::Table(rows)) if !matches!(command, Command::Doc(edit) if !matches!(edit, DocEdit::Erase { .. })) =>
-            {
-                let cell = rows.get(row).and_then(|row| row.get(col));
-                if let Some(cell) = cell {
-                    upserts.push(cell_node((block, row, col), cell, &mut clipped));
+        for (index, what) in doc.blocks.iter().enumerate() {
+            let cell = match what {
+                Block::Table(rows) if index == block && !whole => {
+                    rows.get(row).and_then(|row| row.get(col))
                 }
+                _ => None,
+            };
+            if let Some(cell) = cell {
+                if upserts.len() == MAX_PATCH_NODES {
+                    clipped = true;
+                    break;
+                }
+                upserts.push(cell_node((index, row, col), cell, section, &mut clipped));
+            } else if (index == block || renumbered(index))
+                && !push_block_nodes(doc, index, &mut upserts, &mut clipped)
+            {
+                break;
             }
-            // The numbers of a list can go on in other cells.
-            Some(table) => {
-                push_block_nodes(block, table, &mut upserts, &mut clipped);
-            }
-            None => {}
         }
         Ok(Patch {
             rev: 0,
@@ -1692,6 +2293,12 @@ impl NososAdapter {
         }
     }
 
+    /// The open DOCX or ODT document, for the tests.
+    #[doc(hidden)]
+    pub fn document(&self) -> Option<&Document> {
+        self.rich.as_ref().map(Open::doc)
+    }
+
     /// Text of body paragraph `block`, if it is one.
     pub fn paragraph_text(&self, block: u32) -> Option<String> {
         self.rich.as_ref()?.session.paragraph_text(block as usize)
@@ -1747,10 +2354,15 @@ impl NososAdapter {
             && held.is_none()
             && session.ensure_editable().is_ok()
             && nosos_core::write::write_docx(session.document()).is_ok();
+        let shape = match format {
+            LocalFormat::Odt => shape(session.document()),
+            _ => 0,
+        };
         let open = Open {
             format,
             session,
             original: bytes.to_vec(),
+            shape,
             editable,
             held,
             typing: None,
@@ -1758,6 +2370,7 @@ impl NososAdapter {
             draft: None,
             left: HashMap::new(),
             reached: HashMap::new(),
+            set: HashSet::new(),
             undone: None,
             over: None,
             layout: RefCell::new(None),
@@ -1829,6 +2442,7 @@ impl EngineSession for NososAdapter {
             format,
             session,
             original: Vec::new(),
+            shape: 0,
             editable,
             held: None,
             typing: None,
@@ -1836,6 +2450,7 @@ impl EngineSession for NososAdapter {
             draft: None,
             left: HashMap::new(),
             reached: HashMap::new(),
+            set: HashSet::new(),
             undone: None,
             over: None,
             layout: RefCell::new(None),
@@ -1897,7 +2512,7 @@ impl EngineSession for NososAdapter {
             nosos_text::clamp_grapheme_boundary(&text, (point.byte as usize).min(text.len()));
         let (rtl, runs, list) = match open.doc().blocks.get(block) {
             Some(Block::Paragraph(paragraph)) => (
-                paragraph_rtl(paragraph, &text),
+                runs_rtl(paragraph, section_rtl(open.doc(), block)),
                 mark_runs(paragraph),
                 list_level(paragraph),
             ),
@@ -2070,8 +2685,8 @@ impl EngineSession for NososAdapter {
         let len = (window.len as usize).min(MAX_PATCH_NODES);
         let mut clipped = false;
         let mut upserts = Vec::new();
-        for (index, block) in doc.blocks.iter().enumerate().skip(start).take(len) {
-            if !push_block_nodes(index, block, &mut upserts, &mut clipped) {
+        for index in start..doc.blocks.len().min(start.saturating_add(len)) {
+            if !push_block_nodes(doc, index, &mut upserts, &mut clipped) {
                 break;
             }
         }

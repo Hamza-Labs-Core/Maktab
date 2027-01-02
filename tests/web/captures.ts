@@ -46,7 +46,8 @@ const commands = {
     "shara2e7NotesInput shapeSizeSmaller shapeSize shapeSizeLarger shapeBold shapeItalic shapeUnderline " +
     "shapeFont shapeArabicFont shapeTextColor shapeAlignLeft shapeAlignCenter shapeAlignRight shapeJustify " +
     "shapeFill shapeNoFill shapeOutline shapeNoOutline shapeLineWidth",
-  nosos: "richBold richItalic richUnderline richClear richUndo richRedo btnCloseDoc btnSaveTop",
+  nosos: "richBold richItalic richUnderline richClear richNormal richHeading1 richHeading2 richHeading3 " +
+    "richAlignStart richAlignCenter richAlignEnd richJustify richLtr richRtl richBullets richNumbers richUndo richRedo btnCloseDoc btnSaveTop",
   rosoom: "rosoomAddRect rosoomAddRounded rosoomAddEllipse rosoomAddDiamond rosoomAddText " +
     "rosoomConnectBtn rosoomNudgeUp rosoomNudgeDown rosoomNudgeLeft rosoomNudgeRight " +
     "rosoomResizeLarger rosoomResizeSmaller rosoomRotate15 rosoomBringFront rosoomSendBack " +

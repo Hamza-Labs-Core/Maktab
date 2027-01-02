@@ -997,6 +997,11 @@ html[dir="rtl"] .drop-title {
   border-color: var(--accent-maktab);
   box-shadow: inset 0 0 0 1px var(--accent-maktab);
 }
+/* Some of what is selected has it. */
+.rich-btn[aria-pressed="mixed"] {
+  border-style: dashed;
+  border-color: var(--accent-maktab);
+}
 
 /* Read by a screen reader, not shown. */
 .visually-hidden {
@@ -2791,6 +2796,10 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
   border: 1px solid var(--border-control);
 }
 .rich-btn svg { width: 16px; height: 16px; }
+/* The groups of the toolbar. */
+:is(#richClear, #richHeading3, #richJustify, #richRtl, #richNumbers) { margin-inline-end: 8px; }
+/* Where lines start, and the dots before them, are on the other side in a right-to-left page. */
+html[dir="rtl"] :is(#richAlignStart, #richAlignEnd, #richBullets) svg { transform: scaleX(-1); }
 .rich-toolbar .rich-btn:hover { background: var(--bg-control); }
 .document-outline {
   grid-area: 2 / 1;
@@ -3007,6 +3016,11 @@ body:has(.editor-view.active) { height: 100dvh; min-height: 0; overflow: hidden;
   .engine-panel:has(.rich) { grid-template-columns: 0 minmax(0, 1fr); }
   .document-outline { display: none; }
   .engine-panel .engine-stage.rich { margin-block: 8px; width: 98%; }
+  /* One row that moves sideways, so that the page keeps its room. */
+  .rich-toolbar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; scroll-padding-inline: 12px 56px; }
+  .rich-toolbar .rich-btn { flex: none; }
+  /* The size of the page stays in reach. */
+  .rich-toolbar #richZoom { position: sticky; inset-inline-end: 0; }
 }
 @media (max-width: 640px) {
   .titlebar { height: auto; min-height: 72px; grid-template-columns: 1fr auto; padding: 4px 8px; }

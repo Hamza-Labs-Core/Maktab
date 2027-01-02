@@ -8,9 +8,9 @@ use crate::fonts::FontStore;
 use crate::limits::{duration_bucket, Limits};
 use crate::pixels::{self, Surface};
 use maktab_protocol::web::frame::{
-    check_attachment, Attachment, Caps, Caret, CaretAsk, CaretRequest, CaretView, CellAt, Command,
-    CommandFamily, Envelope, EnvelopeHead, FrameMeta, Meta, Op, PixelMode, Point, Reply, Request,
-    Typed, Viewport, Window, PROTOCOL_VERSION,
+    check_attachment, paragraphs_tag, Attachment, Caps, Caret, CaretAsk, CaretRequest, CaretView,
+    CellAt, Command, CommandFamily, Envelope, EnvelopeHead, FrameMeta, Meta, Op, PixelMode, Point,
+    Reply, Request, Typed, Viewport, Window, PROTOCOL_VERSION,
 };
 use maktab_protocol::web::line::{LineAsk, LineView};
 use maktab_protocol::web::pack::PackId;
@@ -318,6 +318,8 @@ struct Link {
     generation: u32,
     last_request: u32,
     pixel: PixelMode,
+    /// The shell reads what paragraphs are set to.
+    paragraphs: bool,
 }
 
 struct AppliedOp {
@@ -598,7 +600,13 @@ impl<E: EngineSession> Dispatcher<E> {
             Request::Caret(ask) => self
                 .opened()
                 .and_then(|()| self.document.caret(&ask, &self.fonts))
-                .map(|view| (Reply::View(Box::new(view)), Payload::None)),
+                .map(|mut view| {
+                    // A shell that did not ask for it cannot read it.
+                    if !self.link.as_ref().is_some_and(|link| link.paragraphs) {
+                        view.look = None;
+                    }
+                    (Reply::View(Box::new(view)), Payload::None)
+                }),
             Request::Apply(op) => self.apply(&head, &op),
             Request::Paint(view) => self.paint(&head, view, started),
             Request::Hit(point) => self
@@ -676,7 +684,8 @@ impl<E: EngineSession> Dispatcher<E> {
         if engine != self.engine {
             return Err(WebErrorCode::Unsupported);
         }
-        if release != self.release {
+        let paragraphs = engine == WebEngine::Nosos && release == paragraphs_tag(self.release);
+        if release != self.release && !paragraphs {
             return Err(WebErrorCode::BadVersion);
         }
         let pixel = if bitmap && self.bitmap_capable {
@@ -689,6 +698,7 @@ impl<E: EngineSession> Dispatcher<E> {
             generation: head.generation,
             last_request: head.request,
             pixel,
+            paragraphs,
         });
         let _guard = Self::context(&head, None).span().entered();
         tracing::info!(
@@ -702,7 +712,8 @@ impl<E: EngineSession> Dispatcher<E> {
         Ok((
             Reply::Ready(Caps {
                 engine: self.engine,
-                release: self.release,
+                // What both sides agreed on.
+                release,
                 pixel,
                 frame_credits: self.limits.frame_credits,
                 max_surface_px: self.limits.max_surface_px,

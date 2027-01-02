@@ -9,7 +9,8 @@
 //! This is not the 36-byte `maktab.collab.v1` frame, which remains an SDK concern.
 
 pub use super::caret::{
-    CaretAsk, CaretRequest, CaretView, CellAt, Motion, SpanChange, SpanEdit, Trail, Unit,
+    CaretAsk, CaretRequest, CaretView, CellAt, Motion, ParagraphFormat, ParagraphLook, SpanChange,
+    SpanEdit, Trail, Unit,
 };
 use super::pack::{PackId, PackRef};
 use super::patch::{Patch, Selection, TextPoint};
@@ -52,6 +53,29 @@ pub const fn release_tag(release: &str) -> [u8; 32] {
     let mut i = 0;
     while i < bytes.len() && i < 32 {
         out[i] = bytes[i];
+        i += 1;
+    }
+    out
+}
+
+/// What a shell that sets paragraphs adds to its release in `Hello`.
+const PARAGRAPHS: &[u8] = b"+paragraphs";
+const _: () = assert!(WEB_RELEASE.len() + PARAGRAPHS.len() <= 32);
+
+/// A release as a Nosos shell offers it that sets paragraphs and reads what they are set to.
+/// Both came without another release. A worker that knows them answers with the same tag, and
+/// only then the look of paragraphs is sent. One that does not refuses the tag as a release it
+/// is not, and is asked again with the plain one. A shell that says only the plain one is
+/// answered as it always was.
+pub const fn paragraphs_tag(release: [u8; 32]) -> [u8; 32] {
+    let mut out = release;
+    let mut at = 0;
+    while at < out.len() && out[at] != 0 {
+        at += 1;
+    }
+    let mut i = 0;
+    while i < PARAGRAPHS.len() && at + i < out.len() {
+        out[at + i] = PARAGRAPHS[i];
         i += 1;
     }
     out
