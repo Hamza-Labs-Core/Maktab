@@ -152,6 +152,22 @@ for(const how of ["are lost","are old"]) test("a later edit follows what the one
   assert.deepEqual([first.view.get(target).attrs[A],first.view.get(target).attrs[B]],["=1","=3"]);
 });
 
+test("a device that cannot note that the room has an edit does not stop the document, and hears of it with the next visit",async t=>{
+  const {net,store,first,target,deliver}=await underway(t);
+  store.full=true;
+  deliver();
+  await net.settle(()=>calm(first) && net.store.row.rev===2);
+  assert.deepEqual([first.frozen,first.branch??null],[false,null]);
+  first.edit((m:any)=>m.set(target,{"c:9:0":"on"}));
+  store.full=false;
+  await net.settle(()=>calm(first) && net.store.row.rev===3);
+  first.stop();
+  const next=net.join("bob",{journal:await visit(net)});
+  await net.settle(()=>calm(next));
+  assert.deepEqual([net.store.row.rev,(await next.journal.list()).filter(({value}:any)=>!value.arrived).length],[3,0]);
+  assert.deepEqual(await stands(net,target,A,B,"c:9:0"),["=2","=2","on"]);
+});
+
 test("if the device cannot note what is left of an edit, the copy has all of it and says what was dismissed",async t=>{
   const {net,store,second,target,dismiss,shut}=await underway(t);
   shut();
