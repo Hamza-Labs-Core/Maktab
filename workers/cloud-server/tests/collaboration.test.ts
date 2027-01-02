@@ -449,8 +449,8 @@ test("to settle a conflict says all that it is about, and one answer counts once
   for(const who of ["vera","carl","mallory"]) assert.equal((await post(whole,who))[0],403,who);
   assert.deepEqual(await post({...whole,lost:"=never()"}),[409,{error:"settled"}]);
   for(const other of [written-1,written+1]) assert.deepEqual(await post({...whole,written:other}),[409,{error:"changed"}]);
-  assert.deepEqual(await post(whole),[200,{rev:3}]);
-  assert.deepEqual(await post(whole),[200,{rev:3}]);
+  // The number that it can be undone by is the one that was sent, also when it is asked again.
+  for(let turn=0;turn<2;turn++) assert.deepEqual(await post(whole),[200,{rev:3,undo:id}]);
   assert.equal((await post(whole,"bob"))[0],403);
   assert.equal(net.store.entries.length,3);
 });
