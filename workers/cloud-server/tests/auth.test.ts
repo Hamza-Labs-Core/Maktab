@@ -133,6 +133,20 @@ test("a session belongs to one organization, and ends with it",async()=>{
   assert.equal((await w.get("/v1/live",cookie)).status,401);
   assert.equal((await w.begin("acme")).res.status,503);
 });
+test("a document for one sign-in is not created by another",async()=>{
+  const w=world(), make=(cookie:string,name?:string)=>host.fetch(new Request(origin+"/v1/live",{method:"POST",body:"{",
+    headers:{cookie,origin,"content-type":"application/json",...name!==undefined && {"live-session":name}}}),w.env) as Promise<Response>;
+  const first=(await w.sign("",{sub:"alice"})).cookie, second=(await w.sign("",{sub:"alice"})).cookie, third=(await w.sign("acme")).cookie;
+  const name=(await w.get("/v1/live",first)).headers.get("live-session")!;
+  // Nothing is read for another one, also if it is of the same account.
+  for(const [cookie,meant] of [[second,name],[third,name],[first,""],[first,"x"]]) {
+    const res=await make(cookie,meant);
+    assert.deepEqual([res.status,await res.json()],[412,{error:"session"}]);
+  }
+  assert.equal((await make("",name)).status,401);
+  // The one that is named gets further, and so does whoever names none. Here there is nothing to create.
+  for(const meant of [name,undefined]) assert.equal((await make(first,meant)).status,400);
+});
 test("a request to sign out ends the session that it names, or none",async()=>{
   const w=world(), out=(cookie:string,name?:string,from=origin,method="POST")=>host.fetch(new Request(origin+"/v1/live/signout",{method,
     headers:{cookie,...method==="POST" && {origin:from},...name!==undefined && {"live-session":name}}}),w.env) as Promise<Response>;

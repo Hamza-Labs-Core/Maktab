@@ -66,6 +66,9 @@ export default {
           answer.headers.set(SESSION,await nameOf(owner.digest));
           return answer;
         }
+        // Consent to send an original is of one sign-in. Nothing is read for another one.
+        const meant=req.headers.get(SESSION);
+        if(meant!==null && meant!==await nameOf(owner.digest)) return respond({error:"session"},412);
         const {id,app,model,copy,source}=await genesis(req,loro);
         await share(connect(env.DATABASE_URL),env.BLOBS,id,owner.sub,app,model.bytes,copy,await Room.mark(model,0,copy),source);
         console.info("live.create.ok");
