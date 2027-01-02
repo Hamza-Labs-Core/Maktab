@@ -1938,6 +1938,9 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     page.on("download",count);
     await save.click();
     await error("Sign in with the account that wrote this","سجّل الدخول بالحساب الذي كتب هذا");
+    await concealed(page);
+    await sealed.getByText(ar?"تغييرات لم تُرسل: 1":"Unsent changes: 1").waitFor();
+    assert.equal(await save.count(),0);
     await sealed.getByRole("button",{name:ar?"تجاهل":"Discard",exact:true}).click();
     await page.getByRole("dialog",{name:ar?"هل تريد تجاهل هذه التعديلات؟":"Discard these edits?"}).getByRole("button",{name:ar?"تجاهل":"Discard",exact:true}).click();
     await t.waitFor(async()=>assert.equal(await sealed.count(),1));
@@ -1952,6 +1955,191 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await beCalled("dave");
     const [copy]=await Promise.all([page.waitForEvent("download"),card.getByRole("button",{name:ar?"حفظ نسخة مستقلة":"Save a separate copy"}).click()]);
     assert.deepEqual(JSON.parse(readFileSync(await copy.path(),"utf8")).pending.map(({text}:any)=>text),["canary of dave"]);
+    await card.getByRole("button",{name:ar?"لديّ النسخة":"I have the copy"}).click();
+    await card.waitFor({state:"detached"});
+    assert.equal(await warns(page),false);
+    await well(alice,page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("the words of a recovery copy are there only while its writer is, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    for(const name of ["bob","erin"]) server.grant(id,name,"editor");
+    const page=await person("bob",lang,"nosos","#live/"+id), url=page.url(), canary="canary of bob";
+    await same(server,id,[alice,page]);
+    const card=page.getByRole("region",{name:ar?"عُثر على تعديلات لم تُرسل":"Unsent edits found"}), words=card.getByText(canary);
+    const open=card.getByRole("button",{name:ar?"فتح نسخة الاسترداد":"Open recovery copy"}), save=card.getByRole("button",{name:ar?"حفظ نسخة مستقلة":"Save a separate copy"});
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const focus=()=>page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+    const shut=()=>page.keyboard.press("Escape"), reopen=()=>page.locator("#liveShare").click();
+    const error=(en:string,arabic:string)=>card.locator('output[data-state="error"]').filter({hasText:ar?arabic:en}).waitFor();
+    const owner=()=>error("Sign in with the account that wrote this","سجّل الدخول بالحساب الذي كتب هذا");
+    const covered=async()=>{
+      await card.getByText(ar?/^تغييرات لم تُرسل: \d+$/:/^Unsent changes: \d+$/).waitFor();
+      await concealed(page);
+      assert.deepEqual([await fields(page).count(),await save.count(),await warns(page)],[0,0,true]);
+    };
+
+    await page.evaluate(()=>{ WebSocket.prototype.send=()=>{}; });
+    await fields(page).first().fill(canary);
+    await page.locator('output[data-state="local"]').waitFor();
+    [...server.rooms.get(id).sockets].find((s:any)=>s.who==="bob").ws.close(4002);
+    await words.waitFor();
+    assert.equal((await texts(page))[0],canary);
+
+    // Closed by Bob and opened by Erin, and then by him again.
+    await shut();
+    await page.waitForFunction(()=>!document.querySelector<HTMLDialogElement>("dialog.live-panel")!.open);
+    await t.waitFor(()=>concealed(page));
+    await beCalled("erin");
+    await reopen();
+    await owner();
+    await covered();
+    await open.click();
+    await owner();
+    await covered();
+    await beCalled("bob");
+    await shut();
+    await reopen();
+    await words.waitFor();
+    assert.equal(await card.locator('output[data-state="error"]').count(),0);
+    await open.click();
+    await save.waitFor();
+    assert.equal((await texts(page))[0],canary);
+
+    // Nobody can tell who is here, and later somebody can.
+    await page.route("**/v1/live/"+id+"/room",route=>route.fulfill({status:503,json:{}}),{times:1});
+    await focus();
+    await error("Could not check who is signed in","تعذّر التحقق من الحساب المسجّل دخوله");
+    await covered();
+    await focus();
+    await words.waitFor();
+    await open.click();
+    await save.waitFor();
+
+    // Erin signs in elsewhere, and an answer about Bob is still on its way.
+    await holdAnswer(page,"/room");
+    await focus();
+    await answerHeld(page);
+    await beCalled("erin");
+    await focus();
+    await owner();
+    await covered();
+    await giveAnswer(page);
+    await page.waitForTimeout(300);
+    await covered();
+
+    // She can go. The copy is on the device for him, and nobody else.
+    await button(page,ar?"تسجيل الخروج":"Sign out").click();
+    await button(page,ar?"اتركها دون إرسال وسجّل الخروج":"Leave them unsent and sign out").click();
+    await page.locator(".live-message").filter({hasText:ar?"سُجّل خروجك من مكتب في هذا المتصفح.":"You are signed out of Maktab in this browser."}).waitFor();
+    await concealed(page);
+    assert.equal(await card.count(),0);
+    const back=async(name:string)=>{ await beCalled(name); await page.goto(url); await page.reload(); };
+    await back("erin");
+    await saved(page);
+    await concealed(page);
+    await back("bob");
+    await words.waitFor();
+    await open.click();
+    await save.waitFor();
+    assert.equal((await texts(page))[0],canary);
+    await card.getByRole("button",{name:ar?"تجاهل":"Discard",exact:true}).click();
+    await page.getByRole("dialog",{name:ar?"هل تريد تجاهل هذه التعديلات؟":"Discard these edits?"}).getByRole("button",{name:ar?"تجاهل":"Discard",exact:true}).click();
+    await card.waitFor({state:"detached"});
+    await saved(page);
+    assert.equal(server.rooms.get(id).store.row.rev,0);
+    await well(alice,page);
+  });
+
+  for(const lang of ["en","ar"]) for(const what of ["withheld","refused","draft"]) await t.test("another account signs out past work that is not its own ("+what+") before the connection knows, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,"commenter");
+    server.older(what==="withheld");
+    const page=await person("dave",lang,"nosos","#live/"+id), out=button(page,ar?"تسجيل الخروج":"Sign out");
+    await same(server,id,[alice,page]);
+    await allowDownloads(page);
+    let files=0;
+    page.on("download",()=>{ files++; });
+    const comment=page.getByPlaceholder(ar?"علّق على التحديد":"Comment on the selection",{exact:true}), leave=button(page,ar?"اتركها دون إرسال وسجّل الخروج":"Leave them unsent and sign out");
+    const card=page.getByRole("region",{name:ar?"عمل لم يُرسل في علامة التبويب هذه":"Unsent work in this tab"}), sendNow=card.getByRole("button",{name:ar?"إرسال الآن":"Send now"}), save=card.getByRole("button",{name:ar?"حفظ نسخة مستقلة":"Save a separate copy"});
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const said=(en:string,arabic:string)=>page.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const waits=(count:number)=>card.getByText(ar?"لم تُرسل: "+count+".":"were not sent: "+count+".").waitFor();
+    const write=async(text:string)=>{
+      await fields(page).nth(1).evaluate((area:HTMLTextAreaElement)=>{ area.focus(); area.setSelectionRange(0,4); area.dispatchEvent(new Event("select")); });
+      await comment.fill(text);
+      await button(page,ar?"تعليق":"Comment").click();
+      await t.waitFor(async()=>assert.equal(await comment.inputValue(),""));
+    };
+    const texts:string[]=[];
+
+    if(what==="withheld") {
+      // It failed on an older server, and waits for a word now that the server can tell who it is.
+      server.comments("refused");
+      await write("canary withheld");
+      await sendNow.waitFor();
+      server.comments("");
+      server.older(false);
+      const before=[...server.rooms.get(id).sockets].find((s:any)=>s.who==="dave");
+      before.ws.close(1001);
+      await t.waitFor(()=>assert.ok([...server.rooms.get(id).sockets].some((s:any)=>s.who==="dave" && s!==before)));
+      await saved(page);
+      await sendNow.waitFor();
+      texts.push("canary withheld");
+    } else if(what==="refused") {
+      // It comes back while the next one is being written, so it finds no free field.
+      const gate=Promise.withResolvers<void>();
+      await page.route("**/v1/live/"+id+"/comments",async route=>{ await gate.promise; await route.fulfill({status:409,json:{error:"changed"}}); },{times:1});
+      await write("canary refused");
+      await comment.fill("canary draft");
+      gate.resolve();
+      await waits(1);
+      await saved(page);
+      texts.push("canary refused","canary draft");
+    } else {
+      await comment.fill("canary draft");
+      texts.push("canary draft");
+    }
+    const posts=server.posts(), live=()=>[...server.rooms.get(id).sockets].filter((s:any)=>s.who==="dave").length;
+
+    // Dave himself has to decide, also if nobody can tell for a moment that it is him.
+    for(const fails of [false,true]) {
+      if(fails) await page.route("**/v1/live/"+id+"/room",route=>route.fulfill({status:503,json:{}}),{times:1});
+      await out.click();
+      if(what==="draft") await said("Send or clear the comment you are writing","أرسل التعليق الذي تكتبه أو امسحه");
+      else await said("Save or discard your unsent edits first","احفظ تعديلاتك التي لم تُرسل");
+      assert.equal(await leave.count(),0);
+    }
+    assert.equal(live(),1);
+
+    await beCalled("erin");
+    if(what!=="draft") {
+      const owner=()=>card.locator('output[data-state="error"]').filter({hasText:ar?"سجّل الدخول بالحساب الذي كتب هذا":"Sign in with the account that wrote this"}).waitFor();
+      if(what==="withheld") { await sendNow.click(); await owner(); }
+      await save.click();
+      await owner();
+      await card.getByRole("button",{name:ar?"تجاهل":"Discard",exact:true}).click();
+      await page.getByRole("dialog",{name:ar?"هل تريد تجاهل هذه التعديلات؟":"Discard these edits?"}).getByRole("button",{name:ar?"تجاهل":"Discard",exact:true}).click();
+      await owner();
+      assert.equal(await card.count(),1);
+    }
+    assert.equal(live(),1);
+    await out.click();
+    await said("Sign in with the account that wrote this","سجّل الدخول بالحساب الذي كتب هذا");
+    await leave.waitFor();
+    assert.equal(await button(page,ar?"تجاهل هذا النص":"Discard this text").count(),0);
+    await leave.click();
+    await said("You are signed out of Maktab in this browser.","سُجّل خروجك من مكتب في هذا المتصفح.");
+    await waits(texts.length);
+    await concealed(page);
+    assert.deepEqual([files,server.posts(),server.stored(id).threads().length,await warns(page)],[0,posts,0,true]);
+
+    // All of it is still there for the one who wrote it.
+    await beCalled("dave");
+    const [copy]=await Promise.all([page.waitForEvent("download"),save.click()]);
+    assert.deepEqual(JSON.parse(readFileSync(await copy.path(),"utf8")).pending.map(({text}:any)=>text),texts);
     await card.getByRole("button",{name:ar?"لديّ النسخة":"I have the copy"}).click();
     await card.waitFor({state:"detached"});
     assert.equal(await warns(page),false);
