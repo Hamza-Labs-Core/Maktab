@@ -231,7 +231,14 @@ export function conflicts({panel,ctx,run}) {
   // It is in what shows the document, so nobody sees it who may not see that.
   const refusals=el("section",null,"juice refused-changes");
   refusals.setAttribute("aria-label",tr("Changes that were not applied","تغييرات لم تُطبَّق"));
-  let told="";
+  // While nobody has confirmed that its writer is here and may still edit, this stands in its place.
+  const covered=el("section",null,"juice refused-changes"), cover=el("div",null,"refused-change"), uncover=el("div",null,"conflict-actions");
+  covered.setAttribute("aria-label",tr("Hidden changes","تغييرات مخفية"));
+  uncover.append(press("btn-other",tr("Show what was not applied","إظهار ما لم يُطبَّق"),()=>void ctx.vouch(true)));
+  cover.append(el("p",tr("Changes that were not applied are hidden until your account and your right to edit are confirmed.","التغييرات التي لم تُطبَّق مخفية حتى يتم التأكد من حسابك ومن صلاحيتك للتعديل."),"conflict-desc"),uncover);
+  covered.append(cover);
+  // `proven` after that, for the refusals in `seen`. Another one is asked about first.
+  let told="", proven=false, seen=new Set();
   const acting=new WeakSet();
   /** A refusal for its size does not say what is too large: the change or the whole document. */
   function notice(item) {
@@ -245,7 +252,7 @@ export function conflicts({panel,ctx,run}) {
     said.setAttribute("role","status");
     box.append(said);
     // This card may be about something that is decided by now, and somebody else may be looking at it.
-    const still=()=>session===ctx.session && session.refused.get(again)===item && item.refused===refused && may();
+    const still=()=>session===ctx.session && session.refused.get(again)===item && item.refused===refused && proven && may();
     /** Only its writer decides, and one thing at a time. */
     const act=fn=>run(async()=>{
       if(acting.has(item)) return;
@@ -284,14 +291,20 @@ export function conflicts({panel,ctx,run}) {
     return box;
   }
   function tell() {
-    const {shown}=ctx, items=shown && may()?[...ctx.session.refused.values()]:[];
-    const now=JSON.stringify(items.map(({again,refused,target})=>[again,refused,!!ctx.node(target)]));
-    if(!items.length) refusals.remove();
-    else if(refusals.parentNode!==shown.root) shown.root.prepend(refusals);
-    if(now===told) return;
+    const {shown}=ctx, items=shown && may()?[...ctx.session.refused.values()]:[], fresh=items.some(({again})=>!seen.has(again));
+    if(fresh || !items.length) proven=false;
+    seen=new Set(items.map(({again})=>again));
+    const box=proven?refusals:covered, other=proven?covered:refusals, inside=other.contains(document.activeElement);
+    const now=proven?JSON.stringify(items.map(({again,refused,target})=>[again,refused,!!ctx.node(target)])):"";
+    if(now!==told) refusals.replaceChildren(...proven?items.map(notice):[]);
     told=now;
-    refusals.replaceChildren(...items.map(notice));
-    if(items.length) ctx.unsure();
+    other.remove();
+    if(!items.length) box.remove();
+    else if(box.parentNode!==shown.root) shown.root.prepend(box);
+    if(inside && items.length) box.querySelector("button")?.focus({preventScroll:true});
+    if(!fresh) return;
+    ctx.unsure();
+    void ctx.vouch();
   }
 
   function draw() {
@@ -335,7 +348,11 @@ export function conflicts({panel,ctx,run}) {
     waiting:()=>[...watched].some(({wanted,typed})=>wanted || !!typed),
     /** Whether this person has still to decide about a change that the room refused. It is on the device. */
     refused:()=>!!ctx.session?.refused.size,
+    veil(){ proven=false; tell(); },
+    unveil(){ proven=true; tell(); },
+    /** Whether there is something that waits for that proof. */
+    veiled:()=>covered.isConnected,
     /** After others wrote: at most once in a while, however much they write. */
     soon(){ if(may()) timer??=setTimeout(()=>{ timer=undefined; refresh(); },800); },
-    clear(){ clearTimeout(timer); timer=undefined; turn++; list=[]; later.clear(); card.remove(); refusals.remove(); refusals.replaceChildren(); told=""; undoing?.remove(); undoing=undefined; watched.clear(); }};
+    clear(){ clearTimeout(timer); timer=undefined; turn++; list=[]; later.clear(); card.remove(); refusals.remove(); covered.remove(); refusals.replaceChildren(); told=""; proven=false; seen=new Set(); undoing?.remove(); undoing=undefined; watched.clear(); }};
 }

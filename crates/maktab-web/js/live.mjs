@@ -2,7 +2,7 @@
 // opens a shared one, so the cold start carries nothing of it.
 import { cellPlace } from "./live-document.mjs";
 import { Session, edits, isOf } from "./live-session.mjs";
-import { clearEnded, generationOf, held, holding, holds, previous, provision, projectionJournal, writerOf } from "./live-journal.mjs";
+import { clearEnded, clearRevoked, generationOf, held, holding, holds, previous, provision, projectionJournal } from "./live-journal.mjs";
 import { blank, read, formats, exportFile, convertLocal, nativeSource, nativeFormats, exportNative } from "./live-files.mjs";
 import { openAccess } from "./live-access.mjs";
 import { openCompany, openOrganizations } from "./live-company.mjs";
@@ -37,6 +37,7 @@ const WRONG={
   integrity:["The original file could not be verified.","تعذّر التحقق من الملف الأصلي."],
   changed:["The copy could not be verified. Nothing was saved.","تعذّر التحقق من النسخة. لم يُحفظ شيء."],
   403:["You have no access to this document.","لا تملك صلاحية الوصول إلى هذا المستند."],
+  ended:["Your right to edit this document has changed.","تغيّرت صلاحيتك لتعديل هذا المستند."],
   401:["Sign in, then try again.","سجّل الدخول ثم أعد المحاولة."],
   422:["This account belongs to another organization.","ينتمي هذا الحساب إلى مؤسسة أخرى."],
   same:["The document already looks like this version.","المستند مطابق لهذا الإصدار بالفعل."],
@@ -289,13 +290,16 @@ export function mount({loro,wasm,recovery},launch) {
     message.replaceChildren(...words?[words]:[],...more.flatMap(part=>[" ",part]));
   };
   const wrong=code=>tr(...WRONG[code]??["That did not work. Try again.","تعذّر إكمال الطلب. أعد المحاولة."]);
+  /** The same with what the refusal has ended on this device: see `entered`. */
+  const why=({message:code,left})=>[wrong(code),...left?[tr("Work that was kept on this device until your access ended, and may not have reached the document, can no longer be restored.",
+    "ما كان محفوظًا على هذا الجهاز حتى انتهاء صلاحيتك، وربما لم يصل إلى المستند، لم يعد من الممكن استعادته.")]:[]];
   const run=fn=>async()=>{
     try { say(); await fn(); }
     catch(error) {
       if(error.name==="AbortError") return;
       const {message:code}=error;
       if(code==="401") signed(false);
-      say(wrong(code),...code==="401"?[signin]:[]);
+      say(...why(error),...code==="401"?[signin]:[]);
       // An owner can only invite an account that they can name. By then the line may say something else.
       const said=message.firstChild, more=(...parts)=>said===message.firstChild && message.append(" ",...parts);
       if(code==="403") api("/v1/live").then(({subject})=>more(tr("Your account ID: ","معرّف حسابك: "),el("code",subject)),()=>{ signin.hidden=false; more(signin); });
@@ -317,17 +321,18 @@ export function mount({loro,wasm,recovery},launch) {
     locked:()=>locked(),
     edits:()=>edits(session.role) && !!session.model && !session.frozen,
     /** For what shows or decides something that only its writer may see. Throws unless they are here, in
-        the same visit, with the same document and connection, and `still` says that it is about what
-        was on the screen. Gives the last part of that, for when more has to be waited for. */
+        the same visit, with the same document, connection and right to edit, and `still` says that it is
+        about what was on the screen. Gives the last part of that, for when more has to be waited for. */
     async confirm(still) {
       const room=session, page=writer, link=room.link, {visit}=turn;
       const same=()=>{ if(room!==session || room.over || page!==writer || link!==room.link || visit.over || !panel.open || locked() || shrouded || !still()) throw Error("409"); };
       same();
-      await owned(workOf(room));
+      await granted(room,owned);
       same();
       return same;
     },
     unsure:()=>unsure(),
+    vouch:loud=>vouch(loud),
     outlasts:(...write)=>cells.outlasts(...write),
     look(anchor) {
       // Also if it is selected again later: the question was about what was there when it was asked.
@@ -699,7 +704,7 @@ export function mount({loro,wasm,recovery},launch) {
         status.textContent=tr("Copy saved","تم حفظ النسخة");
       }
       owner.dispose();
-      await join(owner.id).catch(error=>again(owner.id,wrong(error.message)));
+      await join(owner.id).catch(error=>again(owner.id,...why(error)));
     }
     const confirmCopy=action(tr("I have the copy","لديّ النسخة"),attempt(()=>finish(true)));
     const save=action(tr("Save a separate copy","حفظ نسخة مستقلة"),attempt(async()=>{
@@ -824,6 +829,7 @@ export function mount({loro,wasm,recovery},launch) {
     if(!masked && !shrouded) return;
     masked=shrouded=null;
     drape();
+    void vouch();
   }
   /** The document itself is gone from the page, so there is nothing to cover. */
   function bare() {
@@ -1352,6 +1358,7 @@ export function mount({loro,wasm,recovery},launch) {
       signed(!!session.account);
       shelve();
       cells.draw();
+      if(cells.veiled()) void vouch();
       remind();
     },
     /** What became of the edits of somebody who was refused. Nothing to say if it was a revocation. */
@@ -1444,7 +1451,14 @@ export function mount({loro,wasm,recovery},launch) {
       screen, and an answer to what was asked before that proves nothing any more ("409"). Nor does
       one from before the window got the focus, a yes or a no: then it is asked again. If another
       check has failed as well by then, the one who asked has to begin anew. */
-  let failures=0, looks=0;
+  let failures=0, looks=0, vouching=0;
+  function unproven() {
+    failures++;
+    veil?.hide();
+    withdraw();
+    doubted=true;
+    mask();
+  }
   async function owned(work,copy=true) {
     for(let asked=failures;;) {
       const look=looks;
@@ -1453,11 +1467,7 @@ export function mount({loro,wasm,recovery},launch) {
       catch(error) {
         failed=error;
         if(asked===failures) asked++;
-        failures++;
-        veil?.hide();
-        withdraw();
-        doubted=true;
-        mask();
+        unproven();
       }
       if(asked!==failures) throw look===looks && failed || Error("409");
       if(look!==looks) continue;
@@ -1474,6 +1484,33 @@ export function mount({loro,wasm,recovery},launch) {
     if(copy?!await proves(info,work):!info.bound && generation!==undefined && !await proves(info,{...work,doubt:false})) throw Error("unproven");
     return info;
   }
+  /** What the room has refused is for its writer, and only for as long as they hold the grant that it was
+      written under. Who they are is for `check`. The right and the number of the grant are asked for now:
+      the connection may not have heard yet that they have changed. If they have, it finds out, and what
+      follows from that is as always. Until then nothing of it is on the screen. */
+  async function granted(room,check) {
+    const work=workOf(room), look=looks, info=await check(work), may=edits(info.role) || info.waiting===true;
+    const now=may && work.generation!==undefined?await generationOf(work.room,work.actor,info.bound).catch(()=>undefined):null;
+    if(look!==looks) throw Error("409");
+    if(now && now===work.generation) return;
+    cells.veil();
+    if(now===undefined || may && work.generation===undefined) throw Error("identity");
+    if(room===session) room.renew();
+    throw Error("ended");
+  }
+  /** Takes what the room has refused from the screen, and shows it again after that proof. The rest of the
+      document stays, unless somebody else is here. `loud` if somebody asked for it. */
+  async function vouch(loud=false) {
+    const room=session, mine=++vouching, off=()=>mine!==vouching || room!==session || room.over || !panel.open || document.hidden || locked() || !!shrouded;
+    cells.veil();
+    if(!room?.refused.size || off()) return;
+    const code=await granted(room,work=>proof(work,true)).then(()=>"",({message})=>message);
+    if(off()) return;
+    if(!code) return cells.unveil();
+    if(foreign(code)) unproven();
+    if(loud && code!=="ended") say(wrong(code),...foreign(code)?[behind(room)]:[]);
+  }
+  document.addEventListener("visibilitychange",()=>{ void vouch(); });
   const workOf=({id,actor,bound,journal})=>({room:id,actor,bound,generation:journal.generation,doubt:journal.page?.doubt});
   // Somebody may have signed in elsewhere while this window was in the background or the panel closed.
   window.addEventListener("focus",()=>{
@@ -1483,12 +1520,15 @@ export function mount({loro,wasm,recovery},launch) {
     void veil?.look();
     void recheck();
     void lift(true);
+    void vouch();
   });
   /** Whoever opens the panel again may be somebody else. What is not sent is only shown to its writer,
       and that has to be proven then, also if nobody was refused before. */
   const cover=()=>{
     lapse(true);
     veil?.hide();
+    vouching++;
+    cells.veil();
     // What is on its way may come back.
     if(session && !session.over && (session.unsaved || session.outbox.length || session.withheld.length || session.claims.size || session.refused.size)) doubted=true;
     mask();
@@ -1734,6 +1774,12 @@ export function mount({loro,wasm,recovery},launch) {
       return response.status===401?null:response.ok?response.headers.get("live-session")??"":undefined;
     } catch { return undefined; }
   };
+  /** Asks the room who is here. If it refuses the very account that has written here before, all that this
+      account has left on the device goes, and `left` in the error says so. */
+  const entered=id=>roomInfo(id).catch(async error=>{
+    if(error.message==="403" && error.actor && await clearRevoked(id,error.actor)) error.left=true;
+    throw error;
+  });
   const join=async(id,...known)=>{
     joining.set(id,(joining.get(id)??0)+1);
     try { return await inside(()=>enterRoom(id,...known)); }
@@ -1752,7 +1798,7 @@ export function mount({loro,wasm,recovery},launch) {
     // What was known about it before the other tab was done is old.
     try { if(await claim(id,75000)) info=undefined; } finally { clearTimeout(slow); }
     if(told) say();
-    info??=await roomInfo(id);
+    info??=await entered(id);
     let store;
     outlived=null;
     const note=made=>{ if(made.stale){ made.stale=false; outlived=id; } return made; };
@@ -1826,7 +1872,7 @@ export function mount({loro,wasm,recovery},launch) {
         });
       } catch(error) {
         if(error.message==="401") signed(false);
-        again(id,wrong(error.message));
+        again(id,...why(error));
       } finally { busy=false; }
     }));
   }
@@ -2360,17 +2406,13 @@ export function mount({loro,wasm,recovery},launch) {
       let info;
       try {
         if(pending && await before===null) return recoverLogin();
-        info=await roomInfo(id);
+        info=await entered(id);
       }
       catch(error) {
         if(error.message==="401" && pending) return recoverLogin();
-        if(pending && ["403","404"].includes(error.message)) {
-          // It is a revocation only if the answer names whoever wrote these rows. Otherwise it may
-          // be about somebody else, or about nobody who is signed in.
-          if(error.message==="403" && error.actor && error.actor===writerOf(id)) {
-            try { await store.clear(); } catch { /* Preserve the original access error. */ }
-          } else if(await whoami()===null) return recoverLogin();
-        }
+        // It is a revocation only if the answer names whoever wrote these rows. Otherwise it may
+        // be about somebody else, or about nobody who is signed in.
+        if(pending && !error.left && ["403","404"].includes(error.message) && await whoami()===null) return recoverLogin();
         throw error;
       }
       finally { store?.close(); }
