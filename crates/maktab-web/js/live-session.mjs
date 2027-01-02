@@ -183,7 +183,7 @@ export class Session {
   }
   closed(socket,code) {
     if(socket!==this.socket) return;
-    this.socket=null;
+    this.socket=this.link=null;
     this.synced=false;
     this.others.clear();
     for(const item of this.outbox) item.sent=false;
@@ -240,6 +240,14 @@ export class Session {
     else journal.hold?.(items.filter(({key,note})=>key===undefined || note && this.parting));
     const kept=!over && !!journal.generation && await journal.hasPending().catch(()=>false);
     this.emit({kind:"ended",why,kept,lost:over?items.length:0,notes:why==="reduced"?items.filter(({note})=>note):[]});
+  }
+  /** Ends here without a decision about what was not sent. It stays where only its writer gets it: on
+      the device, encrypted, or in the page if the device does not have it. */
+  async leaveBehind() {
+    this.dispose();
+    await this.writing;
+    this.journal.hold?.([...this.outbox,...this.withheld].filter(({key})=>key===undefined));
+    Object.assign(this,{branch:null,outbox:[],withheld:[]});
   }
   /** After a revocation nothing more is written. After a sign-out what was typed before it is. */
   get dropped(){ return this.status==="revoked" && !this.lapsed; }
@@ -336,6 +344,8 @@ export class Session {
     this.withhold();
     this.recognize();
     this.flush();
+    // What may be sent goes by the connection, also if nothing else about it has changed.
+    if(this.withheld.length) this.emit({kind:"withheld",count:this.withheld.length});
     this.look(this.at,true);
     this.tell();
   }
