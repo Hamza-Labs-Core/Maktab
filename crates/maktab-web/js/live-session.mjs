@@ -30,7 +30,7 @@ export class Session {
     Object.assign(this,{id,journal,refresh,load,request,open,emit,lapsed,later,path:"/v1/live/"+id+"/",status:"pending",reason:null,
       role:null,waiting:false,app:null,actor:null,rev:-1,head:0,model:null,outline:null,notes:[],outbox:[],withheld:[],bound:undefined,unsaved:0,
       others:new Map(),socket:null,own:null,peer:null,synced:false,lost:false,frozen:false,over:false,attempt:0,turn:0,at:null,
-      chain:Promise.resolve(),writing:Promise.resolve(),marks:new WeakMap(),shed:false,parting:false,gate:null,holds:new Set(),told:new Set(),named:null,beside:[],gathering:0});
+      chain:Promise.resolve(),writing:Promise.resolve(),marks:new WeakMap(),line:null,lines:new WeakMap(),waited:new WeakSet(),shed:false,parting:false,gate:null,holds:new Set(),told:new Set(),named:null,beside:[],gathering:0});
   }
   /** What the others call this person. */
   get name(){ return this.bound??this.actor; }
@@ -326,9 +326,11 @@ export class Session {
   /** Everything up to the room's version is here. Now what is still in the journal goes out. */
   arrive() {
     if(this.synced || !this.view || this.rev<this.head) return;
-    Object.assign(this,{synced:true,lost:false,attempt:0});
+    // See `withhold`: what was written or agreed to before this connection is not for it.
+    Object.assign(this,{synced:true,lost:false,attempt:0,line:{}});
     if(this.model) this.listen();
     this.withhold();
+    this.recognize();
     this.flush();
     this.look(this.at,true);
     this.tell();
@@ -336,21 +338,23 @@ export class Session {
   /** A server that cannot tell whom a comment is meant for would write it in the name of whoever is
       signed in by then. So what was queued before this connection, or was not confirmed when it
       was sent, waits for somebody's word. It stays in the journal. On a server that can tell this
-      is for what was written or tried on one that could not, however often that failed. */
+      is for what was written or tried on one that could not, however often that failed. Asked before
+      anything goes out: the journal may have taken a comment only after the next connection. */
   withhold() {
     if(this.waiting) return;
-    const waits=({note,unsure})=>note && (!this.bound || unsure), notes=this.outbox.filter(waits);
+    const waits=item=>item.note && (!this.bound || item.unsure) && this.lines.get(item)!==this.line, notes=this.outbox.filter(waits);
     if(notes.length) {
       this.outbox=this.outbox.filter(item=>!waits(item));
       for(const item of notes) {
         // One from before there was such a mark, or from a tab that was to send it at once.
         if(!item.unsure) this.marks.set(item,this.mark(item));
         Object.assign(item,{sent:false,unsure:true});
+        this.waited.add(item);
       }
       this.withheld.push(...notes);
       this.emit({kind:"withheld",count:this.withheld.length});
+      this.recognize();
     }
-    this.recognize();
   }
   /** The journal knows that it waits for somebody's word, also after a reload. False if it does not. */
   async mark({key,fresh,sent,...value}) {
@@ -364,10 +368,10 @@ export class Session {
     for(const {note} of [...this.withheld]) if(here.has(note.id)) void this.confirm(note.id);
   }
   /** Somebody has looked at it and wants it sent. That settles in whose name only if the server
-      can tell. Otherwise it is for this one attempt. Nothing goes out before the journal knows that
-      somebody has to be asked again if nobody hears what became of it. */
+      can tell. Otherwise it is for this one attempt, on this connection. Nothing goes out before
+      the journal knows that somebody has to be asked again if nobody hears what became of it. */
   async release() {
-    const ready=()=>{ if(this.frozen || !this.synced) throw Error("409"); }, asked=[...this.withheld];
+    const {line}=this, ready=()=>{ if(this.frozen || !this.synced || this.line!==line) throw Error("409"); }, asked=[...this.withheld];
     ready();
     for(const item of asked) if(this.marks.has(item) && !await this.marks.get(item)) {
       const again=this.mark(item);
@@ -377,7 +381,10 @@ export class Session {
     ready();
     const items=this.withheld.filter(item=>asked.includes(item));
     this.withheld=this.withheld.filter(item=>!items.includes(item));
-    for(const item of items) item.unsure=!this.bound;
+    for(const item of items) {
+      item.unsure=!this.bound;
+      this.lines.set(item,line);
+    }
     this.outbox.push(...items);
     this.flush();
     this.tell();
@@ -641,7 +648,8 @@ export class Session {
   /** First on this device, then to the room. What cannot be kept is never sent. */
   keep(make) {
     if(this.frozen) throw Error("denied");
-    const model=this.model;
+    // Whom it is meant for is known when it is written, not when the journal has it.
+    const {model,bound}=this, line=this.synced?this.line:null;
     this.unsaved++;
     this.tell();
     return this.writing=this.writing.then(async()=>{
@@ -649,7 +657,7 @@ export class Session {
       for(const made of await make()) {
         if(this.dropped) return;
         // Until it is confirmed nobody knows in whose name it goes out. The journal knows that too.
-        const item=made.note && !this.bound?{...made,unsure:true}:made;
+        const item=made.note && !bound?{...made,unsure:true}:made;
         let key;
         try { key=await this.journal.add({...item,actor:this.actor}); }
         catch {
@@ -659,7 +667,9 @@ export class Session {
           this.sealConflict("journal");
         }
         if(this.dropped) return key!==undefined?this.journal.remove(key):undefined;
-        this.outbox.push({...item,key,fresh:!!model && this.model===model});
+        const queued={...item,key,fresh:!!model && this.model===model};
+        if(line) this.lines.set(queued,line);
+        this.outbox.push(queued);
       }
       this.unsaved--;
       this.flush();
@@ -668,6 +678,7 @@ export class Session {
   }
   flush() {
     if(!this.synced || this.frozen || this.waiting) return;
+    this.withhold();
     if(this.gate) return void this.gate.then(()=>this.flush());
     try {
       // All of it shows at once, also what has to wait for another connection.
@@ -698,11 +709,12 @@ export class Session {
     // 412: somebody else is signed in by now. Nothing was written, and it is kept for its writer.
     if([401,403,404,412].includes(status)) return this.revoke();
     if(this.frozen) return;
-    if(status>=400 && status<500 && status!==429) this.emit({kind:"refused",note:item.note,status});
+    if(status>=400 && status<500 && status!==429) this.emit({kind:"refused",note:item.note,status,waited:this.waited.has(item)});
     else if(status!==200) {
       item.sent=false;
       // Nobody knows whether it arrived, nor who would be signed in the next time.
-      if(!this.bound) { if(this.outbox.includes(item)) this.withhold(); this.flush(); this.tell(); }
+      // This also holds for those behind it, and for one that the journal is still taking.
+      if(!this.bound) { if(this.outbox.includes(item)) this.line={}; this.flush(); this.tell(); }
       else this.later(()=>this.flush(),2000);
       return;
     }
