@@ -16,7 +16,7 @@
 //!    helpers, one account, workspace, or tenant can NEVER read or modify another's data.
 //! 6. Transaction-local `SET LOCAL ROLE` + `set_config(..., true)` leaves zero session state
 //!    after transaction end (safe under PgBouncer transaction pooling).
-//! 7. `0906` through `0913` install over existing accounts as that owner: they change
+//! 7. `0906` through `0914` install over existing accounts as that owner: they change
 //!    no identity or membership, bind nobody and grant no runtime role table access.
 //!
 //! When `MAKTAB_REQUIRE_POSTGRES=1` (CI) a missing `DATABASE_URL` fails; elsewhere skipped.
@@ -876,7 +876,7 @@ fn regional_auth_bindings_install_over_existing_accounts_without_changing_them()
     owner
         .batch_execute(
             "BEGIN; \
-             GRANT maktab_preauth, maktab_collab_definer TO CURRENT_USER WITH INHERIT FALSE, SET TRUE; \
+             GRANT maktab_preauth, maktab_collab_definer, maktab_storage_definer TO CURRENT_USER WITH INHERIT FALSE, SET TRUE; \
              SET LOCAL ROLE maktab_preauth; \
              DROP FUNCTION public.auth_signout_applied_ids(uuid[], text[]); \
              DROP FUNCTION public.auth_record_signout(uuid, text); \
@@ -890,8 +890,13 @@ fn regional_auth_bindings_install_over_existing_accounts_without_changing_them()
              RESET ROLE; \
              SET LOCAL ROLE maktab_collab_definer; \
              DROP FUNCTION public.auth_workspace_member(uuid, uuid, text, uuid); \
+             DROP FUNCTION public.auth_drive_members(uuid, uuid, text); \
              RESET ROLE; \
-             REVOKE maktab_preauth, maktab_collab_definer FROM CURRENT_USER GRANTED BY CURRENT_USER; \
+             SET LOCAL ROLE maktab_storage_definer; \
+             DROP FUNCTION public.auth_drive_receipts(uuid, uuid, text); \
+             DROP FUNCTION public.auth_lock_drive_workspace(uuid, uuid, text); \
+             RESET ROLE; \
+             REVOKE maktab_preauth, maktab_collab_definer, maktab_storage_definer FROM CURRENT_USER GRANTED BY CURRENT_USER; \
              DROP POLICY identities_lock_only ON public.identities; \
              REVOKE UPDATE (created_at) ON public.identities FROM maktab_preauth; \
              ALTER TABLE public.drive_ledger_applied DROP COLUMN membership_after, DROP COLUMN membership_limit, DROP COLUMN membership_checksum; \
@@ -903,7 +908,7 @@ fn regional_auth_bindings_install_over_existing_accounts_without_changing_them()
              DELETE FROM public.schema_migrations WHERE id IN \
                  ('0906_regional_auth_bindings', '0907_regional_binding_restore', '0908_identity_restore_scope', \
                   '0909_regional_removal_lock', '0910_regional_membership', '0911_regional_org_revocation', \
-                  '0912_workspace_member_tenure', '0913_signout_receipts'); COMMIT; \
+                  '0912_workspace_member_tenure', '0913_signout_receipts', '0914_regional_drive_history'); COMMIT; \
              INSERT INTO public.org_identity_bindings \
                  (tenant_id, org_handle, region, environment, identity_mode, enabled) \
              VALUES ('00000000-0000-0000-0000-0000000906a1', 'one', 'eu', 'qa', \
@@ -936,7 +941,7 @@ fn regional_auth_bindings_install_over_existing_accounts_without_changing_them()
 
     // The second run finds it recorded and changes nothing.
     for _ in 0..2 {
-        apply_all_migrations(&mut owner).expect("apply 0906 through 0913");
+        apply_all_migrations(&mut owner).expect("apply 0906 through 0914");
         assert_eq!(accounts(&mut owner), before);
         let row = owner
             .query_one(
