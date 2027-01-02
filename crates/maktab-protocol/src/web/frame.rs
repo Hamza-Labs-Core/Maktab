@@ -81,7 +81,7 @@ pub const fn paragraphs_tag(release: [u8; 32]) -> [u8; 32] {
 /// release and made the description longer, so a Jadawel shell and a worker of which only one
 /// knows it cannot read each other. Unlike with [`paragraphs_tag`] there is nothing to fall
 /// back to: they refuse each other before any document is sent.
-pub const fn engine_tag(engine: WebEngine, release: [u8; 32]) -> [u8; 32] {
+pub const fn engine_release(engine: WebEngine, release: [u8; 32]) -> [u8; 32] {
     match engine {
         WebEngine::Jadawel => with_suffix(release, RESULTS),
         _ => release,

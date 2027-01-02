@@ -3,7 +3,7 @@
 //! paste sanitization, ARIA grid projection and bilingual strings.
 
 use maktab_protocol::web::frame::{
-    engine_tag, release_tag, Caps, Command, Envelope, Meta, PixelMode, Reply,
+    engine_release, release_tag, Caps, Command, Envelope, Meta, PixelMode, Reply,
     MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::pack::{PackId, PackRef};
@@ -2900,7 +2900,7 @@ fn synchronous_edit_refusal_reconciles_state_and_cancels_waiting_export() {
         view: 0,
         body: Reply::Ready(Caps {
             engine: WebEngine::Jadawel,
-            release: engine_tag(WebEngine::Jadawel, release_tag(WEB_RELEASE)),
+            release: engine_release(WebEngine::Jadawel, release_tag(WEB_RELEASE)),
             pixel: PixelMode::Bitmap,
             frame_credits: 2,
             max_surface_px: 4_000_000,
