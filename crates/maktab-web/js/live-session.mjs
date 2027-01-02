@@ -322,9 +322,13 @@ export class Session {
     } else {
       // Watch the projection only. Finish saving edits made just before the role changed.
       const hadModel=!!this.model;
-      // The page goes on showing all that is in the copy from before, until the room's own document is here.
-      this.outdated||=this.displayed;
-      if(hadModel) this.replaceModel(null);
+      // The page goes on showing all that is in the copy from before, until the room's own document is here. Also
+      // what was dismissed: nobody misses it, so it is not counted, and still it is only for its writer. A page
+      // that had the room's own document already shows nothing of that.
+      if(hadModel) {
+        this.outdated||=this.unsaved>0 || this.displayed || this.owed.length>0 || this.claims.size>0 || this.refused.size>0;
+        this.replaceModel(null);
+      }
       // If another turn takes over while this one waits, it has to know.
       if(!waiting) this.shed||=hadModel;
       await this.writing;
@@ -343,9 +347,6 @@ export class Session {
         // What the room has and is not settled ends here too. Another grant does not bring it back.
         const mine={items:[...this.outbox,...this.withheld],owed:this.owed,claims:[...this.claims.values(),...this.refused.values()]};
         console.debug("live.outbox.discard",{reason:"downgrade",queued:this.outbox.length+this.withheld.length});
-        // The page goes on showing these edits until the room's own document is here. Also those that were
-        // dismissed: nobody misses them, so they are not counted, and still they are only for their writer.
-        this.outdated||=mine.owed.length>0 || mine.claims.length>0 || mine.items.some(({op})=>op);
         Object.assign(this,{outbox:[],withheld:[],owed:[],claims:new Map(),refused:new Map(),shed:false});
         // Another tab that is closed by now may have left something here as well. It is counted and handed
         // over like the rest. A turn that comes meanwhile finds empty queues, so this one says it in any
