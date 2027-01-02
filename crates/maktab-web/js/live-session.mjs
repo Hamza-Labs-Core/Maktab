@@ -612,21 +612,23 @@ export class Session {
   }
 
   // ---- What goes out ----
-  /** Change the document. It shows at once, is kept on this device, and then goes to the room. */
+  /** Change the document. It shows at once, is kept on this device, and then goes to the room.
+      Whoever calls this may still say at once what one of the changes is `over`. */
   edit(change) {
     if(this.frozen || !this.model) throw Error("denied");
     const ops=change(this.model);
     if(!ops.length) return ops;
     const {peer}=this.model;
     for(const {changes} of ops) this.emit({kind:"patch",local:true,...changes});
-    this.keep(ops.map(({base,intent,update,counter,over})=>({op:{peer,counter,base,intent,update},...over && {over}})));
+    this.keep(()=>ops.map(({base,intent,update,counter,over})=>({op:{peer,counter,base,intent,update},...over && {over}})));
     return ops;
   }
   /** Say something about the document: a comment, a reply, or that a thread is settled. */
   async note({anchor,...note}) {
     if(this.frozen || !this.view || this.role==="viewer") throw Error("denied");
     const place=anchor && (this.model?{...this.model.pin(anchor),start:anchor.start,end:anchor.end}:{target:anchor.target,start:anchor.start,end:anchor.end,rev:this.rev});
-    return this.keep([{note:{id:crypto.randomUUID(),...note,...place && {anchor:place}}}]);
+    const said={note:{id:crypto.randomUUID(),...note,...place && {anchor:place}}};
+    return this.keep(()=>[said]);
   }
   /** What the room keeps beside the document, for this person. A refusal has its number, and in
       `reason` the word that the room gives for it. It is asked for the account of this session, and
@@ -756,7 +758,7 @@ export class Session {
     this.tell();
     return this.writing=this.writing.then(async()=>{
       if(this.dropped) return;
-      for(const made of written) {
+      for(const made of written()) {
         if(this.dropped) return;
         // Until it is confirmed nobody knows in whose name it goes out. The journal knows that too.
         const item=made.note && !bound?{...made,unsure:true}:made;

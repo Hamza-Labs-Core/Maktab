@@ -141,7 +141,7 @@ impl Store {
         ))
     }
 
-    fn named(&self, handle: &Mac32) -> Mac32 {
+    fn sign_out_mac(&self, handle: &Mac32) -> Mac32 {
         let keys = &self.cfg.keys;
         keys.mac(KeyPurpose::LiveSignOut, &[handle.as_bytes()])
     }
@@ -149,7 +149,7 @@ impl Store {
     /// The name of the session that this request came with, for `SESSION`.
     pub(super) fn session_name(&self, head: &RequestHead) -> Result<Option<String>> {
         let handle = self.handle(head)?;
-        Ok(handle.map(|mac| base64url_encode(self.named(&mac).as_bytes())))
+        Ok(handle.map(|mac| base64url_encode(self.sign_out_mac(&mac).as_bytes())))
     }
 
     pub fn account(&self, head: &RequestHead) -> Result<Option<Account>> {
@@ -332,7 +332,7 @@ impl Store {
         let meant = base64url_decode(meant.ok_or(INVALID)?).map_err(|_| INVALID)?;
         let meant = Mac32::from_bytes(meant.try_into().map_err(|_| INVALID)?);
         let mac = self.handle(head)?.ok_or(LOGIN)?;
-        if self.named(&mac) != meant {
+        if self.sign_out_mac(&mac) != meant {
             return Err(Failure(412, "session"));
         }
         self.revoke(&mac)?;
