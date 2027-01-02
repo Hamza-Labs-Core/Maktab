@@ -1648,6 +1648,137 @@ fn a_save_that_needs_no_question_ends_the_open_one_about_the_same_file() {
     }
 }
 
+/// The answer can be in line already, behind the same save, which then needs none.
+#[test]
+fn an_answer_that_waits_ends_with_the_save_that_needed_none() {
+    use SheetEffect::{ExportCsv, FocusGrid, Held, Save, Sync};
+    let (xlsx, here, there) = (LocalFormat::Xlsx, SheetId(1), SheetId(2));
+    let save = (SheetInput::Save(xlsx), Save(xlsx));
+    let export = (SheetInput::ExportCsv(here), ExportCsv(here));
+    let sheet = (SheetInput::ExportCsv(there), ExportCsv(there));
+    let agree = |k: &mut Keyboard| k.grid.agree_to_leave_out(&mut k.formula, k.date);
+    // The question is open, and the worker is busy with an edit.
+    let asked = |input: &SheetInput| {
+        let mut k = Keyboard::at(0, 0, false);
+        k.stale(true, true);
+        assert_eq!(k.send(input.clone()), [Held]);
+        k.enter("6");
+        k
+    };
+    for (input, done) in [&save, &export] {
+        let mut k = asked(input);
+        assert_eq!(k.send(input.clone()), [Held]);
+        assert_eq!(agree(&mut k), [Held]);
+        k.edited(4, false);
+        assert_eq!(k.show("", None), std::slice::from_ref(done));
+        assert_eq!(k.grid.asks_about_stale(), None);
+        assert_eq!(k.grid.not_saved(), None);
+        assert_eq!(agree(&mut k), []);
+        // A later save is one of its own.
+        assert_eq!(k.send(input.clone()), std::slice::from_ref(done));
+
+        // So is one that was asked for after the answer.
+        let mut k = asked(input);
+        assert_eq!(agree(&mut k), [Held]);
+        assert_eq!(k.send(input.clone()), [Held]);
+        k.edited(4, false);
+        assert_eq!(k.show("", None), [done.clone(), done.clone()]);
+
+        // The workbook still has old results: one question, and one file.
+        let mut k = asked(input);
+        assert_eq!(k.send(input.clone()), [Held]);
+        assert_eq!(agree(&mut k), [Held]);
+        k.edited(4, true);
+        assert_eq!(k.show("", None), []);
+        assert_eq!(agree(&mut k), std::slice::from_ref(done));
+        assert_eq!(agree(&mut k), []);
+    }
+
+    // An answer about another file, or about another sheet, is still one.
+    for ((input, done), (other, other_done)) in [
+        (&save, &export),
+        (&export, &save),
+        (&export, &sheet),
+        (&sheet, &export),
+    ] {
+        let mut k = asked(input);
+        assert_eq!(k.send(other.clone()), [Held]);
+        assert_eq!(agree(&mut k), [Held]);
+        k.edited(4, false);
+        assert_eq!(k.show("", None), [other_done.clone(), done.clone()]);
+    }
+
+    // With another edit before the answer, it is about a file that the save did not make.
+    let (input, done) = &save;
+    let mut k = asked(input);
+    assert_eq!(k.send(input.clone()), [Held]);
+    k.typ("7");
+    assert_eq!(k.press(key("Enter")), [FocusGrid]);
+    assert_eq!(agree(&mut k), [Held]);
+    k.edited(4, false);
+    let next = k.set(1, 0, "7");
+    assert_eq!(k.show("", None), [done.clone(), next, Sync]);
+    k.edited(5, false);
+    assert_eq!(k.show("", None), std::slice::from_ref(done));
+
+    // The same workbook as the one they were asked about, and only the view was not there yet.
+    // The save in front asks once more, and the answer behind it is the answer to that.
+    let mut k = Keyboard::at(0, 0, false);
+    k.stale(true, true);
+    k.workbook = (3, true, true);
+    assert_eq!(k.send(input.clone()), [Held]);
+    assert_eq!(k.press(key("ArrowDown")), [Sync]);
+    assert_eq!(k.send(input.clone()), [Held]);
+    assert_eq!(agree(&mut k), [Held]);
+    assert_eq!(k.show("", None), std::slice::from_ref(done));
+    assert_eq!(k.grid.asks_about_stale(), None);
+    assert_eq!(agree(&mut k), []);
+}
+
+/// An untouched file is given back past the queue.
+#[test]
+fn giving_back_the_original_ends_the_question_about_the_same_file() {
+    use SheetEffect::{ExportCsv, Held, Save, Sync};
+    let (xlsx, here) = (LocalFormat::Xlsx, SheetId(1));
+    let agree = |k: &mut Keyboard| k.grid.agree_to_leave_out(&mut k.formula, k.date);
+    let asked = |input: SheetInput| {
+        let mut k = Keyboard::at(0, 0, false);
+        k.stale(true, true);
+        k.workbook = (3, true, true);
+        assert_eq!(k.send(input), [Held]);
+        k
+    };
+    let mut k = asked(SheetInput::Save(xlsx));
+    k.grid.on_original_saved(xlsx);
+    assert_eq!(k.grid.asks_about_stale(), None);
+    assert_eq!(k.grid.not_saved(), None);
+    assert_eq!(agree(&mut k), []);
+    // The next save asks, and is answered.
+    assert_eq!(k.send(SheetInput::Save(xlsx)), [Held]);
+    assert_eq!(agree(&mut k), [Save(xlsx)]);
+
+    // The answer waits for a view.
+    let mut k = asked(SheetInput::Save(xlsx));
+    assert_eq!(k.press(key("ArrowDown")), [Sync]);
+    assert_eq!(agree(&mut k), [Held]);
+    k.grid.on_original_saved(xlsx);
+    assert_eq!(k.show("", None), []);
+
+    // A file that was made by an earlier save says nothing about a question since then, and the
+    // original is neither another format nor a CSV file of one sheet.
+    let mut k = asked(SheetInput::Save(xlsx));
+    k.grid.on_saved(xlsx);
+    assert_eq!(agree(&mut k), [Save(xlsx)]);
+    for (input, done) in [
+        (SheetInput::Save(LocalFormat::Ods), Save(LocalFormat::Ods)),
+        (SheetInput::ExportCsv(here), ExportCsv(here)),
+    ] {
+        let mut k = asked(input);
+        k.grid.on_original_saved(xlsx);
+        assert_eq!(agree(&mut k), [done]);
+    }
+}
+
 /// The notice goes by the newest that the worker has said, also if it could not describe the
 /// sheet after an edit.
 #[test]
