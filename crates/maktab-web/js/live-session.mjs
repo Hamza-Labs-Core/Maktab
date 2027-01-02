@@ -136,7 +136,7 @@ export class Session {
     Object.assign(this,{id,journal,refresh,load,request,open,emit,lapsed,later,path:"/v1/live/"+id+"/",status:"pending",reason:null,
       role:null,waiting:false,app:null,actor:null,rev:-1,head:0,model:null,outline:null,notes:[],outbox:[],withheld:[],owed:[],claims:new Map(),refused:new Map(),bound:undefined,unsaved:0,
       others:new Map(),socket:null,own:null,peer:null,synced:false,lost:false,frozen:false,over:false,attempt:0,turn:0,at:null,
-      chain:Promise.resolve(),writing:Promise.resolve(),had:new Map(),voided:new Map(),due:false,checking:null,tainted:false,stale:false,blocked:null,asking:null,marks:new WeakMap(),line:null,lines:new WeakMap(),link:null,links:new WeakMap(),waited:new WeakSet(),shed:false,parting:false,unsent:false,gate:null,holds:new Set(),told:new Set(),named:null,beside:[],gathering:0});
+      chain:Promise.resolve(),writing:Promise.resolve(),had:new Map(),voided:new Map(),due:false,checking:null,tainted:false,stale:false,blocked:null,asking:null,marks:new WeakMap(),line:null,lines:new WeakMap(),link:null,links:new WeakMap(),waited:new WeakSet(),shed:false,parting:false,unsent:false,outdated:false,gate:null,holds:new Set(),told:new Set(),named:null,beside:[],gathering:0});
   }
   /** Gives an edit what the room knows it by. It is the same each time, so an edit that had to be kept
       without it is no other one later. */
@@ -321,6 +321,8 @@ export class Session {
         // What the room has and is not settled ends here too. Another grant does not bring it back.
         const mine={items:[...this.outbox,...this.withheld],owed:this.owed,claims:[...this.claims.values(),...this.refused.values()]};
         console.debug("live.outbox.discard",{reason:"downgrade",queued:this.outbox.length+this.withheld.length});
+        // The page goes on showing these edits until the room's own document is here.
+        this.outdated||=mine.owed.length>0 || mine.claims.length>0 || mine.items.some(missed);
         Object.assign(this,{outbox:[],withheld:[],owed:[],claims:new Map(),refused:new Map(),shed:false});
         // Another tab that is closed by now may have left something here as well. It is counted and handed
         // over like the rest. A turn that comes meanwhile finds empty queues, so this one says it in any
@@ -407,7 +409,7 @@ export class Session {
     if(this.lapsed && (this.status==="revoked" || this.over && this.status!=="conflict")) return;
     const {journal,owed}=this, outbox=[...this.outbox,...this.withheld], sealed=this.branch?.entries??[], claims=[...this.claims.values(),...this.refused.values()];
     // The page goes on showing it, and only its writer may see it there.
-    this.unsent=this.unsaved>0 || claims.length>0 || [...outbox,...sealed].some(missed);
+    this.unsent=this.unsaved>0 || this.outdated || claims.length>0 || [...outbox,...sealed].some(missed);
     if(!this.lapsed) console.debug("live.outbox.discard",{reason:"revoked",queued:outbox.length});
     this.dispose();
     Object.assign(this,{status:"revoked",model:null,outline:null,notes:[],beside:[],outbox:[],withheld:[],owed:[],claims:new Map(),refused:new Map(),branch:null});
@@ -532,7 +534,7 @@ export class Session {
     this.branch=branch;
     this.reason=branch?.reason??this.reason;
     // A copy has its own card. Without one, this is what the page still shows of its writer alone.
-    if(!branch) this.unsent=this.claims.size>0 || this.refused.size>0;
+    if(!branch) this.unsent=this.outdated || this.claims.size>0 || this.refused.size>0;
     this.emit({kind:"status",value:this.status,reason:this.reason,branch});
   }
   /** The recovery view is read-only. Never feed its updates back to the live room. */
@@ -730,7 +732,7 @@ export class Session {
       } else {
         // The numbers that it has used are not given to anything else.
         if(this.model) this.own=writer();
-        this.stale=false;
+        this.stale=this.outdated=false;
         this.replaceModel(new Model(this.loro,{id:this.id,peer:this.own,bytes:copy}));
         this.had=new Map(this.model.doc.oplogVersion().toJSON());
         this.emit({kind:"view"});
@@ -837,7 +839,7 @@ export class Session {
         if(this.frozen) return;
         this.outline=new Outline(now.app,now.revision);
         this.outline.apply({upserts:now.nodes,removed:[]});
-        Object.assign(this,{rev:now.rev,notes:now.threads});
+        Object.assign(this,{rev:now.rev,notes:now.threads,outdated:false});
         this.emit({kind:"view"});
       }
       this.beat(30000);
