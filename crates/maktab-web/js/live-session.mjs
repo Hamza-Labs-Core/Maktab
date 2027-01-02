@@ -86,13 +86,21 @@ function standing(rows) {
 }
 /** What ends with a right, each edit and each comment once. `rows` are all that the device had, also from
     other tabs. The rest is what this tab knows: `items` that were not sent, those that the room has, and
-    the claims. In `was` a row has what it had been before another tab replaced it: see `replan`. */
-function remains(rows,{items,owed,claims}) {
-  const name=item=>item.op || item.note?numbered(item):undefined, there=new Set(owed.map(name)), known=new Set(rows.flatMap(row=>[name(row),...row.was??[]]));
-  const all=[...rows,...[...owed,...items].filter(item=>!known.has(name(item)))], has=item=>item.arrived || there.has(name(item));
-  const settled=new Set(claims.filter(one=>one.settled).map(({again})=>again)), now=standing(all);
+    the claims. In `was` a row has what it had been before another tab replaced it: see `replan`. Either side can have
+    the newer one, for a tab can set aside what it has after another one has replaced that. Then the newer one counts,
+    without what was dismissed of either. */
+export function remains(rows,{items,owed,claims}) {
+  const name=item=>item.op || item.note?numbered(item):undefined, there=new Set(owed.map(name)), known=new Set(rows.map(name));
+  const found=[...rows,...[...owed,...items].filter(item=>!known.has(name(item)))], replaced=new Set(found.flatMap(({was})=>was??[])), dismissed=new Set();
+  const all=found.filter(item=>!replaced.has(name(item))).map(item=>{
+    const gone=item.op && !item.mends?found.filter(one=>item.was?.includes(name(one))).flatMap(({gone})=>gone??[]):[];
+    if(!gone.length) return item;
+    const over=item.over?.filter(one=>!gone.includes(spot(one)) || void dismissed.add(one.again));
+    return {...item,gone:[...new Set([...item.gone??[],...gone])],...over && {over}};
+  }), has=item=>item.arrived || there.has(name(item));
+  const settled=new Set([...dismissed,...claims.filter(one=>one.settled).map(({again})=>again)]), now=standing(all);
   const open=[...now.claims.values(),...now.refused.values()].filter(({again})=>!settled.has(again));
-  for(const one of claims) if(!one.settled && !open.some(({id})=>id===one.id)) open.push(one);
+  for(const one of claims) if(!settled.has(one.again) && !open.some(({id})=>id===one.id)) open.push(one);
   const notes=new Map();
   for(const item of [...items,...rows]) if(item.note && !item.arrived && !notes.has(item.note.id)) notes.set(item.note.id,item);
   return {...losing(all.filter(item=>!has(item) && missed(item)),all.filter(item=>item.op && has(item)),open),notes:[...notes.values()]};
@@ -156,7 +164,7 @@ export class Session {
     Object.assign(this,{id,journal,refresh,load,request,open,emit,lapsed,later,path:"/v1/live/"+id+"/",status:"pending",reason:null,
       role:null,waiting:false,app:null,actor:null,rev:-1,head:0,model:null,outline:null,notes:[],outbox:[],withheld:[],owed:[],claims:new Map(),refused:new Map(),bound:undefined,unsaved:0,
       others:new Map(),socket:null,own:null,peer:null,synced:false,lost:false,frozen:false,over:false,attempt:0,turn:0,at:null,
-      chain:Promise.resolve(),writing:Promise.resolve(),had:new Map(),voided:new Map(),due:false,checking:null,tainted:false,stale:false,blocked:null,asking:null,marks:new WeakMap(),line:null,lines:new WeakMap(),link:null,links:new WeakMap(),waited:new WeakSet(),shed:false,parting:false,unsent:false,outdated:false,gate:null,holds:new Set(),told:new Set(),named:null,beside:[],gathering:0});
+      chain:Promise.resolve(),writing:Promise.resolve(),had:new Map(),voided:new Map(),due:false,checking:null,tainted:false,stale:false,blocked:null,asking:null,marks:new WeakMap(),astray:new WeakSet(),inCopy:null,line:null,lines:new WeakMap(),link:null,links:new WeakMap(),waited:new WeakSet(),shed:false,parting:false,unsent:false,outdated:false,gate:null,holds:new Set(),told:new Set(),named:null,beside:[],gathering:0});
   }
   /** Gives an edit what the room knows it by. It is the same each time, so an edit that had to be kept
       without it is no other one later. */
@@ -307,15 +315,9 @@ export class Session {
       catch { if(current()) return this.sealConflict("journal"); return; }
       if(!current()) return;
       // Another tab can have set a copy aside meanwhile. A document that is open here goes on, unless the copy has
-      // something that still waits in this tab: that must not go out as well. Either of the two can be what
-      // another tab has made of the other since.
-      const waits=new Set([...this.outbox,...this.withheld].flatMap(lineage));
-      const branch=branches.find(b=>b.actor===this.actor && (!this.model || b.entries.some(item=>lineage(item).some(one=>waits.has(one)))) && (collab || !b.snapshotBytes && !b.entries.some(item=>item.op)));
-      if(branch) {
-        this.stopTransport();
-        this.emit({kind:"role"});
-        return this.presentBranch(branch);
-      }
+      // something that still waits in this tab.
+      const branch=branches.find(b=>b.actor===this.actor && (!this.model || this.shares(b)) && (collab || !b.snapshotBytes && !b.entries.some(item=>item.op)));
+      if(branch) return this.giveWay(branch);
     }
     if(collab) {
       // A projection's revision says nothing about the new model's checkpoint.
@@ -590,14 +592,41 @@ export class Session {
     if(!branch) this.unsent=this.outdated || this.displayed || this.claims.size>0 || this.refused.size>0;
     this.emit({kind:"status",value:this.status,reason:this.reason,branch});
   }
+  /** Whether a copy has something that still waits in this tab: that must not go out as well. Either of the two can
+      be what another tab has made of the other since. */
+  shares({entries}) {
+    const waits=new Set([...this.outbox,...this.withheld].flatMap(lineage));
+    return entries.some(item=>lineage(item).some(one=>waits.has(one)));
+  }
+  /** Another tab has set a copy aside. What is open here is another document than that, and can lack something that
+      the copy has. So it ends, and only the copy itself is shown and saved. */
+  giveWay(branch) {
+    this.stopTransport();
+    this.letGo();
+    this.emit({kind:"role"});
+    this.presentBranch(branch);
+  }
+  /** The document that was open here is not shown or saved any more. */
+  letGo() {
+    if(this.model) this.replaceModel(null);
+    Object.assign(this,{outline:null,notes:[],beside:[],inCopy:null});
+  }
+  /** Whether the document here has this edit of a copy. If not, whoever saves the copy has to get it apart. */
+  shows({op,fresh}) {
+    const version=this.model?.doc.oplogVersion().toJSON()??this.inCopy;
+    return !!op && !!fresh && !!version && within(version,[op.peer,op.counter]);
+  }
   /** The recovery view is read-only. Never feed its updates back to the live room. */
   openBranch() {
     const {snapshotBytes,projection}=this.branch;
     if(snapshotBytes) {
       const copy=new Model(this.loro,{id:this.id,peer:writer(),bytes:snapshotBytes});
+      this.letGo();
       this.outline=copy.outline;
       this.notes=copy.threads();
+      this.inCopy=copy.doc.oplogVersion().toJSON();
     } else if(projection) {
+      this.letGo();
       this.outline=new Outline(this.app,projection.revision);
       this.outline.apply(projection.patch);
       this.notes=projection.threads;
@@ -609,6 +638,8 @@ export class Session {
     const {unsealed,entries}=this.branch;
     await this.journal.deleteBranch(branchId,unsealed?entries:[],unsealed?(rows,notes)=>this.leftover(entries,rows,notes):undefined);
     this.branch=null;
+    // The document still had what was in the copy.
+    this.letGo();
   }
   tell() {
     if(this.frozen) return;
@@ -833,6 +864,7 @@ export class Session {
         if(this.branch?.snapshotBytes) {
           this.outline=this.model.outline;
           this.notes=this.model.threads();
+          this.inCopy=this.model.doc.oplogVersion().toJSON();
           this.replaceModel(null);
         }
         return;
@@ -1131,6 +1163,7 @@ export class Session {
     this.tell();
     return this.writing=this.writing.then(async()=>{
       if(this.dropped) return;
+      const young=new Set();
       for(const made of written()) {
         if(this.dropped) return;
         // Until it is confirmed nobody knows in whose name it goes out. The journal knows that too.
@@ -1152,14 +1185,17 @@ export class Session {
         if(line) this.lines.set(queued,line);
         if(link) this.links.set(queued,link);
         this.outbox.push(queued);
+        young.add(queued);
       }
       this.unsaved--;
-      this.flush();
+      this.flush(false,young);
       this.tell();
     }).catch(()=>{ if(!this.frozen) this.sealConflict("journal"); });
   }
-  /** `cleared` right after the journal was asked whether what waits may go out as it is: see `settleQueue`. */
-  flush(cleared=false) {
+  /** `cleared` right after the journal was asked whether what waits may go out as it is: see `settleQueue`. `there`
+      are those that it has at this moment: just written, or just looked at. Anything else can have been set aside or
+      discarded in another tab since it was read, and then it must not go out. */
+  flush(cleared=false,there) {
     if(!this.synced || this.frozen || this.waiting) return;
     this.withhold();
     if(this.gate) return void this.gate.then(()=>this.flush());
@@ -1180,12 +1216,16 @@ export class Session {
       for(const item of this.outbox) {
         if(item.sent) continue;
         // A comment waits until the words it is about have arrived.
-        if(item.note){ if(item===this.outbox[0]) this.post(item); return; }
+        const stands=item.key===undefined || !this.model || !this.journal.listBranches || there?.has(item);
+        if(item.note) {
+          if(item===this.outbox[0]) { if(stands) this.post(item); else this.settleQueue(); }
+          return;
+        }
         const {update,...op}=guarded(item);
         // Everything before it has to be confirmed first: it may build on that.
         if(op.peer!==this.peer){ if(item===this.outbox[0]) this.rebind(); return; }
         // One that can be dismissed goes out only right after the journal has said that it was not.
-        if((item.over || item.gone) && !(cleared && item.tried)) return void this.settleQueue();
+        if(!stands || (item.over || item.gone) && !(cleared && item.tried)) return void this.settleQueue();
         this.frame("offer",{...op,bytes:update.length,policy_rev:this.policy});
         this.frame("update",update);
         Object.assign(item,{sent:true,tried:true});
@@ -1229,16 +1269,39 @@ export class Session {
       that at once, the second one goes by what the first one has made of it. It is done in the order of what
       is written, so nothing of this tab comes in between. */
   settleQueue() {
-    const turn=this.asking={};
-    let plan, broken=false;
+    const turn=this.asking={}, there=new Set();
+    let plan, broken=false, absent=[], over=new Set();
     const settled=this.writing=this.writing.then(async()=>{
       if(this.frozen || !this.synced || !this.model) return;
       try {
         await this.journal.exchange(async(rows,notes)=>{
           broken=false;
+          const keys=new Set(rows.map(({key})=>key)), lacks=item=>item.key!==undefined && !keys.has(item.key);
+          const waits=this.outbox.filter(({sent})=>!sent);
+          // A copy can have it. Nothing is changed before that is known.
+          absent=this.journal.listBranches?waits.filter(item=>lacks(item) && !this.astray.has(item)):[];
+          if(absent.length) { plan=null; return []; }
+          there.clear();
+          for(const item of waits) there.add(item);
+          // The copy that had this comment is gone by now, and its writer has decided about all of it.
+          over=new Set(waits.filter(item=>item.note && lacks(item) && notes.get(item.note.id)?.aside));
           try { plan=await this.replan(rows,notes); return plan.changes; } catch { broken=true; return []; }
         });
-      } catch { plan=null; }
+      } catch { plan=null; absent=[]; }
+      if(absent.length && !broken) {
+        let copies;
+        try { copies=await this.journal.listBranches(); }
+        catch { if(!this.frozen) this.sealConflict("journal"); return; }
+        if(this.frozen) return;
+        const copy=copies.find(one=>one.actor===this.actor && this.shares(one));
+        if(copy) {
+          console.debug("live.branch.elsewhere",{queued:this.outbox.length});
+          return this.giveWay(copy);
+        }
+        // Another tab has sent or discarded it. The notes say which, with the next look.
+        for(const item of absent) this.astray.add(item);
+        return;
+      }
       if(!plan || broken) {
         plan=null;
         // What the device cannot note is not decided, so nothing goes out.
@@ -1259,7 +1322,7 @@ export class Session {
         Object.assign(item,next,anew && {fresh:false,sent:false});
         for(const key of ["over","gone","tried","mends","was","on"]) if(next[key]===undefined) delete item[key];
       }
-      this.outbox=this.outbox.filter(item=>!plan.out.has(item));
+      this.outbox=this.outbox.filter(item=>!plan.out.has(item) && !over.has(item));
       this.voided=plan.lost;
       if(plan.changes.some(({note})=>note)) console.debug("live.dismissed.out",{out:plan.out.size,queued:this.outbox.length});
       const seen=this.model?.doc.oplogVersion().toJSON();
@@ -1280,7 +1343,7 @@ export class Session {
         return this.tell();
       }
       this.blocked=null;
-      this.flush(!plan.arrived.length);
+      this.flush(!plan.arrived.length,there);
       this.tell();
     }).catch(()=>{ if(!this.frozen) this.sealConflict("need_base"); });
   }
@@ -1306,7 +1369,11 @@ export class Session {
       // What is there under its number can be of another device.
       if(this.there(op)) { if(!item.mends || this.proven(op)) { arrives(op); continue; } twins.add(item); }
       const row=rows.find(one=>one.key===item.key)?.value, note=notes.get(op.op_id);
-      if(row?.op && key(row.op)===key(op)) {
+      // A copy with what this had been before is gone by now, and its writer has decided about that.
+      if(!row && !note && await this.discarded(item,notes)) {
+        this.lose(lost,this.span(op),null,twins.delete(item));
+        plan.out.add(item);
+      } else if(row?.op && key(row.op)===key(op)) {
         if(row.arrived) { arrives(op); continue; }
         const next={...item,over:row.over,gone:row.gone,tried:!twins.has(item) && (item.tried??row.tried)};
         waits.push({item,next,row});
@@ -1433,6 +1500,14 @@ export class Session {
     }
     for(const {item,next} of waits) if(!plan.out.has(item) && !plan.turned.has(item)) plan.turned.set(item,{over:next.over,gone:next.gone,tried:next.tried,op:item.op,mends:item.mends,was:item.was,on:item.on});
     return plan;
+  }
+  /** Whether what an edit had been before was in a copy that is saved or discarded by now. */
+  async discarded({was=[]},notes) {
+    for(const one of was) {
+      const [peer,counter]=one.split(":");
+      if(notes.get(await opId(this.id,Number(peer),Number(counter)))?.aside) return true;
+    }
+    return false;
   }
   /** Goes on with a copy of the document that never had what does not go out. So nothing that is written
       from here on can build on it. The screen changes only where that shows. */

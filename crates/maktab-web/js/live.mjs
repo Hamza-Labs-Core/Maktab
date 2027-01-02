@@ -812,6 +812,18 @@ export function mount({loro,wasm,recovery},launch) {
     async function finish(saved,mine) {
       await prove(mine);
       await owner.clearBranch(branchId);
+      // The document still has what was in the copy. From here on nothing covers it for anybody else, and opening
+      // the room again can take long or fail. So it goes right away, with what it was last.
+      if(session===owner) {
+        round++;
+        covering=false;
+        from=stand=null;
+        shown=last=null;
+        content.replaceChildren();
+        side.replaceChildren();
+        bare();
+        drape();
+      }
       kept=true;
       region.remove();
       shut.focus();
@@ -840,6 +852,8 @@ export function mount({loro,wasm,recovery},launch) {
     }));
     for(const button of [open,save]) button.className="btn btn-primary";
     const discard=discarding(region,working,attempt(mine=>finish(false,mine)));
+    // Another tab has made this copy, and what was open here is not it.
+    if(shown && !owner.view) { shown=last=null; bare(); }
     if(!shown) content.replaceChildren();
     buttons.append(discard,shown?save:open);
     actions.append(meta,buttons);
@@ -1195,7 +1209,7 @@ export function mount({loro,wasm,recovery},launch) {
     let guarded=!branch && unconfirmed(room);
     if(guarded) await own();
     // Only now: what was on its way may have arrived while that was asked.
-    const {rev}=room, current=ctx.view(), native=nativeFormats[room.app]===ext;
+    const {rev}=room, current=branch?room.view:ctx.view(), native=nativeFormats[room.app]===ext;
     const suggestedName="shared-"+room.app+"."+ext;
     const frontier=()=>native && room.model?.stamp().frontier.join(",");
     const pinned=frontier();
@@ -1210,7 +1224,7 @@ export function mount({loro,wasm,recovery},launch) {
     check();
     if(branch) {
       // A pending comment or an update that could not be replayed is absent from the projection.
-      const apart=item=>item.note || !item.fresh || !current, pending=branch.entries.filter(apart).map(intended);
+      const apart=item=>item.note || !current || !room.shows(item), pending=branch.entries.filter(apart).map(intended);
       // The projection shows a dismissed value like any other. So the file names these as well, each with its value.
       const dismissed=branch.entries.filter(item=>!apart(item)).flatMap(rejected);
       if(pending.length || dismissed.length || !text) {

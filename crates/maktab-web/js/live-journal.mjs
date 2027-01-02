@@ -196,7 +196,8 @@ function local(db,room,name,key) {
       `from` adds to what the note says already. `sealed` if the edit itself is in a recovery copy: see
       `sealBranch`. That ends with the copy. `told` has what was dismissed of it and is settled, encrypted as well: a tab
       that has heard nothing of that can still set the edit aside in a copy, and has to say there what that was.
-      Nothing is ever put right by it, and it goes with the note. */
+      Nothing is ever put right by it, and it goes with the note. `aside` if it was in a copy that its writer has saved
+      or discarded: a tab that still has it, or what it has become since, does not send that any more. */
   const bury=(tx,ids)=>{
     // Whoever has nothing to note may not have asked for that store.
     if(!ids.length) return;
@@ -415,11 +416,11 @@ function local(db,room,name,key) {
     /** `unsealed` are the rows of a copy that the device could not take. Then `owing` says here what `sealBranch`
         could not note. */
     async deleteBranch(branchId,unsealed=[],gone=[],owing=()=>[]) {
-      await decide(async(rows,notes)=>(await owing(rows,notes)).map(({id,...note})=>({id,note})),{scope:stores,asked:true,act(tx,told) {
+      await decide(async(rows,notes)=>(await owing(rows,notes)).map(({id,...note})=>({id,note:{...note,aside:true}})),{scope:stores,asked:true,act(tx,told) {
         tx.objectStore("branches").delete([name,branchId]);
         tx.objectStore("meta").delete([name,branchId]);
         for(const {key} of unsealed) if(key!==undefined) tx.objectStore("edits").delete(key);
-        bury(tx,gone.filter(id=>!told.has(id)));
+        bury(tx,gone.filter(id=>!told.has(id)).map(id=>({id,aside:true})));
       }});
     },
     /** What is here before the server is asked whether it may go: see `empty`. */
