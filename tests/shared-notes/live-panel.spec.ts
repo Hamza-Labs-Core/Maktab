@@ -3088,6 +3088,136 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(page,bob);
   });
 
+  for(const lang of ["en","ar"]) await t.test("sharing ends only when nothing that waits would be lost, in "+lang,{timeout:180000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("nosos",fixture("Loom Yard.docx")), {store,sockets}=server.rooms.get(id);
+    await first.close();
+    server.grant(id,"dave","commenter");
+    const page=await person("dave",lang,"nosos","#live/"+id), threads=()=>server.stored(id).threads();
+    await saved(page);
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const said=(en:string,arabic:string)=>page.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const comment=page.getByPlaceholder(ar?"علّق على التحديد":"Comment on the selection",{exact:true}), card=page.getByRole("region",{name:ar?"عمل لم يُرسل في علامة التبويب هذه":"Unsent work in this tab"});
+    const open=button(page,ar?"فتح المستند من جديد":"Open the document again"), sendNow=card.getByRole("button",{name:ar?"إرسال الآن":"Send now"});
+    const write=async(text:string)=>{
+      await tab(page,ar?"الغرفة":"Room").click();
+      await fields(page).nth(1).evaluate((area:HTMLTextAreaElement)=>{ area.focus(); area.setSelectionRange(0,4); area.dispatchEvent(new Event("select")); });
+      await comment.fill(text);
+      await button(page,ar?"تعليق":"Comment").click();
+      await t.waitFor(async()=>assert.equal(await comment.inputValue(),""));
+    };
+    let files=0;
+    page.on("download",()=>{ files++; });
+    const press=async()=>{ await tab(page,ar?"الغرفة":"Room").click(); await button(page,ar?"حفظ وإيقاف المشاركة":"Save and stop sharing").click(); };
+    const goesOn=()=>assert.deepEqual([!!store.row.policy.stopped,!!store.trash],[false,false]);
+    const sure=button(page,ar?"لديّ الملف. أوقف المشاركة":"I have the file. Stop sharing");
+
+    // The tab still has a comment of Dave when the owner opens the document there.
+    server.offline("dave");
+    await page.locator('output[data-state="offline"]').waitFor();
+    await write("canary of dave");
+    server.signOut("dave");
+    server.online("dave");
+    await page.evaluate(()=>window.dispatchEvent(new Event("online")));
+    await card.getByText(ar?"لم تُرسل: 1.":"were not sent: 1.").waitFor();
+    server.signIn("dave");
+    await beCalled("alice");
+    await open.click();
+    await saved(page);
+    await allowDownloads(page);
+    await press();
+    await said("This tab keeps unsent work of another account","تحتفظ علامة التبويب هذه بعمل لم يُرسل لحساب آخر");
+    await concealed(page);
+    goesOn();
+    await beCalled("dave");
+    await card.getByRole("button",{name:ar?"تجاهل":"Discard",exact:true}).click();
+    await page.getByRole("dialog",{name:ar?"هل تريد تجاهل هذه التعديلات؟":"Discard these edits?"}).getByRole("button",{name:ar?"تجاهل":"Discard",exact:true}).click();
+    await card.waitFor({state:"detached"});
+    await beCalled("alice");
+
+    // Another tab of the owner has an edit that the room does not have.
+    const second=await page.context().newPage();
+    await second.goto(server.origin+"/"+lang+"/nosos#live/"+id);
+    await saved(second);
+    await second.evaluate(()=>{ (globalThis as any).send=WebSocket.prototype.send; WebSocket.prototype.send=()=>{}; });
+    await fields(second).first().focus();
+    await second.keyboard.type("x");
+    await t.waitFor(async()=>assert.equal((await kept(second)).length,1));
+    await press();
+    await said("Another tab of this browser has edits","في علامة تبويب أخرى من هذا المتصفح تعديلات");
+    goesOn();
+    assert.equal((await kept(second)).length,1);
+    await second.evaluate(()=>{ WebSocket.prototype.send=(globalThis as any).send; });
+    for(const end of [...sockets] as any[]) end.ws.close(1001);
+    await t.waitFor(async()=>assert.equal((await kept(second)).length,0));
+    await same(server,id,[page,second]);
+    await second.close();
+
+    // It reads "Saved", and a comment waits. The file would not have it.
+    server.older(true);
+    await page.reload();
+    await saved(page);
+    await allowDownloads(page);
+    server.comments("refused");
+    await write("waits before");
+    await sendNow.waitFor();
+    await saved(page);
+    await press();
+    await said("Some of your work was not sent","بعض عملك لم يُرسل");
+    goesOn();
+    assert.equal(files,0);
+    const deliver=async(count:number)=>{
+      server.comments("");
+      await sendNow.click();
+      await card.waitFor({state:"detached"});
+      await t.waitFor(()=>assert.equal(threads().length,count));
+      await same(server,id,[page]);
+    };
+    await deliver(1);
+
+    // One that begins to wait while the owner chooses where the file goes.
+    await page.evaluate(()=>{
+      const state=globalThis as any;
+      let file=new Uint8Array();
+      const handle={createWritable:async()=>({write:async(bytes:Uint8Array)=>{ file=bytes.slice(); },close:async()=>{}}),getFile:async()=>new Blob([file])};
+      (window as any).showSaveFilePicker=()=>new Promise(go=>{ state.choose=()=>go(handle); });
+    });
+    await press();
+    await page.waitForFunction(()=>(globalThis as any).choose);
+    server.comments("refused");
+    await write("waits meanwhile");
+    await sendNow.waitFor();
+    await page.evaluate(()=>(globalThis as any).choose());
+    await said("Some of your work was not sent","بعض عملك لم يُرسل");
+    goesOn();
+    await deliver(2);
+
+    // Words that were not sent at all, after the file is there.
+    await allowDownloads(page);
+    await press();
+    await sure.waitFor();
+    await comment.fill("a draft");
+    await sure.click();
+    await said("Send or clear the comment you are writing, then stop sharing.","أرسل التعليق الذي تكتبه أو امسحه، ثم أوقف المشاركة.");
+    goesOn();
+    assert.equal(await comment.inputValue(),"a draft");
+    await comment.fill("");
+
+    // Nothing waits. From the last look until the answer nothing can begin, and then it is over.
+    await press();
+    await sure.waitFor();
+    await holdAnswer(page,"/room");
+    await sure.click();
+    await answerHeld(page);
+    const shut=()=>page.evaluate(()=>[...document.querySelectorAll("dialog .live-content,dialog aside,dialog .live-head-tools > *")].every(el=>(el as HTMLElement).inert));
+    assert.equal(await shut(),true);
+    goesOn();
+    await giveAnswer(page);
+    await page.locator('output[data-state="revoked"]').waitFor();
+    assert.deepEqual([store.row.policy.stopped,store.trash,threads().length],[true,true,2]);
+    await well(page);
+  });
+
   for(const lang of ["en","ar"]) await t.test("the window for access says nothing about a document that is closed, in "+lang,{timeout:120000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
     const {page:first,id}=await share("nosos",fixture("Loom Yard.docx")), {store,sockets}=server.rooms.get(id);

@@ -62,6 +62,13 @@ const WRONG={
   draft:["Send or clear the comment you are writing, then sign out.","أرسل التعليق الذي تكتبه أو امسحه، ثم سجّل الخروج."],
   tabs:["A shared document is open in another tab. There, wait until it says “Saved” and send or clear your comments. Then close the whole tab, not only this panel, and sign out here.",
     "يوجد مستند مشترك مفتوح في علامة تبويب أخرى. انتظر هناك حتى تظهر «تم الحفظ» وأرسل تعليقاتك أو امسحها. ثم أغلق علامة التبويب كلها، لا هذه اللوحة فقط، وسجّل الخروج من هنا."],
+  stopCopy:["Some of your work was not sent, and the file would not have it. Send, save or discard it above, then stop sharing.",
+    "بعض عملك لم يُرسل ولن يتضمنه الملف. أرسله أو احفظه أو تجاهله في الأعلى، ثم أوقف المشاركة."],
+  stopDraft:["Send or clear the comment you are writing, then stop sharing.","أرسل التعليق الذي تكتبه أو امسحه، ثم أوقف المشاركة."],
+  stopOther:["This tab keeps unsent work of another account for this document. That account has to save or discard it here first. Stopping from a tab without it also works.",
+    "تحتفظ علامة التبويب هذه بعمل لم يُرسل لحساب آخر في هذا المستند. على ذلك الحساب حفظه أو تجاهله هنا أولًا. ويمكنك أيضًا إيقاف المشاركة من علامة تبويب لا تحتوي عليه."],
+  stopTabs:["Another tab of this browser has edits to this document that were not sent. Wait there until it says “Saved”, then stop sharing. If that tab is closed, open the document again to send them.",
+    "في علامة تبويب أخرى من هذا المتصفح تعديلات على هذا المستند لم تُرسل. انتظر هناك حتى تظهر «تم الحفظ» ثم أوقف المشاركة. وإن كانت مغلقة فافتح المستند من جديد لإرسالها."],
   opening:["A document is still opening. Wait until it is open, then sign out.","ما زال مستند قيد الفتح. انتظر حتى يُفتح ثم سجّل الخروج."],
   leaving:["Another tab is signing out. Try again in a moment.","تسجيل الخروج جارٍ في علامة تبويب أخرى. أعد المحاولة بعد لحظات."],
   locks:["This browser cannot check your other tabs for unsent work, so signing out here is not safe. You are still signed in. Update the browser, then sign out.",
@@ -239,7 +246,7 @@ export function mount({loro,wasm,recovery},launch) {
   accessTool.append(icon(ICONS.share),el("span",tr("Manage access","إدارة الوصول")));
   const signOutTool=picture("btn-ghost live-signout",tr("Sign out","تسجيل الخروج"),ICONS.signout,()=>leaving || signOut());
   // `paused` is the document that waits for the end of a sign-out nobody could confirm.
-  let signedIn=null, leaving=false, opening=0, paused=null, companyRow=null;
+  let signedIn=null, leaving=false, stopping=false, opening=0, paused=null, companyRow=null;
   /** What the server said last about this browser. Only one of the two ways is offered. */
   function signed(now) {
     signedIn=now;
@@ -247,10 +254,11 @@ export function mount({loro,wasm,recovery},launch) {
     if(companyRow) companyRow.hidden=now;
     equip();
   }
-  /** While somebody signs out, nothing else may begin. The button itself keeps the focus. */
+  /** While somebody signs out or ends the sharing, nothing else may begin. The button for signing out
+      keeps the focus meanwhile. */
   function hush() {
-    content.inert=side.inert=heldBox.inert=leaving;
-    for(const tool of headTools.children) tool.inert=leaving && tool!==signOutTool;
+    content.inert=side.inert=heldBox.inert=leaving || stopping;
+    for(const tool of headTools.children) tool.inert=stopping || leaving && tool!==signOutTool;
     signOutTool.setAttribute("aria-disabled",String(leaving));
   }
   mentionTool.append(badge);
@@ -822,9 +830,30 @@ export function mount({loro,wasm,recovery},launch) {
       }
     });
     const stop=action(tr("Save and stop sharing","حفظ وإيقاف المشاركة"),act(async()=>{
-      const {rev}=room, same=()=>{ if(room.status!=="saved" || room.rev!==rev) throw Error("409"); };
-      same();
-      const end=act(()=>ask("stop",{savedRev:rev},same)), safe=await keep();
+      const {rev}=room, same=()=>{
+        const why=unfinished();
+        if(why) throw Error(why);
+        if(room.status!=="saved" || room.rev!==rev) throw Error("409");
+      };
+      // The end of sharing is the end of everybody's access, and deletes what this device still has.
+      const settled=async()=>{
+        same();
+        await room.writing;
+        const others=await room.journal.hasPending?.();
+        if(!here()) throw Error("409");
+        same();
+        if(others) throw Error("stopTabs");
+      };
+      await settled();
+      const end=act(async()=>{
+        const at=document.activeElement;
+        // Nothing new may begin between the last look and the answer.
+        stopping=true;
+        hush();
+        try { await settled(); await ask("stop",{savedRev:rev},same); }
+        finally { stopping=false; hush(); if(at?.isConnected) at.focus(); }
+      });
+      const safe=await keep();
       if(safe) await end();
       else if(here()) say(tr("Check that the file is in your downloads.","تأكّد من وجود الملف في التنزيلات."),action(tr("I have the file. Stop sharing","لديّ الملف. أوقف المشاركة"),end));
     }));
@@ -1229,6 +1258,12 @@ export function mount({loro,wasm,recovery},launch) {
     await signOut();
   }));
   const foreign=room=>owned(workOf(room)).then(()=>false,({message})=>["owner","unproven"].includes(message));
+  /** What would be lost with the access to the open document, or nothing. */
+  function unfinished() {
+    if(stuck(writer).length) return "stopCopy";
+    if(replies.size || drafts().some(field=>comments.contains(field))) return "stopDraft";
+    if(holds().some(hold=>hold!==writer && hold.room===session.id && stuck(hold).length)) return "stopOther";
+  }
   /** Says so, and offers the way on. */
   async function refuse(why) {
     const room=session, more=[];
