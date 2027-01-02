@@ -6,6 +6,7 @@
 use maktab_collab::engine::{CollabEngine, EngineCapabilities, EngineConfig};
 use maktab_collab::open_engine;
 use maktab_collab::semantic::SemanticDoc;
+use maktab_collab::verify::stamp_clocks;
 use maktab_crypto::OsRandom;
 use maktab_protocol::collab::{
     ActionSource, Batch, Codec, Cut, Digest, EffectSet, EntityId, FrameBody, HelloPayload, Intent,
@@ -191,25 +192,34 @@ impl Writer {
         self.engine.transact(origin, intent).unwrap()
     }
 
-    fn send(&mut self, room: &mut Actor, batch: &Batch) -> u64 {
+    fn offer(
+        &mut self,
+        room: &mut Actor,
+        batch: &Batch,
+        intent: &serde_json::Value,
+    ) -> Vec<RoomOutbound> {
         self.sent += 1;
         let offer = OfferMetadata::from_parts(
             batch.op_id,
             batch.peer,
             batch.base.clone(),
-            serde_json::to_vec(&batch.intent).unwrap(),
+            serde_json::to_vec(intent).unwrap(),
             batch.raw.len(),
             Digest(maktab_crypto::sha256(&batch.raw)),
             1,
         )
         .unwrap();
-        let answers = room.handle_client_offer(
+        room.handle_client_offer(
             self.session.session_id,
             &offer,
             &batch.raw,
             self.sent,
             &OsRandom,
-        );
+        )
+    }
+
+    fn send(&mut self, room: &mut Actor, batch: &Batch) -> u64 {
+        let answers = self.offer(room, batch, &serde_json::to_value(&batch.intent).unwrap());
         answers
             .iter()
             .find_map(|answer| match answer {
@@ -223,6 +233,11 @@ impl Writer {
         let batch = self.write(intent);
         self.send(room, &batch)
     }
+}
+
+/// How many operations of a writer the document has.
+fn clock(engine: &dyn CollabEngine, peer: u64) -> u64 {
+    stamp_clocks(&engine.stamp()).unwrap()[&peer]
 }
 
 fn node(id: EntityId, index: u32, kind: &str) -> Intent {
@@ -448,6 +463,64 @@ fn an_emptied_cell_of_an_older_writer_is_reported_if_it_lost() {
         assert_eq!((found[0].rev, found[0].lost.as_str()), (rev, ""));
         assert_eq!(found[0].kept.as_deref(), Some("=1"));
         assert_eq!(found[0].won, cleared_first);
+    }
+}
+
+#[test]
+fn what_puts_a_cell_right_is_taken_only_while_nobody_has_written_there_since() {
+    // Of two changes with the same clock the one of writer 3 would stand.
+    for since in [None, Some("=9"), Some("")] {
+        let mut room = room();
+        let mut bob = Writer::join(&mut room, 11, 101);
+        let mut alice = Writer::join(&mut room, 12, 2);
+        let mut right = Writer::join(&mut room, 13, 3);
+        let table = bob.write(node(TABLE, 0, "table"));
+        bob.send(&mut room, &table);
+        let start = clock(bob.engine.as_ref(), 101);
+        let dismissed = bob.write(cell("c:0:0", "=2"));
+        let rev = bob.send(&mut room, &dismissed);
+        let end = clock(bob.engine.as_ref(), 101);
+        for batch in [&table, &dismissed] {
+            alice.engine.import(&batch.raw).unwrap();
+            right.engine.import(&batch.raw).unwrap();
+        }
+        let correction = right.write(cell("c:0:0", "=1"));
+        let mut intent = serde_json::to_value(&correction.intent).unwrap();
+        intent["mends"] = serde_json::json!([[101, start, end]]);
+        if let Some(value) = since {
+            alice.put(
+                &mut room,
+                Intent::SetAttr {
+                    id: TABLE,
+                    key: "c:0:0".to_owned(),
+                    value: (!value.is_empty()).then(|| value.to_owned()),
+                },
+            );
+        }
+        let before = room.project().unwrap();
+        let answers = right.offer(&mut room, &correction, &intent);
+        let taken = answers
+            .iter()
+            .any(|answer| matches!(answer, RoomOutbound::Control(FrameBody::Ack(_))));
+        assert_eq!(taken, since.is_none(), "{answers:?}");
+        let now = room.project().unwrap();
+        if since.is_some() {
+            assert!(
+                answers.iter().any(|answer| matches!(
+                    answer,
+                    RoomOutbound::Control(FrameBody::Error(error))
+                        if error.code == WireErrorCode::Protected
+                            && error.retryable
+                            && error.op_id == Some(correction.op_id)
+                )),
+                "{answers:?}"
+            );
+            assert_eq!(now.nodes, before.nodes);
+            assert_eq!(room.past(rev + 2), Err(WireErrorCode::InvalidFrame));
+        } else {
+            assert_eq!(value(&now, "c:0:0"), Some("=1"));
+        }
+        assert_eq!(room.cell_conflicts(rev, cells), Ok(vec![]));
     }
 }
 

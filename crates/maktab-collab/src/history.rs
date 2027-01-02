@@ -529,6 +529,52 @@ pub fn writes(intent: &Intent) -> BTreeMap<(EntityId, String), Option<String>> {
     out
 }
 
+/// Whether somebody has written an attribute after these operations of a writer: each of `mends`
+/// is a writer, its first clock and the one after its last. `log` has the newest changes, and one
+/// that is not in it counts as known. It is `false` if nobody can tell.
+#[cfg(feature = "loro-engine")]
+pub fn outrun(
+    head: &Checkpoint,
+    log: &[Logged<'_>],
+    target: EntityId,
+    key: &str,
+    mends: &[(u64, i32, i32)],
+) -> Result<bool> {
+    let Some(PeerId(last)) = last_writer(head, target, key)? else {
+        return Ok(true);
+    };
+    let Some(known) = mends
+        .iter()
+        .filter(|(peer, _, _)| *peer == last)
+        .map(|(_, _, end)| *end)
+        .max()
+    else {
+        return Ok(true);
+    };
+    let at = (target, key.to_owned());
+    for row in log {
+        let later = spans(row.raw)?
+            .iter()
+            .any(|(peer, start, _)| *peer == last && *start >= known);
+        if later && writes(row.intent).contains_key(&at) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Without the engine there is no history to read.
+#[cfg(not(feature = "loro-engine"))]
+pub fn outrun(
+    _head: &Checkpoint,
+    _log: &[Logged<'_>],
+    _target: EntityId,
+    _key: &str,
+    _mends: &[(u64, i32, i32)],
+) -> Result<bool> {
+    Err(DISABLED)
+}
+
 /// Writes to the same attribute where the later writer had not seen the earlier one. `log` is
 /// in the order of the revisions. Only changes after `since` are reported, and only for the
 /// attributes `watched` accepts.

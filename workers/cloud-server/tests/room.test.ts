@@ -549,8 +549,8 @@ for(const first of ["alice","bob"]) test("a cell that an older page emptied can 
   // What such a page has left in the journal still goes out under the number that it had.
   const left:Record<string,[number,string|null]>={alice:[200,"=9"],bob:[100,null]}, tabs:any[]=[];
   for(const who of [first,first==="alice"?"bob":"alice"]) {
-    const journal=new MemoryJournal(), [number,value]=left[who], [{peer,counter,base,intent,update}]=old(number).set(target,{[cell]:value});
-    await journal.add({op:{peer,counter,base,intent,update}});
+    const journal=new MemoryJournal(), [number,value]=left[who], [{counter,base,intent,update}]=old(number).set(target,{[cell]:value});
+    await journal.add({op:{peer:number,counter,base,intent,update}});
     const tab=net.join(who,{journal});
     tabs.push(tab);
     await net.settle(()=>net.store.row.rev===tabs.length && tabs.every(one=>one.status==="saved" && one.rev===tabs.length));
@@ -828,8 +828,8 @@ test("an older value is not asked for any more after a newer one of another tab 
 /** Bob writes `=1` in a cell over an undoing, and the room has it. A second tab opens. Then he writes `=2`
     there, which names the first one, and his first tab is gone before it hears of that. `sent` if the room
     has it. The second tab goes on with it. */
-async function adopted(t:any,{sent,cells=["c:5:0"],after=false,open:still=false}:{sent:boolean,cells?:string[],after?:boolean,open?:boolean}) {
-  const net=await open("jadawel");
+async function adopted(t:any,{sent,cells=["c:5:0"],after=false,open:still=false,was}:{sent:boolean,cells?:string[],after?:boolean,open?:boolean,was?:string}) {
+  const [sheet,...others]=docs.jadawel, net=await Net.create("jadawel",[{...sheet,attrs:{...sheet.attrs,...was && {"c:5:0":was}}},...others]);
   t.after(()=>net.close());
   net.grant("bob","editor");
   const journal=new MemoryJournal(), first=net.join("bob",{journal});
@@ -900,9 +900,9 @@ async function everywhere(net:any,target:string,cell:string) {
   return {then,told};
 }
 /** The first tab has sent `=2`, and the second one dismisses it before the room has it. `deliver` brings it
-    there. */
-async function underway(t:any) {
-  const all=await adopted(t,{sent:false,open:true}), {net,first,newest,second}=all, held:Uint8Array[]=[];
+    there. `was` is what the cell had before all of it. */
+async function underway(t:any,was?:string) {
+  const all=await adopted(t,{sent:false,open:true,was}), {net,first,newest,second}=all, held:Uint8Array[]=[];
   const normal=(path:string,protocol:string)=>first.socketEnd=net.open("bob",path,protocol);
   let end:any, send:any;
   first.open=(path:string,protocol:string)=>{
@@ -1225,12 +1225,180 @@ for(const tried of [false,true]) for(const value of ["=9",null]) test("what puts
   await net.settle(()=>first.synced && !first.outbox.length && !first.unsaved && !waits().length);
   await first.newer(id);
   nothing(first);
-  // Not for one revision. One that was sent before can still arrive, and has lost already.
+  // Not for one revision. One that was sent before can still arrive, and the room does not take it.
   const {then,told}=await everywhere(net,target,"c:5:0");
   const now=value??undefined;
-  assert.deepEqual(then,["=1","=2",...Array(tried?2:1).fill(now)]);
-  assert.deepEqual(told,tried?[["=1",value]]:[]);
+  assert.deepEqual(then,["=1","=2",now]);
+  assert.deepEqual(told,[]);
   assert.deepEqual([first.view.get(target).attrs["c:5:0"],alice.view.get(target).attrs["c:5:0"]],[now,now]);
+});
+
+/** From here on the numbers for what puts a value right begin with `first`, unless that is taken already. */
+function dice(t:any,first:bigint) {
+  const real=crypto.getRandomValues.bind(crypto);
+  let n=0n, again=false;
+  t.mock.method(crypto,"getRandomValues",(array:any)=>{
+    if(!(array instanceof BigUint64Array)) return real(array);
+    array[0]=(++n<<40n)+(again?1000n+n:first);
+    again=true;
+    queueMicrotask(()=>{ again=false; });
+    return array;
+  });
+}
+/** What puts the value right is made, and the network holds it until `release`. */
+async function correcting(all:any) {
+  const {net,first,journal,normal,deliver}=all;
+  first.open=(path:string,protocol:string)=>{
+    const end=normal(path,protocol), send=end.send.bind(end);
+    let greeted=false;
+    end.send=(data:Uint8Array)=>{ if(!greeted) send(data); greeted=true; };
+    return end;
+  };
+  deliver();
+  const waits=()=>[...journal.entries.values()].filter(({mends,arrived})=>mends && !arrived);
+  await net.settle(()=>net.store.row.rev===2 && waits().length===1 && waits()[0].tried);
+  return {...all,correction:waits()[0].op,release:async()=>{
+    first.open=normal;
+    first.socketEnd.close(1006);
+    await net.settle(()=>first.synced && !first.outbox.length && !first.unsaved && !waits().length);
+  }};
+}
+for(const value of ["=9",null]) for(const sooner of [true,false]) test("what an older writer with a lower number "+(value?"wrote":"emptied")+" at the very time of a correction "+(sooner?"stays if it is there first":"is listed if it comes later"),async t=>{
+  const all=await underway(t);
+  dice(t,3n);
+  const {net,first,target,id,correction,release}=await correcting(all), journal=new MemoryJournal();
+  // Everything that page had seen is what the correction is made behind as well.
+  const old:any=new Model(loro,{id:net.id,peer:2,bytes:net.store.blobs.get(0)});
+  for(const {update} of net.store.entries) old.take(new Uint8Array(update));
+  const [{counter,base,intent,update}]=old.set(target,{"c:5:0":value});
+  await journal.add({op:{peer:2,counter,base,intent,update}});
+  const time=(model:any,{peer,counter}:any)=>model.doc.exportJsonInIdSpan({peer:String(peer),counter,length:1})[0].lamport;
+  assert.deepEqual([correction.peer,time(first.model,correction)],[3,time(old,{peer:2,counter})]);
+  const write=async()=>{
+    const alice=net.join("alice",{journal});
+    await net.settle(()=>alice.status==="saved" && alice.rev===net.store.row.rev && !journal.entries.size);
+  };
+  for(const step of sooner?[write,release]:[release,write]) await step();
+  await first.newer(id);
+  nothing(first);
+  const now=value??undefined;
+  // The room decides, and nothing of this is ever lost without a word.
+  assert.deepEqual(await everywhere(net,target,"c:5:0"),sooner?{then:["=1","=2",now],told:[]}:{then:["=1","=2","=1","=1"],told:[[value??"","=1"]]});
+  for(const tab of net.sessions.filter((one:any)=>one.synced)) assert.equal(tab.view.get(target).attrs["c:5:0"],sooner?now:"=1");
+});
+
+for(const was of [undefined,"10"]) test("a version that is brought back stays while a correction from before is on its way, "+(was?"also if the cell had something else":"and the cell is empty as it was"),async t=>{
+  const {net,first,target,id,second,release}=await correcting(await underway(t,was));
+  second.stop();
+  // That cell is all that differs. The room itself has the lowest number of all.
+  const answer=await net.http("alice","/v1/live/"+net.id+"/restore",{id:crypto.randomUUID(),rev:0,expected:2});
+  assert.deepEqual([answer.status,(await answer.json()).rev,net.store.entries.at(-1).peer],[200,3,1]);
+  await release();
+  await first.newer(id);
+  nothing(first);
+  assert.deepEqual(await everywhere(net,target,"c:5:0"),{then:["=1","=2",was],told:[]});
+  assert.deepEqual([first.view.get(target).attrs["c:5:0"],await stands(net,target,"c:5:0")],[was,[was]]);
+});
+
+for(const closed of [false,true]) test("two devices of one account that take the same number put both cells right, "+(closed?"also if one of them was closed meanwhile":"while both are there"),async t=>{
+  const net=await open("jadawel"), cells=["c:5:0","c:6:0"];
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const writer=net.join("bob");
+  await net.settle(()=>writer.synced);
+  const target=at(writer,"s1").id;
+  for(const value of ["=1","=2"]) for(const cell of cells) {
+    writer.edit((m:any)=>m.set(target,{[cell]:value}));
+    await net.settle(()=>writer.status==="saved");
+  }
+  assert.equal(net.store.row.rev,4);
+  // Each device knows of one of the last two that it was dismissed while it was on its way there.
+  const journals=cells.map((cell,i)=>{
+    const {id,peer,counter,update,offer}=net.store.entries[2+i], journal=new MemoryJournal();
+    const from=writer.span({peer,counter,update:new Uint8Array(update)});
+    journal.notes.set(id,{from,into:null,open:true,late:{base:decodeFrame(offer).body.base.vector,gone:[JSON.stringify([target,cell])],mends:[]}});
+    return journal;
+  });
+  writer.stop();
+  dice(t,5n);
+  // This one has made its correction, and the network holds that.
+  const second=unheard(net,journals[1]);
+  await net.settle(()=>second.synced && second.outbox[0]?.sent);
+  const held=second.outbox[0].op;
+  assert.deepEqual([held.peer,net.store.row.rev,second.view.get(target).attrs[cells[1]]],[5,4,"=1"]);
+  if(closed) second.stop();
+  second.open=(path:string,protocol:string)=>second.socketEnd=net.open("bob",path,protocol);
+  const first=net.join("bob",{journal:journals[0]});
+  await net.settle(()=>first.synced && !first.outbox.length && net.store.row.rev>=5);
+  // The very same number, for the other cell.
+  const sent=net.store.entries[4];
+  assert.deepEqual([sent.id,sent.peer,sent.counter],[held.op_id,5,held.counter]);
+  assert.notDeepEqual(new Uint8Array(sent.update),held.update);
+  const last=closed?net.join("bob",{journal:journals[1]}):second;
+  await net.settle(()=>net.store.row.rev===6 && [first,last].every(tab=>tab.status==="saved" && tab.rev===6));
+  for(const tab of [first,last]) {
+    nothing(tab);
+    assert.deepEqual(cells.map(cell=>tab.view.get(target).attrs[cell]),["=1","=1"]);
+  }
+  assert.notEqual(net.store.entries[5].peer,5);
+  assert.deepEqual(await stands(net,target,...cells),["=1","=1"]);
+  assert.deepEqual(await everywhere(net,target,cells[1]),{then:[undefined,"=1","=1","=2","=2","=1"],told:[]});
+  // And only once.
+  last.stop();
+  const next=net.join("bob",{journal:journals[1]});
+  await net.settle(()=>next.status==="saved" && next.rev===6);
+  nothing(next);
+  assert.equal(net.store.row.rev,6);
+});
+
+for(const refused of [true,false]) test("of 32 values one after the other none but the last one counts, "+(refused?"also if it was refused, ":"")+"whatever order the journal has them in",async t=>{
+  const net=await open("jadawel"), cell="c:5:0", id=crypto.randomUUID(), journal=new MemoryJournal();
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const {got}=await watched(net), first=unheard(net,journal), claims:any[]=[];
+  await net.settle(()=>first.synced);
+  const target=at(first,"s1").id;
+  // As the page writes them: each names the undoing and the 15 before it.
+  for(let n=1;n<=32;n++) {
+    const claim={...claimed("="+n,id),target,cell,over:[id,...claims.slice(-15).map(({again})=>again)]};
+    claims.push(claim);
+    for(const op of first.edit((m:any)=>m.set(target,{[cell]:"="+n}))) op.over=[claim];
+  }
+  await first.writing;
+  first.stop();
+  const rows=[...journal.entries.values()].map(row=>structuredClone(row)), newest=claims[31];
+  assert.equal(rows.length,32);
+  assert.ok(!newest.over.includes(claims[0].again));
+  if(refused) rows[31].over=[{...newest,refused:"size"}];
+  // This device has the last ones, and the others came back from the server's copy behind them.
+  const split=()=>new Map([...rows.slice(16),...rows.slice(0,16)].map((row,i)=>[17+i,structuredClone(row)]));
+  // A tab that knows only of the first one goes on with the last one, or has nothing left to ask for.
+  const alone=new MemoryJournal();
+  alone.entries.set(1,structuredClone(rows[0]));
+  const other=unheard(net,alone);
+  await net.settle(()=>other.synced && other.claims.size===1 && !other.asking);
+  alone.entries=split();
+  const found=await other.newer(id);
+  assert.deepEqual([found?.again,other.claims.size],refused?[undefined,0]:[newest.again,1]);
+  other.stop();
+
+  journal.entries=split();
+  const b=unheard(net,journal);
+  await net.settle(()=>b.synced && !b.asking && b.outbox.length===32);
+  assert.deepEqual([[...b.claims.values()].map(({again}:any)=>again),[...b.refused.keys()]],refused?[[],[newest.again]]:[[newest.again],[]]);
+  if(!refused) await b.refuse(id,"size");
+  assert.deepEqual([b.claims.size,[...b.refused.keys()]],[0,[newest.again]]);
+  await b.dismiss(newest.again);
+  b.stop();
+  for(let visit=0;visit<2;visit++) {
+    const next=net.join("bob",{journal});
+    await net.settle(()=>next.synced && !next.outbox.length && !next.unsaved);
+    nothing(next);
+    assert.ok(!next.events.some((event:any)=>event.kind==="claims"));
+    next.stop();
+  }
+  // None of them ever left the device.
+  assert.deepEqual([net.store.row.rev,got(cell),await stands(net,target,cell)],[0,[],[undefined]]);
 });
 
 test("what puts a dismissed value right is over once the room has it, also if the server's copy of the journal cannot be changed",async t=>{

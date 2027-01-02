@@ -8,6 +8,8 @@ import { finished, spent, spot } from "./live-journal.mjs";
 const LIVE="maktab.live.v1";
 /** How long an undoing waits for its answer, in milliseconds. */
 const PATIENCE=20000;
+/** How often the room can turn down what puts a cell right before it is set aside as a copy. */
+const TURNS=5;
 const encoder=new TextEncoder(), decoder=new TextDecoder("utf-8",{fatal:true});
 export const edits=role=>role==="owner" || role==="editor";
 /** Whether an answer of the room may be about the account of `one`, so that an open document goes on.
@@ -26,12 +28,25 @@ function losing(items,owed,claims) {
   for(const {over} of [...items,...owed]) for(const {again} of over??[]) waits.delete(again);
   return {lost:unsent.size+sent.size+waits.size,...sent.size+waits.size>0 && {open:true}};
 }
-/** The numbers of all that this person wrote there before `claim`. It names only the last few itself,
-    and these name the ones before them. `rows` are in the order in which they were written. */
-function earlier(claim,rows) {
-  const found=new Set(claim.over);
-  for(const {over} of [...rows].reverse()) for(const one of over??[]) if(one.id===claim.id && found.has(one.again)) for(const id of one.over??[]) found.add(id);
-  return found;
+/** Gives what tells the numbers of all that this person wrote there before a claim. It names only the last few
+    itself, and these name the ones before them. So it follows the names through all `rows`, whatever order they
+    have: what came back from the server's copy is behind the others, also if it is older. */
+function ancestry(rows) {
+  const names=new Map(), key=(id,again)=>id+" "+again;
+  for(const {over} of rows) for(const one of over??[]) if(one.again) {
+    const at=key(one.id,one.again);
+    names.set(at,[...names.get(at)??[],...one.over??[]]);
+  }
+  return claim=>{
+    const found=new Set(), left=[...claim.over??[]];
+    while(left.length) {
+      const again=left.pop();
+      if(again===claim.again || found.has(again)) continue;
+      found.add(again);
+      left.push(...names.get(key(claim.id,again))??[]);
+    }
+    return found;
+  };
 }
 /** Whether a row of the journal still has this claim. Older rows do not have its own number. */
 const among=(claim,over)=>!!over?.some(one=>one.id===claim.id && (one.again??claim.again)===claim.again);
@@ -39,25 +54,26 @@ const among=(claim,over)=>!!over?.some(one=>one.id===claim.id && (one.again??cla
 const within=(version,[peer,counter])=>(version.get(String(peer))??0)>counter;
 /** Each of these operations once. */
 const apart=(...spans)=>[...new Map(spans.map(one=>[one[0]+":"+one[1],one])).values()];
+/** What puts a cell right says so: `mends` has whose writes it is about. The room takes it only while the cell
+    has its value from one of these, and looks at that when it writes. */
+const mending=(op,mends)=>({...op,intent:encoder.encode(JSON.stringify({...JSON.parse(decoder.decode(op.intent)),mends}))});
 /** What an edit says that it does, one by one. */
 const intentsOf=op=>{ const all=JSON.parse(decoder.decode(op.intent)); return all.intents??[all]; };
 /** Whether it is an edit that somebody would miss. What they have dismissed is none, nor what puts that right. */
 const missed=item=>!!item.op && !item.mends && !spent(item);
-/** What is still open of these rows, which are in the order in which they were written. The last one counts:
-    this person wrote it after the others. An answer can get lost, or the journal may not have noted it, so
-    what the room has confirmed says nothing about the order. */
+/** What is still open of these rows. What another one names, itself or through those between them, is older than
+    that, and not asked for any more, also if the newer one was refused. Of those that do not name each other the
+    last one counts. An answer can get lost, or the journal may not have noted it, so what the room has
+    confirmed says nothing about the order. */
 function standing(rows) {
   const claims=new Map(), refused=new Map();
-  for(const {over} of rows) for(const claim of over??[]) {
-    claim.again??=crypto.randomUUID();
-    // What came back from a copy of the journal is behind the others, also if it is older.
-    const last=claims.get(claim.id);
-    if(claim.refused) refused.set(claim.again,claim); else if(!last || !earlier(last,rows).has(claim.again)) claims.set(claim.id,claim);
+  const all=rows.flatMap(({over})=>over??[]), old=new Set();
+  for(const claim of all) claim.again??=crypto.randomUUID();
+  const before=ancestry(rows);
+  for(const claim of all) for(const again of before(claim)) old.add(claim.id+" "+again);
+  for(const claim of all) if(!old.has(claim.id+" "+claim.again)) {
+    if(claim.refused) refused.set(claim.again,claim); else claims.set(claim.id,claim);
   }
-  // Another tab may have gone on from there.
-  for(const [again,{id}] of refused) if([...claims.values(),...refused.values()].some(one=>one.id===id && one.over?.includes(again))) refused.delete(again);
-  // Something older than what was refused is not asked for instead of it.
-  for(const claim of refused.values()) if(earlier(claim,rows).has(claims.get(claim.id)?.again)) claims.delete(claim.id);
   return {claims,refused};
 }
 /** What ends with a right, each edit and each comment once. `rows` are all that the device had, also from
@@ -99,7 +115,8 @@ function writer() {
     of the higher number stands, and no `writer` has a lower one, nor has a regional server: see
     `MIN_MINTED_PEER_ID` in identity.rs. What the room itself writes in a cell has a later time: see `settle` and
     `back` in the document. Versions from before that could take any number. If one of these loses to this, both
-    have been written without knowing of each other, and the room lists it as a conflict. Never one that is
+    have been written without knowing of each other, and the room lists it as a conflict. If this one is the later to
+    arrive, the room does not take it at all: see `mending`. Never one that is
     `taken`, see there: then that is taken as well. */
 function modest(taken) {
   const peer=Number(BigInt.asUintN(40,crypto.getRandomValues(new BigUint64Array(1))[0]));
@@ -118,7 +135,7 @@ export class Session {
     Object.assign(this,{id,journal,refresh,load,request,open,emit,lapsed,later,path:"/v1/live/"+id+"/",status:"pending",reason:null,
       role:null,waiting:false,app:null,actor:null,rev:-1,head:0,model:null,outline:null,notes:[],outbox:[],withheld:[],owed:[],claims:new Map(),refused:new Map(),bound:undefined,unsaved:0,
       others:new Map(),socket:null,own:null,peer:null,synced:false,lost:false,frozen:false,over:false,attempt:0,turn:0,at:null,
-      chain:Promise.resolve(),writing:Promise.resolve(),had:new Map(),voided:new Map(),due:false,checking:null,tainted:false,blocked:null,asking:null,marks:new WeakMap(),line:null,lines:new WeakMap(),link:null,links:new WeakMap(),waited:new WeakSet(),shed:false,parting:false,unsent:false,gate:null,holds:new Set(),told:new Set(),named:null,beside:[],gathering:0});
+      chain:Promise.resolve(),writing:Promise.resolve(),had:new Map(),voided:new Map(),due:false,checking:null,tainted:false,stale:false,blocked:null,asking:null,marks:new WeakMap(),line:null,lines:new WeakMap(),link:null,links:new WeakMap(),waited:new WeakSet(),shed:false,parting:false,unsent:false,gate:null,holds:new Set(),told:new Set(),named:null,beside:[],gathering:0});
   }
   /** Gives an edit what the room knows it by. It is the same each time, so an edit that had to be kept
       without it is no other one later. */
@@ -323,9 +340,9 @@ export class Session {
       if(socket!==this.socket) return;
       // A new model always gets a new number, also when one of before waits in the queue.
       this.own=this.model?.peer??writer();
-      const peer=this.peer=this.outbox.find(({op})=>op)?.op.peer??this.own, stamp=this.model?.stamp();
+      const peer=this.peer=this.outbox.find(({op})=>op)?.op.peer??this.own, stamp=this.stale?undefined:this.model?.stamp();
       this.frame("hello",{codec:CODEC,schema:SCHEMA_VERSION,peer,vector:stamp?.vector??new Uint8Array(1),frontier:stamp?.frontier??new Uint8Array(1),
-        last_lsn:this.model?Math.max(this.rev,0):0,generation:0,capabilities:0});
+        last_lsn:this.model && !this.stale?Math.max(this.rev,0):0,generation:0,capabilities:0});
     };
     socket.onmessage=({data})=>{
       this.chain=this.chain.then(async()=>{
@@ -512,6 +529,25 @@ export class Session {
     socket.close(1000);
     this.closed(socket,4001);
   }
+  /** Somebody has written in the cell that this was to put right, or a version was brought back. So the room has
+      not taken it. Once all of that is here, `replan` sees that it is not needed any more. */
+  outrun(item) {
+    if((item.turns=(item.turns??0)+1)>TURNS) return this.sealConflict("protected");
+    console.debug("live.dismissed.outrun");
+    item.tried=false;
+    this.renew();
+  }
+  /** Two devices of one account can take the same number, each for something else that it puts right. The room
+      keeps what came first, and the other device cannot read that: in its copy the number is taken. So it reads
+      the document anew, and `replan` gives its own one another number. An edit that puts nothing right is
+      not written again on a guess, and is kept as a copy. */
+  renumber(item) {
+    if(!item.mends || (item.turns=(item.turns??0)+1)>TURNS) return this.sealConflict("duplicate_conflict");
+    console.debug("live.dismissed.renumber");
+    this.stale=true;
+    this.rev=-1;
+    this.renew();
+  }
   /** Everything up to the room's version is here. Now what is still in the journal goes out. */
   arrive() {
     if(this.synced || !this.view || this.rev<this.head) return;
@@ -635,10 +671,14 @@ export class Session {
       if(this.frozen) return;
       this.baseDigest=body.digest;
       this.checkpointRev=body.at_lsn;
-      if(this.model) {
+      // A copy here that has something under a number of its own does not take what the room has under that one.
+      if(this.model && !this.stale && !this.outbox.some(({mends,fresh})=>mends && fresh)) {
         this.show(this.model.take(copy));
         this.heed(copy);
       } else {
+        // The numbers that it has used are not given to anything else.
+        if(this.model) this.own=writer();
+        this.stale=false;
         this.replaceModel(new Model(this.loro,{id:this.id,peer:this.own,bytes:copy}));
         this.had=new Map(this.model.doc.oplogVersion().toJSON());
         this.emit({kind:"view"});
@@ -648,6 +688,10 @@ export class Session {
     } else if(kind==="offer") {
       if(body.lsn<=this.rev) return;
       if(!this.model || body.lsn!==this.rev+1) throw Error("gap");
+      const twin=this.outbox.find(({op})=>op?.op_id===body.op_id);
+      // The number of one of ours does not say that it is ours: see `renumber`.
+      const other=!!twin && !same(twin.op.update,frame.update);
+      if(other && (twin.fresh || !twin.mends)) return this.renumber(twin);
       const patch=this.model.take(frame.update);
       this.heed(frame.update);
       this.show(patch);
@@ -656,7 +700,7 @@ export class Session {
       // Not waited for: what arrives next does not depend on it.
       if(patch.threads && this.synced) this.listen();
       // Our own: it was written, but the answer got lost.
-      await this.confirm(body.op_id);
+      if(!other) await this.confirm(body.op_id);
       // That may have been the last one of its writer, and the end of this connection.
       if(socket===this.socket) this.arrive();
       // It may be what something in the queue has to go on top of.
@@ -668,7 +712,12 @@ export class Session {
       if(body.lsn===this.rev+1) this.rev=body.lsn;
       await this.confirm(body.op_id);
     } else if(kind==="presence") this.meet(body.session,body.focus?JSON.parse(decoder.decode(body.selection)):null);
-    else if(kind==="error"){ if(!body.retryable) return this.sealConflict(body.code); }
+    else if(kind==="error") {
+      const item=this.outbox.find(({op,mends})=>mends && op?.op_id===body.op_id);
+      if(item && body.code==="protected" && body.retryable) return this.outrun(item);
+      if(item && body.code==="duplicate_conflict") return this.renumber(item);
+      if(!body.retryable) return this.sealConflict(body.code);
+    }
     else if(kind==="reset"){
       if(this.outbox.length || this.unsaved) {
         await this.sealConflict("reset");
@@ -767,6 +816,17 @@ export class Session {
   }
   /** Whether the room is known to have an edit. Its copy of the document can have it before any answer. */
   there({peer,counter}){ return within(this.had,[peer,counter]); }
+  /** Whether what the document has under the number of this edit is this edit. Another device could have taken the
+      same one for something else: see `renumber`. */
+  proven(op) {
+    const {doc}=this.model, [peer,counter,end]=this.span(op);
+    try {
+      const then=doc.forkAt(doc.vvToFrontiers(new this.loro.VersionVector(this.vectorOf(op.base.vector))));
+      then.import(op.update);
+      const [mine,theirs]=[then,doc].map(one=>JSON.stringify(one.exportJsonInIdSpan({peer:String(peer),counter,length:end-counter}).map(({lamport,deps,ops})=>[lamport,deps,ops])));
+      return mine===theirs;
+    } catch { return false; }
+  }
   meet(session,anchor) {
     if(session===this.session) return;
     if(!anchor) this.others.delete(session);
@@ -1086,7 +1146,7 @@ export class Session {
   async replan(rows,notes) {
     const {loro,model}=this, key=({peer,counter})=>peer+":"+counter;
     const none=()=>({changes:[],turned:new Map(),out:new Set(),arrived:[],lost:this.voided,sealed:null,wait:false});
-    const plan={...none(),lost:new Map(this.voided)}, taken=this.taken(rows,notes), {lost}=plan, waits=[], coming=new Map(this.had), sent=new Set();
+    const plan={...none(),lost:new Map(this.voided)}, taken=this.taken(rows,notes), {lost}=plan, waits=[], twins=new Set(), coming=new Map(this.had), sent=new Set();
     const arrives=op=>{ const [peer,,end]=this.span(op); coming.set(String(peer),Math.max(end,coming.get(String(peer))??0)); plan.arrived.push(op.op_id); };
     const stop=sealed=>({...none(),sealed,gone:waits.map(({item,next})=>[item,next.gone])});
     for(const {from,into,there} of notes.values()) if(from && !there) this.lose(lost,from,into);
@@ -1094,13 +1154,15 @@ export class Session {
       const {op}=item;
       if(!op) continue;
       if(item.sent) { sent.add(key(op)); continue; }
-      if(this.there(op)) { arrives(op); continue; }
+      // What is there under its number can be of another device.
+      if(this.there(op)) { if(!item.mends || this.proven(op)) { arrives(op); continue; } twins.add(item); }
       const row=rows.find(one=>one.key===item.key)?.value, note=notes.get(op.op_id);
       if(row?.op && key(row.op)===key(op)) {
         if(row.arrived) { arrives(op); continue; }
-        const next={...item,over:row.over,gone:row.gone,tried:item.tried || row.tried};
+        const next={...item,over:row.over,gone:row.gone,tried:!twins.has(item) && (item.tried??row.tried)};
         waits.push({item,next,row});
       } else if(row?.op || note) {
+        twins.delete(item);
         // Another tab has dealt with it. The room can have what it became, and then that comes from there.
         if(note?.there) { arrives(op); continue; }
         // The note of that may be gone by now. What the row has become since then still says it.
@@ -1115,7 +1177,7 @@ export class Session {
     const seen=new Map(model.doc.oplogVersion().toJSON()), made=new Map();
     const out=({from:[peer,counter]})=>!within(this.had,[peer,counter]) && !sent.has(key({peer,counter}));
     // What the room does not have: nobody else sees it.
-    const aside=[...waits.flatMap(({item,next})=>[this.span(item.op),this.span(next.op)]),...[...lost.values()].filter(out).map(({from})=>from)];
+    const aside=[...waits.filter(({item})=>!twins.has(item)).flatMap(({item,next})=>[this.span(item.op),this.span(next.op)]),...[...lost.values()].filter(out).map(({from})=>from)];
     let doc, tried=this.outbox.some(item=>item.tried && !item.sent) || waits.some(({next})=>next.tried);
     for(const {item,next,row} of waits) {
       const {op}=next, base=this.vectorOf(op.base.vector), hits=new Set();
@@ -1126,7 +1188,7 @@ export class Session {
       if(next.mends && !next.tried && (seen.get(String(next.mends[0][0]))??0)>=next.mends[0][2]) {
         const [write]=all, now=model.without({target:write.id,cell:write.key},next.mends,aside);
         if(!now) left=[];
-        else if(now.value!==write.value) { left=[{...write,value:now.value}]; anew=true; }
+        else if(now.value!==write.value || twins.has(item)) { left=[{...write,value:now.value}]; anew=true; }
       }
       for(let more=true;more;) {
         const found=[...lost.values()].filter(one=>!hits.has(one) && out(one) && within(base,one.from));
@@ -1148,7 +1210,7 @@ export class Session {
       // there then. So the journal notes what that takes in the same step. What it had been before can arrive
       // as well, and has what is dismissed now too.
       const former=this.former(row,notes), chain=[...former,from];
-      const note=into=>({from,into,...next.gone?.length && {...next.tried && {open:true},late:{base:op.base.vector,gone:next.gone,mends:[...next.mends??[],...former]}}});
+      const note=into=>({from,into,...next.gone?.length && !twins.has(item) && {...next.tried && {open:true},late:{base:op.base.vector,gone:next.gone,mends:[...next.mends??[],...former]}}});
       if(gone.length) for(const [id,{late,...one}] of notes) if(late && former.includes(one.from))
         plan.changes.push({id,note:{...one,late:{...late,gone:[...new Set([...late.gone,...gone])],mends:apart(...late.mends,...chain)}}});
       const drop=()=>{
@@ -1182,6 +1244,7 @@ export class Session {
         if(ops.length!==1) return stop("dismissed");
         const {base:stamp,intent,update,counter}=ops[0];
         fresh={op:{peer:writes,counter,base:stamp,intent,update}};
+        if(next.mends) fresh.op=mending(fresh.op,next.mends);
       } catch { return stop("dismissed"); }
       await this.complete(fresh);
       const into=this.span(fresh.op), {tried:_,gone:dismissed,arrived:__,...rest}=row;
@@ -1239,7 +1302,7 @@ export class Session {
       }
       const {doc}=model, made=new Model(this.loro,{id:this.id,peer:modest(taken),doc:doc.forkAt(doc.vvToFrontiers(new this.loro.VersionVector(then)))});
       for(const {base,intent,update,counter} of made.set(target,{[cell]:now.value}))
-        rows.push({op:{peer:made.peer,counter,base,intent,update},gone:[one],mends:writes});
+        rows.push({op:mending({peer:made.peer,counter,base,intent,update},writes),gone:[one],mends:writes});
     }
     return {rows,left};
   }
@@ -1385,14 +1448,16 @@ export class Session {
     const claim=this.claims.get(id), rows=claim && await this.journal.list().catch(()=>null);
     if(!rows || this.frozen || this.claims.get(id)!==claim) return;
     const mine=rows.filter(({value})=>value.actor===this.actor);
+    const before=ancestry(mine.map(({value})=>value));
     let last=claim;
-    for(const {value} of mine) for(const next of value.over??[]) if(next.id===id && next.over?.includes(last.again)) last=next;
+    for(const {value} of mine) for(const next of value.over??[]) if(next.id===id && before(next).has(last.again)) last=next;
     if(last===claim && mine.some(({value:{over}})=>among(last,over))) return;
     if(last===claim || last.refused) return void await this.settleClaim(id);
     this.claims.set(id,last);
     // What it replaced is settled with it.
+    const old=before(last);
     for(const {key,value} of mine) if(value.arrived && !this.owed.some(item=>item.key===key) &&
-      value.over?.some(one=>one===last || one.id===id && last.over.includes(one.again))) this.owed.push({...value,key,fresh:false});
+      value.over?.some(one=>one===last || one.id===id && old.has(one.again))) this.owed.push({...value,key,fresh:false});
     return last;
   }
   /** The room has refused for good to put it on top. Nothing goes over what stands there, and what
@@ -1406,8 +1471,8 @@ export class Session {
     await this.writing;
     const rows=await this.journal.list().catch(()=>null);
     if(this.frozen || this.claims.get(id)!==claim) return;
-    const has=test=>rows.some(({value:{over}})=>over?.some(test));
-    if(rows && (!has(one=>one.again===claim.again) || has(one=>one.id===id && one.over?.includes(claim.again)))) return this.settleClaim(id);
+    const has=test=>rows.some(({value:{over}})=>over?.some(test)), before=rows && ancestry(rows.map(({value})=>value));
+    if(rows && (!has(one=>one.again===claim.again) || has(one=>one.id===id && before(one).has(claim.again)))) return this.settleClaim(id);
     claim.refused=why;
     this.claims.delete(id);
     this.refused.set(claim.again,claim);
@@ -1446,7 +1511,7 @@ export class Session {
     if(!claim) return;
     const rows=await this.journal.list().catch(()=>{ throw Error("journal"); });
     if(this.refused.get(again)!==claim) return;
-    const old=earlier(claim,rows.filter(({value})=>value.actor===this.actor).map(({value})=>value));
+    const old=ancestry(rows.filter(({value})=>value.actor===this.actor).map(({value})=>value))(claim);
     await this.sweep(one=>one.again===again || one.id===claim.id && !this.claims.has(one.id) && !this.refused.has(one.again),undefined,true);
     await this.amend(rows,one=>one.again===again || one.id===claim.id && old.has(one.again),()=>null);
     this.refused.delete(again);
@@ -1558,12 +1623,28 @@ export class Session {
       if(!noted) item.unnoted=true;
       this.owed.push(item);
       if(noted) await this.noteConfirmed(item).catch(()=>{});
-    } else if(noted) await (item.over || item.gone?this.revise(item,()=>undefined,{arrived:true}):this.drop({...item,...item.op && {arrived:true}})).catch(()=>{});
+    } else if(!item.op || !item.over && !item.gone) await this.drop({...item,...item.op && {arrived:true}}).catch(()=>{});
+    else if(!noted || !await this.noteOver(item)) this.noteLater(item);
     if(this.frozen) return;
     this.flush();
     this.tell();
     // It may have been what stood over something that is to be put right.
     if(item.op) this.overdue();
+  }
+  /** Its row says from now on that the room has it, and that nothing of it is open. False if the device cannot
+      note that. */
+  async noteOver(item){ return this.revise(item,()=>undefined,{arrived:true}).then(()=>true,()=>false); }
+  /** The device could not note it. Until it has, the row counts as an edit that waits, here and for whoever asks
+      whether something does. So that is tried again, and not only with the next visit. */
+  noteLater(item,wait=250) {
+    this.later(async()=>{
+      if(this.frozen) return;
+      const noted=await this.repair(item) && await this.noteOver(item);
+      if(this.frozen) return;
+      this.flush();
+      this.tell();
+      if(!noted) this.noteLater(item,Math.min(wait*2,30000));
+    },wait);
   }
   /** Where this person is. At most about eight times a second. */
   look(anchor,again=false) {

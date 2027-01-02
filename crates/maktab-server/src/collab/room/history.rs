@@ -32,6 +32,15 @@ use uuid::Uuid;
 /// this may miss a notice; no change is ever lost by it.
 const LOOK_BACK: u64 = 500;
 
+/// What puts a cell right after its writer dismissed a value there. `mends` has whose writes it is
+/// about. Any other change does not have it.
+#[derive(serde::Deserialize)]
+struct Mending {
+    id: EntityId,
+    key: String,
+    mends: Vec<(u64, i32, i32)>,
+}
+
 /// A value that does not stand in its cell, since somebody wrote there at the same time.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CellConflict {
@@ -348,6 +357,34 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
             emit_commit(&self.room, self.lease.writer_fence, lsn, size, Ok(()));
         }
         Ok(changes)
+    }
+
+    /// Whether a change is there only to put a cell right, and somebody has written there since.
+    /// Then nobody gets it: with the same clock a higher number would put it on top of that.
+    /// `head` is what the change would be added to, with nothing in between.
+    pub(super) fn outrun(&self, head: &Checkpoint, offer: &OfferMetadata) -> bool {
+        let Ok(Mending { id, key, mends }) = serde_json::from_slice(&offer.intent_json) else {
+            return false;
+        };
+        // Sent once more, it is answered like any change that is there already.
+        if self.cached_tail.iter().any(|row| row.op_id == offer.op_id) {
+            return false;
+        }
+        let Ok(intents) = intents(&self.cached_tail) else {
+            return false;
+        };
+        let log: Vec<Logged<'_>> = self
+            .cached_tail
+            .iter()
+            .zip(&intents)
+            .map(|(row, intent)| Logged {
+                rev: row.lsn,
+                base: &row.base_vector,
+                intent,
+                raw: &row.raw,
+            })
+            .collect();
+        history::outrun(head, &log, id, &key, &mends).unwrap_or(false)
     }
 
     /// The cells whose writers had not seen each other, of the changes after `since`. `watched`
