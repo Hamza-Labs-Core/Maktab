@@ -999,7 +999,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(page);
   });
 
-  for(const lang of ["en","ar"]) for(const how of ["fails","stalls"]) await t.test("a refused sign-out offers the way back when opening again "+how+", in "+lang,{timeout:60000},async t=>{
+  for(const lang of ["en","ar"]) for(const how of ["fails","stalls","is called an abort"]) await t.test("a refused sign-out offers the way back when opening again "+how+", in "+lang,{timeout:60000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
     const {page:first,id}=await share("nosos",fixture("Loom Yard.docx"));
     await first.close();
@@ -1010,7 +1010,12 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await page.evaluate(()=>{ const real=AbortSignal.timeout.bind(AbortSignal); AbortSignal.timeout=ms=>real(Math.min(ms,2000)); });
     await page.route("**/v1/live/signout",route=>route.fulfill({status:403,json:{error:"denied"}}),{times:1});
     let asked=0;
-    await page.route(room,route=>{ asked++; return how==="fails"?route.abort():undefined; });
+    await page.route(room,route=>{ asked++; return how==="stalls"?undefined:route.abort(); });
+    // That is what some browsers say when the connection or the time ends, and nobody has asked for it here.
+    if(how==="is called an abort") await page.evaluate(()=>{
+      const real=globalThis.fetch;
+      globalThis.fetch=(...request)=>real(...request).catch(error=>{ throw String(request[0]).endsWith("/room")?new DOMException("","AbortError"):error; });
+    });
     await button(page,ar?"تسجيل الخروج":"Sign out").click();
     await message.filter({hasText:ar?"ربما لا تزال مسجّل الدخول.":"You may still be signed in."}).waitFor();
     await back.waitFor();
@@ -1828,8 +1833,10 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     assert.deepEqual([server.posts(),server.stored(id).threads().length,(await kept(page)).length],[posts+1,0,1]);
     await card.getByRole("button",{name:"Send now"}).click();
     await card.waitFor({state:"detached"});
-    assert.deepEqual(server.stored(id).threads().map(({text}:any)=>text),["from before"]);
-    await t.waitFor(async()=>assert.equal((await kept(page)).length,0));
+    // The card goes when it is on its way, which is before the room has it.
+    await t.waitFor(()=>assert.deepEqual(server.stored(id).threads().map(({text}:any)=>text),["from before"]));
+    await t.waitFor(async()=>assert.deepEqual(await kept(page),[]));
+    assert.equal(server.posts(),posts+2);
     await well(alice,page);
   });
 
@@ -3373,14 +3380,16 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await radio(page,"JSON").click();
     await page.evaluate(()=>{
       const state=globalThis as any;
-      Object.assign(state,{written:0,closed:0,aborted:0,text:""});
+      // Not on the window itself: that has a `closed` of its own, which nobody can set.
+      const file=state.file={written:0,closed:0,aborted:0};
+      state.text="";
       state.showSaveFilePicker=()=>new Promise(done=>{ state.choose=()=>{
         let bytes=new Uint8Array();
         done({
           createWritable:async()=>({
-            write:async(data:Uint8Array)=>{ bytes=data.slice(); state.written++; await state.writing?.(); },
-            close:async()=>{ state.text=new TextDecoder().decode(bytes); state.closed++; },
-            abort:async()=>{ state.aborted++; },
+            write:async(data:Uint8Array)=>{ bytes=data.slice(); file.written++; await state.writing?.(); },
+            close:async()=>{ state.text=new TextDecoder().decode(bytes); file.closed++; },
+            abort:async()=>{ file.aborted++; },
           }),
           getFile:async()=>({arrayBuffer:async()=>bytes.buffer}),
         });
@@ -3388,8 +3397,8 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     });
     const open=async()=>{ await primary("JSON").click(); await page.waitForFunction(()=>(globalThis as any).choose); };
     const choose=()=>page.evaluate(()=>{ const state=globalThis as any, {choose}=state; state.choose=null; choose(); });
-    const counts=()=>page.evaluate(()=>{ const {written,closed,aborted}=globalThis as any; return [written,closed,aborted]; });
-    const until=(name:string,count:number)=>page.waitForFunction(([name,count])=>(globalThis as any)[name as string]===count,[name,count] as const);
+    const counts=()=>page.evaluate(()=>{ const {written,closed,aborted}=(globalThis as any).file; return [written,closed,aborted]; });
+    const until=(name:string,count:number)=>page.waitForFunction(([name,count])=>(globalThis as any).file[name as string]===count,[name,count] as const);
     await page.route(room,route=>route.fulfill({status:503,json:{}}));
     await open();
     await choose();
@@ -4016,6 +4025,10 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     assert.ok(!(await card.innerText()).includes("half"));
     // That the field loses the focus changes nothing about it.
     await page.evaluate(()=>{ (document.activeElement as HTMLElement|null)?.blur(); });
+    // Nor about what is said: the way back is still there.
+    assert.equal(await button(page,ar?"فتح المستند من جديد":"Open the document again").count(),1);
+    assert.ok((await page.locator(".live-message").textContent())!.includes(ar?"سُجّل خروجك.":"You are signed out."));
+    assert.equal(await warns(page),true);
 
     // Nobody else sees it or gets it.
     await beCalled("erin");
@@ -4409,6 +4422,9 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     server.grant(id,"dave","editor");
     const page=await person("dave",lang,"jadawel"), retry=button(page,ar?"إعادة المحاولة":"Try again"), value=page.locator('.live-tools input[maxlength="10666"]');
     const here=()=>[...server.rooms.get(id).sockets].filter((s:any)=>s.who==="dave");
+    // Playwright stops to hold requests when its last route is used up, and lets go of those that are still held.
+    // This one stays, so that an answer waits for the test also after another one has arrived.
+    await page.route("**/v1/live/"+id+"/"+leaf,route=>route.fallback());
     /** The next answer is there, and arrives when the test says so. */
     const hold=async()=>{
       const there=Promise.withResolvers<void>(), gate=Promise.withResolvers<void>(), through=Promise.withResolvers<void>();
@@ -4417,9 +4433,11 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
         there.resolve();
         await gate.promise;
         await route.fulfill({response});
+        arrived=true;
         through.resolve();
       },{times:1});
-      return {there:there.promise,give:async()=>{ gate.resolve(); await through.promise; }};
+      let arrived=false;
+      return {there:there.promise,arrived:()=>arrived,give:async()=>{ gate.resolve(); await through.promise; }};
     };
     const url=server.origin+"/"+lang+"/jadawel#live/"+id;
 
@@ -4444,12 +4462,20 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     old=await hold();
     await anew(page,url);
     await old.there;
+    // The page from before is gone.
+    await t.waitFor(()=>assert.equal(here().length,0));
     const next=await hold();
     await retry.click();
     await next.there;
     await old.give();
     await page.waitForTimeout(500);
-    assert.deepEqual([await retry.count(),await page.locator(".live-tools").count()],[1,0]);
+    // One by one, so that a failure says which: the older answer has arrived and the newer one has not, no
+    // connection was made, no document is there, and the page can still be asked to try again.
+    assert.equal(old.arrived(),true);
+    assert.equal(next.arrived(),false);
+    assert.equal(here().length,0);
+    assert.equal(await page.locator(".live-tools").count(),0);
+    assert.equal(await retry.count(),1);
     await next.give();
     await saved(page);
     await t.waitFor(()=>assert.equal(here().length,1));
@@ -4813,6 +4839,50 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     const text=(await line.textContent())!;
     assert.deepEqual([text.includes(refusal),text.includes(changed),await named.count()],[false,false,0]);
     await well(owner,page);
+  });
+
+  for(const lang of ["en","ar"]) for(const how of ["focus","opened again"]) await t.test("a passcode that is refused late says nothing to whoever is there by then: "+how+", in "+lang,{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice}=await share("nosos",fixture("Loom Yard.docx"));
+    await tab(alice,"Invite").click();
+    await alice.getByPlaceholder("Passcode (optional)").fill("sesame");
+    await button(alice,"Create view link").click();
+    await alice.getByRole("tabpanel").getByText("View link created",{exact:true}).waitFor();
+    const secret=new URL(await alice.locator('dialog input[type="url"]').inputValue()).pathname.slice(3);
+    const refusal=ar?"لا تملك صلاحية الوصول إلى هذا المستند.":"You have no access to this document.", changed=ar?"تغيّر المستند في هذه الأثناء.":"The document changed meanwhile.";
+    const guest=await person("dave",lang,"nosos","#s/"+secret), line=guest.locator(".live-message");
+    const pass=guest.locator('dialog input[type="password"]'), enter=button(guest,ar?"فتح المستند المشترك":"Open the shared document");
+    // Whoever waits for it is told.
+    await pass.fill("wrong");
+    await enter.click();
+    await line.filter({hasText:refusal}).waitFor();
+
+    await holdAnswer(guest,"/s/"+secret);
+    await enter.click();
+    await answerHeld(guest);
+    await guest.context().addCookies([{name:"who",value:"erin",url:server.origin}]);
+    await guest.evaluate(async([again,...words])=>{
+      const all:string[]=(globalThis as any).said=[], line=document.querySelector(".live-message")!, panel=line.closest("dialog")!;
+      const note=()=>{ if(line.querySelector("code") || words.some(text=>line.textContent!.includes(text))) all.push(line.textContent!); };
+      if(again) await new Promise<void>(done=>{ panel.addEventListener("close",()=>done(),{once:true}); panel.close(); });
+      else window.dispatchEvent(new Event("focus"));
+      note();
+      new MutationObserver(note).observe(line,{childList:true,subtree:true,characterData:true});
+    },[how==="focus"?"":"again",refusal,changed,"dave","erin"]);
+    if(how!=="focus") await guest.locator("#liveShare").click();
+    await giveAnswer(guest);
+    await guest.waitForTimeout(300);
+    assert.deepEqual(await guest.evaluate(()=>(globalThis as any).said),[]);
+    if(how==="focus") {
+      assert.equal(await line.textContent(),"");
+      // It can be tried again, and a refusal of that is told.
+      await enter.click();
+      await line.filter({hasText:refusal}).waitFor();
+      await pass.fill("sesame");
+      await enter.click();
+      await guest.locator(".live-text").waitFor();
+    }
+    await well(alice,guest);
   });
 
   await t.test("the panel follows the account, and nothing else begins while it signs out",{timeout:60000},async t=>{

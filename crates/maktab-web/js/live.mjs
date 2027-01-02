@@ -13,8 +13,15 @@ import { ICONS, icon, picture, press, toast } from "./live-tools.mjs";
 import { action, arrange, cellName, color, el, input, reword, tr, view } from "./live-view.mjs";
 
 /** `actor` is whom the request is meant for. The server refuses it if somebody else is signed in. */
-const request=(path,body,signal,actor)=>fetch(path,{method:body?"POST":"GET",headers:{"content-type":"application/json",...actor && {"live-actor":actor}},
-  body:body?JSON.stringify(body):undefined,signal,credentials:"same-origin",cache:"no-store",redirect:"error"});
+const request=(path,body,signal,actor)=>timely(fetch(path,{method:body?"POST":"GET",headers:{"content-type":"application/json",...actor && {"live-actor":actor}},
+  body:body?JSON.stringify(body):undefined,signal,credentials:"same-origin",cache:"no-store",redirect:"error"}),signal);
+/** Some browsers call it an abort when the time was up. The signal knows which of the two it was. */
+const timely=(work,signal)=>work.catch(error=>{ throw signal?.aborted?signal.reason:error; });
+/** Another document has taken the place of the one that this was about. Nobody has to hear of that. It has a name
+    of its own, because a request that broke off can be called an abort too, and has to be told. */
+class Superseded extends Error {}
+/** Whoever closes the window for a file has changed their mind. */
+const silent=error=>error instanceof Superseded || error.name==="AbortError";
 /** Refusals that say more than their number. */
 const WORDED={issuer:"issuer",mfa:"mfa",secret:"secret"};
 async function api(path,body,signal,actor) {
@@ -23,7 +30,7 @@ async function api(path,body,signal,actor) {
     const {error:reason,field}=await response.json().catch(()=>null)??{};
     throw Object.assign(Error(Object.hasOwn(WORDED,reason)?WORDED[reason]:String(response.status)),{reason,field,actor:response.headers.get("live-actor")});
   }
-  return response.json();
+  return timely(response.json(),signal);
 }
 /** What may be needed to sign out or to come back is not waited for without an end. */
 const roomInfo=(id,actor)=>api("/v1/live/"+id+"/room",undefined,AbortSignal.timeout(20000),actor);
@@ -353,17 +360,19 @@ export function mount({loro,wasm,recovery},launch) {
     named.line.data="";
     if(!named.out) named.part.replaceChildren();
   }
-  /** `basis` tells who is here when this is tried, if that is known. A refusal is about them. */
+  /** `basis` tells who is here when this is tried, if that is known. A refusal is about them. What may ask only
+      later, as when a sign-out has to end first, gets `tried` and puts its answer there as `who`. */
   const run=(fn,basis)=>async()=>{
-    const look=looks, {visit}=turn, who=basis?.(look);
-    try { say(); await fn(); }
+    const look=looks, {visit}=turn, tried={who:basis?.(look)};
+    try { say(); await fn(tried); }
     catch(error) {
-      if(error.name==="AbortError") return;
+      if(silent(error)) return;
       const {message:code}=error;
       if(code==="401") signed(false);
       if(code!=="403") return say(...why(error),...code==="401"?[signin]:[]);
-      const moved=look!==looks || visit.over, words=why(error).join(" "), line=document.createTextNode(moved?"":words);
-      if(moved && !who) return say(wrong("409"));
+      const {who}=tried, moved=look!==looks || visit.over, words=why(error).join(" "), line=document.createTextNode(moved?"":words);
+      // Nobody knows whom this was about, and somebody else may be here. The document has not changed either.
+      if(moved && !who) return say();
       say(line);
       named={line,words,part:el("span"),asked:0,basis:who,moved};
       message.append(named.part);
@@ -376,7 +385,7 @@ export function mount({loro,wasm,recovery},launch) {
   const runTool=fn=>async()=>{
     const asked=session, open=asked && !asked.over;
     try { await fn(); }
-    catch(error) { if(asked===session && !(open && asked.over) && error.name!=="AbortError") toast(panel,tr(...error.message==="404"?["This is not available for this document.","هذا غير متاح لهذا المستند."]:
+    catch(error) { if(asked===session && !(open && asked.over) && !silent(error)) toast(panel,tr(...error.message==="404"?["This is not available for this document.","هذا غير متاح لهذا المستند."]:
       WRONG[error.message]??["That did not work. Try again.","تعذّر إكمال الطلب. أعد المحاولة."])); }
   };
   const ctx={
@@ -401,6 +410,7 @@ export function mount({loro,wasm,recovery},launch) {
     vouch:loud=>vouch(loud),
     attest:room=>attest(room),
     outlasts:(...write)=>cells.outlasts(...write),
+    get frozen(){ return !!session?.frozen; },
     look(anchor) {
       // Also if it is selected again later: the question was about what was there when it was asked.
       if(JSON.stringify(anchor)!==JSON.stringify(session.at)) lapse();
@@ -832,7 +842,7 @@ export function mount({loro,wasm,recovery},launch) {
         status.textContent=tr("Copy saved","تم حفظ النسخة");
       }
       owner.dispose();
-      await join(owner.id).catch(error=>{ if(error.name!=="AbortError") again(owner.id,...why(error)); });
+      await join(owner.id).catch(error=>{ if(!(error instanceof Superseded)) again(owner.id,...why(error)); });
     }
     const confirmCopy=action(tr("I have the copy","لديّ النسخة"),attempt(mine=>finish(true,mine)));
     const save=action(tr("Save a separate copy","حفظ نسخة مستقلة"),attempt(async mine=>{
@@ -1811,7 +1821,7 @@ export function mount({loro,wasm,recovery},launch) {
   // Each opening has its number from the moment that somebody asked for it. `opened` is that of the document
   // that is there, and `going` has those that are not through.
   let begun=0, opened=0;
-  const going=new Set(), superseded=()=>new DOMException("","AbortError");
+  const going=new Set(), superseded=()=>new Superseded();
   function begins() {
     const goal={n:++begun};
     goal.done=new Promise(go=>{ goal.end=go; });
@@ -2159,7 +2169,7 @@ export function mount({loro,wasm,recovery},launch) {
           await join(id,undefined,undefined,goal);
         });
       } catch(error) {
-        if(error.name==="AbortError") return;
+        if(error instanceof Superseded) return;
         if(error.message==="401") signed(false);
         again(id,...why(error));
       } finally { busy=false; }
@@ -2456,7 +2466,7 @@ export function mount({loro,wasm,recovery},launch) {
       return async()=>{
         say(words);
         try { await join(back); }
-        catch(error) { if(error.name==="AbortError") return; /* Otherwise it is said below, with the way back. */ }
+        catch(error) { if(error instanceof Superseded) return; /* Otherwise it is said below, with the way back. */ }
         if(session===room) again(back,words); else say(words);
       };
     }
@@ -2721,9 +2731,9 @@ export function mount({loro,wasm,recovery},launch) {
   } else if(invited) {
     show();
     title.textContent=label();
-    let asker;
-    const enter=run(()=>inside(async goal=>{
-      const id=invited[1], before=asker.then(({subject})=>subject);
+    const enter=run(tried=>inside(async goal=>{
+      // Nothing is asked while another tab signs out. Each try has its own answer.
+      const id=invited[1], asker=tried.who=signedAs(), before=asker.then(({subject})=>subject);
       let store, pending=false;
       try {
         store=await previous(id);
@@ -2749,7 +2759,7 @@ export function mount({loro,wasm,recovery},launch) {
       }
       finally { store?.close(); }
       await join(id,info,before,goal);
-    }),()=>asker=signedAs());
+    }));
     content.append(action(tr("Try again","إعادة المحاولة"),enter));
     enter();
   } else open();
