@@ -3738,6 +3738,36 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(alice,dave);
   });
 
+  for(const lang of ["en","ar"]) await t.test("an account that has signed out is not named by an older answer, in "+lang,{timeout:60000},async t=>{
+    const {server,person,well}=await setup(t,browser), ar=lang==="ar";
+    const page=await person("alice",lang), out=button(page,ar?"تسجيل الخروج":"Sign out"), line=page.locator(".live-message");
+    await page.locator("#liveShare").click();
+    await out.waitFor();
+    await page.route("**/v1/live",route=>route.request().method()==="POST"?route.fulfill({status:403,json:{error:"denied"}}):route.fallback());
+    await page.evaluate(()=>{
+      const real=globalThis.fetch, state=globalThis as any;
+      globalThis.fetch=async(...request)=>{
+        if(String(request[0])!=="/v1/live" || (request[1]?.method??"GET")!=="GET") return real(...request);
+        globalThis.fetch=real;
+        const answer=await real(...request);
+        await new Promise<void>(go=>{ state.answer=go; });
+        return answer;
+      };
+    });
+    await button(page,ar?"بدء مستند فارغ":"Start an empty one").click();
+    await line.filter({hasText:ar?"لا تملك صلاحية الوصول إلى هذا المستند.":"You have no access to this document."}).waitFor();
+    await answerHeld(page);
+    await out.click();
+    await line.filter({hasText:ar?"سُجّل خروجك من مكتب في هذا المتصفح.":"You are signed out of Maktab in this browser."}).waitFor();
+    const said=await line.textContent();
+    await giveAnswer(page);
+    await page.evaluate(()=>new Promise(done=>setTimeout(done,100)));
+    assert.deepEqual([await line.textContent(),await line.locator("code").count(),await out.count()],[said,0,0]);
+    await page.locator('dialog a[href="/v1/live/login"]').waitFor();
+    assert.equal(server.rooms.size,0);
+    await well(page);
+  });
+
   await t.test("the panel follows the account, and nothing else begins while it signs out",{timeout:60000},async t=>{
     const {server,person,share,well}=await setup(t,browser);
     const page=await person("alice"), out=button(page,"Sign out"), signin=page.locator('dialog a[href="/v1/live/login"]');
