@@ -271,6 +271,7 @@ function sheet(ctx,busy) {
     const found=event.key==="Enter" && /^\s*([a-z]{1,3})(\d{1,7})\s*$/i.exec(where.value);
     if(!found) return;
     event.preventDefault();
+    commit();
     go(Number(found[2])-1,[...found[1].toUpperCase()].reduce((n,c)=>n*26+c.charCodeAt(0)-64,0)-1);
     grid.focus();
   });
@@ -279,7 +280,7 @@ function sheet(ctx,busy) {
   grid.addEventListener("keydown",event=>{
     const rtl=getComputedStyle(grid).direction==="rtl"?-1:1;
     const step={ArrowUp:[-1,0],ArrowDown:[1,0],ArrowLeft:[0,-rtl],ArrowRight:[0,rtl],PageUp:[-ROWS,0],PageDown:[ROWS,0],Enter:[0,0]}[event.key];
-    if(step){ event.preventDefault(); if(event.key==="Enter") value.focus(); else go(row+step[0],col+step[1]); return; }
+    if(step){ event.preventDefault(); if(event.key==="Enter") value.focus(); else { commit(); go(row+step[0],col+step[1]); } return; }
     if(!ctx.edits() || event.ctrlKey || event.metaKey || event.altKey) return;
     if(event.key==="Delete" || event.key==="Backspace"){ event.preventDefault(); if(at(row,col)) ctx.write(model=>model.set(id,{["c:"+row+":"+col]:null})); }
     // Typing starts the cell over, in the field above.
@@ -327,7 +328,7 @@ function sheet(ctx,busy) {
   return {root,editing:[name,more,drop],patch:draw,all:draw,own:[where,value],enter:commit,
     // The first character starts a cell over without an event, and no browser reports it as a change.
     typed:()=>typing && value.value!==at(row,col)?value:null,
-    show({target,start}){ if(ctx.node(target)){ id=target; go(...cellPlace(start)); grid.focus(); } },
+    show({target,start}){ if(ctx.node(target)){ commit(); id=target; go(...cellPlace(start)); grid.focus(); } },
     boxes:(target,start)=>target===id?[grid.querySelector('[data-cell="'+cellPlace(start).join(",")+'"]')].filter(Boolean):[]};
 }
 
@@ -563,7 +564,18 @@ export function view(ctx) {
   root.addEventListener("compositionend",({target})=>{ if(!single(target)) draft=null; });
   root.addEventListener("input",({target})=>{ if(single(target)) draft=target; });
   // Before the field itself hears of it, which may draw it again.
-  root.addEventListener("change",({target})=>{ draft=null; before=target.value; },true);
+  root.addEventListener("change",event=>{
+    const {target}=event;
+    // Some browsers report a change when the page is paused. Nobody has left the field, and nothing
+    // can be written now.
+    if(target.localName==="input" && target.closest("[inert]")) {
+      event.stopPropagation();
+      if(single(target)) draft=target;
+      return;
+    }
+    draft=null;
+    before=target.value;
+  },true);
   /** A browser that took the focus away in between may not report a change any more. */
   const settle=()=>{
     const field=draft;
