@@ -19,8 +19,8 @@ use crate::overlay::{is_rtl_text, Outcome, Reconciler};
 use crate::supervisor::MAX_UNDRAWN_EDITS;
 use maktab_protocol::web::frame::{
     marks, Caret, CaretAsk, CaretView, CellAt, Command, DocEdit, FormatPatch, MarkRun, Motion,
-    Point, SpanChange, SpanEdit, TextEdit, Trail, Typed, Unit, MAX_LIST_LEVEL, MAX_PARAGRAPH_BYTES,
-    MAX_TYPED_RUN_BYTES,
+    ParagraphFormat, ParagraphLook, Point, SpanChange, SpanEdit, TextEdit, Trail, Typed, Unit,
+    MAX_LIST_LEVEL, MAX_PARAGRAPH_BYTES, MAX_TYPED_RUN_BYTES,
 };
 use maktab_protocol::web::patch::{Affinity, Selection, TextPoint};
 use maktab_protocol::web::WebErrorCode;
@@ -51,6 +51,8 @@ pub enum Key {
     Indent,
     /// Shift+Tab: one list level up.
     Outdent,
+    /// Set every selected paragraph. A kind of list that all of them have goes again.
+    Paragraph(ParagraphFormat),
 }
 
 /// How a press of the pointer goes with the selection there is.
@@ -209,6 +211,10 @@ pub enum Notice {
     Rejected,
     /// Text over a whole table is not replaced.
     OverTable,
+    /// The selected paragraphs cannot be set this way, and none of them was.
+    Unset,
+    /// The selected paragraphs are set to this now.
+    Paragraph(ParagraphFormat),
     /// A character format, one of [`marks`], was switched on or off.
     Format { mark: u8, on: bool },
     /// Bold, italic and underline were all taken off.
@@ -289,6 +295,10 @@ pub struct RichDocument {
     anchor: Option<TextPoint>,
     /// The marks all of a selection over several paragraphs has.
     common: u8,
+    /// How the selected paragraphs are set, as the engine said last.
+    look: ParagraphLook,
+    /// The last edit sets paragraphs.
+    sets: bool,
     /// What the pointer took when it went down. A drag never selects less.
     base: Option<Selection>,
     trail: Trail,
@@ -321,6 +331,9 @@ pub struct RichDocument {
     epoch: u32,
     /// Edits sent and not yet acknowledged.
     unacked: u32,
+    /// How many of them go up to the last one that can move text. The ones behind it only
+    /// change how text looks.
+    unsettled: u32,
     /// The paragraph is unknown until the next caret arrives.
     settling: bool,
     /// The worker is restarting.
@@ -358,6 +371,9 @@ pub struct RichDocument {
     /// An edit was taken back or done again, or made where only the engine knows what
     /// comes of it. The engine says where that was.
     undone: bool,
+    /// What the engine was to say about an edit that a worker stopped on. It is asked once the
+    /// edit was sent again and is in.
+    lost: Option<Lost>,
     /// What is selected as the next edit is made. Taking that back selects it again.
     picked: Option<Selection>,
     /// Edits of a stopped worker wait for a decision. Until then no other can go.
@@ -385,6 +401,15 @@ pub struct RichDocument {
     late: Option<(String, String)>,
     /// Answers since the caret was asked for, while many edits are on their way.
     unshown: u32,
+}
+
+/// An edit that was on its way when the worker stopped, and where the caret goes after it.
+#[derive(Clone, Copy, Debug)]
+struct Lost {
+    undone: bool,
+    join_tail: Option<u32>,
+    /// It is on its way again.
+    sent: bool,
 }
 
 /// A format patch with one of bold, italic or underline set, or left alone.
@@ -448,6 +473,17 @@ fn is_space(text: &str) -> bool {
 pub fn only_history(commands: &[Command]) -> bool {
     let history = |command| matches!(bare(command), Command::Doc(DocEdit::Undo | DocEdit::Redo));
     !commands.is_empty() && commands.iter().all(history)
+}
+
+/// Whether an edit leaves all text where it was, so that places from before it are the same
+/// ones without it. New bullets and numbers count only once the engine tells of them.
+fn only_look(command: &Command) -> bool {
+    use SpanChange::{Clear, Format, Paragraph};
+    match bare(command) {
+        Command::Doc(DocEdit::Format { .. }) => true,
+        Command::Span(edit) => matches!(edit.change, Format(_) | Clear | Paragraph(_)),
+        _ => false,
+    }
 }
 
 /// Whether the first of these edits goes on with a long text whose start is in already.
@@ -609,6 +645,11 @@ impl RichDocument {
         self.list
     }
 
+    /// How the selected paragraphs are set.
+    pub fn paragraph_look(&self) -> ParagraphLook {
+        self.look
+    }
+
     /// The time now, in milliseconds. A pause ends a typing run.
     pub fn tick(&mut self, now_ms: u64) {
         self.now = now_ms;
@@ -674,6 +715,7 @@ impl RichDocument {
         self.anchor = None;
         self.beside = false;
         self.undone = false;
+        self.lost = None;
         self.seek = 0;
         self.join_tail = None;
         self.break_run();
@@ -1445,10 +1487,16 @@ impl RichDocument {
     /// engine has edits to do. What is typed meanwhile goes in after them.
     pub fn block(&mut self, drafts: bool, busy: bool) -> Step {
         let blocked = drafts || (self.blocked && busy);
+        if let Some(lost) = self.lost.as_mut().filter(|_| self.blocked && !drafts) {
+            lost.sent |= busy;
+        }
         if blocked == self.blocked {
             return Step::default();
         }
         self.blocked = blocked;
+        if !blocked {
+            self.found();
+        }
         if blocked || self.suspended || self.window.is_none() {
             return Step::render();
         }
@@ -1499,6 +1547,7 @@ impl RichDocument {
             trail,
             marks,
             rects,
+            look,
         } = view;
         let moved = self.moving.take().is_some();
         self.barred = false;
@@ -1559,6 +1608,8 @@ impl RichDocument {
         self.select = (at.min(from), at.max(from));
         self.anchor = ((anchor.block, anchor.byte) != (point.block, point.byte)).then_some(anchor);
         self.common = marks;
+        self.look = look.unwrap_or_default();
+        self.sets = false;
         self.rects = rects;
         if moved {
             self.trail = trail;
@@ -1674,6 +1725,7 @@ impl RichDocument {
         self.text.clear();
         self.runs.clear();
         self.list = None;
+        self.look = ParagraphLook::default();
         self.select = (0, 0);
     }
 
@@ -2281,9 +2333,12 @@ impl RichDocument {
 
     fn send(&mut self, commands: Vec<Command>) -> Vec<Intent> {
         let cell = self.cell;
-        self.unacked = self
-            .unacked
-            .saturating_add(u32::try_from(commands.len()).unwrap_or(u32::MAX));
+        for command in &commands {
+            self.unacked = self.unacked.saturating_add(1);
+            if !only_look(command) {
+                self.unsettled = self.unacked;
+            }
+        }
         let command = |command: Command| match cell {
             Some(cell) if command.fits_in_cell() => Command::Within(cell, Box::new(command)),
             _ => command,
@@ -2456,6 +2511,32 @@ impl RichDocument {
         }
     }
 
+    /// Set the selected paragraphs, or the one the caret is in. The engine says what they
+    /// read like then, and where the selection is beside new numbers.
+    fn set_paragraphs(&mut self, format: ParagraphFormat) -> Step {
+        let listed = matches!(format, ParagraphFormat::Bullets | ParagraphFormat::Numbers);
+        let format = if listed && self.look.has(format) == Some(true) {
+            ParagraphFormat::NoList
+        } else {
+            format
+        };
+        let (from, to) = self.ends();
+        self.picked = self.picked();
+        self.epoch = self.epoch.wrapping_add(1);
+        self.unsure();
+        self.sets = true;
+        Step {
+            intents: self.send(vec![Command::Span(SpanEdit {
+                from,
+                to,
+                change: SpanChange::Paragraph(format),
+            })]),
+            render: true,
+            notice: Some(Notice::Paragraph(format)),
+            ..Step::handled()
+        }
+    }
+
     /// Put the paragraph at a list level, or take it out of its list. The engine
     /// numbers the list again, so the paragraph is read again: the caret stays
     /// in the text where it was, whatever its marker now reads.
@@ -2566,6 +2647,7 @@ impl RichDocument {
             Key::Undo => self.undo(),
             Key::Redo => self.redo(),
             Key::Clear => self.clear(),
+            Key::Paragraph(format) => self.set_paragraphs(format),
             Key::Enter if !collapsed => self.insert("\n"),
             Key::Backspace | Key::Delete if wide => self.insert(""),
             // Enter in an empty list item, or Backspace at the start of one, ends the
@@ -2687,6 +2769,11 @@ impl RichDocument {
     /// because every edit moves the lines under it.
     pub fn advanced(&mut self, idle: bool) -> Step {
         self.typing.pop_front();
+        self.unsettled = if idle {
+            0
+        } else {
+            self.unsettled.saturating_sub(1)
+        };
         if !idle {
             self.unacked = self.unacked.saturating_sub(1).max(1);
             // The next edit is with the engine already: the caret goes with it.
@@ -2707,6 +2794,11 @@ impl RichDocument {
             });
         }
         self.unacked = 0;
+        if let Some(lost) = self.lost.as_mut() {
+            // No other edit is made before that one is in, so it is the one.
+            lost.sent = true;
+            self.found();
+        }
         self.unshown = 0;
         self.again = false;
         self.typing.clear();
@@ -2731,16 +2823,21 @@ impl RichDocument {
         // goes to the end of what is in, which the engine knows.
         let part = goes_on(lost);
         let untaken = (again || part || lost.len() > 1) && self.untaken(lost);
+        // What was selected to change its look still is, where it was.
+        let in_place = self.unsettled == 0 && lost.iter().all(only_look);
+        let selected = self.anchor.filter(|_| in_place);
         self.void();
+        self.anchor = selected;
         self.undone = part;
         // A row that is not added is not gone to.
         self.held
             .retain(|what| *what != Held::Move(Motion::NextCell, false));
         let over = std::mem::take(&mut self.over) && code == WebErrorCode::Unsupported;
+        let unset = std::mem::take(&mut self.sets) && code == WebErrorCode::Unsupported;
         // With nothing to take back or do again, the text and the caret are where they were:
         // behind what was typed before, also when the engine has not shown that yet.
         let history = only_history(lost);
-        if !history {
+        if !history && selected.is_none() {
             self.wanted = self.stable.or(self.wanted);
         }
         // In a paragraph that cannot be shown there is nothing to ask for.
@@ -2754,6 +2851,7 @@ impl RichDocument {
                 _ if untaken => Some(Notice::Untaken),
                 WebErrorCode::Conflict => None,
                 _ if over => Some(Notice::OverTable),
+                _ if unset => Some(Notice::Unset),
                 _ => Some(Notice::Rejected),
             },
             ..Step::default()
@@ -2829,12 +2927,17 @@ impl RichDocument {
         }
         let wanted = self.typing.back().copied();
         let typing = std::mem::take(&mut self.typing);
+        // The ones before them say where the text is, and the selection was made after those.
+        let unsettled = self.unsettled;
+        let selected = self.anchor.filter(|_| unsettled <= left);
         self.void();
         self.undone = goes_on(lost);
         self.typing = typing;
         self.unacked = left;
+        self.unsettled = unsettled.min(left);
         self.settling = true;
-        if !history {
+        self.anchor = selected;
+        if !history && selected.is_none() {
             self.wanted = wanted.or(self.stable).or(self.wanted);
         }
         Step {
@@ -2857,9 +2960,20 @@ impl RichDocument {
             })
     }
 
+    /// An edit that a worker stopped on is in now, or will never be: then the caret is where
+    /// it was before.
+    fn found(&mut self) {
+        if let Some(lost) = self.lost.take().filter(|lost| lost.sent) {
+            self.undone = lost.undone;
+            self.join_tail = lost.join_tail;
+            self.settling = self.window.is_some();
+        }
+    }
+
     /// What was on its way counts no more.
     fn void(&mut self) {
         self.unacked = 0;
+        self.unsettled = 0;
         self.typing.clear();
         self.break_run();
         self.join_tail = None;
@@ -2869,6 +2983,7 @@ impl RichDocument {
         self.moving = None;
         self.tabbed = false;
         self.undone = false;
+        self.lost = None;
         self.epoch = self.epoch.wrapping_add(1);
     }
 
@@ -2885,7 +3000,29 @@ impl RichDocument {
             self.uncopied();
         }
         let (seek, anchor, moving) = (self.seek, self.anchor, self.moving.take());
+        let (undone, join_tail, before) = (self.undone, self.join_tail, self.lost);
+        let all_in = self.unacked == 0;
+        // What was selected still is, also when edits that only change its look are lost.
+        let selected = anchor.filter(|_| self.unsettled == 0);
         self.void();
+        self.anchor = selected;
+        if all_in {
+            // The next worker does every edit again and has the same to say about the last one.
+            (self.undone, self.join_tail) = (undone, join_tail);
+            self.lost = before;
+        } else if undone || join_tail.is_some() {
+            // The engine has no such edit. What it would say is about the one before it.
+            self.lost = Some(Lost {
+                undone,
+                join_tail,
+                sent: false,
+            });
+        } else {
+            self.lost = before;
+        }
+        if let Some(lost) = self.lost.as_mut() {
+            lost.sent = false;
+        }
         if let Some(what) = moving {
             // Never answered: it is done again before what was typed after it.
             self.anchor = anchor;

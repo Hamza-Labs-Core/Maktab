@@ -12,6 +12,23 @@
     0x0a, 0x05, 0x01, 0x03, 0x00, 0x00, 0x0b, // body: unreachable
   ]))).exports.t;
   const channel = new BroadcastChannel("__TRAP_CHANNEL__");
-  channel.addEventListener("message", () => trap());
+  // Sent "applied", it traps once the next edit is in. Nothing it is asked after that is
+  // answered, so the shell knows of the edit and not where it put the caret.
+  let armed = false, dead = false;
+  const post = self.postMessage.bind(self);
+  self.postMessage = (message, ...rest) => {
+    if (dead) return;
+    // Behind version, session, generation, request, revision and view: the kind of the answer.
+    const applied = armed && message?.header instanceof ArrayBuffer && new Uint8Array(message.header)[34] === 5;
+    post(message, ...rest);
+    if (applied) {
+      dead = true;
+      setTimeout(trap);
+    }
+  };
+  channel.addEventListener("message", ({ data }) => {
+    if (data === "applied") armed = true;
+    else trap();
+  });
   self.__maktabTrapChannel = channel;
 }

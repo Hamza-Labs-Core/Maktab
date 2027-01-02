@@ -93,7 +93,7 @@ pub enum IdentityRevocation {
         binding_ver: u64,
         enabled: bool,
     },
-    /// Restore only. Neither an organization binding nor a membership change.
+    /// Private PostgreSQL removal and replay only. Never an application revocation.
     RegionalBinding(RegionalBindingRemoval),
     /// One native sign-in (grant family) ended: native sign-out, a reused refresh secret,
     /// or a failed live recheck.

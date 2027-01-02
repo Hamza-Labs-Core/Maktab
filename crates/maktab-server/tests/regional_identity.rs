@@ -139,12 +139,16 @@ fn regional_pairs_are_scoped_to_one_host_issuer_and_client() {
         }
         assert_eq!(f.idp.request_count(), 0);
         let identity = f.verify(&id, &access).unwrap();
-        assert_eq!(identity.registration, registration);
-        assert_eq!(identity.subject.as_str(), SUBJECT);
-        assert_eq!(identity.auth_user_id.expose(), USER);
+        assert!(identity.current_at(NOW));
+        assert!(!identity.current_at(NOW.minus(1)));
+        assert!(!identity.current_at(NOW.plus(300)));
+        assert_eq!(identity.registration(), registration);
+        assert_eq!(identity.subject().as_str(), SUBJECT);
+        assert_eq!(identity.auth_user_id().expose(), USER);
         let debug = format!(
             "{identity:?} {:?} {:?}",
-            identity.subject, identity.auth_user_id
+            identity.subject(),
+            identity.auth_user_id()
         );
         for value in [
             SUBJECT,
@@ -455,12 +459,15 @@ fn independent_account_event_matches_the_auth_user_id_only() {
         let header = json!({"alg":"ES256", "kid": KID, "typ": "secevent+jwt"});
         let set = SecretString::new(sign_compact(&f.key, &header, &claims));
         let event = events.verify(&set, NOW).unwrap();
-        assert_eq!(event.registration, identity.registration);
-        assert_ne!(identity.subject.as_str(), identity.auth_user_id.expose());
+        assert_eq!(event.registration, identity.registration());
+        assert_ne!(
+            identity.subject().as_str(),
+            identity.auth_user_id().expose()
+        );
         assert_eq!(
             event.event,
             AccountEvent::Disabled {
-                auth_user_id: identity.auth_user_id,
+                auth_user_id: SecretString::new(identity.auth_user_id().expose()),
                 reason: DisableReason::Deleted
             }
         );

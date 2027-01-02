@@ -146,6 +146,26 @@ export function openDocument(): Buffer {
   ]);
 }
 
+const odf = (name: string) => `xmlns:${name}="urn:oasis:names:tc:opendocument:xmlns:${name}:1.0"`;
+
+/** An OpenDocument text that is a whole package, which is edited. */
+export function odt(lines: string[]): Buffer {
+  const head = '<?xml version="1.0" encoding="UTF-8"?>';
+  const spaces = `${["office", "text", "style"].map(odf).join(" ")} office:version="1.3"`;
+  const type = "application/vnd.oasis.opendocument.text";
+  const entry = (path: string, media: string) =>
+    `<manifest:file-entry manifest:full-path="${path}" manifest:media-type="${media}"/>`;
+  return zip([
+    ["mimetype", Buffer.from(type)],
+    ["META-INF/manifest.xml", Buffer.from(`${head}<manifest:manifest ${odf("manifest")} manifest:version="1.3">` +
+      entry("/", type) + entry("content.xml", "text/xml") + entry("styles.xml", "text/xml") + "</manifest:manifest>")],
+    ["styles.xml", Buffer.from(`${head}<office:document-styles ${spaces}/>`)],
+    ["content.xml", Buffer.from(`${head}<office:document-content ${spaces}><office:body><office:text>` +
+      lines.map(line => `<text:p>${escapeXml(line)}</text:p>`).join("") +
+      "</office:text></office:body></office:document-content>")],
+  ]);
+}
+
 /**
  * The staged gateway behind a local transport. Each name in `traps` is given to one
  * worker generation, in order: posting to that channel makes that worker trap.
@@ -185,6 +205,11 @@ export function trap(page: Page, channel: string) {
   return page.evaluate(name => new BroadcastChannel(name).postMessage(1), channel);
 }
 
+/** Make it trap once the next edit is in, before it says where the caret is then. */
+export function trapAfterEdit(page: Page, channel: string) {
+  return page.evaluate(name => new BroadcastChannel(name).postMessage("applied"), channel);
+}
+
 export async function open(browser: Browser, origin: string) {
   const context = await browser.newContext({
     locale: "en-US", viewport: { width: 1440, height: 1100 }, reducedMotion: "reduce", acceptDownloads: true,
@@ -207,6 +232,20 @@ export async function openFile(page: Page, name: string, buffer: Buffer) {
 
 export async function closeDocument(page: Page) {
   await page.locator("#btnCloseDoc").click();
+  await page.locator("#btnOpenTop:focus").waitFor();
+}
+
+/**
+ * Close a document that was edited and saved as a download. The browser may not have kept that,
+ * so the page asks first, with the keyboard on the way back. Then the keyboard goes to Open.
+ */
+export async function discardDocument(page: Page) {
+  const asks = page.locator('.confirm-dialog[aria-labelledby="dirtyTitle"]');
+  await page.locator("#btnCloseDoc").click();
+  await asks.waitFor();
+  await asks.locator("#btnStay:focus").waitFor();
+  await asks.locator(".btn-primary").click();
+  await asks.waitFor({ state: "detached" });
   await page.locator("#btnOpenTop:focus").waitFor();
 }
 

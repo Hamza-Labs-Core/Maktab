@@ -19,9 +19,10 @@ use crate::compositor::{
 use crate::recovery::{recovery_for_worker, DocSource, Entry, Journal};
 use crate::small::SmallMap;
 use maktab_protocol::web::frame::{
-    check_attachment, release_tag, Attachment, Caps, CaretAsk, CaretRequest, CaretView, Command,
-    CommandFamily, DocEdit, Envelope, FrameMeta, Meta, Op, Reply, Request, SpanChange, TextEdit,
-    Typed, Viewport, Window, MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
+    check_attachment, paragraphs_tag, release_tag, Attachment, Caps, CaretAsk, CaretRequest,
+    CaretView, Command, CommandFamily, DocEdit, Envelope, FrameMeta, Meta, Op, Reply, Request,
+    SpanChange, TextEdit, Typed, Viewport, Window, MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION,
+    WEB_RELEASE,
 };
 use maktab_protocol::web::line::{LineAsk, LineView};
 use maktab_protocol::web::pack::{FaceFamily, PackId, PackRef};
@@ -566,6 +567,11 @@ pub struct WorkerSupervisor {
     journal: Journal,
     ledger: FrameLedger,
     caps: Option<Caps>,
+    /// The worker was asked whether it sets paragraphs.
+    nosos_paragraphs_offered: bool,
+    /// The last worker that was asked does not set paragraphs. Until another one says that it
+    /// does, no edit that does is taken, also while a new worker starts.
+    nosos_paragraphs_missing: bool,
     meta: Option<Meta>,
     rev: u32,
     fingerprint: [u8; 32],
@@ -683,6 +689,15 @@ pub struct WorkerSupervisor {
     bold: Option<Rc<[u8]>>,
 }
 
+/// Whether an edit sets paragraphs, which not every worker of this release knows.
+fn sets_paragraphs(command: &Command) -> bool {
+    match command {
+        Command::Span(edit) => matches!(edit.change, SpanChange::Paragraph(_)),
+        Command::Within(_, command) | Command::Over(_, command) => sets_paragraphs(command),
+        _ => false,
+    }
+}
+
 impl WorkerSupervisor {
     /// `worker_path` and `packs` come from the validated pinned manifest. `session` is
     /// a random nonce for this document session. `bitmap` is the shell realm's own
@@ -708,6 +723,8 @@ impl WorkerSupervisor {
             journal: Journal::default(),
             ledger: FrameLedger::default(),
             caps: None,
+            nosos_paragraphs_offered: false,
+            nosos_paragraphs_missing: false,
             meta: None,
             rev: 0,
             fingerprint: [0; 32],
@@ -1004,16 +1021,42 @@ impl WorkerSupervisor {
             return out;
         }
         self.stage = Stage::Handshaking;
+        self.hello(&mut out, self.engine == WebEngine::Nosos);
+        out
+    }
+
+    /// Greet the worker. `paragraphs` asks whether it sets paragraphs, which a worker of the
+    /// same release may not know.
+    fn hello(&mut self, out: &mut Vec<HostAction>, paragraphs: bool) {
+        self.nosos_paragraphs_offered = paragraphs;
+        let plain = release_tag(WEB_RELEASE);
         let hello = Request::Hello {
             engine: self.engine,
-            release: release_tag(WEB_RELEASE),
+            release: if paragraphs {
+                paragraphs_tag(plain)
+            } else {
+                plain
+            },
             bitmap: self.bitmap,
         };
         // The boot watchdog keeps running until `Ready` arrives.
-        if self.send(&mut out, hello, None, None).is_ok() {
+        if self.send(out, hello, None, None).is_ok() {
             self.pending.insert(self.next_request, Pending::Hello);
         }
-        out
+    }
+
+    /// Whether the worker sets paragraphs. Before the first one has answered that is supposed,
+    /// and after one that does not it is not, until another one says that it does.
+    pub fn sets_paragraphs(&self) -> bool {
+        self.engine == WebEngine::Nosos && !self.nosos_paragraphs_missing
+    }
+
+    /// Paragraphs were set in this document, or wait to be. A worker that does not know of it
+    /// cannot bring the document back.
+    fn has_set_paragraphs(&self) -> bool {
+        let done = self.journal.entries().iter().map(|entry| &entry.op);
+        let wait = self.drafts.iter().chain(&self.queued);
+        done.chain(wait).any(|op| sets_paragraphs(&op.command))
     }
 
     fn pack(&self, id: PackId) -> Option<PackRef> {
@@ -1497,7 +1540,9 @@ impl WorkerSupervisor {
             Command::Studio(edit) => edit.engine() == self.engine,
             _ => command.family() == family,
         };
-        if !commands.iter().all(fits) {
+        if !commands.iter().all(fits)
+            || (!self.sets_paragraphs() && commands.iter().any(sets_paragraphs))
+        {
             return Err(WebErrorCode::Unsupported);
         }
         if !matches!(self.stage, Stage::Ready | Stage::Replaying | Stage::Opening)
@@ -2941,6 +2986,18 @@ impl WorkerSupervisor {
         let request = envelope.request;
         match (pending, envelope.body) {
             (Pending::Hello, Reply::Ready(caps)) => self.on_ready(&mut out, request, caps),
+            (
+                Pending::Hello,
+                Reply::Failed {
+                    code: WebErrorCode::BadVersion,
+                    ..
+                },
+            ) if self.nosos_paragraphs_offered && !self.has_set_paragraphs() => {
+                // The same release from before paragraphs were set, or another one. The plain
+                // greeting tells them apart. From here on nothing that it cannot do is queued.
+                self.nosos_paragraphs_missing = true;
+                self.hello(&mut out, false);
+            }
             (Pending::Hello, Reply::Failed { code, .. }) => {
                 self.stop(&mut out, EngineStatus::Stopped(code));
             }
@@ -3538,8 +3595,21 @@ impl WorkerSupervisor {
     }
 
     fn on_ready(&mut self, out: &mut Vec<HostAction>, request: u32, caps: Caps) {
-        if caps.engine != self.engine || caps.release != release_tag(WEB_RELEASE) {
+        let plain = release_tag(WEB_RELEASE);
+        let asked = if self.nosos_paragraphs_offered {
+            paragraphs_tag(plain)
+        } else {
+            plain
+        };
+        if caps.engine != self.engine || caps.release != asked {
             // A skewed release never receives the document.
+            return self.stop(out, EngineStatus::Stopped(WebErrorCode::BadVersion));
+        }
+        self.nosos_paragraphs_missing =
+            self.engine == WebEngine::Nosos && !self.nosos_paragraphs_offered;
+        if self.nosos_paragraphs_missing && self.has_set_paragraphs() {
+            // It could not bring the document back, so it does not receive it. All edits are
+            // kept for a worker that can.
             return self.stop(out, EngineStatus::Stopped(WebErrorCode::BadVersion));
         }
         self.caps = Some(caps);

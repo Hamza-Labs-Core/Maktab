@@ -33,7 +33,9 @@ mod wired {
     use leptos::ev;
     use leptos::html::{Div, Textarea};
     use leptos::prelude::*;
-    use maktab_protocol::web::frame::{CaretAsk, CaretRequest, CaretView, Point, Unit};
+    use maktab_protocol::web::frame::{
+        CaretAsk, CaretRequest, CaretView, ParagraphLook, Point, Unit,
+    };
     use maktab_protocol::web::patch::Selection;
     use maktab_protocol::web::WebErrorCode;
     use std::time::Duration;
@@ -336,6 +338,8 @@ mod wired {
         /// Bold, italic and underline of the selection, as marks: what the toolbar
         /// shows pressed.
         pub pressed: RwSignal<u8>,
+        /// How the selected paragraphs are set, which the toolbar shows too.
+        pub look: RwSignal<ParagraphLook>,
         /// A change said politely to a screen reader, such as "Bold on".
         pub said: RwSignal<String>,
     }
@@ -366,6 +370,7 @@ mod wired {
                 loose: RwSignal::new(false),
                 notice: RwSignal::new(None),
                 pressed: RwSignal::new(0),
+                look: RwSignal::new(ParagraphLook::default()),
                 said: RwSignal::new(String::new()),
             })))
         }
@@ -375,6 +380,10 @@ mod wired {
             let marks = self.doc.read_value().marks(self.selection());
             if self.pressed.get_untracked() != marks {
                 self.pressed.set(marks);
+            }
+            let look = self.doc.read_value().paragraph_look();
+            if self.look.get_untracked() != look {
+                self.look.set(look);
             }
         }
 
@@ -829,6 +838,7 @@ mod wired {
             self.loose.set(false);
             self.notice.set(None);
             self.pressed.set(0);
+            self.look.set(ParagraphLook::default());
             self.said.set(String::new());
             // On a phone the keys would stay up over a page nobody has tapped.
             if by_finger() && in_textbox() {

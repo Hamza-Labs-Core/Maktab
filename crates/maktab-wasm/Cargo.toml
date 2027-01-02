@@ -11,7 +11,7 @@ workspace = true
 # Exactly one engine feature is selected per wasm32 worker build. Unions are rejected
 # at compile time, so no worker can carry a sibling engine.
 [features]
-nosos = ["dep:nosos-core", "dep:nosos-render", "dep:nosos-text", "dep:maktab-kit", "dep:unicode-segmentation"]
+nosos = ["dep:nosos-core", "dep:nosos-render", "dep:nosos-text", "dep:maktab-kit", "dep:unicode-segmentation", "dep:unicode-bidi"]
 wathaeq = ["dep:wathaeq-core", "dep:wathaeq-render"]
 # Writing text needs shaping. Keep it out of the standard viewer worker.
 pdf-export = ["wathaeq", "dep:maktab-pdf"]
@@ -38,6 +38,10 @@ nosos-text = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "7191c674
 # one source of it only, and a commit in place of the tag would be another source.
 maktab-kit = { version = "=0.9.45", git = "https://github.com/Hamza-Labs-Core/Maktab-Kit", tag = "v0.9.45", default-features = false, features = ["caret"], optional = true }
 unicode-segmentation = { version = "1", optional = true }
+# The direction a paragraph has by its letters: the rules, and the copy of them, that the
+# Nosos engine lays lines out with. Its worker has the crate already, and only the table of
+# characters is asked for. tests/fonts.rs checks both.
+unicode-bidi = { version = "=0.3.18", default-features = false, features = ["hardcoded-data"], optional = true }
 maktab-protocol.workspace = true
 maktab-telemetry.workspace = true
 sha2 = { version = "0.10", default-features = false }

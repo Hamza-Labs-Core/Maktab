@@ -7,7 +7,7 @@
 use super::document::Notice;
 use crate::locale::{format_localized_count, Locale, LocaleStrings};
 use crate::overlay::is_rtl_text;
-use maktab_protocol::web::frame::{marks, CellAt};
+use maktab_protocol::web::frame::{marks, CellAt, ParagraphFormat};
 use maktab_protocol::web::patch::PatchStatus;
 use maktab_protocol::web::WebErrorCode;
 
@@ -171,8 +171,27 @@ pub fn is_other_room(before: f64, room: f64) -> bool {
     (before - room).abs() > 24.0
 }
 
+/// What a way to set paragraphs is called, on its button and when it was done.
+pub fn paragraph_name(format: ParagraphFormat, strings: &LocaleStrings) -> &str {
+    match format {
+        ParagraphFormat::Normal => &strings.rich_normal,
+        ParagraphFormat::Heading1 => &strings.rich_heading1,
+        ParagraphFormat::Heading2 => &strings.rich_heading2,
+        ParagraphFormat::Heading3 => &strings.rich_heading3,
+        ParagraphFormat::AlignStart => &strings.rich_align_start,
+        ParagraphFormat::AlignCenter => &strings.rich_align_center,
+        ParagraphFormat::AlignEnd => &strings.rich_align_end,
+        ParagraphFormat::Justify => &strings.rich_justify,
+        ParagraphFormat::Ltr => &strings.rich_ltr,
+        ParagraphFormat::Rtl => &strings.rich_rtl,
+        ParagraphFormat::Bullets => &strings.rich_bullets,
+        ParagraphFormat::Numbers => &strings.rich_numbers,
+        ParagraphFormat::NoList => &strings.rich_list_left,
+    }
+}
+
 /// What a screen reader says after a change the user cannot see from the text:
-/// a format switched, or a list level. Levels are counted from one, in the reader's
+/// a format switched, paragraphs set, or a list level. Levels are counted from one, in the reader's
 /// digits. Other notices are errors, shown and said by the shell.
 pub fn notice_text(notice: Notice, strings: &LocaleStrings, locale: Locale) -> Option<String> {
     Some(match notice {
@@ -196,7 +215,9 @@ pub fn notice_text(notice: Notice, strings: &LocaleStrings, locale: Locale) -> O
             &format_localized_count(locale, usize::from(level) + 1),
         ),
         Notice::List(None) => strings.rich_list_left.clone(),
-        Notice::Conflict
+        Notice::Paragraph(format) => paragraph_name(format, strings).to_owned(),
+        Notice::Unset
+        | Notice::Conflict
         | Notice::Full
         | Notice::TooLong
         | Notice::Rejected

@@ -618,6 +618,43 @@ fn the_kit_is_one_source_and_its_tag_the_commit_it_was() {
     );
 }
 
+/// The crate nosos-text finds the direction of a paragraph with.
+const BIDI_VERSION: &str = "0.3.18";
+
+/// The Nosos worker finds it with the very same copy, which the pinned engine brings in anyway.
+#[test]
+fn the_direction_rules_are_the_copy_the_pinned_engine_has() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let Ok(lock) = std::fs::read_to_string(root.join("../../Cargo.lock")) else {
+        return;
+    };
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let engine = manifest
+        .lines()
+        .find(|line| line.starts_with("nosos-text = "))
+        .and_then(|line| line.split("rev = \"").nth(1)?.split('"').next())
+        .unwrap();
+    let packages = |name: &str| -> Vec<&str> {
+        let name = format!("name = \"{name}\"");
+        lock.split("[[package]]")
+            .filter(|package| package.lines().any(|line| line == name))
+            .collect()
+    };
+    let copies = packages("unicode-bidi");
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    let version = format!("version = \"{BIDI_VERSION}\"");
+    assert!(copies[0].lines().any(|line| line == version), "{copies:?}");
+    let pinned: Vec<&str> = packages("nosos-text")
+        .into_iter()
+        .filter(|package| package.contains(&format!("#{engine}\"")))
+        .collect();
+    assert_eq!(pinned.len(), 1, "{pinned:?}");
+    assert!(
+        pinned[0].lines().any(|line| line == " \"unicode-bidi\","),
+        "{pinned:?}"
+    );
+}
+
 #[test]
 fn worker_sources_respect_the_platform_guardrails() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -633,6 +670,7 @@ fn worker_sources_respect_the_platform_guardrails() {
     let mut rosoom_crates = 0;
     let mut shara2e7_crates = 0;
     let mut kit_crates = 0;
+    let mut bidi_crates = 0;
     for line in manifest.lines() {
         if line.starts_with("nosos-") {
             engine_crates.push(line.split([' ', '=']).next().unwrap_or_default());
@@ -653,9 +691,17 @@ fn worker_sources_respect_the_platform_guardrails() {
             );
             revs.extend(rev);
         } else if line.starts_with("nosos = [") {
+            // The two Unicode crates are ones nosos-text already depends on, at the same
+            // versions, so the engine's dependency tree is unchanged. Nothing else may join.
             assert_eq!(
                 line,
-                "nosos = [\"dep:nosos-core\", \"dep:nosos-render\", \"dep:nosos-text\", \"dep:maktab-kit\", \"dep:unicode-segmentation\"]"
+                "nosos = [\"dep:nosos-core\", \"dep:nosos-render\", \"dep:nosos-text\", \"dep:maktab-kit\", \"dep:unicode-segmentation\", \"dep:unicode-bidi\"]"
+            );
+        } else if line.starts_with("unicode-bidi") {
+            bidi_crates += 1;
+            assert_eq!(
+                line,
+                format!("unicode-bidi = {{ version = \"={BIDI_VERSION}\", default-features = false, features = [\"hardcoded-data\"], optional = true }}")
             );
         } else if line.starts_with("maktab-kit") {
             // The desktop apps' own rules for the caret, which need no toolkit and no
@@ -783,6 +829,9 @@ fn worker_sources_respect_the_platform_guardrails() {
     assert_eq!(rosoom_crates, 2);
     assert_eq!(shara2e7_crates, 2);
     assert_eq!(kit_crates, 1);
+    assert_eq!(bidi_crates, 1);
+    // The feature of the Nosos worker is the only one that brings it in.
+    assert!(!rest.contains("unicode-bidi"), "{rest}");
 
     let mut source_files = Vec::new();
     let mut stack = vec![root.join("src"), root.join("js")];
@@ -905,7 +954,7 @@ fn worker_sources_respect_the_platform_guardrails() {
             }
         }
         if !is_nosos_file(path) {
-            for shared in ["maktab-kit", "maktab_kit"] {
+            for shared in ["maktab-kit", "maktab_kit", "unicode-bidi", "unicode_bidi"] {
                 assert!(
                     !text.contains(shared),
                     "non-nosos worker source {} contains {shared}",

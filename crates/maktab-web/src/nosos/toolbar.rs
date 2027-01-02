@@ -4,12 +4,14 @@
 //! selection of the caret overlay and hands focus back to it.
 
 use super::document::Key;
+use super::semantics::paragraph_name;
 use super::RichEditor;
+use crate::icons;
 use crate::locale::LocaleStrings;
 use crate::worker_host::EngineView;
 use leptos::html::Div;
 use leptos::prelude::*;
-use maktab_protocol::web::frame::marks;
+use maktab_protocol::web::frame::{marks, ParagraphFormat};
 use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::JsCast;
 use web_sys::{Element, Event, EventTarget, HtmlElement, KeyboardEvent, MouseEvent};
@@ -152,6 +154,43 @@ fn set_text(el: &Element, text: &str) {
     }
 }
 
+/// The buttons that set paragraphs: what they do, their id and what is on them.
+const SETS: [(ParagraphFormat, &str, &str); 12] = [
+    (ParagraphFormat::Normal, "richNormal", "\u{b6}"),
+    (ParagraphFormat::Heading1, "richHeading1", "H1"),
+    (ParagraphFormat::Heading2, "richHeading2", "H2"),
+    (ParagraphFormat::Heading3, "richHeading3", "H3"),
+    (
+        ParagraphFormat::AlignStart,
+        "richAlignStart",
+        icons::ALIGN_LEFT,
+    ),
+    (
+        ParagraphFormat::AlignCenter,
+        "richAlignCenter",
+        icons::ALIGN_CENTER,
+    ),
+    (
+        ParagraphFormat::AlignEnd,
+        "richAlignEnd",
+        icons::ALIGN_RIGHT,
+    ),
+    (ParagraphFormat::Justify, "richJustify", icons::JUSTIFY),
+    (ParagraphFormat::Ltr, "richLtr", icons::LEFT_TO_RIGHT),
+    (ParagraphFormat::Rtl, "richRtl", icons::RIGHT_TO_LEFT),
+    (ParagraphFormat::Bullets, "richBullets", icons::BULLETS),
+    (ParagraphFormat::Numbers, "richNumbers", icons::NUMBERS),
+];
+
+/// What `aria-pressed` says. Nothing known is some of the selection.
+fn pressed(on: Option<bool>) -> &'static str {
+    match on {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "mixed",
+    }
+}
+
 #[component]
 pub fn RichToolbar(
     editor: RichEditor,
@@ -160,6 +199,8 @@ pub fn RichToolbar(
 ) -> impl IntoView {
     let wrap = NodeRef::<Div>::new();
     let listeners = StoredValue::new_local(Listeners::default());
+    // The view changes with every picture, and this hardly ever.
+    let paragraphs = Memo::new(move |_| view.with(|view| view.paragraphs));
 
     on_cleanup(move || {
         listeners.update_value(Listeners::clear);
@@ -256,6 +297,16 @@ pub fn RichToolbar(
             None,
             Box::new(move || editor.tool(Key::Clear)),
         );
+        let sets = SETS.map(|(format, id, _)| {
+            mk_btn(
+                &mut bag,
+                "btn rich-btn",
+                id,
+                "-1",
+                None,
+                Box::new(move || editor.tool(Key::Paragraph(format))),
+            )
+        });
         let undo = mk_btn(
             &mut bag,
             "btn rich-btn",
@@ -282,7 +333,8 @@ pub fn RichToolbar(
             Box::new(move || editor.zoom()),
         );
 
-        for b in [&bold, &italic, &underline, &clear, &undo, &redo, &zoom] {
+        let around = [&bold, &italic, &underline, &clear];
+        for b in around.into_iter().chain(&sets).chain([&undo, &redo, &zoom]) {
             crate::scene_views::with_tip(&d, &bar, b);
         }
 
@@ -304,9 +356,9 @@ pub fn RichToolbar(
             let (narrow, moved) = fit.get();
             strings.with(|s| {
                 let (glyph, label) = if moved {
-                    (crate::icons::FIT_PAGE, &s.rich_fit)
+                    (icons::FIT_PAGE, &s.rich_fit)
                 } else {
-                    (crate::icons::ZOOM_IN, &s.rich_larger)
+                    (icons::ZOOM_IN, &s.rich_larger)
                 };
                 crate::scene_views::dress(&zoom, glyph, label);
             });
@@ -334,39 +386,26 @@ pub fn RichToolbar(
                 (&italic, &s.rich_italic, "I"),
                 (&underline, &s.rich_underline, "U"),
                 (&clear, &s.rich_clear_format, "Tx"),
-                (&undo, &s.rich_undo, crate::icons::UNDO),
-                (&redo, &s.rich_redo, crate::icons::REDO),
+                (&undo, &s.rich_undo, icons::UNDO),
+                (&redo, &s.rich_redo, icons::REDO),
             ] {
                 crate::scene_views::dress(b, glyph, label);
                 set_flag(b, "disabled", idle);
             }
-            attr(
-                &bold,
-                "aria-pressed",
-                if p & marks::BOLD != 0 {
-                    "true"
-                } else {
-                    "false"
-                },
-            );
-            attr(
-                &italic,
-                "aria-pressed",
-                if p & marks::ITALIC != 0 {
-                    "true"
-                } else {
-                    "false"
-                },
-            );
-            attr(
-                &underline,
-                "aria-pressed",
-                if p & marks::UNDERLINE != 0 {
-                    "true"
-                } else {
-                    "false"
-                },
-            );
+            for (b, mark) in [
+                (&bold, marks::BOLD),
+                (&italic, marks::ITALIC),
+                (&underline, marks::UNDERLINE),
+            ] {
+                attr(b, "aria-pressed", pressed(Some(p & mark != 0)));
+            }
+            let look = editor.look.get();
+            let sets_them = paragraphs.get();
+            for (b, (format, _, glyph)) in sets.iter().zip(SETS) {
+                crate::scene_views::dress(b, glyph, paragraph_name(format, &s));
+                set_flag(b, "disabled", idle || !sets_them);
+                attr(b, "aria-pressed", pressed(look.has(format)));
+            }
             set_text(&announce, &editor.said.get());
             if !editor.composing.get() {
                 keep_stop(&bar);

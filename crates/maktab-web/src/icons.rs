@@ -266,8 +266,25 @@ pub const AUTO: &str = icon!(
 pub const SELECT_SEVERAL: &str =
     icon!(r#"<path d="M3 3h11v11H3zM18 9h3v12H9v-3M6 8.5l2 2 3.5-4"/>"#);
 
+/// Text that runs from left to right: a paragraph mark over an arrow.
+pub const LEFT_TO_RIGHT: &str =
+    icon!(r#"<path d="M17 4H9.5a3.5 3.5 0 0 0 0 7H11M11 4v11M15 4v11M4 19h16M17 16l3 3-3 3"/>"#);
+
+/// Text that runs from right to left.
+pub const RIGHT_TO_LEFT: &str =
+    icon!(r#"<path d="M17 4H9.5a3.5 3.5 0 0 0 0 7H11M11 4v11M15 4v11M4 19h16M7 16l-3 3 3 3"/>"#);
+
+/// Lines with a dot before each.
+pub const BULLETS: &str =
+    icon!(r#"<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>"#);
+
+/// Lines with a number before each.
+pub const NUMBERS: &str = icon!(
+    r#"<path d="M11 6h9M11 12h9M11 18h9M4 5l1.5-1v5M4 14.5c1-1.5 3-1 3 .2C7 16 4 17.5 4 19h3"/>"#
+);
+
 /// Every icon, for tests that check the set stays well-formed.
-pub const ALL: [&str; 62] = [
+pub const ALL: [&str; 66] = [
     AUTO,
     SELECT_SEVERAL,
     DASHED,
@@ -330,6 +347,10 @@ pub const ALL: [&str; 62] = [
     ALIGN_RIGHT,
     JUSTIFY,
     NONE,
+    LEFT_TO_RIGHT,
+    RIGHT_TO_LEFT,
+    BULLETS,
+    NUMBERS,
 ];
 
 /// Add: a plus sign.
