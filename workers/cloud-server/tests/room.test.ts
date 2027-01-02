@@ -1342,7 +1342,7 @@ function aged(journal:any) {
 
 for(const [later,closed,older] of [[null,false],[null,true],["=7",false],["=7",true],["=7",true,true]] as [string|null,boolean,boolean?][]) test("two devices of one account that take the same number put both cells right, "+(closed?"also if one of them was closed meanwhile":"while both are there")+(later?", and what was written on top goes on top of its own":"")+(older?", also if an older version has left it":""),async t=>{
   const {net,cells,target,journals,second,held}=await colliding(t);
-
+  if(later) {
     second.edit((m:any)=>m.set(target,{[cells[1]]:later}));
     await net.settle(()=>!second.unsaved && second.outbox.length===2);
   }
