@@ -2,11 +2,12 @@
 
 use super::{apply, begin, unavailable, PgIdentityRestore, BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL};
 use crate::auth::ledger::{
-    IdentityLedgerEntry, IdentityRecorder, IdentityRevocation, RegionalBindingRemoval,
-    RegionalBindingScope,
+    validate_regional_history, IdentityLedgerEntry, IdentityRecorder, IdentityRevocation,
+    RegionalBindingRemoval, RegionalBindingScope,
 };
 use crate::auth::regional_identity::VerifiedRegionalIdentity;
 use crate::auth::store::StoreError;
+use crate::auth::MemberStatus;
 use crate::clock::Clock;
 use maktab_crypto::OsRandom;
 use maktab_protocol::auth::{registered_client, ClientId, Issuer, RegisteredClient, UnixTime};
@@ -18,7 +19,213 @@ use uuid::Uuid;
 
 const UNAVAILABLE: StoreError = StoreError::Unavailable;
 
+pub(super) fn transition(
+    tx: &mut Transaction<'_>,
+    tenant: TenantId,
+    actor: ActorId,
+    tenure: Uuid,
+    status: MemberStatus,
+    applied: bool,
+) -> Result<(), StoreError> {
+    let valid: bool = tx
+        .query_one(
+            "SELECT public.auth_org_transition($1,$2,$3,$4,$5)",
+            &[&tenant.0, &actor.0, &tenure, &status.as_str(), &applied],
+        )
+        .map_err(unavailable)?
+        .get(0);
+    valid.then_some(()).ok_or(UNAVAILABLE)
+}
+
 impl PgIdentityRestore {
+    // Acquire the restore lock before the listing, even during fenced replay.
+    // Only replay may consume an unapplied suffix. No cursor advances here.
+    pub(super) fn regional_history(
+        &self,
+        tx: &mut Transaction<'_>,
+        tenant: TenantId,
+        replay: bool,
+    ) -> Result<Vec<IdentityLedgerEntry>, StoreError> {
+        let RegionalBindingScope::SingleTenant {
+            tenant: org,
+            client,
+        } = self.ledger.regional_binding_scope()
+        else {
+            return Err(UNAVAILABLE);
+        };
+        if org != tenant
+            || tenant.0.is_nil()
+            || self.ledger.region() != self.region
+            || registered_client(client.environment, self.region) != Some(client)
+            || !self.ledger.requires_full_replay()
+            || !self.ledger.supports_regional_bindings()
+        {
+            return Err(UNAVAILABLE);
+        }
+        let ready: bool = tx
+            .query_one("SELECT public.auth_restore_advance(NULL)", &[])
+            .map_err(unavailable)?
+            .get(0);
+        if !ready && !replay {
+            return Err(UNAVAILABLE);
+        }
+        let history = self.ledger.read_all()?;
+        validate_regional_history(&history, tenant, client)?;
+        let ids: Vec<_> = history.iter().map(|entry| entry.entry_id).collect();
+        let applied = Self::applied(tx, &ids)?;
+        if !replay && applied.len() != ids.len() {
+            return Err(UNAVAILABLE);
+        }
+        let mut members = Vec::new();
+        let mut removed = Vec::new();
+        let mut newest = 0_i64;
+        let mut disabled = 0_i64;
+        for entry in &history {
+            let done = applied.contains(&entry.entry_id);
+            match &entry.revocation {
+                IdentityRevocation::RegionalMember {
+                    actor,
+                    tenure,
+                    sequence,
+                    ..
+                } => {
+                    members.push((*sequence, actor.0, *tenure, done));
+                }
+                IdentityRevocation::RegionalBinding(prior) if done => {
+                    removed.push(prior.enrollment_id)
+                }
+                IdentityRevocation::Binding {
+                    binding_ver,
+                    enabled,
+                    ..
+                } if done => {
+                    let version = i64::try_from(*binding_ver).map_err(unavailable)?;
+                    newest = newest.max(version);
+                    if !enabled {
+                        disabled = disabled.max(version);
+                    }
+                }
+                _ => {}
+            }
+        }
+        members.sort_unstable_by_key(|m| m.0);
+        let mut revoked = Vec::new();
+        let mut pending_actors = Vec::new();
+        let mut pending_tenures = Vec::new();
+        for (_, actor, tenure, done) in members {
+            if done {
+                if !pending_actors.is_empty() {
+                    return Err(UNAVAILABLE);
+                }
+                revoked.push(tenure);
+            } else {
+                pending_actors.push(actor);
+                pending_tenures.push(tenure);
+            }
+        }
+        let covered: bool = tx
+            .query_one(
+                "SELECT public.auth_lock_org_history($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
+                &[
+                    &tenant.0,
+                    &self.region.as_str(),
+                    &client.environment.as_str(),
+                    &client.issuer,
+                    &client.client_id,
+                    &ids,
+                    &revoked,
+                    &pending_actors,
+                    &pending_tenures,
+                    &removed,
+                    &newest,
+                    &disabled,
+                ],
+            )
+            .map_err(unavailable)?
+            .get(0);
+        covered.then_some(history).ok_or(UNAVAILABLE)
+    }
+
+    /// End one independently authorized organization tenure during exclusive
+    /// offline maintenance. After an ambiguous append run startup before retry.
+    pub fn revoke_org_membership(
+        &self,
+        tenant: TenantId,
+        actor: ActorId,
+        tenure: Uuid,
+        status: MemberStatus,
+        now: UnixTime,
+    ) -> Result<(), StoreError> {
+        if actor.0.is_nil() || tenure.is_nil() || status == MemberStatus::Active {
+            return Err(UNAVAILABLE);
+        }
+        let mut connection = self.client();
+        let mut tx = begin(&mut connection, BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL)?;
+        let history = self.regional_history(&mut tx, tenant, false)?;
+        let mut sequence = 1;
+        for entry in &history {
+            if let IdentityRevocation::RegionalMember {
+                actor: prior,
+                tenure: old,
+                status: target,
+                ..
+            } = entry.revocation
+            {
+                if old == tenure {
+                    if prior != actor || target != status {
+                        return Err(UNAVAILABLE);
+                    }
+                    transition(&mut tx, tenant, actor, tenure, status, true)?;
+                    return tx.commit().map_err(unavailable);
+                }
+                sequence += 1;
+            }
+        }
+        transition(&mut tx, tenant, actor, tenure, status, false)?;
+        let revocation = IdentityRevocation::RegionalMember {
+            tenant,
+            actor,
+            tenure,
+            status,
+            sequence,
+        };
+        self.append_and_apply(&mut tx, tenant, &history, revocation, now)?;
+        tx.commit().map_err(unavailable)
+    }
+
+    fn append_and_apply(
+        &self,
+        tx: &mut Transaction<'_>,
+        tenant: TenantId,
+        history: &[IdentityLedgerEntry],
+        revocation: IdentityRevocation,
+        now: UnixTime,
+    ) -> Result<(), StoreError> {
+        let recorder = IdentityRecorder::new(self.ledger.clone(), Arc::new(OsRandom));
+        let id = recorder.entry_id()?;
+        if !Self::applied(tx, &[id])?.is_empty() {
+            return Err(UNAVAILABLE);
+        }
+        recorder.append(id, revocation.clone(), now)?;
+        let confirmed = self.regional_history(tx, tenant, true)?;
+        let receipt = confirmed
+            .iter()
+            .find(|entry| entry.entry_id == id)
+            .ok_or(UNAVAILABLE)?;
+        if receipt.region != self.region
+            || receipt.revoked_at != now
+            || receipt.revocation != revocation
+            || !confirmed.iter().filter(|e| e.entry_id != id).eq(history)
+        {
+            return Err(UNAVAILABLE);
+        }
+        apply(tx, id, &revocation)?;
+        if self.regional_history(tx, tenant, false)? != confirmed {
+            return Err(UNAVAILABLE);
+        }
+        Ok(())
+    }
+
     fn regional_client(
         &self,
         tenant: TenantId,
@@ -59,19 +266,6 @@ impl PgIdentityRestore {
         }
         let mut connection = self.client();
         let mut tx = begin(&mut connection, BEGIN_IDENTITY_RESTORE_TRANSACTION_SQL)?;
-        // Serialize with removal and recovery without advancing the checkpoint.
-        // Read the histories only after acquiring the fence lock.
-        let ready: bool = tx
-            .query_one(
-                "SELECT current_setting('transaction_isolation') = 'read committed'
-                AND public.auth_restore_advance(NULL)",
-                &[],
-            )
-            .map_err(unavailable)?
-            .get(0);
-        if !ready {
-            return Err(UNAVAILABLE);
-        }
         let (newest, removed) = self.membership_history(&mut tx, tenant, client, binding_ver)?;
         tx.query_one(
             "SELECT pg_catalog.set_config('maktab.tenant_id', $1, true),
@@ -119,8 +313,7 @@ impl PgIdentityRestore {
         client: RegisteredClient,
         binding_ver: u64,
     ) -> Result<(i64, Vec<Uuid>), StoreError> {
-        let history = self.ledger.read_all().map_err(unavailable)?;
-        Self::require_applied(tx, &history)?;
+        let history = self.regional_history(tx, tenant, false)?;
         let mut newest = 0;
         let mut removed = Vec::new();
         for entry in history {
@@ -138,6 +331,7 @@ impl PgIdentityRestore {
                     }
                     newest = newest.max(i64::try_from(recorded).map_err(unavailable)?);
                 }
+                IdentityRevocation::RegionalMember { .. } => {}
                 IdentityRevocation::RegionalBinding(prior)
                     if prior.issuer.as_str() == client.issuer
                         && prior.client_id.as_str() == client.client_id =>
@@ -195,39 +389,20 @@ impl PgIdentityRestore {
             .map_err(unavailable)
         };
         let exists = present(&mut tx)?;
-        // Both histories must still be readable and fully replayed under
-        // the fence lock. After an ambiguous append run startup before retry.
-        let history = self.ledger.read_all()?;
-        let recorded = Self::already_removed(&mut tx, &history, &binding)?;
+        let history = self.regional_history(&mut tx, tenant, false)?;
+        let recorded = Self::already_removed(&history, &binding)?;
         if exists == recorded {
             // An unknown enrollment or a row resurrected despite an applied receipt.
             return Err(UNAVAILABLE);
         }
         if exists {
-            // Use the very same ledger the restore handle opened and checked.
-            let recorder = IdentityRecorder::new(self.ledger.clone(), Arc::new(OsRandom));
-            let revocation = IdentityRevocation::RegionalBinding(binding);
-            let id = recorder.entry_id()?;
-            if !Self::applied(&mut tx, &[id])?.is_empty() {
-                return Err(UNAVAILABLE);
-            }
-            recorder.append(id, revocation.clone(), now)?;
-            // A full replay must see exactly the previous history plus this
-            // receipt before the database can consume it. Writers are offline.
-            let mut confirmed = self.ledger.read_all()?;
-            let index = confirmed
-                .iter()
-                .position(|entry| entry.entry_id == id)
-                .ok_or(UNAVAILABLE)?;
-            let receipt = confirmed.remove(index);
-            if confirmed != history
-                || receipt.region != self.region
-                || receipt.revoked_at != now
-                || receipt.revocation != revocation
-            {
-                return Err(UNAVAILABLE);
-            }
-            apply(&mut tx, id, &revocation)?;
+            self.append_and_apply(
+                &mut tx,
+                tenant,
+                &history,
+                IdentityRevocation::RegionalBinding(binding),
+                now,
+            )?;
             if present(&mut tx)? {
                 return Err(UNAVAILABLE);
             }
@@ -235,23 +410,10 @@ impl PgIdentityRestore {
         tx.commit().map_err(unavailable)
     }
 
-    fn require_applied(
-        tx: &mut Transaction<'_>,
-        history: &[IdentityLedgerEntry],
-    ) -> Result<(), StoreError> {
-        let ids: Vec<_> = history.iter().map(|entry| entry.entry_id).collect();
-        if Self::applied(tx, &ids)?.len() != ids.len() {
-            return Err(UNAVAILABLE);
-        }
-        Ok(())
-    }
-
     fn already_removed(
-        tx: &mut Transaction<'_>,
         history: &[IdentityLedgerEntry],
         binding: &RegionalBindingRemoval,
     ) -> Result<bool, StoreError> {
-        Self::require_applied(tx, history)?;
         let mut recorded = false;
         for entry in history {
             let IdentityRevocation::RegionalBinding(prior) = &entry.revocation else {

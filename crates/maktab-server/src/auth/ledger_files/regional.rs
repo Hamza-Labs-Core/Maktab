@@ -3,7 +3,10 @@ use super::{
     unavailable, FileIdentityLedger, IdentityLedgerEntry, IdentityLedgerSink, IdentityRevocation,
     Record, StoreError, MAX_BYTES,
 };
-use crate::auth::ledger::{RegionalBindingRemoval, RegionalBindingScope};
+use crate::auth::ledger::{
+    validate_regional_history, RegionalBindingRemoval, RegionalBindingScope,
+};
+use crate::auth::MemberStatus;
 use maktab_crypto::sha256;
 use maktab_protocol::auth::{
     registered_client, AuthEnvironment, ClientId, Issuer, RegisteredClient, Subject, UnixTime,
@@ -53,6 +56,49 @@ struct Removal {
 struct StoredRemoval {
     removal: Removal,
     checksum: [u8; 32],
+}
+
+// Keep the v1 manifest and original removal bytes. Older readers reject
+// these files as unknown records in the same mandatory directory.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Member {
+    region: HomeRegion,
+    tenant: TenantId,
+    id: Uuid,
+    at: UnixTime,
+    actor: ActorId,
+    tenure: Uuid,
+    status: String,
+    sequence: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredMember {
+    member: Member,
+    checksum: [u8; 32],
+}
+
+impl Member {
+    fn into_entry(self) -> Result<IdentityLedgerEntry, StoreError> {
+        Ok(IdentityLedgerEntry {
+            region: self.region,
+            entry_id: self.id,
+            revoked_at: self.at,
+            revocation: IdentityRevocation::RegionalMember {
+                tenant: self.tenant,
+                actor: self.actor,
+                tenure: self.tenure,
+                status: match self.status.as_str() {
+                    "suspended" => MemberStatus::Suspended,
+                    "removed" => MemberStatus::Removed,
+                    _ => return Err(UNAVAILABLE),
+                },
+                sequence: self.sequence,
+            },
+        })
+    }
 }
 
 impl Removal {
@@ -172,7 +218,7 @@ pub struct SingleTenantBindingLedger {
 
 impl SingleTenantBindingLedger {
     /// One-time operation before the first enrollment. Both directories must
-    /// already be mounted. Never provision during recovery.
+    /// already be mounted and empty. Never provision during recovery.
     pub fn provision(
         root: &Path,
         region: HomeRegion,
@@ -275,6 +321,42 @@ impl SingleTenantBindingLedger {
             IdentityRevocation::RegionalBinding(_) => {
                 (&self.regional.root, self.regional.encode(entry)?)
             }
+            IdentityRevocation::RegionalMember {
+                tenant,
+                actor,
+                tenure,
+                status,
+                sequence,
+            } => {
+                if tenant != self.organization.tenant
+                    || actor.0.is_nil()
+                    || tenure.is_nil()
+                    || status == MemberStatus::Active
+                    || sequence == 0
+                {
+                    return Err(UNAVAILABLE);
+                }
+                let member = Member {
+                    region: entry.region,
+                    tenant,
+                    id: entry.entry_id,
+                    at: entry.revoked_at,
+                    actor,
+                    tenure,
+                    status: status.as_str().into(),
+                    sequence,
+                };
+                let mut bytes = self.regional.manifest.clone();
+                serde_json::to_writer(&mut bytes, &member).map_err(unavailable)?;
+                let stored = StoredMember {
+                    member,
+                    checksum: sha256(&bytes),
+                };
+                (
+                    &self.regional.root,
+                    serde_json::to_vec(&stored).map_err(unavailable)?,
+                )
+            }
             _ => return Err(UNAVAILABLE),
         };
         if bytes.len() as u64 > MAX_BYTES {
@@ -296,7 +378,7 @@ impl SingleTenantBindingLedger {
         ] {
             for item in fs::read_dir(root).map_err(unavailable)? {
                 let item = item.map_err(unavailable)?;
-                if regional && !provisioned {
+                if !provisioned {
                     return Err(UNAVAILABLE);
                 }
                 if regional && item.file_name() == MANIFEST {
@@ -305,10 +387,13 @@ impl SingleTenantBindingLedger {
                 }
                 let bytes = read(&item.path())?;
                 let entry = if regional {
-                    serde_json::from_slice::<StoredRemoval>(&bytes)
-                        .map_err(unavailable)?
-                        .removal
-                        .into_entry()?
+                    match serde_json::from_slice::<StoredRemoval>(&bytes) {
+                        Ok(stored) => stored.removal.into_entry()?,
+                        Err(_) => serde_json::from_slice::<StoredMember>(&bytes)
+                            .map_err(unavailable)?
+                            .member
+                            .into_entry()?,
+                    }
                 } else {
                     serde_json::from_slice::<Record>(&bytes)
                         .map_err(unavailable)?
@@ -333,6 +418,7 @@ impl SingleTenantBindingLedger {
         {
             return Err(UNAVAILABLE);
         }
+        validate_regional_history(&entries, self.organization.tenant, self.regional.client)?;
         *seen = inventory;
         entries.sort_by_key(|e| (e.revoked_at, e.entry_id));
         Ok(entries)
@@ -354,7 +440,9 @@ impl IdentityLedgerSink for SingleTenantBindingLedger {
     fn append_locked(&self, entry: &IdentityLedgerEntry) -> Result<(), StoreError> {
         let (root, bytes) = self.encode(entry)?;
         let _lock = self.lock()?;
-        self.scan(true)?;
+        let mut history = self.scan(true)?;
+        history.push(entry.clone());
+        validate_regional_history(&history, self.organization.tenant, self.regional.client)?;
         let mut seen = self.seen.lock().map_err(unavailable)?;
         if seen.contains_key(&entry.entry_id) {
             return Err(UNAVAILABLE);
@@ -566,6 +654,74 @@ mod tests {
         fs::remove_file(&path).unwrap();
         assert!(ledger.read_all().is_err());
         assert!(ledger.append_locked(&binding()).is_err());
+    }
+
+    #[test]
+    fn membership_files_are_pinned_and_cannot_hide_a_history_gap() {
+        let dir = directories();
+        let root = dir.path().canonicalize().unwrap();
+        let ledger = provision(&root);
+        ledger.append_locked(&removal()).unwrap();
+        let entry = |sequence, status| IdentityLedgerEntry {
+            entry_id: Uuid::from_u128(10 + u128::from(sequence)),
+            revocation: IdentityRevocation::RegionalMember {
+                tenant: TENANT,
+                actor: ActorId(HISTORY),
+                tenure: Uuid::from_u128(20 + u128::from(sequence)),
+                status,
+                sequence,
+            },
+            ..removal()
+        };
+        let first = entry(1, MemberStatus::Suspended);
+        let next = entry(2, MemberStatus::Removed);
+        assert!(ledger
+            .append_locked(&entry(1, MemberStatus::Active))
+            .is_err());
+        assert!(ledger.append_locked(&next).is_err());
+        assert!(ledger
+            .append_locked(&IdentityLedgerEntry {
+                region: HomeRegion::Us,
+                ..first.clone()
+            })
+            .is_err());
+        let mut foreign = first.clone();
+        if let IdentityRevocation::RegionalMember { tenant, .. } = &mut foreign.revocation {
+            *tenant = TenantId(HISTORY);
+        }
+        assert!(ledger.append_locked(&foreign).is_err());
+        ledger.append_locked(&first).unwrap();
+        ledger.append_locked(&next).unwrap();
+        assert_eq!(
+            open(&root).unwrap().read_all().unwrap(),
+            [removal(), first.clone(), next]
+        );
+        let path = root.join(REGIONAL).join(first.entry_id.to_string());
+        let bytes = fs::read_to_string(&path).unwrap();
+        fs::write(&path, bytes.replace("suspended", "removed")).unwrap();
+        assert!(open(&root).is_err());
+        fs::remove_file(&path).unwrap();
+        assert!(open(&root).is_err());
+        let other = directories();
+        let target = other.path().canonicalize().unwrap();
+        SingleTenantBindingLedger::provision(&target, KSA, QA, TENANT, TENANT.0).unwrap();
+        fs::write(
+            target.join(REGIONAL).join(first.entry_id.to_string()),
+            bytes,
+        )
+        .unwrap();
+        assert!(SingleTenantBindingLedger::open(&target, KSA, QA, TENANT, TENANT.0).is_err());
+    }
+
+    #[test]
+    fn provisioning_never_adopts_preexisting_tenant_files() {
+        let dir = directories();
+        let root = dir.path().canonicalize().unwrap();
+        let legacy = FileIdentityLedger::new(KSA, TENANT, root.join(ORGANIZATION));
+        legacy.append_locked(&binding()).unwrap();
+        assert!(SingleTenantBindingLedger::provision(&root, KSA, QA, TENANT, HISTORY).is_err());
+        assert!(!root.join(REGIONAL).join(MANIFEST).exists());
+        assert_eq!(legacy.read_all().unwrap(), [binding()]);
     }
 
     #[test]

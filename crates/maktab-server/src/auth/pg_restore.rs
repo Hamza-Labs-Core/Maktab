@@ -111,6 +111,21 @@ fn apply(
             "SELECT count(*) FROM auth_revoke_sessions_for_sid($1, $2, $3)",
             &[&issuer.as_str(), &sid_mac.as_bytes().as_slice(), &id],
         ),
+        IdentityRevocation::RegionalMember {
+            tenant,
+            actor,
+            tenure,
+            status,
+            ..
+        } => {
+            bind(tx, *tenant)?;
+            tx.execute(
+                "SELECT public.auth_end_membership($1, $2, $3, $4)",
+                &[&tenant.0, &actor.0, &status.as_str(), &id],
+            )
+            .map_err(unavailable)?;
+            return regional::transition(tx, *tenant, *actor, *tenure, *status, true);
+        }
         IdentityRevocation::Member {
             tenant,
             actor,
@@ -256,7 +271,15 @@ impl PgIdentityRestore {
         // The checkpoint and fence cover the whole primary. Check the snapshot
         // in this transaction before even the first replay, including on an
         // empty or already applied history.
-        let covered: bool = match self.ledger.regional_binding_scope() {
+        let scope = self.ledger.regional_binding_scope();
+        if !matches!(scope, RegionalBindingScope::SingleTenant { .. })
+            && entries
+                .iter()
+                .any(|e| matches!(e.revocation, IdentityRevocation::RegionalMember { .. }))
+        {
+            return Err(StoreError::Unavailable);
+        }
+        let covered: bool = match scope {
             RegionalBindingScope::Unsupported => {
                 let present: bool = tx
                     .query_one("SELECT public.auth_has_regional_bindings()", &[])
@@ -267,21 +290,11 @@ impl PgIdentityRestore {
                         matches!(entry.revocation, IdentityRevocation::RegionalBinding(_))
                     })
             }
-            RegionalBindingScope::SingleTenant { tenant, client } => {
-                client.region == self.region
-                    && tx
-                        .query_one(
-                            "SELECT public.auth_matches_binding_scope($1, $2, $3, $4, $5)",
-                            &[
-                                &tenant.0,
-                                &self.region.as_str(),
-                                &client.environment.as_str(),
-                                &client.issuer,
-                                &client.client_id,
-                            ],
-                        )
-                        .map_err(unavailable)?
-                        .get(0)
+            RegionalBindingScope::SingleTenant { tenant, .. } => {
+                // Re-read under the restore lock, including for an empty history.
+                self.regional_history(tx, tenant, true)?
+                    .iter()
+                    .eq(entries.iter().copied())
             }
             RegionalBindingScope::RegionWide => true,
         };
@@ -290,11 +303,32 @@ impl PgIdentityRestore {
         }
         let ids: Vec<Uuid> = entries.iter().map(|entry| entry.entry_id).collect();
         let applied = Self::applied(tx, &ids)?;
+        let mut ordered;
+        let replay = if matches!(scope, RegionalBindingScope::SingleTenant { .. }) {
+            ordered = entries.to_vec();
+            // Keep binding order stable. A clock adjustment must never put a
+            // removal ahead of the suspension it escalates.
+            ordered.sort_by_key(|entry| match entry.revocation {
+                IdentityRevocation::RegionalMember { sequence, .. } => sequence,
+                _ => 0,
+            });
+            ordered.as_slice()
+        } else {
+            entries
+        };
         let mut redone = 0;
-        for entry in entries {
+        for entry in replay {
             if !applied.contains(&entry.entry_id) {
                 apply(tx, entry.entry_id, &entry.revocation)?;
                 redone += 1;
+            }
+        }
+        if let RegionalBindingScope::SingleTenant { tenant, .. } = scope {
+            let confirmed = self.regional_history(tx, tenant, true)?;
+            if !confirmed.iter().eq(entries.iter().copied())
+                || Self::applied(tx, &ids)?.len() != ids.len()
+            {
+                return Err(StoreError::Unavailable);
             }
         }
         Ok(redone)
@@ -436,7 +470,10 @@ impl PgIdentityRevocations {
     pub fn revoke(&self, revocation: IdentityRevocation, now: UnixTime) -> Result<(), StoreError> {
         // A failed SQL call would still leave a durable instruction for startup.
         // Never let the application writer append a regional removal.
-        if matches!(revocation, IdentityRevocation::RegionalBinding(_)) {
+        if matches!(
+            revocation,
+            IdentityRevocation::RegionalBinding(_) | IdentityRevocation::RegionalMember { .. }
+        ) {
             return Err(StoreError::Unavailable);
         }
         let mut client = self.client();
