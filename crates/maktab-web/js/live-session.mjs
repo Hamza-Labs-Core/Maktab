@@ -1226,7 +1226,8 @@ export class Session {
       if(!row) return stop("dismissed");
       if(!doc) {
         doc=model.doc.fork();
-        for(const {next} of waits) if(!next.fresh) doc.import(next.op.update);
+        // Loro refuses an edit whose number is there already for something else, and nothing goes on top of that one.
+        for(const {item,next} of waits) if(!next.fresh && !twins.has(item)) doc.import(next.op.update);
       }
       let fresh;
       try {
