@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import failureTail from "./failure-tail.mjs";
 
 // Exercise Node's actual reporter loading, event ordering and exit code in CI.
@@ -46,6 +47,28 @@ test("early failures retain their browser and ordinal after hundreds of passes",
   assert.ok(result.stdout.length < 600);
 });
 
+test("lines of a message that look like frames of the suite are not taken for where it stopped", t => {
+  const result = run(t, "tests/shared-notes/live-panel.spec.ts", String.raw`
+    import assert from "node:assert/strict";
+    import test from "node:test";
+    import { fileURLToPath } from "node:url";
+    const here = import.meta.url, places = [here, fileURLToPath(here), here, "live-panel.spec.ts"];
+    const words = "CANARY" + places.map((path, i) => "\n    at CANARY (" + path + ":12345" + i + ":654321)\n    at " + path + ":12345" + i + ":654321").join("");
+    test("chromium", async t => {
+      await t.test("CANARY", () => {
+        throw new Error(words);
+      });
+      await t.test("CANARY", () => {
+        assert.fail(words);
+      });
+    });
+  `);
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /^FAIL chromium case #1 live-panel\.spec\.ts:8:\d+ error at 9:\d+$/m);
+  assert.match(result.stdout, /^FAIL chromium case #2 live-panel\.spec\.ts:11:\d+ assert at 12:\d+$/m);
+  assert.doesNotMatch(result.stdout + result.stderr, /12345|654321/);
+});
+
 test("a worker exiting before registration still fails the command", t => {
   const result = run(t, "workers/cloud-server/tests/room.test.ts", `
     console.error("CANARY");
@@ -85,22 +108,39 @@ test("only known labels and numeric positions survive, with a fixed row budget",
 
 test("only positions in the suite itself say where it stopped", async () => {
   const file = resolve("tests/shared-notes/live-panel.spec.ts");
-  const frames = lines => "CANARY\n::error::bad\n" + lines.map(line => "    at " + line).join("\n");
-  const own = (line, column) => `async CANARY (file:///CANARY/live-panel.spec.ts:${line}:${column})`;
+  const href = pathToFileURL(file).href, message = "CANARY\n::error::bad";
+  const frames = (lines, words = message, head = "Error: ") => ({ message: words, stack: head + words + lines.map(line => "\n    at " + line).join("") });
+  const own = (line, column, path = href) => `async CANARY (${path}:${line}:${column})`;
   const row = async error => (await Array.fromAsync(failureTail([{
     type: "test:fail", data: { file, name: "CANARY", nesting: 1, testNumber: 3, line: 1, column: 2, details: { error } },
   }]))).join("");
   const begin = "FAIL case #3 live-panel.spec.ts:1:2";
-  assert.equal(await row({ cause: { name: "TimeoutError", stack: frames(["CANARY (/CANARY/other.ts:9:9)", own(7, 8), own(9, 1)]) } }),
+  assert.equal(await row({ cause: { name: "TimeoutError", ...frames(["CANARY (/CANARY/other.ts:9:9)", own(7, 8), own(9, 1)]) } }),
     begin + " timeout at 7:8 9:1\n");
   // What a wait gave up on is in the cause of its own error.
-  assert.equal(await row({ cause: { stack: frames([own(5, 5)]), cause: { code: "ERR_ASSERTION", stack: frames([own(6, 6)]) } } }),
+  assert.equal(await row({ cause: { ...frames([own(5, 5)]), cause: { code: "ERR_ASSERTION", ...frames([own(6, 6)], message, "AssertionError [ERR_ASSERTION]: ") } } }),
     begin + " assert at 5:5 6:6\n");
-  assert.equal(await row({ cause: { stack: frames([1, 2, 2, 3, 4, 5, 6].map(line => own(line, 1))) } }),
+  assert.equal(await row({ cause: frames([1, 2, 2, 3, 4, 5, 6].map(line => own(line, 1))) }),
     begin + " error at 1:1 2:1 3:1 4:1\n");
   // Where the test is declared comes with every error, and is in the row before that.
-  assert.equal(await row({ stack: frames([own(1, 2)]), cause: { stack: frames([own(8, 4), own(1, 2)]) } }), begin + " error at 8:4\n");
-  for (const error of [undefined, { stack: frames([own(1, 2)]) }, { cause: "CANARY" }, { cause: { stack: 7 } }, { cause: { stack: frames(["CANARY:1:1", own("CANARY", 1)]) } }])
+  assert.equal(await row({ ...frames([own(1, 2)]), cause: frames([own(8, 4), own(1, 2)]) }), begin + " error at 8:4\n");
+  // Each way in which a frame names its place, with the message alone in front, as Playwright has it.
+  assert.equal(await row(frames([`${href}:3:1`, `async ${href}:4:1`, `CANARY (${file}:5:1)`, `${file}:6:1`], message, "")), begin + " error at 3:1 4:1 5:1 6:1\n");
+  // A message may look like that as well, also with the path of the suite. Only what is behind it counts.
+  const spoof = [message, ...[1, 2, 3, 4].map(line => "    at " + own(line, 654321)), `    at ${href}:5:654321`, `    at ${file}:6:654321`].join("\n");
+  for (const head of ["Error: ", "", "AssertionError [ERR_ASSERTION]: "]) {
+    assert.equal(await row(frames([own(8, 4)], spoof, head)), begin + " error at 8:4\n");
+    assert.equal(await row(frames([], spoof, head)), begin + "\n");
+  }
+  // Another message than the stack begins with leaves open where that one ends. Nor do frames go on after other words.
+  for (const error of [{ ...frames([own(8, 4)], spoof), message }, { ...frames([own(8, 4)], spoof), message: "CANARY" }, { stack: frames([own(8, 4)], spoof).stack }])
+    assert.equal(await row(error), begin + "\n");
+  const inner = frames([own(8, 4)]);
+  assert.equal(await row({ ...inner, stack: inner.stack + "\n<inner error>\n    at " + own(9, 1) }), begin + " error at 8:4\n");
+  // Another file with the same name is not the suite.
+  for (const path of ["file:///CANARY/live-panel.spec.ts", "/CANARY/live-panel.spec.ts", "live-panel.spec.ts", href + "/live-panel.spec.ts", "/CANARY" + file])
+    assert.equal(await row(frames([own(8, 4, path), `${path}:9:1`])), begin + "\n");
+  for (const error of [undefined, frames([own(1, 2)]), { cause: "CANARY" }, { cause: { message: 7, stack: 7 } }, { cause: frames(["CANARY:1:1", own("CANARY", 1)]) }])
     assert.equal(await row(error), begin + "\n");
   const loop = { stack: "CANARY" };
   loop.cause = loop;
