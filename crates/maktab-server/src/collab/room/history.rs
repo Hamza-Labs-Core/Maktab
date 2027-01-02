@@ -130,6 +130,15 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
         of(&rows).ok_or(WireErrorCode::CorruptCheckpoint)
     }
 
+    /// Who wrote what an attribute has now, also if it reads the same as before.
+    pub fn attribute_writer(
+        &mut self,
+        target: EntityId,
+        key: &str,
+    ) -> Result<Option<PeerId>, WireErrorCode> {
+        history::last_writer(&self.head_checkpoint()?, target, key).map_err(code)
+    }
+
     /// Make the document read like `then` again and return the new revision. `None` when it
     /// already does. A large difference takes several changes; the last one is `op_id`. After an
     /// error none of them is there, and the same request can be made again.

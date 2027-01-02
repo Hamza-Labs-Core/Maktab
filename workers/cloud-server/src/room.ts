@@ -27,7 +27,9 @@ export type Version = {rev:number,kind:"original"|"auto"|"named"|"restore",label
 export type Commit = Entry & {subject:string,digest?:string,kind:string,peer:number,counter:number,bytes:number,
   conflicts?:Conflict[],restored?:Restored[],thread?:string,mentions?:string[],editorOnly?:boolean,restoredFrom?:number,
   /** It put the other value of a conflict back into its cell. Only such a change can be undone by its number. */
-  putBack?:boolean};
+  putBack?:boolean,
+  /** The recovery generation that it was written under. Without it nothing is written. */
+  grant?:string};
 export interface Store {
   read():Promise<Row|null>;
   envelope(subject:string,generation:string,material:string):Promise<{generation:string,material:string}>;
@@ -91,6 +93,8 @@ const LABEL=120;
     about. A browser cannot give a socket the header, so there it is `?actor=`. */
 const ACTOR="live-actor";
 const TAIL=500, CHECKPOINT=200, REMEMBERED=1000, LIGHT=5000;
+/** The changes that a recovered value may go on top of: an undoing, and what went on top of it. */
+const OVER=16;
 const ROLE=4001, REFUSED=4002, REVOKED=4003;
 const encoder=new TextEncoder(), strict=new TextDecoder("utf-8",{fatal:true,ignoreBOM:false});
 const json=(value:unknown)=>encoder.encode(JSON.stringify(value));
@@ -633,6 +637,7 @@ export class Room {
   private async settle(req:Request,row:Row,person:Person) {
     const body=await payload(req,200000);
     if("undo" in body) return this.unsettle(row,person,body);
+    if("over" in body) return this.recover(row,person,body);
     const {id,target,cell,lost,kept,written,restore=false,...rest}=body;
     // What was put back can be undone by this number.
     const done=(rev:number)=>respond({rev,...restore && {undo:id}});
@@ -686,6 +691,37 @@ export class Room {
     const rev=await this.write(row,person,before,{id,kind:"settle",update:back.update,restored:this.revived(back.patch),editorOnly:true},{kind:"settle",id},back.patch);
     console.info("live.cell.undone");
     return respond({rev,by:{peer:GENESIS_PEER,counter:before.counter}});
+  }
+  /** Put on top of an undoing what the same person wrote in that cell without having seen it, and what
+      lost to it only by the clock. `over` names the changes that it may go on top of, and the cell has
+      to have its value from one of them, which this person asked for. Anybody's later write keeps it,
+      also one of the same words: it is another change. `grant` is the recovery generation that it was
+      written under. All requests and edits go one after the other, and the database looks at the grant
+      once more when it writes. */
+  private async recover(row:Row,person:Person,{id,over,target,cell,value,grant,...rest}:any) {
+    if(!isUuid(id) || !isUuid(grant) || Object.keys(rest).length || !Array.isArray(over) || !over.length || over.length>OVER || !over.every(one=>isUuid(one)) ||
+      typeof target!=="string" || typeof cell!=="string" || !cell.startsWith("c:") || value!==null && typeof value!=="string") return respond({error:"invalid"},400);
+    const {store}=this.o, prior=await store.find(id), changed=()=>respond({error:"changed"},409);
+    if(prior) return prior.subject===person.sub?respond({rev:prior.rev}):denied();
+    if(grant!==await store.recoveryGeneration(person.sub!)) return changed();
+    const model=await this.load(row), [op]=model.get(target)?model.wrote([{target,cell}]):[];
+    if(op?.peer!==GENESIS_PEER) return changed();
+    const [now]=await store.revisions([op]), made=await Promise.all(over.map((one:string)=>store.find(one)));
+    if(!made.some(one=>one && one.subject===person.sub && one.rev===now)) return changed();
+    // The cell reads like that already, and nobody has written there since.
+    if((model.get(target).attrs[cell]??null)===value) return respond({rev:row.rev});
+    const before=this.stand();
+    let put;
+    try { put=model.settle(id,{target,cell,value}); }
+    catch(error:any) {
+      this.model=null;
+      if(error?.message==="budget_exceeded") throw Object.assign(Error("size"),{code:"MK413"});
+      if(error?.message==="invalid") return respond({error:"invalid"},400);
+      throw error;
+    }
+    const rev=await this.write(row,person,before,{id,kind:"settle",update:put.update,restored:this.revived(put.patch),editorOnly:true,grant},{kind:"settle",id},put.patch);
+    console.info("live.cell.recovered");
+    return respond({rev});
   }
   /** Who may be here, by the names that a comment can call them with. */
   private async people(row:Row,sub:string|undefined) {

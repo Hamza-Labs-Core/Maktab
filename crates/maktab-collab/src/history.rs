@@ -15,7 +15,7 @@ use crate::verify::checkout_loro_base_checkpoint;
 #[cfg(feature = "loro-engine")]
 use maktab_protocol::collab::Stamp;
 use maktab_protocol::collab::{
-    ActionSource, Batch, Checkpoint, Codec, CollabError, EntityId, Intent, LocalOrigin,
+    ActionSource, Batch, Checkpoint, Codec, CollabError, EntityId, Intent, LocalOrigin, PeerId,
 };
 use maktab_protocol::{ActorId, DocumentRole};
 use std::collections::{BTreeMap, BTreeSet};
@@ -101,6 +101,27 @@ pub fn same_vector(a: &[u8], b: &[u8]) -> Result<bool> {
     Ok(clocks(a)? == clocks(b)?)
 }
 
+/// Who wrote the value that an attribute has now, or emptied it. The value alone does not tell:
+/// somebody else may have written the same. `None` if the node or the attribute was never there.
+#[cfg(feature = "loro-engine")]
+pub fn last_writer(head: &Checkpoint, target: EntityId, key: &str) -> Result<Option<PeerId>> {
+    if head.at.codec != Codec::LoroV1 {
+        return Err(CollabError::WrongCodec {
+            expected: Codec::LoroV1,
+            actual: head.at.codec,
+        });
+    }
+    let doc = loro::LoroDoc::new();
+    doc.import(&head.snapshot)
+        .map_err(|_| CollabError::MissingBase)?;
+    let tree = doc.get_tree("nodes");
+    let Some(node) = crate::engine::loro::find_tree_id(&tree, target) else {
+        return Ok(None);
+    };
+    let attrs = tree.get_meta(node).map_err(|_| CollabError::MissingBase)?;
+    Ok(attrs.get_last_editor(&format!("attr:{key}")).map(PeerId))
+}
+
 #[cfg(not(feature = "loro-engine"))]
 const DISABLED: CollabError = CollabError::CodecDisabled {
     codec: Codec::LoroV1,
@@ -121,6 +142,12 @@ pub fn without(_vector: &[u8], _raw: &[u8]) -> Result<Vec<u8>> {
 /// Without the engine there is no history to read.
 #[cfg(not(feature = "loro-engine"))]
 pub fn same_vector(_a: &[u8], _b: &[u8]) -> Result<bool> {
+    Err(DISABLED)
+}
+
+/// Without the engine there is no history to read.
+#[cfg(not(feature = "loro-engine"))]
+pub fn last_writer(_head: &Checkpoint, _target: EntityId, _key: &str) -> Result<Option<PeerId>> {
     Err(DISABLED)
 }
 

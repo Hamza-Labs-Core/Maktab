@@ -52,6 +52,7 @@ export class MemoryStore {
     const may=(sub:string)=>authorize(this.row.policy,{sub},Date.now()), role=may(entry.subject);
     if(!edits(role) && !(role==="commenter" && entry.kind!=="edit" && !entry.editorOnly))
       throw Object.assign(Error("permission"),{code:"MK401"});
+    if(entry.grant!==undefined && this.envelopes.get(entry.subject)?.generation!==entry.grant) throw Object.assign(Error("permission"),{code:"MK401"});
     this.entries.push(structuredClone(entry));
     if(entry.restoredFrom!==undefined) this.versionRows.push({rev:entry.rev,kind:"restore",subject:entry.subject,restoredFrom:entry.restoredFrom,at:Date.now()});
     const mentions=(entry.mentions??[]).filter((sub:string)=>sub!==entry.subject && may(sub));

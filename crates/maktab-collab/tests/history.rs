@@ -341,3 +341,39 @@ fn only_writes_that_did_not_know_of_each_other_clash() {
     assert!(history::clashes(&log, 3, cells).unwrap().is_empty());
     assert_eq!(history::clashes(&log, 0, |_| true).unwrap().len(), 2);
 }
+
+#[test]
+fn the_last_writer_of_a_cell_is_known_also_when_it_reads_the_same() {
+    let (mut alice, mut bob) = (open(10), open(20));
+    let first = edit(
+        alice.as_mut(),
+        10,
+        node(1, None, 0, "table", &[("c:0:0", "1")]),
+    );
+    bob.import(&first.raw).unwrap();
+    let writer = |engine: &mut dyn CollabEngine, id: u128, key: &str| {
+        let head = engine.checkpoint(Cut::Full).unwrap();
+        history::last_writer(&head, entity(id), key).unwrap()
+    };
+    assert_eq!(writer(alice.as_mut(), 1, "c:0:0"), Some(PeerId(10)));
+    assert_eq!(writer(alice.as_mut(), 1, "c:9:9"), None);
+    assert_eq!(writer(alice.as_mut(), 2, "c:0:0"), None);
+
+    // Bob writes another value and then the same one again.
+    for value in ["2", "1"] {
+        let batch = edit(bob.as_mut(), 20, attr(1, "c:0:0", Some(value)));
+        alice.import(&batch.raw).unwrap();
+    }
+    assert_eq!(writer(alice.as_mut(), 1, "c:0:0"), Some(PeerId(20)));
+
+    // Somebody who knows of nothing writes, and loses. The one who won is still the last.
+    let mut carol = open(30);
+    carol.import(&first.raw).unwrap();
+    let lost = edit(carol.as_mut(), 30, attr(1, "c:0:0", Some("3")));
+    alice.import(&lost.raw).unwrap();
+    assert_eq!(writer(alice.as_mut(), 1, "c:0:0"), Some(PeerId(20)));
+
+    // Whoever empties it is a writer too.
+    edit(alice.as_mut(), 10, attr(1, "c:0:0", None));
+    assert_eq!(writer(alice.as_mut(), 1, "c:0:0"), Some(PeerId(10)));
+}

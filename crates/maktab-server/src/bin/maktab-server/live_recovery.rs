@@ -224,6 +224,13 @@ impl Store {
         })
     }
 
+    /// Whether somebody may edit now and has this very generation. Read anew.
+    pub(super) fn holds(&self, id: Uuid, who: &auth::Account, generation: Uuid) -> Result<bool> {
+        let row = self.drive(who.actor, |tx| Ok(tx.live_access(id, who.actor, false)?))?;
+        let policy: Value = serde_json::from_str(&row.policy).map_err(|_| BUSY)?;
+        Ok(kept(&policy, who, row.tenure) == Some(generation))
+    }
+
     pub(super) fn recover(
         &self,
         id: Uuid,

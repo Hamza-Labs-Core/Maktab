@@ -1892,6 +1892,106 @@ fn cells_written_at_once(addr: &Server, owner: &mut Client) {
             assert_eq!(held(key), clash["kept"]);
         }
     }
+
+    // The editor writes in a cell before they see their own undoing, and loses to it by the clock.
+    // That goes on top of it, unless anybody has written there since.
+    let grant = || ask(addr, EDITOR, &path("recovery/key"), Some(json!({})), 200);
+    let (mine, owners) = (
+        grant()["generation"].take(),
+        ask(addr, OWNER, &path("recovery/key"), Some(json!({})), 200)["generation"].take(),
+    );
+    let settling = path("settle");
+    let mut last = None;
+    for (at, newer) in [None, Some("=9"), Some("same")].into_iter().enumerate() {
+        let (op, key) = (60 + 10 * at as u128, format!("c:{}:0", 7 + at));
+        let key = key.as_str();
+        let theirs = one.write(cell(key, "=5"));
+        let other = two.write(cell(key, "=6"));
+        one.send(&theirs);
+        two.send(&other);
+        let clash = open(EDITOR)[0].take();
+        assert_eq!(clash["cell"], key);
+        let body = settle(op, &clash, &clash["kept"], true);
+        ask(addr, EDITOR, &settling, body, 200);
+        ask(addr, EDITOR, &settling, undo(op + 1, op, key), 200);
+        let late = two.write(cell(key, "=7"));
+        let mut head = two.send(&late);
+        assert_eq!(held(key), clash["kept"]);
+        let recover = |number: u128, over: &[u128], value: Value| {
+            let over: Vec<Uuid> = over.iter().copied().map(operation).collect();
+            json!({"id":operation(number),"over":over,"target":target,"cell":key,
+                "value":value,"grant":mine})
+        };
+        let whole = recover(op + 2, &[op + 1], json!("=7"));
+        if let Some(newer) = newer {
+            // Somebody who has all of it writes, and then perhaps what was there again.
+            let mut seen = Writer::join(addr, OWNER, id, PeerId(53 + at as u64));
+            let change = seen.write(cell(key, "=9"));
+            head = seen.send(&change);
+            if newer == "same" {
+                let back = seen.write(cell(key, clash["kept"].as_str().unwrap()));
+                head = seen.send(&back);
+            }
+            let now = held(key);
+            let refused = ask(addr, EDITOR, &settling, Some(whole), 409);
+            assert_eq!(refused, json!({"error":"changed"}));
+            assert_eq!(held(key), now);
+            // Nothing was written: the next change has the next number.
+            let next = seen.write(cell("c:20:0", newer));
+            assert_eq!(seen.send(&next), head + 1);
+            continue;
+        }
+        for (name, wrong, status) in [
+            ("grant", json!(operation(9)), 409),
+            ("grant", owners.clone(), 409),
+            ("over", json!([operation(op + 9)]), 409),
+            ("cell", json!("c:30:0"), 409),
+            ("over", json!([]), 400),
+            ("cell", json!("name"), 400),
+            ("value", json!(7), 400),
+            ("grant", Value::Null, 400),
+            ("lost", json!("x"), 400),
+        ] {
+            let mut body = whole.clone();
+            body[name] = wrong;
+            http(addr, EDITOR, &settling, Some(body), status);
+        }
+        let mut body = whole.clone();
+        body["grant"] = owners.clone();
+        http(addr, OWNER, &settling, Some(body), 403);
+        http(addr, VIEWER, &settling, Some(whole.clone()), 403);
+        assert_eq!(held(key), clash["kept"]);
+        // Once, also if the answer gets lost.
+        for _ in 0..2 {
+            let done = ask(addr, EDITOR, &settling, Some(whole.clone()), 200);
+            assert_eq!(done, json!({"rev":head + 1}));
+            assert_eq!(held(key), "=7");
+        }
+        // The cell has it from there now. What was written over that in turn says so.
+        let stale = recover(op + 3, &[op + 1], Value::Null);
+        http(addr, EDITOR, &settling, Some(stale), 409);
+        let next = recover(op + 3, &[op + 1, op + 2], Value::Null);
+        let done = ask(addr, EDITOR, &settling, Some(next), 200);
+        assert_eq!(done, json!({"rev":head + 2}));
+        assert_eq!(held(key), Value::Null);
+        last = Some((key.to_owned(), recover(op + 4, &[op + 3], json!("=8"))));
+    }
+
+    // It ends with the grant. Another one is not the one that it was written under.
+    let (key, body) = last.unwrap();
+    for role in ["viewer", "editor"] {
+        let grant = json!({"subject":format!("user{EDITOR}"),"role":role,"expires":EXPIRES});
+        http(addr, OWNER, &path("invite"), Some(grant), 200);
+        let status = if role == "viewer" { 403 } else { 409 };
+        http(addr, EDITOR, &settling, Some(body.clone()), status);
+        assert_eq!(held(&key), Value::Null);
+    }
+    let again = grant()["generation"].take();
+    assert!(again != mine);
+    let mut body = body;
+    body["grant"] = again;
+    ask(addr, EDITOR, &settling, Some(body), 200);
+    assert_eq!(held(&key), "=8");
 }
 
 /// A document whose earlier version takes several changes to bring back. All of them are
