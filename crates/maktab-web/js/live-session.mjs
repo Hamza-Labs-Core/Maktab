@@ -1038,7 +1038,8 @@ export class Session {
     this.refused.set(claim.again,claim);
     this.tell();
     // If the device cannot note it, the room is asked again after a reload, and refuses again.
-    await this.sweep(one=>one.id===id && !(one!==claim && this.refused.has(one.again)),one=>one===claim || one.again===claim.again).catch(()=>{});
+    await this.sweep(one=>one.id===id && (one.again===claim.again || !this.refused.has(one.again)),
+      (one,{again})=>again===claim.again?{...one,again,refused:why}:undefined).catch(()=>{});
     if(rows) await this.amend(rows,one=>one.again===claim.again,one=>({...one,refused:why})).catch(()=>{});
   }
   /** The room is asked once more, under the same number. It looks again itself what it may go over.
@@ -1059,7 +1060,7 @@ export class Session {
     this.claims.set(claim.id,claim);
     this.tell();
     this.emit({kind:"claims"});
-    await this.sweep(one=>one.again===again,()=>true).catch(()=>{});
+    await this.sweep(one=>one.again===again,({refused,...one})=>({...one,again})).catch(()=>{});
     await this.amend(rows,one=>one.again===again,({refused,...one})=>one).catch(()=>{});
   }
   /** This person has decided, or has written there anew. What it went on top of goes as well, also from
@@ -1099,16 +1100,18 @@ export class Session {
     }
     if(failed) throw failed;
   }
-  /** Takes the claims `about` which something is decided out of the journal, but for those to `keep`.
-      An edit of several cells stays there for the others, but for what another tab took out. `decided`
-      if this person has dismissed them. */
-  async sweep(about,keep=()=>false,decided=false) {
+  /** Changes the claims `about` which something is decided in the journal. `turn` gives what such a one
+      says from now on, by what its row says at that moment, or nothing if it goes. All others of the row
+      stay as they are there, whatever this tab knew of them: another one may have decided about them.
+      `decided` if this person has dismissed what goes. */
+  async sweep(about,turn=()=>undefined,decided=false) {
     let failed;
     for(const item of this.owed.filter(({over})=>over?.some(about))) {
       try {
         const left=await this.revise(item,one=>{
-          const mine=item.over.find(it=>among(it,[one]));
-          return mine && (!about(mine) || keep(mine)) && mine;
+          // This tab may know more of it: older rows do not have its own number, and what is new is not there yet.
+          const mine=item.over.find(it=>among(it,[one]))??one;
+          return about(mine)?turn(one,mine):one;
         },{arrived:true,decided});
         this.keepOwing(item,left);
       } catch(error) { failed=error; }
@@ -1151,7 +1154,7 @@ export class Session {
   }
   /** Another tab may have decided about some of its claims while this one waited. These do not come back. */
   async noteConfirmed(item) {
-    this.keepOwing(item,await this.revise(item,one=>item.over.find(mine=>among(mine,[one])),{arrived:true,heard:this.learns(item)}));
+    this.keepOwing(item,await this.revise(item,one=>one,{arrived:true,heard:this.learns(item)}));
   }
   /** Something of it was dismissed in another tab while it was on its way. */
   learns(item) {

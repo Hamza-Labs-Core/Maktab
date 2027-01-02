@@ -1046,6 +1046,41 @@ for(const how of ["one after the other","at once"]) test("what two tabs dismiss 
   nothing(b);
 });
 
+test("what one tab decides about a part of an edit does not undo what another one has decided about the rest",async t=>{
+  const net=await open("jadawel");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const journal=new MemoryJournal(), first=net.join("bob",{journal});
+  await net.settle();
+  const target=at(first,"s1").id, [one,two,three]=["c:5:0","c:7:0","c:8:0"].map(cell=>({...claimed("=1"),target,cell}));
+  for(const op of first.edit((m:any)=>m.set(target,{"c:5:0":"=1","c:7:0":"=1","c:8:0":"=1"}))) op.over=[one,two,three];
+  await net.settle(()=>first.status==="local" && !first.outbox.length);
+  for(const {id} of [one,two]) await first.refuse(id,"size");
+  const second=net.join("bob",{journal}), says=()=>[...journal.entries.values()].map(({over})=>over.map((item:any)=>[item.again,item.refused]));
+  await net.settle(()=>second.synced && second.refused.size===2);
+  // The first one asks again, and the room does not answer. The second one still has it as refused.
+  await first.askAgain(one.again);
+  await second.dismiss(two.again);
+  assert.deepEqual(says(),[[[one.again,undefined],[three.again,undefined]]]);
+  // Nor does the first one know what the second one hears of the last one.
+  await second.refuse(three.id,"changed");
+  await first.settleClaim(one.id);
+  assert.deepEqual(says(),[[[three.again,"changed"]]]);
+  first.stop(); second.stop();
+  const b=net.join("bob",{journal});
+  await net.settle(()=>b.synced);
+  assert.deepEqual([b.claims.size,[...b.refused.keys()]],[0,[three.again]]);
+});
+
+test("a tab that only now hears that the room has its edit keeps what another one has noted of it",async t=>{
+  const {net,first,newest,journal}=await adopted(t,{sent:false,open:true});
+  first.socketEnd.close(1006);
+  const noted=()=>[...journal.entries.values()].find(({arrived,over})=>arrived && over?.some((one:any)=>one.again===newest.again));
+  await net.settle(()=>first.synced && !first.outbox.length && !first.unsaved && net.store.row.rev===2 && !!noted());
+  const row=noted();
+  assert.deepEqual([row.arrived,row.over.map((one:any)=>[one.again,one.refused])],[true,[[newest.again,"size"]]]);
+});
+
 for(const end of ["downgrade","reduced","gone"]) test("what another tab has left is counted and handed over when the right ends, "+end,async t=>{
   const net=await open("nosos");
   t.after(()=>net.close());

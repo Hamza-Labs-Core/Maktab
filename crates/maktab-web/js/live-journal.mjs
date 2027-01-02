@@ -1,6 +1,6 @@
 // IndexedDB holds a non-exportable device key. The other input to the document
 // key is available only to the current writer, for the lifetime of their grant.
-const encoder=new TextEncoder(), DAYS=30*864e5;
+const encoder=new TextEncoder(), DAYS=30*864e5, GONE="gone:";
 const done=request=>new Promise((ok,fail)=>{ request.onsuccess=()=>ok(request.result); request.onerror=()=>fail(request.error); });
 const kept=transaction=>new Promise((ok,fail)=>{ transaction.oncomplete=()=>ok(); transaction.onabort=transaction.onerror=()=>fail(transaction.error); });
 const digest=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
@@ -73,6 +73,11 @@ function local(db,room,name,key) {
     const data=version===undefined && kind==="edit"?additionalData:aad(kind,branchId);
     return unpack(new Uint8Array(await crypto.subtle.decrypt({name:"AES-GCM",iv,additionalData:data},key,bytes)));
   }
+  /** Notes that this has been decided, in the same step that takes it out. A copy of the journal that was on
+      its way to the server meanwhile can get there last and have it still, also from a tab that is closed by
+      then. Locks between the tabs prevent that, and not every browser has them. These notes say nothing but
+      the number, and go once no copy can be on its way any more. */
+  const bury=(tx,ids)=>{ for(const id of ids) tx.objectStore("meta").put({name,branchId:GONE+id,gone:Date.now()}); };
   return {
     encrypt,decrypt,
     close:()=>db.close(),
@@ -92,7 +97,13 @@ function local(db,room,name,key) {
       const [at]=await Promise.all([done(store.add(row)),kept(store.transaction)]);
       return at;
     },
-    async remove(at) { const store=edits("readwrite"); store.delete(at); await kept(store.transaction); },
+    /** `gone` are the numbers of what must not come back from a copy on the server: see `bury`. */
+    async remove(at,gone=[]) {
+      const tx=db.transaction(gone.length?["edits","meta"]:["edits"],"readwrite");
+      tx.objectStore("edits").delete(at);
+      bury(tx,gone);
+      await kept(tx);
+    },
     async erase(at){ await this.remove(at); },
     /** Another tab may have sent or removed it by now. Then it does not come back. */
     async change(at,value) {
@@ -119,6 +130,29 @@ function local(db,room,name,key) {
         if(same) return next;
       }
     },
+    /** Adds what the server's copy has, unless it was decided here, also if that was just now. True if it
+        came in. */
+    async revive(value) {
+      const row=await encrypt(value,"edit"), tx=db.transaction(["edits","meta"],"readwrite"), note=tx.objectStore("meta").get([name,GONE+identity(value)]);
+      note.onsuccess=()=>{ if(!note.result) tx.objectStore("edits").add(row); };
+      await kept(tx);
+      return !note.result;
+    },
+    /** What was decided here, by its number, and when. */
+    async buried() {
+      const rows=await done(db.transaction("meta").objectStore("meta").index("name").getAll(name));
+      return new Map(rows.filter(({gone})=>gone).map(({branchId,gone})=>[branchId.slice(GONE.length),gone]));
+    },
+    async forget(ids) {
+      const tx=db.transaction("meta","readwrite");
+      for(const id of ids) tx.objectStore("meta").delete([name,GONE+id]);
+      await kept(tx);
+    },
+    /** Another text each time that something in the rows has changed. */
+    async stamp() {
+      const index=edits("readonly").index("name"), [keys,rows]=await Promise.all([done(index.getAllKeys(name)),done(index.getAll(name))]);
+      return rows.map(({iv},i)=>keys[i]+":"+iv).join();
+    },
     async sealBranch(branch,restoring=false) {
       const {branchId,entries,createdAt}=branch, turn=generation;
       const row=await encrypt(branch,"branch",branchId);
@@ -140,11 +174,12 @@ function local(db,room,name,key) {
       const review=new Map(meta.map(row=>[row.branchId,row.reviewAt]));
       return Promise.all(branches.map(async row=>({...await decrypt(row,"branch"),due:review.get(row.branchId)<=Date.now()})));
     },
-    async deleteBranch(branchId,unsealed=[]) {
+    async deleteBranch(branchId,unsealed=[],gone=[]) {
       const tx=db.transaction(stores,"readwrite");
       tx.objectStore("branches").delete([name,branchId]);
       tx.objectStore("meta").delete([name,branchId]);
       for(const {key} of unsealed) if(key!==undefined) tx.objectStore("edits").delete(key);
+      bury(tx,gone);
       await kept(tx);
     },
     async clear({activeOnly=false}={}) {
@@ -204,11 +239,23 @@ function point(room,list) {
   const [first,...older]=list, now=first && JSON.stringify({...first,...older.length && {older:older.slice(0,8)}});
   if(!first) sessionStorage.removeItem(indexName(room)); else if(now!==sessionStorage.getItem(indexName(room))) sessionStorage.setItem(indexName(room),now);
 }
+// The journals that this page has opened, by name, each with its place in the order. A server's answer can be
+// old by the time it comes: what was opened after it was asked for is not what it is about.
+const opened=new Map();
+let opens=0;
+/** What this tab has noted of a document before the server is asked about it. */
+export function noted(room) {
+  const at=opens;
+  try { return {at,entries:entriesOf(indexed(room))}; } catch { return {at,entries:[]}; }
+}
 /** Deletes what `old` rights have left on this device. Nobody can open it any more: the server gives
     the other half of a key only for the grant that holds. True if there was something. What cannot be
-    deleted now keeps its entry, for the next time. */
-async function clearAfter(room,old) {
+    deleted now keeps its entry, for the next time. So does what was opened again after `at`, which is
+    when these were read: the same grant can hold again. */
+async function clearAfter(room,old,at) {
   let found=false;
+  const again=name=>opened.get(name)>at;
+  old=old.filter(({name})=>!again(name));
   if(!old.length) return found;
   const gone=new Set();
   try {
@@ -216,8 +263,10 @@ async function clearAfter(room,old) {
     try {
       for(const {name} of old) {
         const store=local(db,room,name);
-        if(await store.hasPending()) found=true;
+        const pending=await store.hasPending();
+        if(again(name)) continue;
         await store.clear();
+        if(pending) found=true;
         gone.add(name);
       }
     } finally { db.close(); }
@@ -234,17 +283,19 @@ async function clearAfter(room,old) {
     names this very account and says so. That is asked after the entries were read, so none of them can
     be from a grant that is newer than the answer. Otherwise everything stays. */
 export async function clearEnded(room,bound,ended) {
-  let old=[];
-  try { old=pointers(indexed(room)).filter(({actor})=>!!bound && actor===bound); } catch { return false; }
+  const {at,entries}=noted(room), old=pointers({older:entries}).filter(({actor})=>!!bound && actor===bound);
   if(!old.length || !await ended().catch(()=>false)) return false;
-  return clearAfter(room,old);
+  return clearAfter(room,old,at);
 }
 /** The same when the room has refused this very account by its name: then all its grants have ended, also
-    those from before somebody else used this tab. `actor` is who the refusal names. */
-export async function clearRevoked(room,actor) {
-  let old=[];
-  try { old=entriesOf(indexed(room)).filter(one=>!!actor && one.actor===actor); } catch { return false; }
-  return clearAfter(room,old);
+    those from before somebody else used this tab. `actor` is who the refusal names. `seen` is what was
+    `noted` before the room was asked. What came since is from a newer grant and stays. That answer may
+    have been on its way for long, and another tab may have opened the document meanwhile. So `still` asks
+    the room anew, and is true only if it refuses the same account again. */
+export async function clearRevoked(room,actor,{at,entries},still) {
+  const old=entries.filter(one=>!!actor && one.actor===actor && !(opened.get(one.name)>at));
+  if(!old.length || !await still().catch(()=>false)) return false;
+  return clearAfter(room,old,at);
 }
 
 // What only this page has, for each writer of each document: comments of people who may not edit,
@@ -379,8 +430,7 @@ export async function provision(room,info,current) {
   const {actor}=info, bound=info.bound||undefined;
   // Read before the server is asked. If its answer has another number, the grant of these has ended.
   // The name of the rows alone says nothing: it is also another one on another device.
-  let before=[];
-  try { before=pointers(indexed(room)).filter(one=>!!bound && one.actor===bound); } catch { /* Nothing is known of them. */ }
+  const {at,entries}=noted(room), before=pointers({older:entries}).filter(one=>!!bound && one.actor===bound);
   const path="/v1/live/"+room+"/recovery", envelope=await envelopeOf(room,actor,bound);
   const {generation,material}=envelope;
   if(current?.generation) {
@@ -393,6 +443,7 @@ export async function provision(room,info,current) {
   const key=await crypto.subtle.deriveKey({name:"HKDF",hash:"SHA-256",salt:encoder.encode(material),info:label},
     root.key,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
   const name=await digest(label), store=local(db,room,name,key);
+  opened.set(name,++opens);
   // Those rows know their writer only by a name. Unless the server says that nobody else has it,
   // they stay where they are.
   if(envelope.sole===true) await migrate(room,actor,store);
@@ -403,7 +454,7 @@ export async function provision(room,info,current) {
   } catch { /* Optional sign-in hint only. */ }
   const made=await together(await checkpoints(store,path,generation,name,actor,bound),held(room,info,{page:current?.page,generation}));
   // Nothing of it goes into this grant. Whoever opens the document has to hear of it.
-  made.stale=await clearAfter(room,before.filter(one=>one.generation!==generation));
+  made.stale=await clearAfter(room,before.filter(one=>one.generation!==generation),at);
   return made;
 }
 
@@ -461,17 +512,22 @@ async function checkpoints(store,path,generation,name,actor,bound) {
   async function syncQueue(retiring) {
     if(stopped) return;
     await ensure();
-    const removed=new Set(retiring?.map(identity)), rows=await store.list(), over=rows.filter(({value})=>finished(value));
+    const removed=new Set(retiring?.map(identity)), before=await store.stamp(), rows=await store.list(), over=rows.filter(({value})=>finished(value));
     const items=rows.filter(({value})=>!finished(value) && !removed.has(identity(value))).map(row=>row.value);
     if(items.length) {
-      await upload(queue,await store.encrypt(items,"queue",queue));
+      const row=await store.encrypt(items,"queue",queue);
+      // Also if no answer comes: it may have got there.
       uploaded=true;
+      await upload(queue,row);
     } else if(uploaded || retiring || over.length) {
       await remote("DELETE",queue);
       uploaded=false;
     }
+    // Without locks another tab may have changed the rows meanwhile, and this copy got there after its own.
+    const moved=await store.stamp()!==before;
     // The server's copy has let go of these, so nothing can bring them back.
-    for(const {key} of over) await store.remove(key);
+    for(const {key,value} of over) await store.remove(key,[identity(value)]);
+    if(moved) schedule();
   }
   // Never put the network on the path from typing to the local commit.
   function schedule() {
@@ -486,8 +542,10 @@ async function checkpoints(store,path,generation,name,actor,bound) {
     const localIds=new Set(branches.map(b=>b.branchId));
     const {branches:ids}=await (await remote("GET")).json();
     uploaded=ids.includes(queue);
+    const past=new Set(ids), gone=await store.buried();
     for(const id of ids) {
       if(id===queue || localIds.has(id)) continue;
+      if(gone.has(id)) { await remote("DELETE",id); continue; }
       const branch=await read(id);
       if(branch?.branchId===id && branch.actor===actor) {
         await store.sealBranch(branch,true);
@@ -503,13 +561,14 @@ async function checkpoints(store,path,generation,name,actor,bound) {
     }
     if(uploaded) {
       for(const value of await read(queue)??[]) {
-        if(value.actor===actor && !seen.has(identity(value)) && !dealt.has(identity(value)) && !finished(value)) {
-          await store.add(value);
+        past.add(identity(value));
+        if(value.actor===actor && !seen.has(identity(value)) && !dealt.has(identity(value)) && !finished(value) && await store.revive(value))
           seen.add(identity(value));
-        }
       }
       schedule();
     }
+    const old=[...gone].filter(([id,when])=>when<Date.now()-864e5 && !past.has(id)).map(([id])=>id);
+    if(old.length) await store.forget(old);
     for(const branch of branches) if(!ids.includes(branch.branchId))
       await upload(branch.branchId,await store.encrypt(branch,"branch",branch.branchId));
   }
@@ -522,7 +581,7 @@ async function checkpoints(store,path,generation,name,actor,bound) {
     ...store,generation,schedule,name,actor,
     async add(value){ const id=await store.add(value); schedule(); return id; },
     async remove(id,value) {
-      await store.remove(id);
+      await store.remove(id,value?.over || value?.gone?[identity(value)]:[]);
       if(value) dealt.add(identity(value));
       schedule();
     },
@@ -532,7 +591,7 @@ async function checkpoints(store,path,generation,name,actor,bound) {
       await lock(async()=>{
         if(stopped) return;
         await syncQueue([value]);
-        await store.remove(id);
+        await store.remove(id,[identity(value)]);
       });
     },
     async change(id,value){ await store.change(id,value); schedule(); },
@@ -554,7 +613,8 @@ async function checkpoints(store,path,generation,name,actor,bound) {
         // Retire its pending copy first so discard cannot replay it on reload.
         await syncQueue(unsealed??[]);
         await remote("DELETE",id);
-        await store.deleteBranch(id,unsealed);
+        const sealed=(await store.listBranches().catch(()=>[])).find(({branchId})=>branchId===id)?.entries??[];
+        await store.deleteBranch(id,unsealed,[id,...[...sealed,...unsealed??[]].map(identity).filter(Boolean)]);
       });
     },
     async clear(options) {

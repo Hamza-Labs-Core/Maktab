@@ -76,11 +76,12 @@ export function conflicts({panel,ctx,run}) {
         }
       }
     }
-    // What was refused there is settled by that, once the journal has it.
-    if(newer.size) void session.writing.then(async()=>{
-      if(session.frozen) return;
-      for(const again of newer) await session.dismiss(again).catch(()=>{});
-      if(session===ctx.session) draw();
+    // What was refused there is settled by that, once the journal has it. But only its writer can settle it,
+    // and somebody else may be here by now, or its grant may have ended. That is asked as with "Dismiss".
+    // If nobody can tell, the refusal stays, for them to decide about.
+    if(newer.size) void Promise.all([ctx.attest(session),session.writing]).then(async([still])=>{
+      if(still?.() && !session.frozen) for(const again of newer) await session.dismiss(again).catch(()=>{});
+      if(stays(session)) draw();
     });
   }
   const noteTried=mine=>{ if(!mine.tried.includes(mine.typed.again)) mine.tried.push(mine.typed.again); };
@@ -150,7 +151,12 @@ export function conflicts({panel,ctx,run}) {
       if(!on(mine) || !session.claims.has(mine.id)) break;
       if(!refused) { void session.settleClaim(mine.id); break; }
       await session.refuse(mine.id,refused);
-      if(typed!==mine.typed) { await session.dismiss(typed.again).catch(()=>{}); continue; }
+      if(typed!==mine.typed) {
+        // The same as in `edited`.
+        if((await ctx.attest(session))?.()) await session.dismiss(typed.again).catch(()=>{});
+        if(stays(session)) draw();
+        continue;
+      }
       console.debug("live.cell.unapplied",{why:refused});
       if(stays(session)) draw();
       break;
