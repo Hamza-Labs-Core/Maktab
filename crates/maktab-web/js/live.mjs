@@ -343,7 +343,7 @@ export function mount({loro,wasm,recovery},launch) {
         continue;
       }
       const {region,desc,sendNow}=shelf??cards.set(hold,heldCard(hold)).get(hold);
-      const asks=hold===writer && !!session && !session.over && session.withheld.length>0;
+      const asks=hold===writer && !!session && !session.over && session.sendable().length>0;
       sendNow.hidden=!asks;
       reword(desc,asks?tr("Waiting to be sent: "+count+". It could not be confirmed whose name these comments would be sent in. Check that the account that wrote them is signed in, then send them or save a copy. Sending again does not repeat a comment.",
         "في انتظار الإرسال: "+count+". تعذّر تأكيد الاسم الذي ستُرسل به هذه التعليقات. تأكد من تسجيل الدخول بالحساب الذي كتبها، ثم أرسلها أو احفظ نسخة. إعادة الإرسال لا تكرّر التعليق."):tr("Comments, suggestions or edits that were not sent: "+count+". Only this tab has them. Open the document again with the same account to go on, or save a copy.",
@@ -358,15 +358,15 @@ export function mount({loro,wasm,recovery},launch) {
     region.setAttribute("aria-label",name);
     result.setAttribute("role","status");
     let busy=false;
-    // Only for whoever wrote it, and only while they may open the document. A copy needs proof. To
-    // send from the document that is still open, the word of whoever looks at it has to do where a
-    // server cannot tell accounts apart.
+    // Only for whoever wrote it, and only while they may open the document. A copy needs proof. So
+    // does sending where there can be one. Otherwise the word of whoever looks at it has to do, for
+    // what was written on this very connection.
     const own=async(copy=false)=>{
       const info=await roomInfo(hold.room,hold.bound??hold.actor).catch(({message:code})=>{
         throw Error(code==="412" && !hold.bound?"unproven":["401","403","404","412"].includes(code)?"owner":code);
       });
       if(!isOf(info,hold)) throw Error(!hold.bound===!info.bound?"owner":"unproven");
-      if(copy && !await proves(info,hold)) throw Error("unproven");
+      if(copy?!await proves(info,hold):!info.bound && hold.generation!==undefined && !await proves(info,{...hold,doubt:false})) throw Error("unproven");
       return info;
     };
     const attempt=fn=>async()=>{
@@ -383,10 +383,16 @@ export function mount({loro,wasm,recovery},launch) {
     };
     let confirmCopy;
     const save=action(tr("Save a separate copy","حفظ نسخة مستقلة"),attempt(async()=>{
-      const info=await own(true), items=stuck(hold);
+      // What is there now, and while the same connection lasts: the answer is about who is here now.
+      const room=session, link=room?.link, mine=hold===writer, items=stuck(hold);
+      const same=()=>{ if(mine && (hold!==writer || room!==session || !hold.bound && room?.link!==link)) throw Error("409"); };
+      const info=await own(true);
+      same();
       const text=new TextEncoder().encode(JSON.stringify({app:info.app,pending:items.map(intended)}));
       const suggestedName="unsent-"+info.app+".json";
-      if(await deliver(await window.showSaveFilePicker?.({suggestedName}),suggestedName,text)) return drop(hold,items);
+      const fileHandle=await window.showSaveFilePicker?.({suggestedName});
+      same();
+      if(await deliver(fileHandle,suggestedName,text)) return drop(hold,items);
       result.dataset.state="warning";
       result.textContent=tr("Download offered","التنزيل متاح");
       confirmCopy?.remove();
@@ -397,9 +403,12 @@ export function mount({loro,wasm,recovery},launch) {
     save.className="btn btn-primary";
     const sendNow=action(tr("Send now","إرسال الآن"),attempt(async()=>{
       const room=session;
-      await own();
+      if(hold!==writer || !room || room.over) throw Error("409");
+      // It is about what waits now. The answer to the question below may come much later.
+      const word=room.offer(), {role}=await own();
       if(hold!==writer || room!==session) throw Error("409");
-      await room.release();
+      if(role==="viewer") throw Error("403");
+      await room.release(word);
       shelve();
     }));
     buttons.append(discarding(region,()=>busy,()=>drop(hold,stuck(hold))),save,sendNow);
@@ -614,9 +623,6 @@ export function mount({loro,wasm,recovery},launch) {
     writer=next;
     if(writer) unstash();
   }
-  /** Whether the server has shown that the one who is here wrote what was put away in this session. By
-      its name alone somebody else may have come back with the connection. */
-  const sure=()=>!!session.bound || !!session.journal.generation && !session.journal.page?.doubt;
   /** The server did not take it, and will not take it again as it is. `hidden` if it is not shown to
       whoever is here. */
   function returned(notes,hidden=false) {
@@ -922,7 +928,7 @@ export function mount({loro,wasm,recovery},launch) {
     people:present,
     role() {
       title.textContent={nosos:"Nosos",jadawel:"Jadawel",shara2e7:"Shara2e7",rosoom:"Rosoom",wathaeq:"Wathaeq"}[session.app];
-      if(session.role==="viewer" && !session.waiting) stash(); else if(writer.drafts.length && sure()) unstash();
+      if(session.role==="viewer" && !session.waiting) stash(); else if(writer.drafts.length && session.known) unstash();
       say(session.waiting?tr("100 people are editing. You can watch until a place opens.","يحرّر ١٠٠ شخص الآن. يمكنك المشاهدة حتى يتاح مكان."):"");
       if(shown){ shown.role(); shown.sourceRole?.(); discuss(); }
       describeRoom();
@@ -961,8 +967,13 @@ export function mount({loro,wasm,recovery},launch) {
       again(session.id,...words);
     },
     refused({note,status,waited}) {
-      returned([{note}],waited && !sure());
+      returned([{note}],waited && !session.known);
       say(tr(...status===409?["The text changed meanwhile. Select it again.","تغيّر النص في هذه الأثناء. حدّده من جديد."]:["This comment was not accepted.","لم يُقبل هذا التعليق."]));
+    },
+    /** The room has it after all, and it was put away here as unsent. */
+    written({id}) {
+      for(const hold of holds()) if(hold.room===session.id){ hold.refused.delete(id); hold.pending.delete(id); }
+      shelve();
     },
     withheld:()=>shelve(),
     bound({info}){ handOver(held(session.id,info,{page:writer})); shelve(); },
@@ -973,7 +984,7 @@ export function mount({loro,wasm,recovery},launch) {
       if(!session.history) past?.close();
     },
     unsent({count,notes=[]}) {
-      returned(notes,!sure());
+      returned(notes,!session.known);
       if(count) say(tr(count+" changes were not sent: you can no longer edit this document.","لم يُرسل "+count+" من التغييرات: لم يعد بإمكانك تعديل هذا المستند."));
     },
   };
