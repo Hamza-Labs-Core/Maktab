@@ -1541,6 +1541,121 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(alice,page);
   });
 
+  for(const lang of ["en","ar"]) for(const role of ["commenter","editor"]) await t.test("on a server that never tells accounts apart, the work of one "+role+" is not for another of the same name, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar", editor=role==="editor";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,role);
+    server.namesakes("dave","erin");
+    server.older(true);
+    const page=await person("dave",lang,"nosos","#live/"+id), threads=()=>server.stored(id).threads();
+    await same(server,id,[alice,page]);
+    const comment=page.getByPlaceholder(ar?"علّق على التحديد":"Comment on the selection",{exact:true}), open=button(page,ar?"فتح المستند من جديد":"Open the document again");
+    const card=page.getByRole("region",{name:ar?"عمل لم يُرسل في علامة التبويب هذه":"Unsent work in this tab"}), sendNow=card.getByRole("button",{name:ar?"إرسال الآن":"Send now"});
+    const save=card.getByRole("button",{name:ar?"حفظ نسخة مستقلة":"Save a separate copy"});
+    const asks=()=>card.getByText(ar?"في انتظار الإرسال: 1.":"Waiting to be sent: 1.").waitFor();
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const hidden=async()=>assert.doesNotMatch(await page.locator("dialog.live-panel").evaluate(el=>el.textContent+[...el.querySelectorAll("input,textarea")].map(field=>(field as HTMLInputElement).value).join()),/canary/);
+    const unproven=()=>card.locator('output[data-state="error"]').filter({hasText:ar?"لا يمكن التأكد من أن الحساب المسجّل دخوله الآن هو الذي كتب هذا":"It cannot be confirmed that the account that is signed in now wrote this"}).waitFor();
+    /** The session of one ends and the other one is signed in. The page of the one before goes. */
+    const replaced=async(from:string,to:string)=>{
+      await beCalled(to);
+      [...server.rooms.get(id).sockets].find((s:any)=>s.who===from).ws.close(4003);
+      await page.locator(".live-message").filter({hasText:ar?"لا يمكن التأكد من أن الحساب المسجّل دخوله الآن هو الذي فتح هذا المستند.":"It cannot be confirmed that the account that is signed in now opened this document."}).waitFor();
+      assert.equal(await fields(page).count(),0);
+      await isolated();
+    };
+    /** The comment of an editor is in the journal, under a key of that account. */
+    const isolated=async()=>{
+      await card.getByText(ar?"لم تُرسل: "+(editor?1:2)+".":"were not sent: "+(editor?1:2)+".").waitFor();
+      await hidden();
+      assert.equal(await sendNow.count(),0);
+      await save.click();
+      await unproven();
+      assert.equal(await warns(page),true);
+    };
+
+    // One comment that was not taken, and one that is being written.
+    server.comments("refused");
+    await fields(page).nth(1).evaluate((area:HTMLTextAreaElement)=>{ area.focus(); area.setSelectionRange(0,4); area.dispatchEvent(new Event("select")); });
+    await comment.fill("canary comment");
+    await button(page,ar?"تعليق":"Comment").click();
+    await asks();
+    server.comments("");
+    await comment.fill("canary draft");
+    const posts=server.posts();
+    await replaced("dave","erin");
+    await open.click();
+    await saved(page);
+    assert.equal(await comment.inputValue(),"");
+    await isolated();
+    assert.deepEqual([server.posts(),threads().length],[posts,0]);
+
+    // The one who wrote it is back. Only an editor can show that to this server.
+    if(editor) await beCalled("dave"); else await replaced("erin","dave");
+    if(editor) {
+      [...server.rooms.get(id).sockets].find((s:any)=>s.who==="erin").ws.close(4003);
+      await page.locator('output[data-state="revoked"]').waitFor();
+    }
+    await open.click();
+    await saved(page);
+    if(!editor) {
+      assert.equal(await comment.inputValue(),"");
+      await isolated();
+      // Until a server says that nobody else has that name.
+      server.older(false);
+      server.namesakes();
+      [...server.rooms.get(id).sockets].find((s:any)=>s.who==="dave").ws.close(4003);
+      await open.click();
+      await saved(page);
+    }
+    assert.equal(await comment.inputValue(),"canary draft");
+    await asks();
+    await page.waitForTimeout(2500);
+    assert.deepEqual([server.posts(),threads().length],[posts,0]);
+    await sendNow.click();
+    await card.waitFor({state:"detached"});
+    assert.deepEqual(threads().map(({text,actor}:any)=>[text,actor]),[["canary comment",createHash("sha256").update(id+"dave").digest("hex").slice(0,12)]]);
+    assert.equal(server.posts(),posts+1);
+    await comment.fill("");
+    assert.equal(await warns(page),false);
+    await well(alice,page);
+  });
+
+  await t.test("a comment from a journal without marks is not sent again by itself after a reload",{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser);
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    server.grant(id,"dave","editor");
+    server.older(true);
+    const page=await person("dave");
+    await page.locator("#liveShare").click();
+    await button(page,"Start an empty one").waitFor();
+    const target=server.stored(id).list().find(({text}:any)=>text)!.id;
+    await page.evaluate(async({id,target})=>{
+      const path=performance.getEntriesByType("resource").find(e=>e.name.includes("/live-journal."))!.name;
+      const {provision}=await import(path), info=await (await fetch("/v1/live/"+id+"/room")).json(), store=await provision(id,info);
+      await store.add({actor:info.actor,note:{id:crypto.randomUUID(),kind:"comment",text:"from before",anchor:{target,start:0,end:1,rev:0}}});
+      store.close();
+    },{id,target});
+    const card=page.getByRole("region",{name:"Unsent work in this tab"}), asks=()=>card.getByText("Waiting to be sent: 1.").waitFor();
+    const visit=async()=>{ await page.goto(server.origin+"/en/nosos#live/"+id); await page.reload(); await saved(page); await asks(); };
+    await visit();
+    server.comments("refused");
+    const posts=server.posts();
+    await card.getByRole("button",{name:"Send now"}).click();
+    await t.waitFor(()=>assert.equal(server.posts(),posts+1));
+    await asks();
+    server.comments("");
+    server.older(false);
+    await visit();
+    await page.waitForTimeout(2500);
+    assert.deepEqual([server.posts(),server.stored(id).threads().length,(await kept(page)).length],[posts+1,0,1]);
+    await card.getByRole("button",{name:"Send now"}).click();
+    await card.waitFor({state:"detached"});
+    assert.deepEqual(server.stored(id).threads().map(({text}:any)=>text),["from before"]);
+    await t.waitFor(async()=>assert.equal((await kept(page)).length,0));
+    await well(alice,page);
+  });
+
   await t.test("edits that were kept under a name of two accounts go to neither, and older pages cannot take them",{timeout:60000},async t=>{
     const {server,person,share,well}=await setup(t,browser);
     const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));

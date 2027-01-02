@@ -234,5 +234,6 @@ export class MemoryJournal {
   async list(){ return [...this.entries].map(([key,value])=>({key,value:structuredClone(value)})); }
   async add(value:any){ if(this.fail) throw Error("full"); this.entries.set(this.next,structuredClone(value)); return this.next++; }
   async remove(key:number){ this.entries.delete(key); }
+  async change(key:number,value:any){ if(this.fail) throw Error("full"); if(this.entries.has(key)) this.entries.set(key,structuredClone(value)); }
   async clear(){ this.entries.clear(); }
 }
