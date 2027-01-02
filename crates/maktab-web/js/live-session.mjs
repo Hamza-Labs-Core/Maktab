@@ -107,6 +107,21 @@ export class Session {
           this.journal=journal;
         }
       }
+      // Whose work this is counts before anything here can fail, and however often it is tried again.
+      // Until then a refusal would be one of somebody without an account, who has nothing to lose,
+      // and the next one who signs in would be taken for the writer.
+      if(!this.actor) {
+        // A tab can change accounts while signed out. Only replay the returning writer's queue.
+        // Older journal rows predate actor tags and retain their original tab scope.
+        const own=item=>item.actor===undefined || item.actor===info.actor;
+        this.outbox=this.outbox.filter(own);
+        this.owed=this.owed.filter(own);
+        // The last one counts: this person wrote it after the others. An answer can get lost, or the
+        // journal may not have noted it, so what the room has confirmed says nothing about the order.
+        for(const {over} of (this.began??[]).filter(own)) for(const claim of over??[]) this.claims.set(claim.id,claim);
+        this.began=null;
+        Object.assign(this,{actor:info.actor,bound:info.bound||undefined,account:info.account??info.role!=="viewer"});
+      }
       if(edits(info.role)) this.loro??=await this.load();
       for(const item of this.outbox) await this.complete(item);
     } catch(error) {
@@ -115,19 +130,8 @@ export class Session {
       return this.retry();
     }
     if(!current()) return;
-    // A tab can change accounts while signed out. Only replay the returning writer's queue.
-    // Older journal rows predate actor tags and retain their original tab scope.
-    if(!this.actor) {
-      const own=item=>item.actor===undefined || item.actor===info.actor;
-      this.outbox=this.outbox.filter(own);
-      this.owed=this.owed.filter(own);
-      // The last one counts: this person wrote it after the others. An answer can get lost, or the
-      // journal may not have noted it, so what the room has confirmed says nothing about the order.
-      for(const {over} of (this.began??[]).filter(own)) for(const claim of over??[]) this.claims.set(claim.id,claim);
-      this.began=null;
-    }
     // The server has learned to tell accounts apart, and this is still the same one.
-    if(this.actor && !this.bound && info.bound) this.emit({kind:"bound",info});
+    if(!this.bound && info.bound) this.emit({kind:"bound",info});
     this.bound=info.bound||undefined;
     const collab=edits(info.role), waiting=info.role==="viewer" && info.waiting===true;
     const wasWaiting=this.waiting;

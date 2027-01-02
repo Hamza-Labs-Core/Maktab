@@ -1520,10 +1520,14 @@ export function mount({loro,wasm,recovery},launch) {
   /** The way on for somebody who cannot show that the work of the open document is theirs. */
   const behind=room=>action(tr("Leave them unsent and sign out","اتركها دون إرسال وسجّل الخروج"),run(async()=>{
     if(room!==session || locked()) return;
-    const asked=turn, {visit}=asked, work=workOf(room), whose=await doubt(room);
+    // The one who asks is who is here now. All that follows takes a while, and somebody else may sign
+    // in meanwhile who has not asked for it, and who is not the writer either.
+    const asked=turn, {visit}=asked, work=workOf(room), name=await sitting(), whose=await doubt(room);
     // Whoever opens the panel again has not asked for it.
     if(room!==session || locked() || visit.over || !panel.open) return;
     if(whose && !foreign(whose)) return say(wrong(whose),behind(room));
+    // Without that name nobody can be signed out afterwards. Then nothing is put away either.
+    if(name===undefined || name==="") return say(wrong(name===""?"outdated":"unchecked"),behind(room));
     if(!whose) {
       const why=blocked();
       if(why) return refuse(why,asked);
@@ -1562,9 +1566,9 @@ export function mount({loro,wasm,recovery},launch) {
       return signOut(async()=>{
         const now=await owned(work).then(()=>"409",({message})=>message);
         return !foreign(now)?now:visit.over || !panel.open || room!==session?"409":"";
-      });
+      },{name});
     }
-    await signOut();
+    await signOut(undefined,{name});
   }));
   /** Takes what was typed and not entered into the document, which is covered by now. What the document
       does not take is kept for its writer like a draft. */
@@ -1686,13 +1690,16 @@ export function mount({loro,wasm,recovery},launch) {
   /** Asks the server to end the session of `mine`. "in" if it refused, and "unsure" if a request may
       still be on its way: it can take effect long after this browser stopped waiting for the answer.
       Each request names the session that was here at first, and the server ends that one or none. So
-      whoever signs in later stays, however late it arrives. `mine` keeps the name for another try.
+      whoever signs in later stays, however late it arrives. `mine` has the name from the moment that
+      somebody asked to sign out, as `sitting` gave it, and is `sent` if an earlier try sent a request.
       Right before each request it is asked which session is here. If that is another one, if nobody
       can tell, or if `guard` gives a reason, the request is not sent: "409", "unchecked" or that
       reason, and "unsure" after the first one. What was asked before the window got the focus or the
       panel closed is asked again. "others" if it has ended and somebody has signed in since. */
   async function logout(guard,mine) {
-    for(let sent=mine.name?1:0;;sent++) {
+    if(mine.name===undefined) return "unchecked";
+    if(mine.name==="") return "outdated";
+    for(let sent=mine.sent?1:0;;sent++) {
       let look, at;
       do {
         look=looks;
@@ -1701,7 +1708,7 @@ export function mount({loro,wasm,recovery},launch) {
         if(now===null) return sent?"out":"already";
         if(now==="") return sent?"unsure":"outdated";
         if(now===undefined) return sent?"unsure":"unchecked";
-        if(now!==(mine.name??=now)) return sent?"unsure":"409";
+        if(now!==mine.name) return sent?"unsure":"409";
       } while(look!==looks || at!==turn.visit);
       const why=await guard?.();
       if(why) return sent?"unsure":why;
@@ -1719,15 +1726,18 @@ export function mount({loro,wasm,recovery},launch) {
   }
   /** Ends the session of this browser at this host, and nothing else: no sharing, and not what the
       identity provider knows. Gives what is left to do once the panel may be used again. */
-  async function leave(guard,name) {
+  async function leave(guard,mine) {
     const room=session, asked=turn, why=blocked();
     if(why) return ()=>refuse(why,asked);
+    // Who asks is who is here now, not who has signed in by the time that the document is closed.
+    const name="name" in mine?mine.name:sitting();
     // Look before leaving the room. Nothing is left to chance by it: the lock below decides.
     let held;
     try { held=(await navigator.locks.query()).held.filter(({name})=>name===ROOM); }
     catch { throw Error("locks"); }
     if(held.some(({mode})=>mode==="exclusive")) throw Error("leaving");
     if(held.length>(occupied?1:0)) throw Error("tabs");
+    mine.name=await name;
     // Somebody may have gone on writing until here.
     if(room!==session) throw Error("409");
     const late=blocked();
@@ -1741,13 +1751,12 @@ export function mount({loro,wasm,recovery},launch) {
       kept=true;
     }
     await vacate();
-    const mine={name};
     let end;
     try { end=await navigator.locks.request(ROOM,{ifAvailable:true},lock=>lock?logout(guard,mine):"tabs"); }
     catch { end="locks"; }
     if(end==="unsure" && back) {
       paused=back;
-      return ()=>again(back,wrong("unsure"),action(tr("Try to sign out again","إعادة محاولة تسجيل الخروج"),()=>locked() || signOut(undefined,mine.name)));
+      return ()=>again(back,wrong("unsure"),action(tr("Try to sign out again","إعادة محاولة تسجيل الخروج"),()=>locked() || signOut(undefined,{name:mine.name,sent:true})));
     }
     if(!["out","already","others"].includes(end)) {
       const words=wrong(end==="in" || end==="unsure"?"signout":end);
@@ -1783,12 +1792,12 @@ export function mount({loro,wasm,recovery},launch) {
         "سُجّل خروجك من مكتب في هذا المتصفح. قد تظل مسجّل الدخول لدى مزوّد الهوية."));
     return ()=>(signedIn?signOutTool:signin).focus();
   }
-  const signOut=(guard,name)=>run(async()=>{
+  const signOut=(guard,mine={})=>run(async()=>{
     if(locked()) return;
     let next;
     leaving=true;
     hush();
-    try { next=await leave(guard,name); }
+    try { next=await leave(guard,mine); }
     catch(error) {
       // The document was left already, and the way back has to stay.
       if(!paused || session && !session.over) throw error;
