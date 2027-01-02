@@ -73,7 +73,7 @@ export function conflicts({panel,ctx,run}) {
     mine.sure=true;
     const {session}=mine, on=()=>watched.has(mine) && stays(session);
     for(let wait=250;on();await sleep(wait)) {
-      if(mine.wanted || session.status!=="saved" || !may()) continue;
+      if(mine.wanted || session.status!=="saved" || !may() || ctx.locked()) continue;
       let answer;
       try { answer=await session.undoSettled(mine.item,mine.op,mine.id); }
       catch(error) {
@@ -199,8 +199,9 @@ export function conflicts({panel,ctx,run}) {
     draw();
   }
   return {draw,refresh,arrived,edited,
-    /** Whether something is still to be undone. */
-    waiting:()=>[...watched].some(({wanted})=>wanted),
+    /** Whether something is still to be undone, or it is not known yet whether what was written since is
+        still there after it. */
+    waiting:()=>[...watched].some(({wanted,asked,done,typed})=>wanted || asked && !done && !!typed),
     /** After others wrote: at most once in a while, however much they write. */
     soon(){ if(may()) timer??=setTimeout(()=>{ timer=undefined; refresh(); },800); },
     clear(){ clearTimeout(timer); timer=undefined; turn++; list=[]; later.clear(); card.remove(); undoing?.remove(); undoing=undefined; watched.clear(); }};
