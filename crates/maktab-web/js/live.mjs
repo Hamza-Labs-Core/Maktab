@@ -30,6 +30,9 @@ const roomInfo=(id,actor)=>api("/v1/live/"+id+"/room",undefined,AbortSignal.time
 const once=fn=>{ let running; return ()=>running??=fn().catch(error=>{ running=undefined; throw error; }); };
 const STATUS={saved:["Saved","تم الحفظ"],local:["Saved on this device","تم الحفظ على هذا الجهاز"],offline:["Offline","غير متصل"],
   revoked:["No longer shared","لم تعد المشاركة متاحة"],conflict:["Not saved","لم يتم الحفظ"],pending:["Saving…","جارٍ الحفظ…"]};
+/** The right has ended, and the device did not delete what was written under it. */
+const UNDELETED=["Your right to edit this document has ended, but edits that were not sent could not be deleted from this device. They are still there, encrypted. When you open the document again in this tab, your access is checked again before they are deleted.",
+  "انتهت صلاحيتك لتعديل هذا المستند، لكن تعذّر حذف التعديلات التي لم تُرسل من هذا الجهاز. ما زالت محفوظة عليه ومشفّرة. عندما تفتح المستند من جديد في علامة التبويب هذه، يُتحقق من صلاحيتك مرة أخرى قبل حذفها."];
 const WRONG={
   journal:["Local storage failed. Save a separate copy before closing this tab.","تعذّر الحفظ على هذا الجهاز. احفظ نسخة مستقلة قبل إغلاق علامة التبويب."],
   loss:["Some changes cannot be preserved. Save a copy without history instead.","يتعذّر الاحتفاظ ببعض التغييرات. احفظ نسخة بدون سجلّ."],
@@ -1389,12 +1392,13 @@ export function mount({loro,wasm,recovery},launch) {
           ["You can no longer edit this document. Edits that were not sent are deleted. Deleted now: "+lost+".","لم يعد بإمكانك تعديل هذا المستند. حُذفت التعديلات التي لم تُرسل. المحذوف الآن: "+lost+"."],
         elsewhere:["Access ended for this tab. Another tab has opened or changed the document meanwhile, so nothing was deleted on this device.",
           "انتهت الصلاحية في علامة التبويب هذه. فتحت علامة تبويب أخرى المستند أو غيّرته في هذه الأثناء، لذا لم يُحذف شيء من هذا الجهاز."],
+        failed:UNDELETED,
         out:["You are signed out.","سُجّل خروجك."],
         other:["Another account is signed in now.","سُجّل الدخول الآن بحساب آخر."],
         unproven:["It cannot be confirmed that the account that is signed in now opened this document. Nothing was sent or deleted.",
           "لا يمكن التأكد من أن الحساب المسجّل دخوله الآن هو الذي فتح هذا المستند. لم يُرسل شيء ولم يُحذف شيء."],
         unknown:["Your access could not be checked.","تعذّر التحقق من صلاحيتك."]}[why])];
-      if(safe) words.push(tr("Your unsent edits are kept on this device, encrypted. Open the document again with the same account to restore them.",
+      if(safe && why!=="failed") words.push(tr("Your unsent edits are kept on this device, encrypted. Open the document again with the same account to restore them.",
         "تعديلاتك التي لم تُرسل محفوظة على هذا الجهاز ومشفّرة. افتح المستند من جديد بالحساب نفسه لاستعادتها."));
       again(session.id,...words);
     },
@@ -1417,9 +1421,12 @@ export function mount({loro,wasm,recovery},launch) {
       equip();
       if(!session.history) past?.close();
     },
-    unsent({count,open,notes=[]}) {
+    unsent({count,open,notes=[],failed}) {
       returned(notes,!session.known);
-      if(count) say(open?tr("Changes that were not sent or may not have been applied: "+count+". They are deleted, because you can no longer edit this document.","تغييرات لم تُرسل أو ربما لم تُطبَّق: "+count+". حُذفت لأنه لم يعد بإمكانك تعديل هذا المستند."):tr(count+" changes were not sent: you can no longer edit this document.","لم يُرسل "+count+" من التغييرات: لم يعد بإمكانك تعديل هذا المستند."));
+      const words=[];
+      if(count) words.push(open?tr("Changes that were not sent or may not have been applied: "+count+". They are deleted, because you can no longer edit this document.","تغييرات لم تُرسل أو ربما لم تُطبَّق: "+count+". حُذفت لأنه لم يعد بإمكانك تعديل هذا المستند."):tr(count+" changes were not sent: you can no longer edit this document.","لم يُرسل "+count+" من التغييرات: لم يعد بإمكانك تعديل هذا المستند."));
+      if(failed) words.push(tr(...UNDELETED));
+      if(words.length) say(words.join(" "));
     },
   };
   /** `outlived` is the document whose device still had work from under a right that has ended since. It

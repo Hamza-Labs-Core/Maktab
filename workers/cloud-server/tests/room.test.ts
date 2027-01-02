@@ -2294,6 +2294,34 @@ for(const during of ["deletion","writing"]) for(const tells of [true,false]) tes
   if(during==="deletion") assert.equal(clears,1);
   assert.deepEqual([b.role,b.outbox.length,b.withheld.length,journal.entries.size,here.posts,net.store.entries.length],["commenter",0,0,0,0,0]);
 });
+for(const how of ["list","clear"]) for(const ends of ["role","access"]) test("a simple journal whose "+how+" fails keeps what it has when "+ends+" ends, and the comments are handed over",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const b=net.join("bob",{later:()=>{}}), journal=b.journal as MemoryJournal; // Driven with wake.
+  await net.settle();
+  net.offline(b);
+  await net.settle(()=>b.status==="offline");
+  const target=at(b,"p1").id;
+  b.edit((m:any)=>m.edit(target,"not allowed any more"));
+  await b.note({kind:"comment",text:"one",anchor:{target,start:0,end:5}});
+  await b.writing;
+  assert.equal(journal.entries.size,2);
+  journal[how as "list"|"clear"]=async()=>{ throw new DOMException("aborted","AbortError"); };
+  net.grant("bob","commenter");
+  if(ends==="role") {
+    net.online(b);
+    await b.wake();
+    await net.settle(()=>b.synced);
+  } else {
+    b.lapsed=async()=>"reduced";
+    b.revoke();
+    await net.settle(()=>b.events.some((e:any)=>e.kind==="ended"));
+  }
+  const [told,...more]=b.events.filter((e:any)=>["unsent","ended"].includes(e.kind));
+  assert.deepEqual([more.length,told.count??told.lost,told.failed??told.why,told.notes.map(({note}:any)=>note.text)],[0,0,ends==="role"?true:"failed",["one"]]);
+  assert.deepEqual([journal.entries.size,net.store.entries.length],[2,0]);
+});
 
 /** Bob edits, and his journal takes what he writes from now on only when `open` is called. */
 async function slowly(net:Net,older:boolean) {

@@ -2,6 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Net } from "./harness.ts";
+import { clearEnded } from "../../../crates/maktab-web/js/live-journal.mjs";
 import { fresh, refresh, visit } from "./device.ts";
 
 const at=(s:any,ref:string)=>s.view.list().find((n:any)=>n.attrs.ref===ref), A="c:5:0", B="c:7:0";
@@ -483,6 +484,83 @@ async function attended(t:any,locks:boolean) {
   return Object.assign(own,{target:at(own.tab,"s1").id});
 }
 const unsent=(tab:any)=>tab.events.filter(({kind}:any)=>kind==="unsent").map(({count}:any)=>count);
+
+for(const locks of [true,false]) for(const then of ["it goes later","the right is back"])
+test("edits that the device does not delete when the right ends are not said to be gone, and "+then+", "+(locks?"with":"without")+" locks",async t=>{
+  const own=await attended(t,locks), {store,net,tab,target}=own, {bound}=tab;
+  assert.ok(bound);
+  own.mute=true;
+  tab.edit((m:any)=>m.set(target,{[B]:"=5"}));
+  await tab.writing;
+  const row=()=>store.tables.get("edits").all().map(({value}:any)=>value.iv.join()), before=row();
+  assert.equal(own.rows(),1);
+  store.keeps="edits";
+  net.grant("bob","commenter");
+  own.end.close(1006);
+  await net.settle(()=>tab.synced && own.opened===2);
+  assert.deepEqual(tab.events.filter(({kind}:any)=>kind==="unsent"),[{kind:"unsent",count:0,failed:true}]);
+  assert.deepEqual([tab.role,tab.outbox.length,row(),net.store.row.rev],["commenter",0,before,0]);
+  store.keeps=null;
+  tab.stop();
+  // It is not tried again by itself.
+  await new Promise(next=>setTimeout(next,450));
+  assert.deepEqual(row(),before);
+  if(then==="it goes later") {
+    // Only once the room has said anew that it is over, and only for this account.
+    assert.equal(await clearEnded(net.id,bound,async()=>false),false);
+    assert.equal(await clearEnded(net.id,bound,async()=>{ throw Error("unavailable"); }),false);
+    assert.equal(await clearEnded(net.id,"somebody else",async()=>true),false);
+    assert.deepEqual(row(),before);
+    // Another tab opens the document while that answer is on its way.
+    assert.equal(await clearEnded(net.id,bound,async()=>{ net.grant("bob","editor"); await visit(net); return true; }),false);
+    assert.equal(own.rows(),1);
+    net.grant("bob","commenter");
+    assert.equal(await clearEnded(net.id,bound,async()=>true),true);
+    assert.deepEqual([own.rows(),net.store.row.rev],[0,0]);
+    return;
+  }
+  net.grant("bob","editor");
+  const next=net.join("bob",{journal:await visit(net)});
+  await net.settle(()=>calm(next) && net.store.row.rev===1);
+  assert.deepEqual(await stands(net,target,B),["=5"]);
+});
+
+for(const why of ["","reduced"]) for(const how of ["fails","reads nothing","was visited"])
+test("a tab that is closed by a refusal ("+(why||"revoked")+") tells a deletion that "+how+" from one that worked",async t=>{
+  const own=await attended(t,true), {store,net,tab,target}=own;
+  own.mute=true;
+  tab.edit((m:any)=>m.set(target,{[B]:"=5"}));
+  await tab.writing;
+  const {journal}=tab, observe=journal.observe;
+  if(how==="fails") store.keeps="edits";
+  if(how==="reads nothing") journal.observe=async()=>{ throw new DOMException("broken","UnknownError"); };
+  tab.lapsed=async()=>{ if(how==="was visited") await visit(net); return why; };
+  tab.revoke();
+  await net.settle(()=>tab.events.some(({kind}:any)=>kind==="ended"));
+  assert.deepEqual(tab.events.filter(({kind}:any)=>kind==="ended"),[{kind:"ended",why:how==="was visited"?"elsewhere":"failed",kept:true,lost:0,notes:[]}]);
+  assert.equal(own.rows(),1);
+  store.keeps=null;
+  journal.observe=observe;
+  const next=net.join("bob",{journal:await visit(net)});
+  await net.settle(()=>calm(next) && net.store.row.rev===1);
+  assert.deepEqual(await stands(net,target,B),["=5"]);
+});
+
+for(const act of ["drain","clear"]) test("a journal that could not "+act+" goes on as before, with its copy on the server",async t=>{
+  const own=await attended(t,true), {store,net,tab,target}=own, {branches}=net.store.envelopes.get("bob");
+  own.mute=true;
+  tab.edit((m:any)=>m.set(target,{[B]:"=5"}));
+  await tab.writing;
+  store.keeps="edits";
+  await assert.rejects(tab.journal[act]({}));
+  assert.equal(own.rows(),1);
+  await t.waitFor(()=>assert.equal(branches.size,1),{timeout:5000});
+  // Once it works, nothing of it comes back.
+  store.keeps=null;
+  assert.ok(await tab.journal[act]({}));
+  await new Promise(next=>setTimeout(next,450));
+  assert.equal(own.rows(),0);
+});
 
 for(const locks of [true,false]) for(const holds of [true,false])
 test("an edit that is written while a late answer says that the right is gone "+(holds?"stays if the right is back":"ends with the right")+", "+(locks?"with":"without")+" locks",async t=>{
