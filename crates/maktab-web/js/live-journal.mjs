@@ -1,6 +1,6 @@
 // IndexedDB holds a non-exportable device key. The other input to the document
 // key is available only to the current writer, for the lifetime of their grant.
-const encoder=new TextEncoder(), DAYS=30*864e5, GONE="gone:", OPEN="open", VISITS="visits", OPENING=30000, TRIES=3;
+const encoder=new TextEncoder(), DAYS=30*864e5, GONE="gone:", OPEN="open", VISITS="visits", READ="read", OPENING=30000, TRIES=3;
 const done=request=>new Promise((ok,fail)=>{ request.onsuccess=()=>ok(request.result); request.onerror=()=>fail(request.error); });
 const kept=transaction=>new Promise((ok,fail)=>{ transaction.oncomplete=()=>ok(); transaction.onabort=transaction.onerror=()=>fail(transaction.error); });
 const digest=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
@@ -180,6 +180,8 @@ function local(db,room,name,key) {
       that has heard nothing of that can still set the edit aside in a copy, and has to say there what that was.
       Nothing is ever put right by it, and it goes with the note. */
   const bury=(tx,ids)=>{
+    // Whoever has nothing to note may not have asked for that store.
+    if(!ids.length) return;
     const store=tx.objectStore("meta");
     for(const one of ids) {
       const {id,...note}=typeof one==="string"?{id:one}:one, put=old=>{
@@ -320,6 +322,16 @@ function local(db,room,name,key) {
       for(const id of ids) tx.objectStore("meta").delete([name,GONE+id]);
       await kept(tx);
     },
+    /** A mark that all tabs of this device share. What a tab has read of the server's copy holds only as long as this
+        is what it was then: see `ensure`. */
+    async mark(){ return (await done(db.transaction("meta").objectStore("meta").get([name,READ])))?.mark; },
+    /** From here on every tab has to read that copy again. */
+    async renew() {
+      const mark=crypto.randomUUID(), tx=db.transaction("meta","readwrite");
+      tx.objectStore("meta").put({name,branchId:READ,mark});
+      await kept(tx);
+      return mark;
+    },
     /** Another text each time that something in the rows has changed. */
     async stamp() {
       const index=edits("readonly").index("name"), [keys,rows]=await Promise.all([done(index.getAllKeys(name)),done(index.getAll(name))]);
@@ -416,14 +428,43 @@ export function spent(value) {
 // An edit that the device could not take may not have its number yet. It is of one place all the same.
 const identity=({op,note})=>op?op.op_id??op.peer+":"+op.counter:note?.id;
 const isBytes=value=>value instanceof Uint8Array;
+const isText=value=>typeof value==="string" && !!value.trim();
+/** Whether a comment, a reply or a decision says all that the room needs of it. Where a comment is has had more than one
+    form, and only the room can tell whether that place is still there. */
+function says({kind,text,thread,resolved,anchor,suggestion}) {
+  if(kind==="comment") return isText(text) && (anchor===undefined || !!anchor && typeof anchor==="object") && (suggestion===undefined || typeof suggestion==="string");
+  return isText(thread) && (kind==="reply"?isText(text):kind==="resolve" && typeof resolved==="boolean");
+}
 /** Whether a row of the server's copy is one that a tab has written, so that nothing in it is passed over without
     a word. What the room has already is not sent again, and needs no more than its number. */
 function legible(value) {
   const {op,note,arrived}=value??{}, id=value && identity(value);
   if(typeof id!=="string" || !id) return false;
-  if(!op) return note.id===id;
+  if(!op) return note.id===id && says(note);
   return /^\d+$/.test(op.peer) && Number.isSafeInteger(op.counter) && op.counter>=0 &&
-    (!!arrived || [op.update,op.intent,op.base?.vector].every(isBytes));
+    (!!arrived || [op.update,op.intent,op.base?.vector].every(part=>isBytes(part) && part.length>0));
+}
+/** Whether only the number is left of an edit, which the room has. */
+const bare=({op,arrived})=>!!op && !!arrived && !isBytes(op.update);
+function alike(a,b) {
+  if(isBytes(a) || isBytes(b)) return isBytes(a) && isBytes(b) && a.length===b.length && a.every((byte,i)=>byte===b[i]);
+  if(!a || !b || typeof a!=="object" || typeof b!=="object") return a===b;
+  return [...new Set([...Object.keys(a),...Object.keys(b)])].every(key=>alike(a[key],b[key]));
+}
+/** Whether two rows with one number are the same work, whatever else is known of it by now. */
+const agree=(a,b)=>bare(a) || bare(b) || (a.op && b.op?alike(a.op.update,b.op.update):!a.op && !b.op && alike(a.note,b.note));
+/** Whether nothing of `value` is lost if only `one` stays, which has the same number. */
+const covers=(one,value)=>bare(value) || !bare(one) && agree(one,value);
+/** These rows by their number, each once. Of two the one that has the work stays. If they say different things
+    nobody knows which one counts, so the copy that they are from cannot be read. */
+function once(values) {
+  const found=new Map();
+  for(const value of values) {
+    const id=identity(value), before=found.get(id);
+    if(before && !(bare(before)!==bare(value) || alike(before,value))) throw Error("unread");
+    if(!before || bare(before)) found.set(id,value);
+  }
+  return found;
 }
 const isBranch=id=>typeof id==="string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
 /** What was dismissed of one edit, from several notes. `was` are the edits that it had been before. */
@@ -569,7 +610,10 @@ async function together(store,hold) {
   hold.generation=store.generation;
   if(hold.pending.size) {
     const known=[...(await store.list()).map(({value})=>value),...(await store.listBranches()).flatMap(({entries})=>entries)];
-    for(const value of known) hold.pending.delete(identity(value));
+    for(const value of known) {
+      const id=identity(value), mine=hold.pending.get(id);
+      if(mine && covers(value,mine)) hold.pending.delete(id);
+    }
   }
   return {
     ...store,page:hold,
@@ -723,6 +767,9 @@ export function projectionJournal(room,info,current) {
   };
 }
 
+/** The least that a copy on the server has: a version, the name of the device, a nonce, and sealed with its tag a
+    length and an empty list. */
+const SEALED=1+64+12+16+4+2;
 async function checkpoints(store,path,generation,name,actor,bound) {
   const headers={...meant(bound),"recovery-generation":generation,"content-type":"application/octet-stream"};
   const remote=async(method,id,body)=>{
@@ -741,8 +788,9 @@ async function checkpoints(store,path,generation,name,actor,bound) {
   };
   const read=async id=>{
     const bytes=new Uint8Array(await (await remote("GET",id)).arrayBuffer());
-    // Too short to say whose it is.
-    if(bytes[0]!==1 || bytes.length<77) throw Error("unread");
+    // What is not as a device writes it says nothing about whose it is, so it is not passed over. A device has the
+    // digest of its name there, and the least that is sealed is an empty list.
+    if(bytes[0]!==1 || bytes.length<SEALED || !/^[0-9a-f]{64}$/.test(new TextDecoder("latin1").decode(bytes.subarray(1,65)))) throw Error("unread");
     if(!tag.every((b,i)=>bytes[i+1]===b)) return;
     return store.decrypt({version:4,branchId:id,iv:bytes.slice(65,77),bytes:bytes.slice(77)},id===queue?"queue":"branch");
   };
@@ -753,13 +801,25 @@ async function checkpoints(store,path,generation,name,actor,bound) {
     return next;
   };
   // `restored` once everything of the server's copy is here as well. Until then nothing goes over it: it may
-  // have something that this device has lost. `dealt` are the edits that this tab took out meanwhile.
-  let uploaded=false, restored=false, reading=0;
+  // have something that this device has lost. `dealt` are the edits that this tab took out meanwhile, and `known` tells
+  // what the room has and nobody has to do anything about: another tab may have taken that out.
+  let uploaded=false, restored=null, reading=0, known=()=>false;
   const dealt=new Set();
+  /** That this tab has read the copy says nothing any more once another one could not. So `restored` has the mark that
+      all tabs share, as it was before this one began to read. Whoever fails changes that, and then each tab reads
+      anew before it writes. It also does if the device has lost the mark, for then it can have lost more. */
   async function ensure() {
-    if(restored) return;
-    await restore();
-    restored=true;
+    let mark=await store.mark();
+    if(restored && restored===mark) return;
+    restored=null;
+    try {
+      mark??=await store.renew();
+      await restore(known);
+      restored=mark;
+    } catch(error) {
+      if(!stopped) await store.renew().catch(()=>{});
+      throw error;
+    }
   }
   /** Reads the server's copy once more, however often that was done: a tab that is closed by now may have left
       something there that this device has lost since. `known` tells of a row whether the room has it and nothing
@@ -768,14 +828,17 @@ async function checkpoints(store,path,generation,name,actor,bound) {
       of it that is of this device, cannot be read. That it could be read before says nothing any more then: until
       it can be again, nothing goes over it, also not after a reconnect. */
   async function reconcile(known) {
+    let mark;
     reading++;
     try {
       for(let tries=1;;tries++) {
         // In one step: between two of these another upload can have read all of it itself.
         await lock(async()=>{
           if(stopped) throw Error("stopped");
-          restored=false;
-          restored=await restore(known,tries<4);
+          restored=null;
+          // No other tab goes by what it has read before, from the first look until this has worked, or if it fails.
+          mark??=await store.renew();
+          if(await restore(known,tries<4)) restored=mark;
         });
         if(restored) break;
         await new Promise(next=>setTimeout(next,400));
@@ -784,11 +847,18 @@ async function checkpoints(store,path,generation,name,actor,bound) {
   }
   async function syncQueue(retiring) {
     if(stopped) return;
-    await ensure();
-    const removed=new Set(retiring?.map(identity)), before=await store.stamp(), rows=await store.list(), over=rows.filter(({value})=>finished(value));
-    const items=rows.filter(({value})=>!finished(value) && !removed.has(identity(value))).map(row=>row.value);
-    if(items.length) {
-      const row=await store.encrypt(items,"queue",queue);
+    const removed=new Set(retiring?.map(identity));
+    let before, over, items, row;
+    do {
+      await ensure();
+      before=await store.stamp();
+      const rows=await store.list();
+      over=rows.filter(({value})=>finished(value));
+      items=rows.filter(({value})=>!finished(value) && !removed.has(identity(value))).map(row=>row.value);
+      row=items.length?await store.encrypt(items,"queue",queue):null;
+      // Without locks another tab may have failed to read the copy meanwhile.
+    } while(await store.mark()!==restored);
+    if(row) {
       // Also if no answer comes: it may have got there.
       uploaded=true;
       await upload(queue,row);
@@ -839,25 +909,33 @@ async function checkpoints(store,path,generation,name,actor,bound) {
       // Another device has that one.
       if(branch===undefined) continue;
       if(branch?.branchId!==id || branch.actor!==actor || !Array.isArray(branch.entries) || !branch.entries.every(legible)) throw Error("unread");
-      await store.sealBranch(branch,{restoring:true});
+      once(branch.entries);
+      // Without locks another tab can have taken it over just now.
+      try { await store.sealBranch(branch,{restoring:true}); }
+      catch(error) { if(!(await store.listBranches()).some(one=>one.branchId===id)) throw error; }
       branches.push(branch);
     }
     // A seal may have committed locally just as the connection went away.
     // Never replay entries already set aside in a conflict copy.
-    const seen=new Set(branches.flatMap(b=>b.entries.map(identity)));
+    // That goes by what a copy says and not only by the number, so nothing goes that the copy does not have.
+    const aside=branches.flatMap(b=>b.entries), here=new Map();
     for(const {key,value} of await store.list()) {
-      if(seen.has(identity(value))) await store.remove(key);
-      else seen.add(identity(value));
+      const id=identity(value);
+      if([...aside.filter(one=>identity(one)===id),...here.has(id)?[here.get(id)]:[]].some(one=>covers(one,value))) await store.remove(key);
+      else here.set(id,value);
     }
     if(uploaded) {
       const back=new Map();
       // It has the name of this device. If it is anything else than its rows, nobody knows what was in it.
       const there=await read(queue);
       if(!Array.isArray(there) || !there.every(value=>legible(value) && value.actor===actor)) throw Error("unread");
-      for(const value of there) {
-        const id=identity(value);
+      for(const [id,value] of once(there)) {
         past.add(id);
-        if(!seen.has(id) && !dealt.has(id) && !gone.has(id) && !finished(value) && !known(value)) back.set(id,value);
+        if(dealt.has(id) || gone.has(id) || finished(value) || known(value)) continue;
+        const mine=here.get(id);
+        // What this device has says more of it by now. But if that is other work, neither may go over the other.
+        if(mine) { if(!agree(mine,value)) throw Error("unread"); continue; }
+        if(!aside.some(one=>identity(one)===id && covers(one,value))) back.set(id,value);
       }
       if(early && back.size) return false;
       await store.revive([...back.values()]);
@@ -883,6 +961,8 @@ async function checkpoints(store,path,generation,name,actor,bound) {
     /** Until everything of the server's copy is here as well. What is pending on this device is not known before
         that. What another device keeps there has a key of its own, and is passed over. */
     reconcile,
+    /** `done` tells of a row whether the room has it and nothing of it is open. */
+    trust(done){ known=done; },
     async add(value){ const id=await store.add(value); schedule(); return id; },
     async remove(id,value) {
       await store.remove(id,value?.over || value?.gone?[decided(value)]:[]);

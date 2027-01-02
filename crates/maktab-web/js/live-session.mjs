@@ -649,6 +649,8 @@ export class Session {
     // `line` is what was written or agreed to for this connection: see `withhold`. A failure ends it.
     // `link` is the connection itself.
     Object.assign(this,{synced:true,lost:false,attempt:0,line:{},link:{}});
+    // What another tab has sent can still be in the server's copy of the journal. It is not work of anybody any more.
+    this.journal.trust?.(value=>this.done(value));
     if(this.model) this.listen();
     this.withhold();
     this.recognize();
@@ -911,8 +913,12 @@ export class Session {
   }
   /** Whether the room is known to have an edit. Its copy of the document can have it before any answer. */
   there({peer,counter}){ return within(this.had,[peer,counter]); }
-  /** Whether nothing of a row of the journal is left to do: the room has the edit, and nothing of it is open. */
-  done({op,over,gone}){ return !!op && !over?.length && !gone?.length && this.there(op); }
+  /** Whether nothing of a row of the journal is left to do: the room has the comment, or the edit, and nothing of that
+      is open. */
+  done({op,note,over,gone}) {
+    if(note) return this.threads.some(({id,replies})=>id===note.id || replies.some(reply=>reply.id===note.id));
+    return !!op && !over?.length && !gone?.length && this.there(op);
+  }
   /** Whether what the document has under the number of this edit is this edit. Another device could have taken the
       same one for something else: see `renumber`. */
   proven(op) {
