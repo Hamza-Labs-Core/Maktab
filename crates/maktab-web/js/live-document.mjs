@@ -116,6 +116,21 @@ export class Outline {
       return {...node,after};
     })};
   }
+  /** What a screen that shows `old` has to change to show this. */
+  since(old) {
+    const places=new Map(old.whole().upserts.map(node=>[node.id,node])), upserts=[];
+    for(const node of this.whole().upserts) {
+      const was=places.get(node.id);
+      if(!was){ upserts.push(node); continue; }
+      const patch={id:node.id}, attrs={};
+      if((was.parent??null)!==(node.parent??null) || was.after!==node.after) Object.assign(patch,{parent:node.parent??null,after:node.after});
+      if(was.text!==node.text || JSON.stringify(was.runs)!==JSON.stringify(node.runs)) Object.assign(patch,{text:node.text,...node.runs && {runs:node.runs}});
+      for(const key of new Set([...Object.keys(was.attrs),...Object.keys(node.attrs)])) if(was.attrs[key]!==node.attrs[key]) attrs[key]=node.attrs[key]??null;
+      if(Object.keys(attrs).length) patch.attrs=attrs;
+      if(Object.keys(patch).length>1) upserts.push(patch);
+    }
+    return {upserts,removed:[...places.keys()].filter(id=>!this.nodes.has(id))};
+  }
   detach(id) {
     const list=this.children.get(this.nodes.get(id)?.parent??"");
     const at=this.nodes.has(id)?list?.indexOf(id)??-1:-1;
@@ -563,6 +578,20 @@ export class Model {
         update:this.doc.export({mode:"update",from:before}),changes};
     });
   }
+  /** The same intents once more, in a document that lacks something of the one they were written in. Loro
+      leaves out a value that is there already. Here it counts that somebody wrote it: see `set`. */
+  again(intents) {
+    const now=new Map();
+    return this.run(intents.flatMap(intent=>{
+      const {kind,id,key,value}=intent;
+      if(kind!=="set_attr") return [intent];
+      const name=id+" "+key, had=now.has(name)?now.get(name):this.get(id)?.attrs[key]??null;
+      now.set(name,value);
+      return value!==null && had===value?[{...intent,value:null},intent]:[intent];
+    }));
+  }
+  /** Everything but the attributes: where the nodes stand, and their words. A change of these names places. */
+  shape(){ return JSON.stringify(this.outline.whole().upserts.map(({attrs,...node})=>Object.entries(node).sort())); }
   // `apply_intent` of the Rust engine. A position counts characters, never halves of one.
   write(i) {
     const node=id=>{ const tid=this.places.get(id)??this.made?.get(id); need(tid); return tid; };

@@ -1,6 +1,7 @@
 // The sole node --test reporter for shared-nosos and cloud-dry-run. Keep Node in
 // charge of exit status. Never forward names, diagnostics, stdio or error text.
 import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const live = "live.spec.mjs";
 const panel = "live-panel.spec.ts";
@@ -19,6 +20,38 @@ for (const suite of [
 const engines = ["chromium", "firefox", "webkit"];
 const number = value => Number.isSafeInteger(value) && value >= 0 ? value : "?";
 const limit = 32;
+
+// The frames of an error, without its message. A message can have lines that look like frames, with any
+// path and number, so the stack counts only if it begins with just this message, and up to the first line
+// that is no frame. Playwright puts the message first, and everything else a name and perhaps a code.
+function frames({ message, stack }) {
+  if (typeof message !== "string" || typeof stack !== "string") return [];
+  const name = /^[\w$.]*(?: \[\w+\])?(?:: )?/.exec(stack)[0].length;
+  const start = [0, name].find(at => stack.startsWith(message, at) && ["\n", undefined].includes(stack[at + message.length]));
+  if (start === undefined) return [];
+  const lines = stack.slice(start + message.length, start + message.length + 8000).split("\n").slice(1);
+  const end = lines.findIndex(line => !/^\s+at /.test(line));
+  return end < 0 ? lines : lines.slice(0, end);
+}
+
+// Where in the suite itself it stopped, innermost first: numbers from the frames of this very file, and
+// one of three words. Node also names the place where the test is `declared`, which the row has already.
+// Messages, selectors, values and paths are read for nothing else. `path` is the whole path of the suite.
+function site(error, path, declared) {
+  const at = [], own = [path, pathToFileURL(path).href];
+  let kind = "error";
+  for (let depth = 0; depth < 4 && error && typeof error === "object"; depth++, error = error.cause) {
+    if (error.code === "ERR_ASSERTION") kind = "assert";
+    else if (kind === "error" && (error.name === "TimeoutError" || error.failureType === "testTimeoutFailure")) kind = "timeout";
+    for (const line of frames(error)) {
+      const frame = /^\s+at (.*):(\d{1,6}):(\d{1,6})\)?$/.exec(line);
+      if (!frame || !own.some(name => [name, "async " + name].includes(frame[1]) || frame[1].endsWith(" (" + name))) continue;
+      const place = Number(frame[2]) + ":" + Number(frame[3]);
+      if (at.length < 4 && place !== declared && !at.includes(place)) at.push(place);
+    }
+  }
+  return at.length ? ` ${kind} at ${at.join(" ")}` : "";
+}
 
 export default async function* failureTail(events) {
   const rows = [];
@@ -44,7 +77,8 @@ export default async function* failureTail(events) {
     // The ordinal distinguishes parameterized cases declared on the same line.
     const location = file ? `${file}:${number(data.line)}:${number(data.column)}` : "unknown";
     const kind = data.details?.error?.failureType === "subtestsFailed" ? "group" : "case";
-    rows.push(`FAIL ${engine ? engine + " " : ""}${kind} #${number(data.testNumber)} ${location}\n`);
+    const where = file && kind === "case" ? site(data.details?.error, data.file, `${data.line}:${data.column}`) : "";
+    rows.push(`FAIL ${engine ? engine + " " : ""}${kind} #${number(data.testNumber)} ${location}${where}\n`);
   }
   if (counts) {
     const fields = ["tests", "passed", "failed", "cancelled", "skipped", "todo"];

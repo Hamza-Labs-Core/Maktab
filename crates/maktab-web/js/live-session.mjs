@@ -35,6 +35,10 @@ function earlier(claim,rows) {
 }
 /** Whether a row of the journal still has this claim. Older rows do not have its own number. */
 const among=(claim,over)=>!!over?.some(one=>one.id===claim.id && (one.again??claim.again)===claim.again);
+/** Whether these operations of a writer, which begin at a number, are in a version: a Map of writers. */
+const within=(version,[peer,counter])=>(version.get(String(peer))??0)>counter;
+/** What an edit says that it does, one by one. */
+const intentsOf=op=>{ const all=JSON.parse(decoder.decode(op.intent)); return all.intents??[all]; };
 /** Whether it is an edit that somebody would miss. What they have dismissed is none, nor what puts that right. */
 const missed=item=>!!item.op && !item.mends && !spent(item);
 /** What is still open of these rows, which are in the order in which they were written. The last one counts:
@@ -54,9 +58,9 @@ function standing(rows) {
 }
 /** What ends with a right, each edit and each comment once. `rows` are all that the device had, also from
     other tabs. The rest is what this tab knows: `items` that were not sent, those that the room has, and
-    the claims. */
+    the claims. In `was` a row has what it had been before another tab replaced it: see `replan`. */
 function remains(rows,{items,owed,claims}) {
-  const name=item=>item.op || item.note?numbered(item):undefined, there=new Set(owed.map(name)), known=new Set(rows.map(name));
+  const name=item=>item.op || item.note?numbered(item):undefined, there=new Set(owed.map(name)), known=new Set(rows.flatMap(row=>[name(row),...row.was??[]]));
   const all=[...rows,...[...owed,...items].filter(item=>!known.has(name(item)))], has=item=>item.arrived || there.has(name(item));
   const settled=new Set(claims.filter(one=>one.settled).map(({again})=>again)), now=standing(all);
   const open=[...now.claims.values(),...now.refused.values()].filter(({again})=>!settled.has(again));
@@ -93,7 +97,7 @@ export class Session {
     Object.assign(this,{id,journal,refresh,load,request,open,emit,lapsed,later,path:"/v1/live/"+id+"/",status:"pending",reason:null,
       role:null,waiting:false,app:null,actor:null,rev:-1,head:0,model:null,outline:null,notes:[],outbox:[],withheld:[],owed:[],claims:new Map(),refused:new Map(),bound:undefined,unsaved:0,
       others:new Map(),socket:null,own:null,peer:null,synced:false,lost:false,frozen:false,over:false,attempt:0,turn:0,at:null,
-      chain:Promise.resolve(),writing:Promise.resolve(),mended:new WeakSet(),mending:false,asking:null,marks:new WeakMap(),line:null,lines:new WeakMap(),link:null,links:new WeakMap(),waited:new WeakSet(),shed:false,parting:false,unsent:false,gate:null,holds:new Set(),told:new Set(),named:null,beside:[],gathering:0});
+      chain:Promise.resolve(),writing:Promise.resolve(),had:new Map(),lost:new Map(),late:new Map(),tainted:false,blocked:null,asking:null,marks:new WeakMap(),line:null,lines:new WeakMap(),link:null,links:new WeakMap(),waited:new WeakSet(),shed:false,parting:false,unsent:false,gate:null,holds:new Set(),told:new Set(),named:null,beside:[],gathering:0});
   }
   /** Gives an edit what the room knows it by. It is the same each time, so an edit that had to be kept
       without it is no other one later. */
@@ -114,6 +118,8 @@ export class Session {
   /** A queued edit is fresh only in the model that already contains it. */
   replaceModel(model) {
     this.model=model;
+    // What comes from the room has nothing in it that did not get there.
+    this.tainted=false;
     // A pending journal write can call flush before the socket finishes closing.
     this.synced=false;
     this.rev=-1;
@@ -187,10 +193,7 @@ export class Session {
         this.began=null;
         Object.assign(this,{actor:info.actor,bound:info.bound||undefined,account:info.account??info.role!=="viewer"});
       }
-      if(edits(info.role)) {
-        this.loro??=await this.load();
-        this.prune();
-      }
+      if(edits(info.role)) this.loro??=await this.load();
       for(const item of this.outbox) await this.complete(item);
     } catch(error) {
       if(!current()) return;
@@ -278,20 +281,6 @@ export class Session {
       if(code===4003 && (socket===this.socket || this.status==="conflict")) return this.revoke();
       this.chain=this.chain.then(()=>this.closed(socket,code));
     };
-  }
-  /** What was dismissed does not go out any more, unless something that does was written by somebody who had
-      it: the same tab, or another one that took it out of the journal. Without it the room could not read
-      that. Then it goes out all the same, and `mend` sees to it that its value does not stay. */
-  prune() {
-    const builds=({op},{peer,counter})=>{
-      try { return (this.loro.VersionVector.decode(op.base.vector).get(String(peer))??0)>counter; } catch { return true; }
-    };
-    for(;;) {
-      const item=this.outbox.find(item=>!item.fresh && spent(item) && !this.outbox.some(other=>other!==item && other.op && builds(other,item.op)));
-      if(!item) return;
-      this.outbox=this.outbox.filter(other=>other!==item);
-      void this.drop(item).catch(()=>{});
-    }
   }
   closed(socket,code) {
     if(socket!==this.socket) return;
@@ -395,11 +384,11 @@ export class Session {
   }
   /** Include the surrounding words when one insertion spans several operations. */
   preview() {
-    for(const {op,note} of this.outbox) {
+    for(const {op,note,gone} of this.outbox) {
       if(note?.text) return note.text.slice(0,180);
       if(!op) continue;
-      const intent=JSON.parse(decoder.decode(op.intent));
-      for(const change of intent.intents??[intent]) {
+      for(const change of intentsOf(op)) {
+        if(gone?.includes(spot({target:change.id,cell:change.key}))) continue;
         const text=change.text || change.value;
         if(typeof text!=="string" || !text) continue;
         const line=change.target && this.view?.get(change.target)?.text;
@@ -471,7 +460,6 @@ export class Session {
     if(this.model) this.listen();
     this.withhold();
     this.recognize();
-    this.hearDismissed();
     this.flush();
     // What may be sent goes by the connection, also if nothing else about it has changed.
     if(this.withheld.length) this.emit({kind:"withheld",count:this.withheld.length});
@@ -585,14 +573,21 @@ export class Session {
       if(this.frozen) return;
       this.baseDigest=body.digest;
       this.checkpointRev=body.at_lsn;
-      if(this.model) this.show(this.model.take(copy));
-      else { this.replaceModel(new Model(this.loro,{id:this.id,peer:this.own,bytes:copy})); this.emit({kind:"view"}); }
+      if(this.model) {
+        this.show(this.model.take(copy));
+        this.heed(copy);
+      } else {
+        this.replaceModel(new Model(this.loro,{id:this.id,peer:this.own,bytes:copy}));
+        this.had=new Map(this.model.doc.oplogVersion().toJSON());
+        this.emit({kind:"view"});
+      }
       this.rev=Math.max(this.rev,body.at_lsn);
       this.arrive();
     } else if(kind==="offer") {
       if(body.lsn<=this.rev) return;
       if(!this.model || body.lsn!==this.rev+1) throw Error("gap");
       const patch=this.model.take(frame.update);
+      this.heed(frame.update);
       this.show(patch);
       this.rev=body.lsn;
       this.emit({kind:"arrived",id:body.op_id,peer:body.peer});
@@ -602,6 +597,8 @@ export class Session {
       await this.confirm(body.op_id);
       // That may have been the last one of its writer, and the end of this connection.
       if(socket===this.socket) this.arrive();
+      // It may be what something in the queue has to go on top of.
+      if(this.blocked) this.flush();
     } else if(kind==="ack"){
       // A receipt confirms just this edit. The regional server can still have earlier
       // edits by others queued for its next broadcast, followed by our own. Keep the
@@ -621,6 +618,7 @@ export class Session {
         return;
       }
       this.replaceModel(null);
+      this.had.clear();
       throw Error("reset");
     }
   }
@@ -701,6 +699,12 @@ export class Session {
     else if(kind==="presence" || kind==="leave") this.meet(message.session,message.anchor);
   }
   show(patch){ this.emit({kind:"patch",...patch}); }
+  /** Notes what the room has by this. */
+  heed(update) {
+    for(const [peer,end] of this.loro.decodeImportBlobMeta(update,false).partialEndVersionVector.toJSON()) this.had.set(peer,Math.max(end,this.had.get(peer)??0));
+  }
+  /** Whether the room is known to have an edit. Its copy of the document can have it before any answer. */
+  there({peer,counter}){ return within(this.had,[peer,counter]); }
   meet(session,anchor) {
     if(session===this.session) return;
     if(!anchor) this.others.delete(session);
@@ -886,20 +890,25 @@ export class Session {
       this.tell();
     }).catch(()=>{ if(!this.frozen) this.sealConflict("journal"); });
   }
-  flush() {
+  /** `cleared` right after the journal was asked whether what waits may go out as it is: see `settleQueue`. */
+  flush(cleared=false) {
     if(!this.synced || this.frozen || this.waiting) return;
     this.withhold();
     if(this.gate) return void this.gate.then(()=>this.flush());
+    if(this.asking) return;
     try {
+      if(!cleared && this.unclear()) return void this.settleQueue();
+      if(this.tainted) {
+        // What is being kept was written in the copy from before. `keep` comes back here.
+        if(this.unsaved) return;
+        this.cleanModel();
+      }
       // All of it shows at once, also what has to wait for another connection.
       for(const item of this.outbox) if(item.op && !item.fresh) {
         const patch=this.model.take(item.op.update);
         item.fresh=true;
-        this.mended.delete(item);
         this.show(patch);
       }
-      // Nothing goes out before it is known what was dismissed, and the journal has what puts that right.
-      if(this.asking || this.mending || this.mend()) return;
       for(const item of this.outbox) {
         if(item.sent) continue;
         // A comment waits until the words it is about have arrived.
@@ -907,46 +916,237 @@ export class Session {
         const {update,...op}=item.op;
         // Everything before it has to be confirmed first: it may build on that.
         if(op.peer!==this.peer){ if(item===this.outbox[0]) this.rebind(); return; }
+        // One that can be dismissed goes out only right after the journal has said that it was not.
+        if((item.over || item.gone) && !(cleared && item.tried)) return void this.settleQueue();
         this.frame("offer",{...op,bytes:update.length,policy_rev:this.policy});
         this.frame("update",update);
-        item.sent=true;
+        Object.assign(item,{sent:true,tried:true});
       }
       // Nothing of anybody else is left. From here on this tab writes as itself.
       if(this.model && !this.outbox.length && this.peer!==this.own) this.rebind();
     } catch { this.sealConflict("need_base"); }
   }
-  /** Another tab may have dismissed something of what waits here since this one has read or written it. */
-  hearDismissed() {
-    this.asking=null;
-    if(!this.outbox.some(({op,over})=>op && over?.length)) return;
-    const turn=this.asking={};
-    void this.journal.list().catch(()=>[]).then(rows=>{
-      if(this.asking!==turn) return;
-      for(const {key,value:{gone}} of rows) {
-        const item=gone && this.outbox.find(item=>item.key===key);
-        if(item) { item.gone=gone; this.mended.delete(item); }
-      }
-      this.asking=null;
-      this.flush();
-    });
+  version(bytes){ return this.loro.VersionVector.decode(bytes).toJSON(); }
+  /** The operations of an edit: its writer, the number of the first one and that after the last one. */
+  span({peer,counter,update}) {
+    return [peer,counter,this.loro.decodeImportBlobMeta(update,false).partialEndVersionVector.get(String(peer))];
   }
-  /** An edit of which something was dismissed still goes out if something else builds on it, or if it wrote
-      other cells too: its history cannot be taken apart. What was dismissed must not stay in the document
-      with it. So where that is what stands in a cell, the cell gets what it would have without it, by an
-      edit of its own. What anybody else wrote there stays. The journal has that edit before the other one
-      goes out, so also if the connection ends in between, the next visit sends both. It has in `mends`
-      whose writes it is about: if somebody writes there before it arrives, that is put back in turn.
-      True if there is something to wait for. */
-  mend(items=this.outbox) {
-    const about=items.filter(({op,gone,fresh})=>op && gone && fresh);
-    if(!this.model || !about.some(item=>!this.mended.has(item))) return false;
-    const spans=new Map();
-    for(const {op,gone,mends=[]} of about) {
-      const to=this.loro.decodeImportBlobMeta(op.update,false).partialEndVersionVector.get(String(op.peer));
-      for(const one of gone) spans.set(one,[...spans.get(one)??[],[op.peer,op.counter,to],...mends]);
+  /** Notes what does not go out any more, and with what it was replaced, if with anything. */
+  lose(lost,from,into=null){ lost.set(from[0]+":"+from[1],{from,into}); }
+  /** Whether the journal has to be asked before anything is sent or shown: something in the queue can have
+      been dismissed in any tab, or was written on top of what does not go out. */
+  unclear() {
+    if(!this.model) return false;
+    const waits=this.outbox.filter(({op,sent})=>op && !sent);
+    if(waits.some(({over,gone})=>over || gone)) return true;
+    const fresh=waits.filter(item=>!item.fresh);
+    if(!this.tainted && !fresh.length) return false;
+    const seen=this.model.doc.oplogVersion().toJSON(), lost=[...this.lost.values()].filter(({from:[peer,counter]})=>!this.there({peer,counter}));
+    for(const {op,fresh} of waits) {
+      const base=this.version(op.base.vector);
+      if(lost.some(({from})=>within(base,from))) return true;
+      if(fresh) continue;
+      if([...base].some(([peer,end])=>end>(seen.get(peer)??0))) return true;
+      seen.set(String(op.peer),this.span(op)[2]);
     }
-    const rows=[];
-    for(const [one,writes] of spans) {
+    return false;
+  }
+  /** Nobody else ever gets a value that this person has dismissed, not even for a moment: what would put it
+      right could fail, or come after the right to edit has ended. So right before an edit goes out that can
+      have been dismissed, the journal is asked what every tab has decided by now. In the same step it notes
+      that the edit is on its way, and takes in what the queue becomes instead: see `replan`. If two tabs do
+      that at once, the second one goes by what the first one has made of it. It is done in the order of what
+      is written, so nothing of this tab comes in between. */
+  settleQueue() {
+    const turn=this.asking={};
+    let plan, broken=false;
+    const settled=this.writing=this.writing.then(async()=>{
+      if(this.frozen || !this.synced || !this.model) return;
+      try {
+        await this.journal.exchange(async(rows,notes)=>{
+          try { plan=await this.replan(rows,notes); return plan.changes; } catch { broken=true; return []; }
+        });
+      } catch { plan=null; }
+      if(!plan || broken) {
+        plan=null;
+        // What the device cannot note is not decided, so nothing goes out.
+        if(!this.frozen) this.sealConflict(broken?"need_base":"journal");
+        return;
+      }
+      if(this.over) return void (plan=null);
+      if(plan.sealed) {
+        for(const [item,gone] of plan.gone) if(gone) item.gone=gone;
+        // The copy shows all of it, as far as it can be read.
+        for(const item of this.outbox) if(item.op && !item.fresh) try { this.model.take(item.op.update); item.fresh=true; } catch { /* It is in the copy all the same. */ }
+        console.debug("live.dismissed.seal",{queued:this.outbox.length});
+        if(!this.frozen) this.sealConflict(plan.sealed);
+        return;
+      }
+      for(const [item,next] of plan.turned) {
+        const anew=next.op!==item.op;
+        Object.assign(item,next,anew && {fresh:false,sent:false});
+        for(const key of ["over","gone","tried","mends","was"]) if(next[key]===undefined) delete item[key];
+      }
+      // If one gets there all the same, from a connection of before, its value is put right.
+      for(const one of plan.late) this.late.set(one.op.op_id,one);
+      this.outbox=this.outbox.filter(item=>!plan.out.has(item));
+      this.lost=plan.lost;
+      if(plan.late.length) console.debug("live.dismissed.out",{out:plan.out.size,queued:this.outbox.length});
+      const seen=this.model?.doc.oplogVersion().toJSON();
+      this.tainted=!!seen && [...this.lost.values()].some(({from})=>within(seen,from) && !within(this.had,from));
+    });
+    void settled.then(async()=>{
+      if(this.asking===turn) this.asking=null;
+      if(this.frozen) return;
+      // The connection was gone by then. There may be another one already.
+      if(!plan) return this.flush();
+      for(const id of plan.arrived) await this.confirm(id);
+      if(plan.wait) {
+        // The room has what this goes on top of, and it is on its way here. If not, a new connection shows that.
+        if(this.blocked!==this.link) {
+          const link=this.blocked=this.link;
+          this.later(()=>{ if(link && this.blocked===link && this.link===link) this.renew(); },PATIENCE);
+        }
+        return this.tell();
+      }
+      this.blocked=null;
+      this.flush(!plan.arrived.length);
+      this.tell();
+    }).catch(()=>{ if(!this.frozen) this.sealConflict("need_base"); });
+  }
+  /** What becomes of the queue, by what the journal says at this moment. Changes nothing itself: it can be
+      asked more than once. `rows` are all rows, and `notes` what was decided about those that are gone.
+      An edit of which something was dismissed is written anew without that, and so is whatever was written
+      on top of it, as its history names it. Each is made where it was made before, and not on top of what
+      others have written since: that stays, and a cell that two wrote at once is a conflict as it would
+      have been. If nothing is left of an edit, it goes. What the room has already stays as it is.
+      `sealed` has the reason if that cannot be done without a guess. Then nothing goes out, and all of it is
+      kept as a copy. `wait` if what it goes on top of is not here yet. */
+  async replan(rows,notes) {
+    const {loro,model}=this, key=({peer,counter})=>peer+":"+counter;
+    const none=()=>({changes:[],turned:new Map(),out:new Set(),arrived:[],late:[],lost:this.lost,sealed:null,wait:false});
+    const plan={...none(),lost:new Map(this.lost)}, {lost}=plan, waits=[], coming=new Map(this.had), sent=new Set();
+    const arrives=op=>{ const [peer,,end]=this.span(op); coming.set(String(peer),Math.max(end,coming.get(String(peer))??0)); plan.arrived.push(op.op_id); };
+    const stop=sealed=>({...none(),sealed,gone:waits.map(({item,next})=>[item,next.gone])});
+    for(const {from,into,there} of notes.values()) if(from && !there) this.lose(lost,from,into);
+    for(const item of this.outbox) {
+      const {op}=item;
+      if(!op) continue;
+      if(item.sent) { sent.add(key(op)); continue; }
+      if(this.there(op)) { arrives(op); continue; }
+      const row=rows.find(one=>one.key===item.key)?.value, note=notes.get(op.op_id);
+      if(row?.op && key(row.op)===key(op)) {
+        if(row.arrived) { arrives(op); continue; }
+        const next={...item,over:row.over,gone:row.gone,tried:item.tried || row.tried};
+        waits.push({item,next,row});
+      } else if(row?.op || note) {
+        // Another tab has dealt with it. The room can have what it became, and then that comes from there.
+        if(note?.there) { arrives(op); continue; }
+        if(!note?.from) this.lose(lost,this.span(op),note?.into);
+        if(row?.op && !row.arrived) {
+          plan.turned.set(item,row);
+          waits.push({item,next:{...row,fresh:false},row});
+        } else plan.out.add(item);
+      } else if(item.key!==undefined && (item.over || item.gone)) return stop("dismissed"); // Nobody knows what was decided about it.
+      else waits.push({item,next:item});
+    }
+    const seen=new Map(model.doc.oplogVersion().toJSON()), made=new Map();
+    const out=({from:[peer,counter]})=>!within(this.had,[peer,counter]) && !sent.has(key({peer,counter}));
+    let doc, tried=this.outbox.some(item=>item.tried && !item.sent) || waits.some(({next})=>next.tried);
+    for(const {item,next,row} of waits) {
+      const {op}=next, base=this.version(op.base.vector), hits=new Set();
+      const gone=!next.mends && next.gone || [], all=intentsOf(op), left=all.filter(({kind,id,key})=>kind!=="set_attr" || !gone.includes(spot({target:id,cell:key})));
+      for(let more=true;more;) {
+        const found=[...lost.values()].filter(one=>!hits.has(one) && out(one) && within(base,one.from));
+        for(const one of found) hits.add(one);
+        for(const {from:[peer,counter]} of found) if(within(base,[peer,counter])) { if(counter>0) base.set(String(peer),counter); else base.delete(String(peer)); }
+        for(const {into} of found) if(into) base.set(String(into[0]),Math.max(into[2],base.get(String(into[0]))??0));
+        more=found.length>0;
+      }
+      const missing=left.length?[...base].filter(([peer,end])=>end>(seen.get(peer)??0)):[];
+      if(missing.length) {
+        if(!hits.size && !plan.turned.has(item) && missing.some(([peer,end])=>end>(coming.get(peer)??0))) return stop("need_base");
+        // All of the room is here right after a connection. Then it does not come any more.
+        if(this.blocked && this.blocked!==this.link) return stop("dismissed");
+        return {...none(),wait:true};
+      }
+      const from=this.span(op), [peer,,end]=from;
+      if(left.length===all.length && !hits.size) { seen.set(String(peer),Math.max(end,seen.get(String(peer))??0)); continue; }
+      plan.late.push({op,gone:next.gone});
+      if(!left.length) {
+        this.lose(lost,from);
+        plan.turned.delete(item);
+        plan.out.add(item);
+        if(row) plan.changes.push({key:item.key,id:op.op_id,note:{from,into:null}});
+        continue;
+      }
+      // What the device does not have cannot be changed there in one step with the rest.
+      if(!row) return stop("dismissed");
+      if(!doc) {
+        doc=model.doc.fork();
+        for(const {next} of waits) if(!next.fresh) doc.import(next.op.update);
+      }
+      let fresh;
+      try {
+        const where=version=>doc.forkAt(doc.vvToFrontiers(new loro.VersionVector(version)));
+        const writes=made.get(op.peer)??made.set(op.peer,writer()).get(op.peer);
+        const then=new Model(loro,{id:this.id,peer:writes,doc:where(base)}), places=left.filter(({kind})=>kind!=="set_attr");
+        if(places.length) {
+          // This names places in the document by their number. They have to be the same as when it was written, and
+          // it must not be there twice if an older connection still delivers it.
+          const before=this.version(op.base.vector), all=doc.oplogVersion().toJSON();
+          if(tried || [...before].some(([peer,end])=>end>(all.get(peer)??0))) return stop("dismissed");
+          if(new Model(loro,{id:this.id,peer:GENESIS_PEER,doc:where(before)}).shape()!==then.shape()) return stop("dismissed");
+        }
+        const ops=then.again(left);
+        if(ops.length!==1) return stop("dismissed");
+        const {base:stamp,intent,update,counter}=ops[0];
+        fresh={op:{peer:writes,counter,base:stamp,intent,update}};
+      } catch { return stop("dismissed"); }
+      await this.complete(fresh);
+      const into=this.span(fresh.op), {tried:_,gone:dismissed,arrived:__,...rest}=row;
+      const value={...rest,op:fresh.op,...next.mends && {gone:dismissed},...rest.over && {over:rest.over.filter(one=>!gone.includes(spot(one)))},was:[...row.was??[],key(op)]};
+      doc.import(fresh.op.update);
+      seen.set(String(into[0]),into[2]);
+      this.lose(lost,from,into);
+      plan.turned.set(item,value);
+      plan.changes.push({key:item.key,value,id:op.op_id,note:{from,into}});
+    }
+    // What goes out now. From here on another tab that dismisses it knows that it may be on its way.
+    for(const {item,next,row} of waits) {
+      if(plan.out.has(item)) continue;
+      if(this.outbox.slice(0,this.outbox.indexOf(item)).some(({note})=>note) || (plan.turned.get(item)?.op??next.op).peer!==this.peer) break;
+      if(!row || plan.turned.has(item) || !row.over && !row.gone) continue;
+      next.tried=true;
+      if(!row.tried) plan.changes.push({key:item.key,value:{...row,tried:true}});
+    }
+    for(const {item,next} of waits) if(!plan.out.has(item) && !plan.turned.has(item)) plan.turned.set(item,{over:next.over,gone:next.gone,tried:next.tried,op:item.op,mends:item.mends,was:item.was});
+    return plan;
+  }
+  /** Goes on with a copy of the document that never had what does not go out. So nothing that is written
+      from here on can build on it. The screen changes only where that shows. */
+  cleanModel() {
+    const old=this.model, seen=old.doc.oplogVersion().toJSON(), own=String(old.peer), end=seen.get(own);
+    for(const {from} of this.lost.values()) if(!within(this.had,from) && within(seen,from)) { if(from[1]>0) seen.set(String(from[0]),from[1]); else seen.delete(String(from[0])); }
+    // The numbers that it has used are not given to anything else.
+    const model=new Model(this.loro,{id:this.id,peer:seen.get(own)===end?old.peer:writer(),doc:old.doc.forkAt(old.doc.vvToFrontiers(new this.loro.VersionVector(seen)))});
+    for(const item of this.outbox) if(item.op) {
+      if(!within(seen,[item.op.peer,item.op.counter])) model.take(item.op.update);
+      item.fresh=true;
+    }
+    this.model=model;
+    this.own=model.peer;
+    this.tainted=false;
+    this.show(model.outline.since(old.outline));
+  }
+  /** The room has an edit of which something was dismissed only once it was on its way. What was dismissed is
+      not to stay there. So where that is what stands in a cell, the cell gets what it would have without it,
+      by an edit of its own. What anybody else wrote there stays. That edit has in `mends` whose writes it is
+      about: if somebody writes there before it arrives, that is put back in turn. */
+  mend({op,gone,mends=[]}) {
+    if(!this.model || !gone) return;
+    const rows=[], writes=[this.span(op),...mends];
+    for(const one of gone) {
       const [target,cell]=JSON.parse(one), now=this.model.without({target,cell},writes);
       if(!now) continue;
       for(const {base,intent,update,counter,changes} of this.model.set(target,{[cell]:now.value})) {
@@ -954,12 +1154,9 @@ export class Session {
         rows.push({op:{peer:this.model.peer,counter,base,intent,update},gone:[one],mends:writes});
       }
     }
-    for(const item of about) this.mended.add(item);
-    if(!rows.length) return false;
+    if(!rows.length) return;
     console.debug("live.dismissed.mend",{cells:rows.length});
-    this.mending=true;
-    void this.keep(()=>rows).then(()=>{ this.mending=false; this.flush(); });
-    return true;
+    void this.keep(()=>rows);
   }
   async post(item) {
     item.sent=true;
@@ -1083,22 +1280,18 @@ export class Session {
   }
   /** The same for what this tab does not know to be in the room: what another tab wrote that was closed
       before it heard, or that still waits, and what is queued here. `turn` gives what becomes of such a
-      claim, or nothing if it goes. The edit itself goes too if the room has it or if it writes nothing
-      else. That tab may still build on it, so then its row only says so, and `start` takes it out. */
+      claim, or nothing if it goes. That tab may still have the edit and build on it, so if the room does not
+      have it the row only says what was dismissed. Whoever would send it takes that out: see `replan`. */
   async amend(rows,about,turn) {
     let failed;
     for(const {key,value} of rows) {
       const {actor,arrived,op,over}=value;
       if(actor!==this.actor || !op || !over?.some(about) || this.owed.some(item=>item.key===key)) continue;
       const queued=this.outbox.find(item=>item.key===key);
-      // What is queued here is in the model before the room has it.
-      const there=arrived || !queued && this.synced && (this.model?.doc.oplogVersion().get(String(op.peer))??0)>op.counter;
+      const there=arrived || !queued && this.there(op);
       try {
         const left=await this.revise({key},one=>about(one)?turn(one):one,{arrived:there,decided:true});
-        if(queued && left) {
-          Object.assign(queued,{over:queued.over?.filter(one=>among(one,left.over))},left.gone && {gone:left.gone});
-          this.mended.delete(queued);
-        }
+        if(queued && left) Object.assign(queued,{over:queued.over?.filter(one=>among(one,left.over))},left.gone && {gone:left.gone});
       } catch(error) { failed=error; }
     }
     if(failed) throw failed;
@@ -1131,9 +1324,11 @@ export class Session {
       gives what a claim says from now on, or nothing if it goes. So what is out never comes back in, and
       what somebody has not decided about stays. `arrived` if the room has the edit. `decided` if this
       person has dismissed what goes: then the row says in `gone` which cells that were. `heard` gets what
-      the row said before. Gives what it says then, or nothing if there is no row any more. */
-  async revise({key},turn,{arrived=false,decided=false,heard}={}) {
+      the row said before. Gives what it says then, or nothing if there is no row any more. If another tab has
+      replaced the edit `op`, its row is not about that one any more, and stays as it is. */
+  async revise({key,op},turn,{arrived=false,decided=false,heard}={}) {
     const left=await this.journal.update(key,value=>{
+      if(op && value.op && numbered(value)!==numbered({op})) return value;
       heard?.(value);
       const over=[], gone=new Set(value.gone);
       for(const one of value.over??[]) {
@@ -1149,7 +1344,7 @@ export class Session {
       server keeps of the journal: with the next visit it would be asked for once more. So that row says
       already that it is over, and stays until the server has let go of it as well. Nobody waits for that
       unless they have `decided` it. */
-  async drop({key,fresh,sent,...value},decided=false) {
+  async drop({key,fresh,sent,tried,...value},decided=false) {
     const {journal}=this;
     if(!value.over && !value.gone || !journal.erase) return journal.remove(key,value);
     const going=journal.erase(key,value).catch(()=>{});
@@ -1161,22 +1356,31 @@ export class Session {
   }
   /** Something of it was dismissed in another tab while it was on its way. */
   learns(item) {
-    return ({gone,arrived})=>{ if(gone && !arrived && gone.some(one=>!item.gone?.includes(one))) { item.gone=gone; this.mended.delete(item); } };
+    return ({gone,arrived})=>{ if(gone && !arrived) item.gone=gone; };
   }
   owes({over}){ return !!over?.some(({id,again})=>this.claims.has(id) || this.refused.has(again)); }
   async confirm(id) {
+    // What the queue becomes is being decided. Then it may be another edit that waits in its place.
+    while(this.asking) await this.writing;
     if(this.frozen) return;
     const is=({op,note})=>(op?.op_id??note.id)===id, list=[this.outbox,this.withheld].find(items=>items.some(is));
-    if(!list) return;
+    if(!list) {
+      // It was still on its way from a connection of before when it was replaced or dropped.
+      const late=this.late.get(id);
+      this.late.delete(id);
+      if(late) try { this.mend(late); } catch { return this.sealConflict("need_base"); }
+      return;
+    }
     const [item]=list.splice(list.findIndex(is),1);
+    if(item.op) this.heed(item.op.update);
     if(list===this.withheld) this.emit({kind:"withheld",count:list.length});
     // If this fails it is sent once more after a reload, and the room knows it by its id.
     if(this.owes(item)) {
       this.owed.push(item);
       await this.noteConfirmed(item).catch(()=>{});
-    } else await (item.over?this.revise(item,()=>undefined,{arrived:true,heard:this.learns(item)}):this.drop(item)).catch(()=>{});
+    } else await (item.over?this.revise(item,()=>undefined,{arrived:true,heard:this.learns(item)}):this.drop({...item,...item.op && {arrived:true}})).catch(()=>{});
     if(this.frozen) return;
-    try { this.mend([item]); } catch { return this.sealConflict("need_base"); }
+    try { if(item.op) this.mend(item); } catch { return this.sealConflict("need_base"); }
     this.flush();
     this.tell();
   }
