@@ -1289,7 +1289,9 @@ async function leave(net:any,journal:any,value:any) {
   kept(net).set(id,new Uint8Array([1,...new TextEncoder().encode(name),...iv,...new Uint8Array(bytes)]));
   return id;
 }
-const comment=(journal:any,text:string)=>({actor:journal.actor,note:{id:crypto.randomUUID(),kind:"comment",text}});
+/** A comment as a tab writes it. The room takes none that does not say what it is about. */
+const about={target:"s",cell:0,start:0,end:0};
+const comment=(journal:any,text:string)=>({actor:journal.actor,note:{id:crypto.randomUUID(),kind:"comment",text,anchor:about}});
 /** Longer than what is written waits before it goes to the server. */
 const quiet=()=>new Promise(next=>setTimeout(next,700));
 const texts=async(journal:any)=>(await journal.list()).map(({value}:any)=>value.note.text).sort();
@@ -1307,14 +1309,22 @@ async function alone(t:any) {
 const spoiled:Record<string,(actor:string)=>any>={
   "a row without a number":()=>({op:{}}),
   "a row without a number that names its writer":actor=>({actor,op:{}}),
-  "a row without its writer":()=>({note:{id:crypto.randomUUID(),kind:"comment",text:"whose?"}}),
-  "a comment without a number":actor=>({actor,note:{text:"which?"}}),
+  "a row without its writer":()=>({note:{id:crypto.randomUUID(),kind:"comment",text:"whose?",anchor:about}}),
+  "a comment without a number":actor=>({actor,note:{kind:"comment",text:"which?",anchor:about}}),
   "a comment of which only the number is left":actor=>({actor,note:{id:crypto.randomUUID()}}),
-  "a comment without a word":actor=>({actor,note:{id:crypto.randomUUID(),kind:"comment",text:" "}}),
+  "a comment without a word":actor=>({actor,note:{id:crypto.randomUUID(),kind:"comment",text:" ",anchor:about}}),
+  "a comment about nothing":actor=>({actor,note:{id:crypto.randomUUID(),kind:"comment",text:"where?"}}),
+  "a comment that does not name what it is about":actor=>({actor,note:{id:crypto.randomUUID(),kind:"comment",text:"where?",anchor:{start:0,end:0}}}),
+  "a comment in a cell that there cannot be":actor=>({actor,note:{id:crypto.randomUUID(),kind:"comment",text:"where?",anchor:{...about,cell:"0"}}}),
   "a note of a kind that nobody knows":actor=>({actor,note:{id:crypto.randomUUID(),kind:"praise",text:"good"}}),
   "a reply to nothing":actor=>({actor,note:{id:crypto.randomUUID(),kind:"reply",text:"yes"}}),
   "a decision that decides nothing":actor=>({actor,note:{id:crypto.randomUUID(),kind:"resolve",thread:crypto.randomUUID()}}),
   "an edit without what it does":actor=>({actor,op:{op_id:crypto.randomUUID(),peer:7,counter:0}}),
+  "an edit that says in a word that the room does not have it":actor=>edit({actor},{arrived:"false",over:[]}),
+  "a number that says in a word that the room has it":actor=>({...number(edit({actor})),arrived:"true"}),
+  "an edit that the room has and that is over something without a name":actor=>edit({actor},{arrived:true,over:[{}]}),
+  "an edit that the room has and that is over nothing of the kind":actor=>edit({actor},{arrived:true,over:{length:0}}),
+  "an edit of which something without a name was dismissed":actor=>edit({actor},{gone:[null]}),
   "nothing in place of a row":()=>null,
 };
 /** The list of copies has one without a name, for as long as this is on. */
@@ -1345,6 +1355,63 @@ test("nothing of the server's copy is passed over or written over while there is
   journal.schedule();
   await until(async()=>(await journal.list()).length===2);
   assert.deepEqual(await texts(journal),["only here","only on the server"]);
+  journal.close();
+});
+
+/** What is asked with GET fails, for as long as this is on: the list of copies, or a copy itself. */
+function away(t:any,what:string) {
+  const real=globalThis.fetch, own={on:false,asked:0};
+  t.mock.method(globalThis,"fetch",async(path:any,init:any={})=>{
+    if(!own.on || (init.method??"GET")!=="GET" || String(path).endsWith("/recovery")!==(what==="the list") || !String(path).includes("/recovery")) return real(path,init);
+    own.asked++;
+    return Response.json({},{status:503});
+  });
+  return own;
+}
+for(const what of ["the list","the copy"])
+test("a reconnect writes nothing over the server's copy once "+what+" could not be read, although it could be before",async t=>{
+  const net=await alone(t), line=away(t,what), journal=await visit(net);
+  await journal.reconcile();
+  // Another tab has left something there since, and the device has lost it.
+  const id=await leave(net,journal,[comment(journal,"only on the server")]), copy=kept(net).get(id);
+  line.on=true;
+  await assert.rejects(journal.reconcile(),/^Error: 503$/);
+  const info=await (await net.http("bob","/v1/live/"+net.id+"/room")).json(), again=()=>refresh(net)(info,journal);
+  const {asked}=line;
+  assert.equal(await again(),journal);
+  await until(()=>line.asked>asked);
+  await quiet();
+  assert.deepEqual([kept(net).get(id)===copy,await texts(journal)],[true,[]]);
+  // Once it can be read, what was there is on the device before anything goes over it.
+  line.on=false;
+  await again();
+  await until(async()=>(await journal.list()).length===1);
+  await quiet();
+  assert.deepEqual([kept(net).has(id),await texts(journal)],[true,["only on the server"]]);
+  await journal.reconcile();
+  assert.equal(await journal.hasPending(),true);
+  journal.close();
+});
+
+for(const what of [...Object.keys(spoiled),"a copy without a name in the list"])
+test("sharing cannot end while the server's copy has "+what+", and can once it is in order",async t=>{
+  const net=await alone(t), journal=await visit(net), list=unnamed(t), bad=spoiled[what];
+  list.on=false;
+  await journal.reconcile();
+  const id=await leave(net,journal,bad?[bad(journal.actor)]:[]), copy=kept(net).get(id);
+  list.on=!bad;
+  for(let turn=0;turn<2;turn++) {
+    await assert.rejects(journal.reconcile(),/^Error: unread$/);
+    journal.schedule();
+    await quiet();
+    assert.equal(kept(net).get(id)===copy,true);
+  }
+  // There is nothing in it any more, and nothing waits here either.
+  list.on=false;
+  if(bad) await leave(net,journal,[]);
+  await journal.reconcile();
+  assert.equal(await journal.hasPending(),false);
+  await until(()=>!kept(net).size);
   journal.close();
 });
 
@@ -1394,6 +1461,45 @@ test("an edit that the server's copy has whole and as a number comes back whole,
   journal.close();
 });
 
+/** What is in this copy of the journal on the server, as the device that wrote it reads it. */
+const inside=(net:any,journal:any,id:string)=>{
+  const copy=kept(net).get(id)!;
+  return journal.decrypt({version:4,branchId:id,iv:copy.slice(65,77),bytes:copy.slice(77)},"queue");
+};
+for(const where of ["the device","the server"]) for(const gone of [undefined,[JSON.stringify(["s",A])]])
+test("an edit of which "+where+" has only the number stays whole in both places"+(gone?", and so does what was dismissed of it":""),async t=>{
+  const net=await alone(t), first=await visit(net), whole=edit(first), only={...number(whole),...gone && {gone}};
+  const [here,there]=where==="the device"?[only,whole]:[whole,only];
+  await first.add(here);
+  await until(()=>kept(net).size===1);
+  await quiet();
+  const id=await leave(net,first,[there]), copy=kept(net).get(id);
+  first.close();
+  const journal=await visit(net), rows=(await journal.list()).map(({value}:any)=>value);
+  // That the room has it is known only from a number. So it is sent once more, and nothing is lost if that was wrong.
+  const expected={...whole,...gone && {gone}};
+  assert.deepEqual(rows,[expected]);
+  journal.schedule();
+  await until(()=>kept(net).get(id)!==copy);
+  await quiet();
+  assert.deepEqual(await inside(net,journal,id),[expected]);
+  assert.deepEqual((await journal.list()).map(({value}:any)=>value),[expected]);
+  journal.close();
+});
+
+test("what the server's copy could not be read with stays on the device and keeps nothing else from going there",async t=>{
+  const net=await alone(t), journal=await visit(net), old={actor:journal.actor,note:{id:crypto.randomUUID(),kind:"comment",text:"from before"}};
+  await journal.add(old);
+  await journal.add(comment(journal,"new"));
+  await until(()=>kept(net).size===1);
+  await quiet();
+  const [id]=kept(net).keys();
+  assert.deepEqual((await inside(net,journal,id)).map(({note}:any)=>note.text),["new"]);
+  await journal.reconcile();
+  assert.deepEqual([await texts(journal),await journal.hasPending()],[["from before","new"],true]);
+  journal.close();
+});
+
 test("a server's copy that says two things under one number, or another one than this device, goes over nothing",async t=>{
   const net=await alone(t), first=await visit(net), mine=comment(first,"mine"), theirs={...mine,note:{...mine.note,text:"theirs"}};
   await first.add(mine);
@@ -1437,4 +1543,167 @@ test("a recovery copy takes the place only of what it has itself",async t=>{
   await branch([mine,pending]);
   assert.deepEqual(await left(2),[]);
   first.close();
+});
+
+/** Two tabs of Bob on one device have both read the server's copy. Then that has something which the device lost, and the
+    first tab cannot read it. */
+async function apart(t:any,what:string) {
+  const net=await alone(t), line=away(t,what), first=await visit(net), second=await visit(net);
+  await first.reconcile();
+  await second.reconcile();
+  const lost=comment(first,"only on the server"), id=await leave(net,first,[lost]), copy=kept(net).get(id);
+  line.on=true;
+  await assert.rejects(first.reconcile(),/^Error: 503$/);
+  const info=await (await net.http("bob","/v1/live/"+net.id+"/room")).json();
+  return {net,line,first,second,lost,id,copy,same:()=>kept(net).get(id)===copy,again:()=>refresh(net)(info,second)};
+}
+for(const what of ["the list","the copy"]) for(const wrote of [false,true])
+test("no other tab writes over the server's copy either once one could not read "+what+", "+(wrote?"also if it has something new":"also after a reconnect"),async t=>{
+  const {net,line,first,second,id,same,again}=await apart(t,what), {asked}=line;
+  assert.equal(await again(),second);
+  if(wrote) await second.add(comment(second,"from the second tab"));
+  await until(()=>line.asked>asked);
+  await quiet();
+  const mine=wrote?["from the second tab"]:[];
+  assert.deepEqual([same(),await texts(second)],[true,mine]);
+  // Nor while it asks for something to be taken out, or the first tab tries once more.
+  await assert.rejects(first.reconcile(),/^Error: 503$/);
+  await assert.rejects(second.erase(-1,comment(second,"gone")),/^Error: 503$/);
+  assert.equal(same(),true);
+  // It can be read again, and the tab that was not asked about it reads it first.
+  line.on=false;
+  await again();
+  await until(async()=>(await second.list()).length===1+mine.length);
+  await until(()=>!same());
+  assert.deepEqual([await texts(second),kept(net).has(id)],[[...mine,"only on the server"].sort(),true]);
+  // Nobody has anything to read by now, and each has all of it.
+  await first.reconcile();
+  const last=kept(net).get(id);
+  second.schedule();
+  await until(()=>kept(net).get(id)!==last);
+  assert.deepEqual(await texts(first),[...mine,"only on the server"].sort());
+  first.close(); second.close();
+});
+
+test("a tab reads the server's copy once more only after another one could not, or asks anew",async t=>{
+  const net=await alone(t), line=away(t,"the list"), real=globalThis.fetch, first=await visit(net), second=await visit(net);
+  let lists=0;
+  t.mock.method(globalThis,"fetch",async(path:any,init:any={})=>{
+    if((init.method??"GET")==="GET" && String(path).endsWith("/recovery")) lists++;
+    return real(path,init);
+  });
+  for(const tab of [first,second,first,second]) { await tab.add(comment(tab,"more")); await quiet(); }
+  assert.equal(lists,0);
+  line.on=true;
+  await assert.rejects(first.reconcile(),/^Error: 503$/);
+  line.on=false;
+  lists=0;
+  for(const tab of [second,first,second,first]) { tab.schedule(); await quiet(); }
+  assert.equal(lists,2);
+  assert.equal((await second.list()).length,4);
+  first.close(); second.close();
+});
+
+test("a tab that could read the server's copy does not write over it once another one could not when it opened the document",async t=>{
+  const net=await alone(t), line=away(t,"the copy"), first=await visit(net);
+  const id=await leave(net,first,[comment(first,"only on the server")]);
+  line.on=true;
+  const second=await visit(net);
+  assert.ok(line.asked>0);
+  line.on=false;
+  await first.add(comment(first,"new here"));
+  const both=["new here","only on the server"];
+  await until(async()=>(await first.list()).length===2);
+  await quiet();
+  assert.deepEqual([await texts(first),await texts(second)],[both,both]);
+  assert.deepEqual((await inside(net,first,id)).map(({note}:any)=>note.text).sort(),both);
+  first.close(); second.close();
+});
+
+/** Bob has written two comments, a reply to the first one and a decision about it, and the room has all of that. `posted`
+    is what his tab has sent. Nothing waits in his journal, and the server has no copy of it. `later` is a tab that he
+    has opened since, which has sent nothing itself. */
+async function spoken(t:any) {
+  const own=await attended(t,true,"nosos"), {net,tab,target}=own, posted:any[]=[], ask=tab.request;
+  tab.request=(path:string,body?:any,...rest:any[])=>{ if(body && path.endsWith("/comments")) posted.push(structuredClone(body)); return ask(path,body,...rest); };
+  const say=async(note:any,there:()=>any)=>{ await tab.note(note); await net.settle(()=>calm(tab) && there()); };
+  await say({kind:"comment",text:"one",suggestion:"Last",anchor:{target,start:0,end:5}},()=>tab.threads.length===1);
+  await say({kind:"comment",text:"two",anchor:{target,start:6,end:15}},()=>tab.threads.length===2);
+  const thread=posted[0].id;
+  await say({kind:"reply",thread,text:"yes"},()=>tab.threads[0].replies.length===1);
+  await say({kind:"resolve",thread,resolved:true},()=>tab.threads[0].resolved);
+  await until(async()=>!await tab.journal.hasPending());
+  await until(()=>!kept(net).size);
+  await quiet();
+  assert.deepEqual([posted.map(({kind})=>kind),kept(net).size],[["comment","comment","reply","resolve"],0]);
+  const later=net.join("bob",{journal:await visit(net)});
+  await net.settle(()=>calm(later) && later.threads.length===2);
+  return {...own,posted,later,row:(note:any)=>({actor:tab.actor,note})};
+}
+test("only what the room has word for word is no work of anybody when sharing ends",async t=>{
+  const {net,later,target,posted:[one,two,reply,settled],row}=await spoken(t), {journal}=later;
+  const cases:[string,any,boolean][]=[
+    ["the comment itself",one,true],
+    ["another comment under its number",{...one,text:"something else"},false],
+    ["another suggestion",{...one,suggestion:"Other"},false],
+    ["no suggestion",{...two,id:one.id,text:one.text,anchor:one.anchor},false],
+    ["other words that it is about",{...one,anchor:two.anchor},false],
+    ["a comment that the room does not have",{...one,id:crypto.randomUUID()},false],
+    ["the reply itself",reply,true],
+    ["another reply under its number",{...reply,text:"no"},false],
+    ["the same reply to somebody else",{...reply,thread:two.id},false],
+    ["a comment under the number of a reply",{...one,id:reply.id,text:reply.text},false],
+    ["the decision itself",settled,true],
+    ["the opposite decision",{...settled,resolved:false},false],
+    ["a decision that also takes the suggestion",{...settled,accepted:true},false],
+    ["the same decision about another comment",{...settled,thread:two.id},false],
+  ];
+  assert.equal(one.anchor.target,target);
+  for(const [what,note,done] of cases) await t.test(what,async()=>{
+    await leave(net,journal,[row(note)]);
+    // As in the panel, before it asks the room to end it.
+    await journal.reconcile((value:any)=>later.done(value));
+    const rows=await journal.list();
+    assert.deepEqual([rows.map(({value}:any)=>value.note),await journal.hasPending()],[done?[]:[note],!done]);
+    for(const {key} of rows) await journal.remove(key);
+    await until(()=>!kept(net).size);
+  });
+});
+
+test("a tab that has to read the server's copy once more asks its own document what the room has",async t=>{
+  const {net,tab,later,posted:[one,two,reply],row}=await spoken(t), other={...two,text:"something else"};
+  // The one that has sent them itself, and one that only sees them.
+  for(const {journal} of [tab,later]) {
+    await leave(net,journal,[one,other,reply].map(row));
+    await journal.renew();
+    journal.schedule();
+    await until(async()=>(await journal.list()).length>0);
+    await quiet();
+    const rows=await journal.list();
+    assert.deepEqual(rows.map(({value}:any)=>value.note),[other]);
+    await journal.remove(rows[0].key);
+    await until(()=>!kept(net).size);
+  }
+});
+
+test("other words under the number of a comment that the room has wait for their writer, and are not taken for sent",async t=>{
+  const {net,tab,later,posted:[,two],row}=await spoken(t), other={...two,text:"something else"};
+  await leave(net,tab.journal,[row(other)]);
+  tab.stop();
+  later.stop();
+  const open=async()=>{
+    const next=net.join("bob",{journal:await visit(net)});
+    await net.settle(()=>next.synced && next.withheld.length===1);
+    assert.deepEqual([next.withheld[0].note,next.outbox.length,next.threads.map(({text}:any)=>text)],[other,0,["one","two"]]);
+    await until(async()=>(await next.journal.list())[0]?.value.unsure);
+    return next;
+  };
+  (await open()).stop();
+  const next=await open();
+  // If somebody sends it all the same, it is still not gone.
+  await next.release();
+  await net.settle(()=>next.withheld.length===1 && !next.outbox.length);
+  assert.deepEqual((await next.journal.list()).map(({value}:any)=>value.note),[other]);
+  await next.forget([...next.withheld]);
+  assert.deepEqual([(await next.journal.list()).length,next.threads.map(({text}:any)=>text)],[0,["one","two"]]);
 });
