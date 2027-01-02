@@ -69,6 +69,11 @@ const WRONG={
     "تحتفظ علامة التبويب هذه بعمل لم يُرسل لحساب آخر في هذا المستند. على ذلك الحساب حفظه أو تجاهله هنا أولًا. ويمكنك أيضًا إيقاف المشاركة من علامة تبويب لا تحتوي عليه."],
   stopTabs:["Another tab of this browser has edits to this document that were not sent. Wait there until it says “Saved”, then stop sharing. If that tab is closed, open the document again to send them.",
     "في علامة تبويب أخرى من هذا المتصفح تعديلات على هذا المستند لم تُرسل. انتظر هناك حتى تظهر «تم الحفظ» ثم أوقف المشاركة. وإن كانت مغلقة فافتح المستند من جديد لإرسالها."],
+  stopHung:["Another tab of this browser has this document open and does not answer. Close that tab, then stop sharing.",
+    "هذا المستند مفتوح في علامة تبويب أخرى من هذا المتصفح لا تستجيب. أغلقها ثم أوقف المشاركة."],
+  stopLocks:["This browser cannot check your other tabs for unsent work, so sharing goes on. Update the browser or use another one, then stop sharing.",
+    "لا يستطيع هذا المتصفح التحقق من وجود عمل لم يُرسل في علامات التبويب الأخرى، لذا تستمر المشاركة. حدّث المتصفح أو استخدم متصفحًا آخر ثم أوقف المشاركة."],
+  stopping:["Sharing of this document is being ended in another tab. Nothing can be changed here until that is done.","يجري إيقاف مشاركة هذا المستند في علامة تبويب أخرى. لا يمكن تغيير شيء هنا حتى ينتهي ذلك."],
   opening:["A document is still opening. Wait until it is open, then sign out.","ما زال مستند قيد الفتح. انتظر حتى يُفتح ثم سجّل الخروج."],
   leaving:["Another tab is signing out. Try again in a moment.","تسجيل الخروج جارٍ في علامة تبويب أخرى. أعد المحاولة بعد لحظات."],
   locks:["This browser cannot check your other tabs for unsent work, so signing out here is not safe. You are still signed in. Update the browser, then sign out.",
@@ -209,6 +214,7 @@ export function mount({loro,wasm,recovery},launch) {
     get shown(){ return shown; },
     view:()=>last=session.view??last,
     node:id=>ctx.view()?.get(id),
+    locked:()=>locked(),
     edits:()=>edits(session.role) && !!session.model && !session.frozen,
     look(anchor){ session.look(anchor); shown?.looked?.(); about(); cells.draw(); },
     write(change) {
@@ -260,7 +266,8 @@ export function mount({loro,wasm,recovery},launch) {
   accessTool.append(icon(ICONS.share),el("span",tr("Manage access","إدارة الوصول")));
   const signOutTool=picture("btn-ghost live-signout",tr("Sign out","تسجيل الخروج"),ICONS.signout,()=>leaving || signOut());
   // `paused` is the document that waits for the end of a sign-out nobody could confirm.
-  let signedIn=null, leaving=false, stopping=false, opening=0, paused=null, companyRow=null;
+  // `quiet` while another tab ends the sharing of this document.
+  let signedIn=null, leaving=false, stopping=false, quiet=false, opening=0, paused=null, companyRow=null;
   /** What the server said last about this browser. Only one of the two ways is offered. */
   function signed(now) {
     signedIn=now;
@@ -270,11 +277,11 @@ export function mount({loro,wasm,recovery},launch) {
   }
   /** While somebody signs out or ends the sharing, nothing else may begin. The button for signing out
       keeps the focus meanwhile. */
-  const locked=()=>leaving || stopping;
+  const locked=()=>leaving || stopping || quiet;
   function hush() {
     content.inert=side.inert=heldBox.inert=locked();
     for(const note of panel.querySelectorAll(".juice-toast")) note.inert=locked();
-    for(const tool of headTools.children) tool.inert=stopping || leaving && tool!==signOutTool;
+    for(const tool of headTools.children) tool.inert=stopping || quiet || leaving && tool!==signOutTool;
     signOutTool.setAttribute("aria-disabled",String(leaving));
   }
   mentionTool.append(badge);
@@ -885,7 +892,9 @@ export function mount({loro,wasm,recovery},launch) {
       const settled=async()=>{
         same();
         await room.writing;
-        const others=await room.journal.hasPending?.();
+        // What the room has just taken may still be on its way out of the journal.
+        let others=await room.journal.hasPending?.();
+        for(let i=0;i<5 && others;i++) { await sleep(100); others=await room.journal.hasPending(); }
         if(!here()) throw Error("409");
         same();
         if(others) throw Error("stopTabs");
@@ -898,8 +907,19 @@ export function mount({loro,wasm,recovery},launch) {
         // Nothing new may begin between the last look and the answer.
         stopping=true;
         hush();
-        try { await settled(); await ask("stop",{savedRev:rev},same); }
-        finally { stopping=false; hush(); if(at?.isConnected) at.focus(); }
+        let asked=false;
+        try {
+          await alone(room,async()=>{
+            await settled();
+            await ask("stop",{savedRev:rev},()=>{ same(); asked=true; });
+            // It is over now, and not only when the connection hears of it: what is written until then would be in no file.
+            room.revoke();
+          });
+        } catch(error) {
+          // An answer that was lost may have been a yes. Nothing can be written before that is known.
+          if(asked && !await standing(room)) room.revoke();
+          throw error;
+        } finally { stopping=false; hush(); if(at?.isConnected) at.focus(); }
       });
       const safe=await keep();
       if(safe) await end();
@@ -1203,6 +1223,101 @@ export function mount({loro,wasm,recovery},launch) {
       if(!--opening && (!session || session.over && kept)) void vacate();
     }
   }
+  // Every tab that has a document open shares a lock for it, from before it can write there. Whoever
+  // ends the sharing needs that alone, from before the last look until the answer. The other tabs
+  // hear of it and let go if they have nothing to lose. They write again only after they have got it
+  // back and the room has said that it is still there. A tab that is closed or breaks lets go too.
+  // What they tell each other is only which document it is about.
+  const PEN="live-write-", claims=new Map(), joining=new Set(), sleep=ms=>new Promise(go=>setTimeout(go,ms));
+  const tabsHear=globalThis.BroadcastChannel && new BroadcastChannel("maktab-live-stop");
+  /** Resolves when this tab may write there. True if it had to wait: then somebody may have ended it. */
+  function claim(id,ms) {
+    if(claims.has(id)) return claims.get(id).ready;
+    const mine={}, signal=ms && AbortSignal.timeout(ms);
+    claims.set(id,mine);
+    return mine.ready=new Promise((ready,fail)=>{
+      // As with the other lock: a browser without them opens documents, and ends no sharing.
+      if(!navigator.locks) return ready(false);
+      const take=(waited,options)=>navigator.locks.request(PEN+id,{mode:"shared",...options},lock=>
+        lock?new Promise(free=>{ mine.free=free; ready(waited); }):take(true,signal?{signal}:{}));
+      (async()=>take(false,{ifAvailable:true}))().catch(()=>{
+        if(claims.get(id)===mine) claims.delete(id);
+        fail(Error(signal?.aborted?"stopping":"lock"));
+      });
+    });
+  }
+  function release(id) {
+    const mine=claims.get(id);
+    claims.delete(id);
+    mine?.ready.then(()=>mine.free?.(),()=>{});
+  }
+  /** The same for a document that is open: nothing can be written in it until this tab has the lock. */
+  async function regain(id) {
+    for(;;) try { return await claim(id); } catch { await sleep(1000); }
+  }
+  /** Does this while no other tab of this browser can write in the document. */
+  async function alone(room,fn) {
+    if(!navigator.locks) throw Error("stopLocks");
+    const {id}=room, gone=new AbortController(), nonce=crypto.randomUUID();
+    let busy=false, inside=false;
+    const call=()=>tabsHear?.postMessage({kind:"pause",id,nonce});
+    const hear=({data})=>{ if(data.kind==="busy" && data.nonce===nonce){ busy=true; gone.abort(); } };
+    tabsHear?.addEventListener("message",hear);
+    release(id);
+    const calling=setInterval(call,300), late=setTimeout(()=>gone.abort(),8000);
+    const quit=()=>{ clearInterval(calling); clearTimeout(late); tabsHear?.removeEventListener("message",hear); };
+    try {
+      const got=navigator.locks.request(PEN+id,{signal:gone.signal},()=>{ inside=true; quit(); return fn(); });
+      call();
+      return await got;
+    } catch(error) {
+      throw inside || !gone.signal.aborted?error:Error(busy?"stopTabs":"stopHung");
+    } finally {
+      quit();
+      // Another tab may have been about to do the same.
+      if(room===session && !room.over && await regain(id) && !await standing(room)) room.revoke();
+    }
+  }
+  /** Whether the room is still there for whoever opened it here. Asked until somebody can tell. */
+  async function standing(room) {
+    for(let wait=1000;room===session && !room.over;wait=Math.min(wait*2,15000)) {
+      try { return isOf(await roomInfo(room.id,room.bound),room); }
+      catch({message:code}){ if(["401","403","404","412"].includes(code)) return false; }
+      say(tr("Checking whether this document is still shared. Nothing can be changed until that is known.","جارٍ التحقق مما إذا كانت مشاركة هذا المستند مستمرة. لا يمكن تغيير شيء حتى يُعرف ذلك."));
+      await sleep(wait);
+    }
+    return false;
+  }
+  /** What this tab would lose if the sharing of that document ended now. */
+  function loses(id) {
+    if(holds().some(hold=>hold.room===id && stuck(hold).length)) return true;
+    if(session?.id!==id) return false;
+    if(session.over) return !!session.branch;
+    return !!(session.unsaved || session.outbox.length || session.withheld.length || replies.size || cells.waiting() ||
+      drafts().some(field=>comments.contains(field)));
+  }
+  /** Another tab wants to end the sharing. */
+  async function pause({id,nonce}) {
+    // One that is still waiting or being opened is asked again in a moment.
+    if(!claims.get(id)?.free || joining.has(id)) return;
+    const room=session, open=room?.id===id && !room.over, at=document.activeElement, mine=open && panel.contains(at);
+    if(open && (leaving || stopping)) return;
+    // A word that is being written is finished first, and counts.
+    if(mine) at.blur();
+    const back=()=>{ if(mine && at.isConnected) at.focus(); };
+    if(loses(id)){ tabsHear.postMessage({kind:"busy",nonce}); return back(); }
+    release(id);
+    if(!open) return;
+    const words=wrong("stopping"), checked=()=>{ if(room===session && !room.over) say(); };
+    quiet=true;
+    hush();
+    say(words);
+    try {
+      await regain(id);
+      if(await standing(room)) checked(); else if(room===session) room.revoke();
+    } finally { quiet=false; hush(); back(); }
+  }
+  tabsHear?.addEventListener("message",({data})=>{ if(data.kind==="pause") void pause(data); });
   const reach=(path,method)=>fetch(path,{method,credentials:"same-origin",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(10000)});
   /** The account of this browser, null if there is none, and undefined if nobody can tell. */
   const whoami=async()=>{
@@ -1211,9 +1326,18 @@ export function mount({loro,wasm,recovery},launch) {
       return response.status===401?null:response.ok?(await response.json()).subject:undefined;
     } catch { return undefined; }
   };
-  const join=(id,info,before)=>inside(async()=>{
+  const join=async(id,...known)=>{
+    joining.add(id);
+    try { return await inside(()=>enterRoom(id,...known)); } finally { joining.delete(id); }
+  };
+  async function enterRoom(id,info,before) {
     // Only for what is said and shown when somebody else signs in later.
     before??=whoami();
+    let told=false;
+    const slow=setTimeout(()=>{ told=true; say(wrong("stopping")); },500);
+    // What was known about it before the other tab was done is old.
+    try { if(await claim(id,75000)) info=undefined; } finally { clearTimeout(slow); }
+    if(told) say();
     info??=await roomInfo(id);
     let store;
     const refresh=(info,current)=>edits(info.role) || info.waiting?provision(id,info,current):projectionJournal(id,info,current);
@@ -1235,7 +1359,7 @@ export function mount({loro,wasm,recovery},launch) {
     content.replaceChildren(el("p",tr("Opening…","جارٍ الفتح…")));
     state("pending");
     await session.start(info);
-  });
+  }
   /** What a refusal meant. A connection may be older than the sign-in that this browser has now, and
       a server refuses people who are not signed in with the same number. So it is a revocation only
       if the answer of this moment names the account that it refuses, and it is the one of here. */
@@ -1331,6 +1455,7 @@ export function mount({loro,wasm,recovery},launch) {
   /** What would be lost with the access to the open document, or nothing. */
   function unfinished() {
     if(stuck(writer).length) return "stopCopy";
+    if(cells.waiting()) return "409";
     if(replies.size || drafts().some(field=>comments.contains(field))) return "stopDraft";
     if(holds().some(hold=>hold!==writer && hold.room===session.id && stuck(hold).length)) return "stopOther";
   }

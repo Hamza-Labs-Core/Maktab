@@ -3872,6 +3872,170 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(page);
   });
 
+  for(const lang of ["en","ar"]) await t.test("no tab of the browser loses what it writes while sharing ends, in "+lang,{timeout:240000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("nosos",fixture("Loom Yard.docx")), {store,sockets}=server.rooms.get(id);
+    const {page:elsewhere,id:other}=await share("nosos",fixture("Loom Yard.docx"));
+    await first.close();
+    await elsewhere.close();
+    const path=(id:string)=>server.origin+"/"+lang+"/nosos#live/"+id;
+    const page=await person("alice",lang,"nosos","#live/"+id), second=await page.context().newPage();
+    second.setDefaultTimeout(15000);
+    await second.goto(path(id));
+    await same(server,id,[page,second]);
+    await allowDownloads(page);
+    const said=(page:Page,en:string,arabic:string)=>page.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const tabs=()=>said(page,"Another tab of this browser has edits","في علامة تبويب أخرى من هذا المتصفح تعديلات");
+    const sure=button(page,ar?"لديّ الملف. أوقف المشاركة":"I have the file. Stop sharing");
+    const press=async()=>{ await tab(page,ar?"الغرفة":"Room").click(); await button(page,ar?"حفظ وإيقاف المشاركة":"Save and stop sharing").click(); await sure.waitFor(); };
+    const goesOn=()=>assert.deepEqual([!!store.row.policy.stopped,!!store.trash],[false,false]);
+    const shut=(page:Page)=>page.evaluate(()=>(document.querySelector("dialog .live-content") as HTMLElement).inert);
+    /** The request is refused, or done, and the answer waits until the test gives it. */
+    const hold=(status:number)=>page.evaluate(status=>{
+      const real=globalThis.fetch, state=globalThis as any;
+      state.answer=null;
+      globalThis.fetch=async(...request)=>{
+        if(!String(request[0]).endsWith("/stop")) return real(...request);
+        globalThis.fetch=real;
+        const answer=status?Response.json({error:"busy"},{status}):await real(...request);
+        await new Promise<void>(go=>{ state.answer=go; });
+        return answer;
+      };
+    },status);
+    /** The keyboard, and a change of the field that nobody asked about. */
+    const tries=async(page:Page)=>{
+      await page.bringToFront();
+      await fields(page).first().evaluate((area:HTMLTextAreaElement)=>area.focus());
+      await page.keyboard.type("lost");
+      await fields(page).first().evaluate((area:HTMLTextAreaElement)=>{ area.value+="lost"; area.dispatchEvent(new Event("input",{bubbles:true})); });
+      await page.waitForTimeout(200);
+      assert.equal((await kept(page)).length,0);
+    };
+
+    // Another tab writes after the first look, and the room does not hear of it.
+    await press();
+    await second.evaluate(()=>{ (globalThis as any).send=WebSocket.prototype.send; WebSocket.prototype.send=()=>{}; });
+    await fields(second).first().focus();
+    await second.keyboard.type("x");
+    await t.waitFor(async()=>assert.equal((await kept(second)).length,1));
+    await sure.click();
+    await tabs();
+    goesOn();
+    assert.deepEqual([await shut(page),await shut(second),(await kept(second)).length],[false,false,1]);
+    await second.evaluate(()=>{ WebSocket.prototype.send=(globalThis as any).send; });
+    for(const end of [...sockets] as any[]) end.ws.close(1001);
+    await t.waitFor(async()=>assert.equal((await kept(second)).length,0));
+    await same(server,id,[page,second]);
+
+    // Words that only that page has.
+    const comment=second.getByPlaceholder(ar?"علّق على التحديد":"Comment on the selection",{exact:true});
+    await press();
+    await comment.fill("a draft");
+    await sure.click();
+    await tabs();
+    goesOn();
+    assert.equal(await comment.inputValue(),"a draft");
+    await comment.fill("");
+
+    // It is asked, and has no answer yet. That tab can write nothing, and other documents are as always.
+    await press();
+    await hold(503);
+    await sure.click();
+    await answerHeld(page);
+    const waits=(page:Page)=>said(page,"Sharing of this document is being ended in another tab.","يجري إيقاف مشاركة هذا المستند في علامة تبويب أخرى.");
+    await waits(second);
+    assert.equal(await shut(second),true);
+    const now=await texts(second), rev=store.row.rev;
+    await tries(second);
+    assert.deepEqual(await texts(second),now);
+    const open=async(id:string)=>{ const made=await page.context().newPage(); made.setDefaultTimeout(15000); await made.goto(path(id)); return made; };
+    const aside=await open(other);
+    await saved(aside);
+    await fields(aside).first().fill("Another document");
+    assert.equal((await same(server,other,[aside]))[0],"Another document");
+    await aside.close();
+    // Whoever opens this one meanwhile waits for the answer as well.
+    const third=await open(id);
+    await waits(third);
+    assert.equal(await fields(third).count(),0);
+    await giveAnswer(page);
+    for(const open of [page,second]) await open.waitForFunction(()=>!(document.querySelector("dialog .live-content") as HTMLElement).inert);
+    await saved(third);
+    goesOn();
+    assert.equal(store.row.rev,rev);
+    await second.bringToFront();
+    await fields(second).first().focus();
+    await second.keyboard.type("y");
+    await t.waitFor(()=>assert.equal(store.row.rev,rev+1));
+    await same(server,id,[page,second,third]);
+    await third.close();
+
+    // It is done, and no connection has heard of it. Nobody writes what would be in no file.
+    const closes:(()=>void)[]=[];
+    for(const end of [...sockets] as any[]) { const {close}=end; end.close=(...why:any[])=>{ closes.push(()=>close(...why)); }; }
+    await page.bringToFront();
+    await press();
+    await hold(0);
+    await sure.click();
+    await answerHeld(page);
+    await t.waitFor(()=>assert.deepEqual([store.row.policy.stopped,store.trash],[true,true]));
+    await waits(second);
+    const last=store.entries.length;
+    await tries(second);
+    await giveAnswer(page);
+    for(const open of [page,second]) await open.locator('output[data-state="revoked"]').waitFor();
+    assert.ok(closes.length>0);
+    for(const open of [page,second]) {
+      await tries(open);
+      assert.ok(await fields(open).evaluateAll(areas=>areas.every(area=>(area as HTMLTextAreaElement).readOnly)));
+    }
+    assert.equal(store.entries.length,last);
+    for(const close of closes) close();
+    await well(page,second);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("sharing goes on while a tab does not answer, and nobody writes before a lost answer is known, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("nosos",fixture("Loom Yard.docx")), {store}=server.rooms.get(id);
+    await first.close();
+    const page=await person("alice",lang,"nosos","#live/"+id), second=await page.context().newPage();
+    await second.addInitScript(()=>{ (globalThis as any).BroadcastChannel=undefined; });
+    await second.goto(server.origin+"/"+lang+"/nosos#live/"+id);
+    await same(server,id,[page,second]);
+    await allowDownloads(page);
+    const said=(en:string,arabic:string)=>page.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const sure=button(page,ar?"لديّ الملف. أوقف المشاركة":"I have the file. Stop sharing");
+    const press=async()=>{ await tab(page,ar?"الغرفة":"Room").click(); await button(page,ar?"حفظ وإيقاف المشاركة":"Save and stop sharing").click(); await sure.waitFor(); };
+    await press();
+    await sure.click();
+    await said("does not answer. Close that tab","لا تستجيب. أغلقها");
+    assert.equal(!!store.row.policy.stopped,false);
+    await fields(second).first().fill("It can still write");
+    assert.equal((await same(server,id,[page,second]))[0],"It can still write");
+    await second.close();
+
+    // The room has done it, the answer is lost, and for a while nobody can tell.
+    await press();
+    for(const end of [...server.rooms.get(id).sockets] as any[]) end.close=()=>{};
+    let asked=0;
+    await page.route("**/v1/live/"+id+"/room",route=>{ asked++; return route.fulfill({status:503,json:{}}); },{times:2});
+    await page.evaluate(()=>{
+      const real=globalThis.fetch;
+      globalThis.fetch=async(...request)=>{
+        if(!String(request[0]).endsWith("/stop")) return real(...request);
+        globalThis.fetch=real;
+        await real(...request);
+        throw new TypeError("lost");
+      };
+    });
+    await sure.click();
+    await said("Checking whether this document is still shared.","جارٍ التحقق مما إذا كانت مشاركة هذا المستند مستمرة.");
+    assert.equal(await page.evaluate(()=>(document.querySelector("dialog .live-content") as HTMLElement).inert),true);
+    await page.locator('output[data-state="revoked"]').waitFor();
+    assert.deepEqual([asked,store.row.policy.stopped,(await kept(page)).length],[2,true,0]);
+    await well(page);
+  });
+
   for(const lang of ["en","ar"]) await t.test("nothing is undone while the end of sharing has no answer, in "+lang,{timeout:180000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
     const sure=(page:Page)=>button(page,ar?"لديّ الملف. أوقف المشاركة":"I have the file. Stop sharing");

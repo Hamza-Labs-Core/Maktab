@@ -68,7 +68,9 @@ export function conflicts({panel,ctx,run}) {
     reword(note.firstChild,tr("Undoing as soon as the change is here…","سيتم التراجع فور وصول التغيير…"));
     note.querySelector("button").setAttribute("aria-disabled","true");
     for(let head=null;on();) {
-      if(session.synced && session.rev>=(head??mine.rev)) {
+      // Nothing is written while somebody ends the sharing. If that fails, this goes on.
+      if(ctx.locked()) await sleep(50);
+      else if(session.synced && session.rev>=(head??mine.rev)) {
         if(head!==null) break;
         head=await session.versions().then(page=>page.head,()=>null);
         if(head!==null) continue;
@@ -137,6 +139,8 @@ export function conflicts({panel,ctx,run}) {
     draw();
   }
   return {draw,refresh,arrived,
+    /** Whether something is still to be undone. */
+    waiting:()=>[...watched].some(({wanted})=>wanted),
     /** After others wrote: at most once in a while, however much they write. */
     soon(){ if(may()) timer??=setTimeout(()=>{ timer=undefined; refresh(); },800); },
     clear(){ clearTimeout(timer); timer=undefined; turn++; list=[]; later.clear(); card.remove(); undoing?.remove(); undoing=undefined; watched.clear(); }};
