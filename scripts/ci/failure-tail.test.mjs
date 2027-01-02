@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -133,10 +133,15 @@ test("only positions in the suite itself say where it stopped", async () => {
     assert.equal(await row(frames([], spoof, head)), begin + "\n");
   }
   // Another message than the stack begins with leaves open where that one ends. Nor do frames go on after other words.
-  for (const error of [{ ...frames([own(8, 4)], spoof), message: message + " CANARY" }, { ...frames([own(8, 4)], spoof), message: message.slice(0, -1) }, { ...frames([own(8, 4)], spoof), message: "CANARY" }, { stack: frames([own(8, 4)], spoof).stack }])
+  for (const error of [{ ...frames([own(8, 4)], spoof), message }, { ...frames([own(8, 4)], spoof), message: message + " CANARY" }, { ...frames([own(8, 4)], spoof), message: message.slice(0, -1) }, { ...frames([own(8, 4)], spoof), message: "CANARY" }, { stack: frames([own(8, 4)], spoof).stack }])
     assert.equal(await row(error), begin + "\n");
-  // If a message was cut right before such lines, nothing tells them from frames. All that gets out is numbers.
-  assert.match(await row({ ...frames([own(8, 4)], spoof), message }), /^FAIL case #3 live-panel\.spec\.ts:1:2 error at \d+:\d+( \d+:\d+){0,3}\n$/);
+  // One place that the suite does not have is enough: then the others of that stack do not count either.
+  const width = readFileSync(file, "utf8").split(/\r?\n/)[7].length;
+  assert.equal(await row(frames([own(8, width + 1)])), begin + ` error at 8:${width + 1}\n`);
+  for (const [line, column] of [[8, width + 2], [999999, 1], [0, 1], [8, 0], ["9".repeat(400), 1], [8, "1234567"]]) {
+    assert.equal(await row(frames([own(8, 4), own(line, column), own(9, 1)])), begin + "\n");
+    assert.equal(await row({ ...frames([own(line, column)]), cause: frames([own(8, 4)]) }), begin + " error at 8:4\n");
+  }
   const inner = frames([own(8, 4)]);
   assert.equal(await row({ ...inner, stack: inner.stack + "\n<inner error>\n    at " + own(9, 1) }), begin + " error at 8:4\n");
   // Another file with the same name is not the suite.

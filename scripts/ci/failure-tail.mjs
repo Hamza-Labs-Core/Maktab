@@ -1,5 +1,6 @@
 // The sole node --test reporter for shared-nosos and cloud-dry-run. Keep Node in
 // charge of exit status. Never forward names, diagnostics, stdio or error text.
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -34,21 +35,38 @@ function frames({ message, stack }) {
   return end < 0 ? lines : lines.slice(0, end);
 }
 
+// How long each line of a suite is. Nothing else of it is kept. Without it no position can be checked.
+const lengths = new Map();
+function exists(path, line, column) {
+  if (!lengths.has(path)) {
+    let lines = [];
+    try { lines = readFileSync(path, "utf8").split(/\r\n|[\n\r\u2028\u2029]/).map(text => text.length); } catch { /* No positions. */ }
+    lengths.set(path, lines);
+  }
+  return line > 0 && column > 0 && column <= lengths.get(path)[line - 1] + 1;
+}
+
 // Where in the suite itself it stopped, innermost first: numbers from the frames of this very file, and
 // one of three words. Node also names the place where the test is `declared`, which the row has already.
 // Messages, selectors, values and paths are read for nothing else. `path` is the whole path of the suite.
+// The message of an error can have been cut after the stack was made. If it was cut right before lines that
+// look like frames, they pass for frames. So if the suite does not have one of the places, none of that stack
+// counts.
 function site(error, path, declared) {
   const at = [], own = [path, pathToFileURL(path).href];
   let kind = "error";
   for (let depth = 0; depth < 4 && error && typeof error === "object"; depth++, error = error.cause) {
     if (error.code === "ERR_ASSERTION") kind = "assert";
     else if (kind === "error" && (error.name === "TimeoutError" || error.failureType === "testTimeoutFailure")) kind = "timeout";
+    const places = [];
     for (const line of frames(error)) {
-      const frame = /^\s+at (.*):(\d{1,6}):(\d{1,6})\)?$/.exec(line);
+      const frame = /^\s+at (.*):(\d+):(\d+)\)?$/.exec(line);
       if (!frame || !own.some(name => [name, "async " + name].includes(frame[1]) || frame[1].endsWith(" (" + name))) continue;
-      const place = Number(frame[2]) + ":" + Number(frame[3]);
-      if (at.length < 4 && place !== declared && !at.includes(place)) at.push(place);
+      places.push([Number(frame[2]), Number(frame[3])]);
     }
+    if (!places.every(([line, column]) => exists(path, line, column))) continue;
+    for (const place of places.map(([line, column]) => line + ":" + column))
+      if (at.length < 4 && place !== declared && !at.includes(place)) at.push(place);
   }
   return at.length ? ` ${kind} at ${at.join(" ")}` : "";
 }
