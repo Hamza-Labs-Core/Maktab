@@ -1,6 +1,6 @@
 // IndexedDB holds a non-exportable device key. The other input to the document
 // key is available only to the current writer, for the lifetime of their grant.
-const encoder=new TextEncoder(), DAYS=30*864e5, GONE="gone:", OPEN="open", VISITS="visits", OPENING=30000, TRIES=3;
+const encoder=new TextEncoder(), DAYS=30*864e5, GONE="gone:", OPEN="open", VISITS="visits", ENDED="ended", OPENING=30000, TRIES=3;
 const done=request=>new Promise((ok,fail)=>{ request.onsuccess=()=>ok(request.result); request.onerror=()=>fail(request.error); });
 const kept=transaction=>new Promise((ok,fail)=>{ transaction.oncomplete=()=>ok(); transaction.onabort=transaction.onerror=()=>fail(transaction.error); });
 const digest=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
@@ -104,6 +104,21 @@ function local(db,room,name,key) {
   const stores=["edits","branches","meta"];
   // Invalidate seals still encrypting when access ends, before they can open a transaction.
   let generation=0;
+  /** Up to which number the rows were taken out with the whole journal, whichever tab did that. No number is given
+      twice, so this tells also later, and in every tab, that a row which is gone went like that. Undefined if never. */
+  const ended=tx=>{ const mark=tx.objectStore("meta").get([name,ENDED]); return {mark,upTo:()=>mark.result?.upTo}; };
+  const end=tx=>{
+    const rows=tx.objectStore("edits");
+    let last;
+    try { last=rows.add({name:""}); } catch { return; }
+    last.onsuccess=()=>{
+      rows.delete(last.result).onerror=pass;
+      tx.objectStore("meta").put({name,branchId:ENDED,upTo:last.result}).onerror=pass;
+    };
+    last.onerror=pass;
+  };
+  // If there is no room for that on the device, the journal goes all the same.
+  const pass=event=>{ event.preventDefault(); event.stopPropagation(); };
   /** What a journal is at this moment: who has opened it last, who has begun to open the document last, whether
       anybody but `own` is about to, and all work in it. A finished row is none. Each time that a row is written
       it gets another number. */
@@ -124,9 +139,12 @@ function local(db,room,name,key) {
   async function empty({activeOnly=false,seen}={}) {
     const tag=seen && await waiting(room);
     generation++;
-    const scope=activeOnly?["edits"]:stores, tx=db.transaction(seen?stores:scope,"readwrite"), at=store=>tx.objectStore(store).index("name");
+    const scope=activeOnly?["edits"]:stores, tx=db.transaction(seen?stores:[...new Set([...scope,"meta"])],"readwrite"), at=store=>tx.objectStore(store).index("name");
     const found=scope.filter(store=>store!=="meta").map(store=>at(store).getAll(name));
-    const go=()=>{ for(const store of scope) at(store).openCursor(name).onsuccess=({target:{result:cursor}})=>{ if(cursor){ cursor.delete(); cursor.continue(); } }; };
+    const go=()=>{
+      for(const store of scope) at(store).openCursor(name).onsuccess=({target:{result:cursor}})=>{ if(cursor){ if(cursor.value.branchId!==ENDED) cursor.delete(); cursor.continue(); } };
+      end(tx);
+    };
     let stays=false;
     if(seen) {
       const now=sight(tx,tag);
@@ -202,8 +220,10 @@ function local(db,room,name,key) {
   }));
   /** What `exchange` does. `act` adds to the same step, which then covers `scope`. Nothing is done any more, and
       nothing given, once it does not hold (`holds`). What cannot be read ends it, unless it is only `asked`: a copy
-      can be set aside and go also if something else there is broken. */
-  async function decide(turn,{act,scope=["edits","meta"],holds=()=>true,asked=false}={}) {
+      can be set aside and go also if something else there is broken. Then a row that cannot be read has no value, and
+      a note is `unread`: whoever needs just these has to stop. With `before`, which `ended` has given, nothing is
+      done either once the journal has ended since, in any tab. */
+  async function decide(turn,{act,scope=["edits","meta"],holds=()=>true,asked=false,before}={}) {
     const open=(row,kind)=>decrypt(row,kind).catch(error=>{ if(!asked) throw error; });
     for(;;) {
       const tx=db.transaction(["edits","meta"]), index=store=>tx.objectStore(store).index("name");
@@ -211,15 +231,18 @@ function local(db,room,name,key) {
       const rows=await Promise.all(raw.map(async(row,i)=>({key:keys[i],value:await open(row,"edit")})));
       const notes=new Map(await Promise.all(marks.filter(({gone})=>gone).map(async({name:_,branchId,gone:__,late,told,...note})=>{
         const id=branchId.slice(GONE.length), parts=(await Promise.all((told??[]).map(part=>open({...part,version:4,branchId:id},"told")))).filter(Boolean);
-        return [id,{...note,...late && {late:await open({...late,version:4,branchId:id},"late")},...parts.length && {told:history(...parts)}}];
+        const puts=late && await open({...late,version:4,branchId:id},"late"), unread=!!late && !puts || parts.length<(told?.length??0);
+        return [id,{...note,...late && {late:puts},...parts.length && {told:history(...parts)},...unread && {unread}}];
       })));
       const made=await Promise.all((await turn(rows,notes)).map(async({key,value,id,note})=>({key,id,row:value && await encrypt(value,"edit"),note:id && (await covered([{...note,id}]))[0]})));
       if(!holds()) return;
       const write=db.transaction(scope,"readwrite"), store=write.objectStore("edits");
       const ids=store.index("name").getAllKeys(name), now=store.index("name").getAll(name), noted=write.objectStore("meta").index("name").getAll(name), added=[];
-      let same=false;
+      let same=false, over=false;
       // They are answered in their order, so with the last one all are there.
       noted.onsuccess=()=>{
+        over=!!before && noted.result.find(({branchId})=>branchId===ENDED)?.upTo!==before.upTo();
+        if(over) return;
         const by=new Map(ids.result.map((key,i)=>[key,now.result[i].iv.join()]));
         // A row that another tab has added since does not matter here.
         same=raw.every(({iv},i)=>by.get(keys[i])===iv.join()) && said(noted.result)===said(marks);
@@ -231,6 +254,7 @@ function local(db,room,name,key) {
         act?.(write,new Set(made.map(({id})=>id)));
       };
       await kept(write);
+      if(over) return;
       if(same) return added.map(({result})=>result);
     }
   }
@@ -257,9 +281,12 @@ function local(db,room,name,key) {
     async remove(at,gone=[]) {
       const turn=generation, notes=gone.some(({told})=>told)?await covered(gone):gone;
       const tx=db.transaction(gone.length?["edits","meta"]:["edits"],"readwrite"), store=tx.objectStore("edits");
-      // All of it may have gone while that was encrypted. Then nothing is noted about it any more.
-      const there=turn===generation?null:store.get(at);
-      if(there) there.onsuccess=()=>{ if(there.result) bury(tx,notes); }; else bury(tx,notes);
+      if(gone.length) {
+        // All of it may have gone while that was encrypted or before, in this tab or in another one. Then nothing is
+        // noted about it any more. They are answered in their order, so with the last one both are there.
+        const there=store.get(at), {mark,upTo}=ended(tx);
+        mark.onsuccess=()=>{ if(there.result || turn===generation && !(at<=upTo())) bury(tx,notes); };
+      }
       store.delete(at);
       await kept(tx);
     },
@@ -332,8 +359,9 @@ function local(db,room,name,key) {
         That is noted in the same step, apart from the copy: it stays when the copy is saved or discarded. The copy
         names it as well, in `late`, for a device that has only the server's. Then it is `restoring`. */
     async sealBranch(branch,{owing=()=>[],restoring=false}={}) {
-      const {branchId,entries,createdAt}=branch, turn=generation, holds=()=>turn===generation;
-      let row;
+      const {branchId,entries,createdAt}=branch, turn=generation, holds=()=>turn===generation, asking=db.transaction("meta"), before=ended(asking);
+      await kept(asking);
+      let row, over=false;
       const put=tx=>{
         tx.objectStore("branches").add(row);
         tx.objectStore("meta").add({name,branchId,reviewAt:createdAt+DAYS});
@@ -343,7 +371,7 @@ function local(db,room,name,key) {
           branch.late=await owing(rows,notes);
           row=await encrypt(branch,"branch",branchId);
           return branch.late.map(({id,...note})=>({id,note}));
-        },{scope:stores,holds,asked:true,act(tx){ put(tx); for(const {key} of entries) if(key!==undefined) tx.objectStore("edits").delete(key); }});
+        },{scope:stores,holds,before,asked:true,act(tx){ put(tx); for(const {key} of entries) if(key!==undefined) tx.objectStore("edits").delete(key); }});
         return made && row;
       }
       row=await encrypt(branch,"branch",branchId);
@@ -352,15 +380,20 @@ function local(db,room,name,key) {
       // No async work between opening the transaction and queuing all its requests.
       const tx=db.transaction(stores,"readwrite");
       try {
-        put(tx);
-        // What this device has noted itself is newer.
-        for(const note of late) {
-          const before=tx.objectStore("meta").get([name,GONE+note.id]);
-          before.onsuccess=()=>{ if(!before.result) bury(tx,[note]); };
-        }
+        const now=ended(tx);
+        now.mark.onsuccess=()=>{
+          over=now.upTo()!==before.upTo();
+          if(over) return;
+          put(tx);
+          // What this device has noted itself is newer.
+          for(const note of late) {
+            const before=tx.objectStore("meta").get([name,GONE+note.id]);
+            before.onsuccess=()=>{ if(!before.result) bury(tx,[note]); };
+          }
+        };
       } catch(error) { tx.abort(); throw error; }
       await kept(tx);
-      return row;
+      return over?undefined:row;
     },
     async listBranches() {
       const tx=db.transaction(["branches","meta"]);

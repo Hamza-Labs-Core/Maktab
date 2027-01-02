@@ -391,7 +391,7 @@ test("a tab that heard nothing says what was dismissed although that is settled 
   assert.equal(store.notes.filter(({told})=>told).length,0);
 });
 
-test("a copy says what is settled of one edit and what is not, and only the rest is put right later",async t=>{
+for(const again of [false,true]) test("a copy says what is settled of one edit and what is not, and only the rest is put right later"+(again?", also if another copy has it already":""),async t=>{
   const {net,store,first,second,target,dismiss,linger,deliver}=await underway(t,[B]), spots=[A,B].map(cell=>JSON.stringify([target,cell]));
   deaf(first);
   await dismiss();
@@ -400,7 +400,7 @@ test("a copy says what is settled of one edit and what is not, and only the rest
   await net.settle(()=>calm(third) && net.store.row.rev===2);
   // As if the other cell had been dismissed as well, and was put right before.
   const id=first.outbox[0].op.op_id;
-  await third.journal.exchange(async(_:any,notes:any)=>[{id,note:{...notes.get(id),there:true,open:true,told:{gone:[spots[1]],was:[]}}}]);
+  await third.journal.exchange(async(_:any,notes:any)=>[{id,note:{...notes.get(id),there:true,open:true,...again && {sealed:true},told:{gone:[spots[1]],was:[]}}}]);
   third.stop();
   linger();
   await first.sealConflict("aside");
@@ -409,6 +409,7 @@ test("a copy says what is settled of one edit and what is not, and only the rest
   let now:any;
   await first.journal.exchange(async(_:any,notes:any)=>{ now=notes.get(id); return []; });
   assert.deepEqual([now.late.gone,now.told.gone,!!now.into,!!now.open],[[spots[0]],[spots[1]],true,true]);
+  assert.deepEqual([now.there,!!now.sealed],[true,again]);
   await first.clearBranch(first.branch.branchId);
   deliver();
   await net.settle(()=>net.store.row.rev===3);
@@ -448,6 +449,119 @@ test("an ended journal keeps nothing of what was dismissed, also if a row was ju
   assert.deepEqual(value.gone,[JSON.stringify([target,A])]);
   await Promise.all([first.journal.remove(key,{...value,arrived:true}),first.journal.clear()]);
   assert.deepEqual([(await first.journal.list()).length,store.notes.length],[0,0]);
+});
+
+/** Two tabs, and the row of an edit that is about to go: the first tab is to note what was dismissed of it. */
+async function going(t:any) {
+  const {net,store,first,second,target,dismiss}=await underway(t,[]);
+  await dismiss();
+  second.stop();
+  first.stop();
+  const [{key,value}]=(await first.journal.list()).filter(({value}:any)=>value.gone);
+  let open=()=>{}, held=0;
+  const gate=new Promise<void>(go=>{ open=go; });
+  return {net,store,first:first.journal,second:second.journal,key,value:{...value,over:[],arrived:true},target,
+    open,held:()=>held,wait(){ held++; return gate; },
+    left:async()=>[(await first.journal.list()).length,store.notes.length]};
+}
+test("a journal that another tab has ended stays empty although a removal was just encrypting what it notes",async t=>{
+  const {store,first,second,key,value,target,open,held,wait,left}=await going(t), real=crypto.subtle.encrypt;
+  t.mock.method(crypto.subtle,"encrypt",async(how:any,...rest:any[])=>{
+    if(new TextDecoder().decode(how.additionalData).includes('"told"')) await wait();
+    return (real as any).call(crypto.subtle,how,...rest);
+  });
+  const removal=first.remove(key,value);
+  await t.waitFor(()=>assert.equal(held(),1));
+  await second.clear();
+  open();
+  await removal;
+  assert.deepEqual(await left(),[0,0]);
+  assert.ok(!store.text().includes(target));
+  // Nor if the tab only begins with it now, and for the next work nothing is different.
+  await first.remove(key,value);
+  assert.deepEqual(await left(),[0,0]);
+  const next=await first.add({...value,op:{...value.op,op_id:crypto.randomUUID()}});
+  assert.ok(next>key);
+  await first.remove(next,value);
+  assert.deepEqual(await left(),[0,1]);
+});
+test("a journal that another tab has ended stays empty although the server was just letting go of its copy",async t=>{
+  const {first,second,key,value,open,held,wait,left}=await going(t), real=globalThis.fetch;
+  t.mock.method(globalThis,"fetch",async(path:any,init:any={})=>{
+    const answer=await real(path,init);
+    if(String(path).includes("/recovery") && (init.method??"GET")!=="GET") await wait();
+    return answer;
+  });
+  await first.change(key,value);
+  await t.waitFor(()=>assert.ok(held()>0),{timeout:5000});
+  await second.clear();
+  open();
+  // That waits until the upload before it is over, and what was to follow it.
+  await first.erase(-1,{actor:value.actor,op:{...value.op,op_id:crypto.randomUUID()}});
+  assert.deepEqual(await left(),[0,0]);
+});
+test("a recovery copy is not written into a journal that another tab has ended meanwhile",async t=>{
+  const {store,first,second,value,open,held,wait,left}=await going(t), real=crypto.subtle.encrypt;
+  t.mock.method(crypto.subtle,"encrypt",async(how:any,...rest:any[])=>{
+    if(new TextDecoder().decode(how.additionalData).includes('"branch"')) await wait();
+    return (real as any).call(crypto.subtle,how,...rest);
+  });
+  const sealing=first.sealBranch({branchId:crypto.randomUUID(),createdAt:Date.now(),actor:value.actor,entries:[]},()=>[]);
+  await t.waitFor(()=>assert.equal(held(),1));
+  await second.clear();
+  open();
+  await sealing;
+  assert.deepEqual([...await left(),store.tables.get("branches")!.rows.size],[0,0,0]);
+});
+test("a device without room for a mark still deletes a journal that has ended",async t=>{
+  const {store,first,second,left}=await going(t);
+  store.full=true;
+  await second.clear();
+  store.full=false;
+  assert.deepEqual(await left(),[0,0]);
+  assert.equal(await first.hasPending(),false);
+});
+
+const spoil=(value:any)=>{ value.bytes=new Uint8Array(40); };
+test("a row that nobody can read does not keep a tab from saying in its copy what others dismissed",async t=>{
+  const {net,store,first,second,target,dismiss,linger}=await underway(t,[]);
+  deaf(first);
+  await dismiss();
+  second.stop();
+  const third=net.join("bob",{journal:await visit(net)});
+  await net.settle(()=>calm(third) && net.store.row.rev===1);
+  third.stop();
+  assert.deepEqual([first.outbox.length,first.outbox[0].gone],[1,undefined]);
+  // It is of another edit, and nothing is known of it.
+  const edits=store.tables.get("edits")!, key=edits.next++, value={name:store.notes[0].name,iv:new Uint8Array(12),version:4,branchId:"",bytes:null};
+  spoil(value);
+  edits.rows.set("number"+key,{key,value});
+  linger();
+  await first.sealConflict("aside");
+  const {unsealed,entries,preview}=first.branch;
+  assert.deepEqual([!!unsealed,entries.map(({gone}:any)=>gone),preview],[false,[[JSON.stringify([target,A])]],undefined]);
+  assert.deepEqual([store.tables.get("branches")!.rows.size,edits.rows.has("number"+key)],[1,true]);
+  assert.deepEqual(store.notes.filter(({late})=>late).map(({open})=>!!open),[true]);
+});
+for(const what of ["the row","the note"])
+test(what+" of an edit itself that nobody can read keeps all of it where it is when a copy is made",async t=>{
+  const {net,store,first,second,dismiss,linger}=await underway(t,[]);
+  deaf(first);
+  await dismiss();
+  second.stop();
+  if(what==="the note") {
+    const third=net.join("bob",{journal:await visit(net)});
+    await net.settle(()=>calm(third) && net.store.row.rev===1);
+    third.stop();
+  }
+  const edits=store.tables.get("edits")!, {key,op}=first.outbox[0], id="number"+key;
+  const bad=what==="the row"?edits.rows.get(id)!.value:store.notes.find(({branchId})=>branchId==="gone:"+op.op_id).late;
+  spoil(bad);
+  linger();
+  await first.sealConflict("aside");
+  // The page still has the copy and can save it, but the device does not take it for the whole.
+  assert.deepEqual([first.branch.unsealed,first.branch.entries.length,store.tables.get("branches")!.rows.size],[true,1,0]);
+  assert.equal(what==="the row"?edits.rows.get(id)?.value===bad:store.notes.some(({late})=>late===bad),true);
 });
 
 test("what puts a dismissed value right is done by one tab only, and is not lost if that tab is closed right then",async t=>{
