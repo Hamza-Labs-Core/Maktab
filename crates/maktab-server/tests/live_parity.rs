@@ -1900,6 +1900,7 @@ fn cells_written_at_once(addr: &Server, owner: &mut Client) {
         ask(addr, OWNER, &path("recovery/key"), Some(json!({})), 200)["generation"].take(),
     );
     let settling = path("settle");
+    let page = || ask(addr, VIEWER, &path("projection"), None, 200);
     let mut last = None;
     for (at, newer) in [None, Some("=9"), Some("same")].into_iter().enumerate() {
         let (op, key) = (60 + 10 * at as u128, format!("c:{}:0", 7 + at));
@@ -1974,6 +1975,24 @@ fn cells_written_at_once(addr: &Server, owner: &mut Client) {
         assert_eq!(refused, json!({"error":"changed"}));
         http(addr, VIEWER, &settling, Some(whole.clone()), 403);
         assert_eq!(held(key), clash["kept"]);
+        // There is no room for it in the document, and then the request itself is too long. That one
+        // never gets to the document, so nobody can say which revision it was about. Neither writes
+        // anything: below, the same number makes the next revision.
+        let before = page();
+        owner
+            .batch_execute("UPDATE sharing_settings SET file_bytes=1")
+            .unwrap();
+        let full = ask(addr, EDITOR, &settling, Some(whole.clone()), 413);
+        owner
+            .batch_execute("UPDATE sharing_settings SET file_bytes=DEFAULT")
+            .unwrap();
+        assert_eq!(full, json!({"error":"limit","rev":head}));
+        assert_eq!(page(), before);
+        let mut long = whole.clone();
+        long["value"] = json!("7".repeat(65_536));
+        let refused = ask(addr, EDITOR, &settling, Some(long), 413);
+        assert_eq!(refused, json!({"error":"limit"}));
+        assert_eq!(page(), before);
         // Once, also if the answer gets lost. What is somebody else's in the list changes nothing.
         let mut whole = whole;
         whole["over"] = json!([theirs.op_id.0, operation(op + 1)]);
@@ -1993,7 +2012,6 @@ fn cells_written_at_once(addr: &Server, owner: &mut Client) {
     }
 
     // A value goes over the undoing itself, and over no other change of its number or its writer.
-    let page = || ask(addr, VIEWER, &path("projection"), None, 200);
     let recover = |number: u128, over: &[Uuid], key: &str| {
         Some(
             json!({"id":operation(number),"over":over,"target":target,"cell":key,
