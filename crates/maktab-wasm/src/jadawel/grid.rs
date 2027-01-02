@@ -89,11 +89,16 @@ pub fn to_core_viewport(vp: &GridViewport) -> CoreViewport {
 /// The text to edit for `(row, col)`, as Jadawel's own formula bar writes it:
 /// - formulas start with `=`; dates, times and percentages are written the way they are typed;
 /// - text starts with `'` when its style has `quotePrefix`, or when the engine would read it
-///   as something else if it were typed back without one.
+///   as something else if it were typed back without one;
+/// - a formula that its protected sheet hides gives nothing, as in Excel. The cell still shows
+///   its result, and the sheet takes no edits that could replace the formula.
 pub fn cell_raw_input(wb: &Workbook, sheet: &Sheet, row: u32, col: u32) -> String {
     let Some(cell) = sheet.get_cell(row, col) else {
         return String::new();
     };
+    if sheet.hides_formula(wb, cell) {
+        return String::new();
+    }
     let text = wb.input_text(cell);
     let is_text =
         cell.formula.is_none() && matches!(cell.value, CellValue::Text(_) | CellValue::RichText(_));
