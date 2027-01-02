@@ -41,6 +41,8 @@ jobs:
           node-version: "22"
       - name: Run edge-gateway and web shell contract tests
         run: node --test --experimental-strip-types workers/edge-gateway/tests/static.test.ts workers/edge-gateway/tests/regional-archive.test.ts tests/web/shell.spec.ts tests/web/recovery.test.mjs
+      - name: Check compact CI failure reporting
+        run: node --test scripts/ci/failure-tail.test.mjs
 
   # The required check. It passes only when the release was built within its limits and
   # every browser and the editor of a region passed their tests, so a skipped or cancelled job fails it too.
@@ -504,9 +506,9 @@ jobs:
         timeout-minutes: 15
         run: bash scripts/ci/install-browsers.sh chromium firefox webkit
       - name: Check shared typing, local undo, offline reload, remote cursors and export
-        run: MAKTAB_LOCAL_SHARED=1 node --test tests/shared-notes/live.spec.mjs
+        run: MAKTAB_LOCAL_SHARED=1 node --test --test-reporter=./scripts/ci/failure-tail.mjs tests/shared-notes/live.spec.mjs
       - name: Write whole documents of all five apps together in three browsers
-        run: MAKTAB_LOCAL_SHARED=1 node --test --experimental-strip-types tests/shared-notes/live-panel.spec.ts
+        run: MAKTAB_LOCAL_SHARED=1 node --test --experimental-strip-types --test-reporter=./scripts/ci/failure-tail.mjs tests/shared-notes/live-panel.spec.ts
 
   web-captures:
     needs: web-shell-build
