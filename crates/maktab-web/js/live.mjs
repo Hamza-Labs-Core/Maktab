@@ -370,20 +370,70 @@ export function mount({loro,wasm,recovery},launch) {
   /** Which document was asked for last. Opening one takes several answers, and meanwhile the panel can be
       opened again and another one asked for. That is not the same as who was heard of last: see `numbered`.
       Each opening has its own, with the `id` once there is one. */
-  let aim={};
-  const aimAt=(id,made=false)=>aim={id,made,before:aim};
+  let aim={}, waits=[];
+  const decided=()=>{ for(const go of waits.splice(0)) go(); };
+  /** `trial` if it is to be created first: without an `id` nobody knows yet whether there will be one. */
+  const aimAt=(id,trial=false)=>{
+    aim={id,trial,who:here,era,ends,before:aim};
+    decided();
+    return aim;
+  };
   /** Nothing came of it, so what was asked for before may still open. */
-  const giveUp=goal=>{ if(goal===aim) aim=goal.before; };
+  const giveUp=goal=>{
+    goal.dead=true;
+    while(aim.dead) aim=aim.before;
+    decided();
+  };
   const superseded=()=>new DOMException("","AbortError");
+  /** Resolves when this is the one that was asked for last. All that came after it may still come to nothing.
+      If one of them is there, or the browser was signed out, it is not opened any more. */
+  async function turnOf(goal) {
+    while(goal!==aim) {
+      let one=aim;
+      while(one && one!==goal && (one.dead || one.trial && !one.id)) one=one.before;
+      if(one!==goal) throw superseded();
+      await new Promise(go=>waits.push(go));
+    }
+  }
+  // The number of a document is only for the account that it was for. `here` is the one that was heard of
+  // last, also while nobody is signed in. `era` is another one each time that somebody else came, for what
+  // was opened before anybody knew who is here. `ends` counts the sign-outs: nothing from before comes back.
+  let here, era=0, ends=0;
+  /** Documents that were not opened here, and the one in the address whose opening failed. */
+  const ways=[];
+  let trail=null;
+  const theirs=({who,era:then})=>who?sameAccount(who,here):then===era;
+  const noAddress=()=>history.replaceState(null,"",location.pathname+location.search);
+  /** Shows what is for whoever is here. The rest stays in this page for when they are back. */
+  function scope() {
+    arrange(others,ways.filter(theirs).map(({row})=>row));
+    if(!trail || session) return;
+    const path="#live/"+trail.id;
+    if(!theirs(trail)) { if(location.hash===path) noAddress(); }
+    else if(!location.hash) history.replaceState(null,"",path);
+  }
+  function seen(now) {
+    if(!now) return;
+    if(here && !sameAccount(now,here)) era++;
+    here=now;
+    scope();
+  }
+  /** Where no page for sharing asks who is here, this does, as long as there is something to hide or show. */
+  async function survey() {
+    if(leaving || !ways.length && !trail) return;
+    const mine=++question, answer=await api("/v1/live").catch(()=>null);
+    if(answer && !leaving && latest(mine)) seen(accountOf(answer));
+  }
+  window.addEventListener("focus",()=>{ if(!panel.open || !content.querySelector(".live-begin")) void survey(); });
   /** A document that is not opened here any more. What is open by now stays, with all that is said about
       it, so this has a place and a link of its own. */
-  function beside({id,made}) {
-    if(!id || id===aim.id || [...others.children].some(row=>row.dataset.id===id)) return;
+  function beside({id,made,who,era,ends:then}) {
+    if(!id || then!==ends || id===aim.id || ways.some(way=>way.id===id)) return;
     const row=el("p",made?tr("The other document was shared as well.","تمت مشاركة المستند الآخر أيضًا."):tr("The other document was not opened here.","لم يُفتح المستند الآخر هنا.")), link=el("a",tr("Open it in a new tab","فتحه في علامة تبويب جديدة"));
-    row.dataset.id=id;
     Object.assign(link,{href:location.pathname+"#live/"+id,target:"_blank",rel:"noopener"});
     row.append(" ",link);
-    others.append(row);
+    ways.push({id,who,era,row});
+    scope();
   }
   /** Runs an opening. Whatever becomes of one that is not the last any more, it says nothing where the last
       one may have said something. */
@@ -395,7 +445,6 @@ export function mount({loro,wasm,recovery},launch) {
       throw superseded();
     }
   }
-  const still=goal=>{ if(goal!==aim) throw superseded(); };
   /** What the page for sharing does when nobody is signed in any more: see `begin`. */
   let withdrawOffer=()=>{};
   /** What went wrong. With a 401 nobody is signed in, unless whoever asked later has heard otherwise. */
@@ -1341,6 +1390,9 @@ export function mount({loro,wasm,recovery},launch) {
     title.textContent=label();
     content.replaceChildren();
     bare();
+    era++;
+    here=undefined;
+    scope();
   }
   /** Whether what was kept belongs to the account that this answer of the room is about. A server
       that cannot tell accounts apart gives each editor a generation of their own. Of anybody else it
@@ -1482,24 +1534,34 @@ export function mount({loro,wasm,recovery},launch) {
       return response.status===401?null:response.ok?response.headers.get("live-session")??"":undefined;
     } catch { return undefined; }
   };
-  /** `goal` is the opening that this is part of. If another one was begun since, it ends without a trace. */
+  /** `goal` is the opening that this is part of. If another one was begun since, it waits until that one is
+      there, and ends without a trace, or until nothing came of it. Then it asks anew who is here, since that
+      may be why, and goes on only for the account that it began with. */
   const join=(id,info,before,goal=aimAt(id))=>towards(goal,()=>inside(async()=>{
-    still(goal);
-    // Only for what is said and shown when somebody else signs in later.
-    before??=whoami();
-    info??=await numbered(()=>roomInfo(id));
-    still(goal);
-    let store;
+    let store, first;
     const refresh=(info,current)=>edits(info.role) || info.waiting?provision(id,info,current):projectionJournal(id,info,current);
-    try { store=await numbered(()=>refresh(info)); }
-    catch(error) {
-      if(["401","403"].includes(error.message)) throw error;
-      throw Error("journal");
+    try {
+      for(;;) {
+        await turnOf(goal);
+        // Only for what is said and shown when somebody else signs in later.
+        before??=whoami();
+        try {
+          info??=await numbered(()=>roomInfo(id,first?.bound));
+          if(first && !isOf(info,first)) throw Error("412");
+          first??=info;
+          if(goal===aim) store=await numbered(()=>refresh(info,store)).catch(error=>{ throw ["401","403"].includes(error.message)?error:Error("journal"); });
+          if(goal===aim) break;
+        } catch(error) { if(goal===aim) throw first && error.message==="412"?Error("403"):error; }
+        info=undefined;
+      }
+    } catch(error) {
+      // What is on the device stays there for the next time.
+      store?.close?.();
+      throw error;
     }
-    // What is on the device stays there for the next time.
-    if(goal!==aim) { store.close?.(); throw superseded(); }
     handOver(store.page);
-    for(const row of [...others.children]) if(row.dataset.id===id) row.remove();
+    for(let i=ways.length;i--;) if(ways[i].id===id) ways.splice(i,1);
+    trail=null;
     // That was a proof as well.
     unmask();
     shown=last=paused=null;
@@ -1511,6 +1573,8 @@ export function mount({loro,wasm,recovery},launch) {
     api("/v1/live/organization").then(found=>{ if(mine!==session) return; company=found.handle?found:null; equip(); }).catch(()=>{});
     // The id alone opens nothing. It brings this tab back here after a reload.
     history.replaceState(null,"","#live/"+id);
+    scope();
+    void survey();
     content.replaceChildren(el("p",tr("Opening…","جارٍ الفتح…")));
     state("pending");
     await session.start(info);
@@ -1553,12 +1617,18 @@ export function mount({loro,wasm,recovery},launch) {
       if(busy || leaving) return;
       busy=true;
       const goal=aimAt(id);
+      if(trail?.id===id) Object.assign(goal,{who:trail.who,era:trail.era});
       try {
         await towards(goal,()=>inside(async()=>{
           await numbered(async()=>{ if(await whoami()===null) throw Error("401"); });
           await join(id,undefined,undefined,goal);
         }));
-      } catch(error) { if(goal===aim) again(id,wrong(codeOf(error))); }
+      } catch(error) {
+        if(goal!==aim) return;
+        const code=codeOf(error);
+        again(id,wrong(code));
+        if(code==="403") void survey();
+      }
       finally { busy=false; }
     });
     say(...words,signin,way);
@@ -1842,9 +1912,18 @@ export function mount({loro,wasm,recovery},launch) {
     marked=[];
     handOver(null);
     bare();
-    others.replaceChildren();
+    // No answer to what was asked before this counts any more, and nothing that it was about comes back.
+    settled=++question;
+    ends++;
+    era++;
+    here=undefined;
+    trail=way=null;
+    ways.length=0;
+    aim={};
+    decided();
+    scope();
     shelve();
-    if(room) history.replaceState(null,"",location.pathname+location.search);
+    if(/^#live\//.test(location.hash)) noAddress();
     status.textContent="";
     delete status.dataset.state;
     delete side.dataset.app;
@@ -1941,15 +2020,19 @@ export function mount({loro,wasm,recovery},launch) {
     if(!res.ok) throw Error(String(res.status));
     const {id}=await res.json();
     Object.assign(goal,{id,made:true});
-    // The panel was opened again meanwhile, and another document was asked for in it. That one stays.
-    if(goal!==aim) return beside(goal);
-    // It exists from here on. Whatever happens now, there is a way to it.
-    history.replaceState(null,"","#live/"+id);
+    decided();
+    // The panel was opened again meanwhile, and another document was asked for in it. That one stays, if
+    // there is one.
+    try { await turnOf(goal); } catch { return beside(goal); }
+    // It exists from here on. Whatever happens now, there is a way to it, for whoever it belongs to.
+    trail={id,who:goal.who,era:goal.era};
+    if(theirs(trail)) history.replaceState(null,"","#live/"+id); else noAddress();
     try { await join(id,undefined,undefined,goal); }
     catch(error) {
       if(goal!==aim) return;
       const code=codeOf(error), foreign=["403","404"].includes(code), now=content.querySelector(".live-begin");
-      if(foreign) signin.hidden=false;
+      // It may be somebody else, of whom nobody here has heard yet.
+      if(foreign) { signin.hidden=false; void survey(); }
       // If the panel was opened again meanwhile, what it offers now belongs to who is here.
       if(!now || now===page) content.replaceChildren();
       again(id,foreign?tr("The document was shared, but the account that is signed in now cannot open it. Sign in with the account that shared it.",
@@ -2013,6 +2096,7 @@ export function mount({loro,wasm,recovery},launch) {
       const now=accountOf(answer), fresh=offered(answer);
       if(out || !sameAccount(now,owner) || !sameOffer(fresh,offer)) showOffer(fresh);
       owner=now??owner;
+      seen(now);
       if(out || now) signed(!out);
       return true;
     }
@@ -2032,7 +2116,7 @@ export function mount({loro,wasm,recovery},launch) {
       loading=false;
       const now=accountOf(account), moved=!!owner && !!now && !sameAccount(now,owner), before=signedIn;
       // This page is gone, but the way back to what was shared still depends on who is here.
-      if(!start.isConnected && !session && !leaving && (out || now) && latest(mine)) signed(!out);
+      if(!start.isConnected && !session && !leaving && (out || now) && latest(mine)) { seen(now); signed(!out); }
       if(!start.isConnected || !panel.open || leaving) return;
       if(!out && !account) {
         if(mine>=settled && !offer) showOffer(null);
@@ -2072,7 +2156,13 @@ export function mount({loro,wasm,recovery},launch) {
       const who=owner, had=offer, same=()=>offer===had && sameAccount(owner,who);
       let last;
       return run(who?()=>inside(async()=>{
-        const goal=aimAt();
+        const goal=Object.assign(aimAt(undefined,true),{who});
+        /** Whoever opened the panel again has a page of their own, and nothing here is about them. The same
+            if something newer was begun: what that one says stays. */
+        const passed=code=>{
+          if(!start.isConnected) throw apart(["401","accountChanged"].includes(code)?"reopened":code,goal);
+          if(goal!==aim) throw apart(code,goal);
+        };
         try {
           return await fn(who,()=>{
             if(!start.isConnected) throw Error("reopened");
@@ -2080,24 +2170,26 @@ export function mount({loro,wasm,recovery},launch) {
           },answer=>learn(last,answer),goal);
         } catch(error) {
           const {message:code}=error;
-          // Whoever opened the panel again has a page of their own, and nothing here is about them.
-          if(!start.isConnected) throw apart(["401","accountChanged"].includes(code)?"reopened":code,goal);
-          if(code!=="401" && code!=="accountChanged") throw error;
-          if(code==="401" && learn(last,null,true)) throw error;
+          if(error.name==="AbortError") throw error;
+          if(!start.isConnected || code!=="401" && code!=="accountChanged") { passed(code); throw error; }
+          if(code==="401" && learn(last,null,true)) { passed(code); throw error; }
           // They are told, and the next try is a new decision. What somebody has agreed to since, for
           // another account or offer, is theirs.
           if(same()) original.checked=false;
-          if(code==="401") throw Error("whose");
+          if(code==="401") { passed("whose"); throw Error("whose"); }
           const mine=++question;
           let out=false;
           const answer=await api("/v1/live").catch(({message})=>{ out=message==="401"; });
+          // That took a while. All that is there by now belongs to whoever opened the panel again.
+          if(!start.isConnected) passed(code);
           if(out || accountOf(answer)) {
-            if(learn(mine,answer,out) && out) throw Error("401");
+            if(learn(mine,answer,out) && out) { passed("401"); throw Error("401"); }
           } else if(same() && latest(mine)) {
             // Nobody can tell. Then the next try finds out first.
             owner=undefined;
             showOffer(null);
           }
+          passed(code);
           throw error;
         } finally { if(!goal.id) giveUp(goal); }
       }):meet)();

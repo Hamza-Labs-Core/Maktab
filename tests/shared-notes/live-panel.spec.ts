@@ -262,7 +262,8 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     server.afterCreate(()=>become("bella"));
     await input.setInputFiles(file);
     await said("The document was shared, but","تمت مشاركة المستند، لكن");
-    assert.match(page.url(),/#live\//);
+    // The way back stays, and its number is not for whoever is here now.
+    await page.waitForFunction(()=>!location.hash);
     await become("alice");
     await button(page,ar?"فتح المستند من جديد":"Open the document again").click();
     await saved(page);
@@ -709,7 +710,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(page);
   });
 
-  for(const lang of ["en","ar"]) await t.test("an older question or an older page of the panel decides nothing any more, in "+lang,{timeout:240000},async t=>{
+  for(const lang of ["en","ar"]) await t.test("an older question or an older page of the panel decides nothing any more, in "+lang,{timeout:360000},async t=>{
     const {server,person,well}=await setup(t,browser), ar=lang==="ar";
     // Two people with one subject, each from another provider.
     server.call("bella","alice");
@@ -836,7 +837,8 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       late.now();
       await said("The document was shared, but the sign-in changed while it was being opened.","تمت مشاركة المستند، لكن تسجيل الدخول تغيّر أثناء فتحه.");
       assert.deepEqual([await out.count(),await back.count(),owners().slice(before)],[1,1,["alice"]]);
-      assert.match(page.url(),/#live\//);
+      // Its number is Alice's alone, and nobody else gets to see it.
+      assert.doesNotMatch(page.url(),/#live/);
       await late.end();
 
       // Bella may not open it, and the way to it stays.
@@ -852,6 +854,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       await shut();
       await begin(page);
       await original.check();
+      assert.match(page.url(),/#live\//);
       late.now();
       await said("The sign-in changed meanwhile. Try again.","تغيّر تسجيل الدخول في هذه الأثناء. أعد المحاولة.");
       assert.deepEqual([await original.isChecked(),await out.count(),await back.count()],[true,1,1]);
@@ -943,6 +946,119 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       assert.deepEqual([[...server.rooms.keys()].slice(before),await beside.count()],[[idOf(page.url())],0]);
     }
 
+    // The same when the first one could be opened before anybody knows what becomes of the second one. If that
+    // fails because somebody else is here, it is not opened for them, and nothing is uploaded again.
+    for(const changed of [false,true]) {
+      await ready();
+      const before=owners().length, sent=posts.length;
+      await holdAnswer(page,"/recovery/key");
+      await send("visible");
+      await answerHeld(page);
+      await shut();
+      await begin(page);
+      const late=await refuse("**/v1/live",412,true);
+      await send("empty");
+      await late.arrived;
+      await giveAnswer(page);
+      await page.evaluate(()=>new Promise(done=>setTimeout(done,200)));
+      assert.deepEqual([await page.locator('output[data-state="saved"]').count(),await beside.count()],[0,0]);
+      if(changed) await become("bella");
+      late.now();
+      if(changed) {
+        await said("The document was shared, but the account that is signed in now cannot open it.","تمت مشاركة المستند، لكن الحساب المسجّل الآن لا يستطيع فتحه.");
+        assert.deepEqual([await back.count(),await beside.count()],[1,0]);
+        assert.doesNotMatch(page.url(),/#live/);
+      } else {
+        await saved(page);
+        assert.deepEqual([[...server.rooms.keys()].slice(before),await beside.count()],[[idOf(page.url())],0]);
+      }
+      assert.deepEqual([owners().slice(before),posts.length],[["alice"],sent+2]);
+      await late.end();
+    }
+
+    const signin=page.locator('.live-message a[href="/v1/live/login"]');
+    // The refusal of the first one leads to a question about who is here, and that answer is the late one.
+    {
+      await ready();
+      const before=owners().length, late=await refuse("**/v1/live",412,true);
+      await send("visible");
+      await late.arrived;
+      await hold();
+      late.now();
+      await asked(1);
+      await open();
+      await late.end();
+      await shut();
+      await begin(page);
+      const second=await refuse("**/recovery/key",401,true);
+      await send("empty");
+      await second.arrived;
+      second.now();
+      await said("Sign in, then try again.","سجّل الدخول ثم أعد المحاولة.");
+      await second.end();
+      const url=page.url();
+      await give(0);
+      await page.locator(".juice-toast").filter({hasText:ar?"فُتحت اللوحة من جديد في هذه الأثناء. لم تتم مشاركة أي شيء.":"The panel was opened again meanwhile. Nothing was shared."}).waitFor();
+      await said("Sign in, then try again.","سجّل الدخول ثم أعد المحاولة.");
+      assert.deepEqual([page.url(),await back.count(),await signin.count(),owners().length],[url,1,1,before+1]);
+      await back.click();
+      await saved(page);
+      assert.equal(page.url(),url);
+    }
+
+    // Two documents exist, and neither was opened: one has a link of its own, and the other one is in the
+    // address. Both are only for Alice, and a sign-out ends them, whatever arrives after it.
+    {
+      await ready();
+      const before=owners().length;
+      await holdAnswer(page,"/v1/live");
+      await send("visible");
+      await answerHeld(page);
+      await shut();
+      await begin(page);
+      const second=await refuse("**/recovery/key",401,true);
+      await send("empty");
+      await second.arrived;
+      second.now();
+      await said("Sign in, then try again.","سجّل الدخول ثم أعد المحاولة.");
+      await second.end();
+      await giveAnswer(page);
+      await beside.waitFor();
+      await shut();
+      await begin(page);
+      await out.waitFor();
+      const ids=[...server.rooms.keys()].slice(before), url=page.url();
+      assert.ok(ids.length===2 && ids.includes(idOf(url)));
+      const named=()=>page.evaluate(ids=>ids.filter(id=>(location.href+document.querySelector("dialog.live-panel")!.outerHTML).includes(id)),ids);
+      assert.equal((await named()).length,2);
+      await become("bella");
+      await focus();
+      await moved();
+      assert.deepEqual([await named(),await beside.count()],[[],0]);
+      await become("alice");
+      await focus();
+      await beside.waitFor();
+      assert.equal(page.url(),url);
+
+      await hold();
+      await focus();
+      await asked(1);
+      await open();
+      await out.click();
+      await said("You are signed out of Maktab in this browser.","سُجّل خروجك من مكتب في هذا المتصفح.");
+      assert.deepEqual([await named(),await beside.count(),await out.count()],[[],0,0]);
+      // This one was asked while Alice was signed in.
+      await give(0);
+      await page.evaluate(()=>new Promise(done=>setTimeout(done,100)));
+      assert.deepEqual([await named(),await beside.count(),await out.count(),await original.count()],[[],0,0,0]);
+      await page.locator('dialog a[href="/v1/live/login"]').waitFor();
+      // Nor do they come back with her.
+      await become("alice");
+      await focus();
+      await out.waitFor();
+      assert.deepEqual(await named(),[]);
+    }
+
     // The second document exists and could not be opened. What becomes of the upload of the first one takes
     // neither the way to sign in nor the way back.
     for(const status of [401,412,0]) {
@@ -959,7 +1075,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       second.now();
       await said("Sign in, then try again.","سجّل الدخول ثم أعد المحاولة.");
       await second.end();
-      const url=page.url(), signin=page.locator('.live-message a[href="/v1/live/login"]');
+      const url=page.url();
       assert.deepEqual([await back.count(),await signin.count()],[1,1]);
       if(late) {
         late.now();
