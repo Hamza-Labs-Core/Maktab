@@ -74,13 +74,28 @@ const post = (page: Page, path: string, body: unknown) => page.evaluate(async ([
   return { status: res.status, body: await res.json() };
 }, [path, body] as const);
 
+/** Renderer evaluation has no Playwright timeout. Only bound the optional diagnostics. */
+async function bestEffort<T>(operation: Promise<T>): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 1000); }),
+    ]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** The first click imports the panel before it asks for the account. Passive discovery can
  * swallow a network error, so distinguish that from a missed click or a failed import. */
 async function openShare(page: Page, t: TestContext) {
   const account = ORIGIN + "/v1/live";
   const liveScript = (req: Request) => req.resourceType() === "script" && req.url().startsWith(ORIGIN + "/assets/live-");
   const seen = {
-    clickCompleted: false, pageErrors: 0, scriptRequests: 0, scriptResponses: 0,
+    clickCompleted: false, pageErrors: 0, scriptRequests: 0, scriptResponses: 0, scriptFinished: 0,
     scriptHttpErrors: 0, scriptFailures: 0, accountRequests: 0, accountFailures: 0,
   };
   const pageError = () => { seen.pageErrors++; };
@@ -88,6 +103,7 @@ async function openShare(page: Page, t: TestContext) {
     if (liveScript(req)) seen.scriptRequests++;
     if (req.url() === account && req.method() === "GET") seen.accountRequests++;
   };
+  const finished = (req: Request) => { if (liveScript(req)) seen.scriptFinished++; };
   const failed = (req: Request) => {
     if (liveScript(req)) seen.scriptFailures++;
     if (req.url() === account && req.method() === "GET") seen.accountFailures++;
@@ -97,7 +113,7 @@ async function openShare(page: Page, t: TestContext) {
     seen.scriptResponses++;
     if (!res.ok()) seen.scriptHttpErrors++;
   };
-  const probe = await page.evaluateHandle(() => {
+  const setup = page.evaluateHandle(() => {
     let clickTarget = "none", fontsLoading = false;
     document.addEventListener("click", event => {
       clickTarget = event.target instanceof Element && event.target.closest("#liveShare") ? "share" : "other";
@@ -110,7 +126,9 @@ async function openShare(page: Page, t: TestContext) {
       formMounted: !!document.querySelector(".live-begin"),
     });
   });
+  const probe = await bestEffort(setup);
   page.on("pageerror", pageError).on("request", requested).on("requestfailed", failed).on("response", answered);
+  page.on("requestfinished", finished);
   try {
     const [response] = await Promise.all([
       page.waitForResponse(res => res.url() === account && res.request().method() === "GET"),
@@ -119,12 +137,15 @@ async function openShare(page: Page, t: TestContext) {
     return response;
   } catch (error) {
     // No URLs, headers, page text or browser error messages in the diagnostic.
-    const panel = await probe.evaluate(read => read()).catch(() => null);
-    t.diagnostic("First Share click " + JSON.stringify({ ...seen, panel }));
+    t.diagnostic("First Share click " + JSON.stringify(seen));
+    const panel = probe && await bestEffort(probe.evaluate(read => read()));
+    t.diagnostic("Share panel " + JSON.stringify(panel));
     throw error;
   } finally {
     page.off("pageerror", pageError).off("request", requested).off("requestfailed", failed).off("response", answered);
-    await probe.dispose();
+    page.off("requestfinished", finished);
+    // Attach cleanup to setup itself so even a handle arriving after the deadline is released.
+    await bestEffort(setup.then(handle => handle.dispose()));
   }
 }
 
