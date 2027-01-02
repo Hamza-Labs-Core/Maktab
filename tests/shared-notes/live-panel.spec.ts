@@ -1095,6 +1095,113 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(page);
   });
 
+  for(const lang of ["en","ar"]) await t.test("a document that was shared before keeps its way back, and only for its account, in "+lang,{timeout:240000},async t=>{
+    const {server,person,well}=await setup(t,browser), ar=lang==="ar";
+    const page=await person("alice",lang), file=fixture("Loom Yard.docx"), input=page.locator('dialog input[type="file"]'), posts:string[]=[];
+    page.on("request",req=>{ if(req.url()===server.origin+"/v1/live" && req.method()==="POST") posts.push(req.headers()["content-type"]); });
+    const empty=button(page,ar?"بدء مستند فارغ":"Start an empty one"), back=button(page,ar?"فتح المستند من جديد":"Open the document again");
+    const beside=page.locator(".live-others a"), idOf=(path:string|null)=>path!.split("#live/")[1];
+    const said=(en:string,arabic:string)=>page.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const become=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const focus=()=>page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+    const moved=()=>said("What you share from here on belongs to it.","ما تشاركه من الآن سيكون تابعًا له.");
+    const shut=async()=>{ await page.keyboard.press("Escape"); await page.locator("dialog.live-panel").waitFor({state:"hidden"}); };
+    const owners=()=>[...server.rooms.values()].map(({store})=>store.row.policy.owner);
+    /** The next POST to this path is refused, when the test says so. */
+    const refuse=async(path:string,status:number)=>{
+      const arrived=Promise.withResolvers<void>(), gate=Promise.withResolvers<void>();
+      let done=false;
+      const turn=async(route:Route)=>{
+        if(route.request().method()!=="POST" || done) return route.fallback();
+        done=true;
+        arrived.resolve();
+        await gate.promise;
+        await route.fulfill({status,json:{error:"refused"}});
+      };
+      await page.route(path,turn);
+      return {arrived:arrived.promise,now:()=>gate.resolve(),end:()=>page.unroute(path,turn)};
+    };
+
+    // The last answer that opening the first document needs is on its way. The second one is refused because
+    // Carol is here by then, and only after that the answer arrives.
+    {
+      await begin(page);
+      await holdAnswer(page,"/recovery");
+      await input.setInputFiles(file);
+      await answerHeld(page);
+      await shut();
+      await begin(page);
+      const late=await refuse("**/v1/live",412), [id]=server.rooms.keys();
+      await empty.click();
+      await late.arrived;
+      await become("carol");
+      late.now();
+      await said("Another account is signed in now. Nothing was shared.","سُجّل الدخول الآن بحساب آخر. لم تتم مشاركة أي شيء.");
+      await late.end();
+      assert.doesNotMatch(page.url(),/#live/);
+      await page.evaluate(()=>{
+        const real=history.replaceState.bind(history), all:string[]=(globalThis as any).addresses=[];
+        history.replaceState=(state,title,url)=>{ all.push(String(url)); real(state,title,url); };
+      });
+      await giveAnswer(page);
+      await said("The document was shared, but the account that is signed in now cannot open it.","تمت مشاركة المستند، لكن الحساب المسجّل الآن لا يستطيع فتحه.");
+      assert.deepEqual(await page.evaluate(()=>(globalThis as any).addresses.filter((url:string)=>url.includes("#live"))),[]);
+      assert.doesNotMatch(page.url(),/#live/);
+      assert.deepEqual([await back.count(),await beside.count(),posts.length,owners()],[1,0,2,["alice"]]);
+      // Alice finds it where it was, and nothing is uploaded again.
+      await become("alice");
+      await focus();
+      await moved();
+      await back.click();
+      await saved(page);
+      assert.deepEqual([idOf(page.url()),posts.length,owners()],[id,2,["alice"]]);
+    }
+
+    // Opening the first document has failed for good. Then another one is shared: refused first, and then open.
+    {
+      await page.goto(server.origin+"/"+lang+"/nosos?again=1");
+      await begin(page);
+      const before=owners().length, sent=posts.length, key=await refuse("**/recovery/key",401);
+      await input.setInputFiles(file);
+      await key.arrived;
+      key.now();
+      await said("Sign in, then try again.","سجّل الدخول ثم أعد المحاولة.");
+      await key.end();
+      assert.equal(await back.count(),1);
+      const older=idOf(page.url()), one=async()=>{
+        await beside.waitFor();
+        assert.deepEqual([await beside.count(),idOf(await beside.getAttribute("href"))],[1,older]);
+      };
+      assert.equal(older,[...server.rooms.keys()][before]);
+      await shut();
+      await begin(page);
+      const late=await refuse("**/v1/live",429);
+      late.now();
+      await empty.click();
+      await said("You have reached your limit for shared documents.","وصلت إلى الحد الأقصى للمستندات المشتركة.");
+      await late.end();
+      await one();
+      await empty.click();
+      await saved(page);
+      await one();
+      assert.equal(idOf(page.url()),[...server.rooms.keys()][before+1]);
+
+      // It is Alice's alone.
+      await become("carol");
+      await focus();
+      await beside.waitFor({state:"detached"});
+      await become("alice");
+      await focus();
+      await one();
+      const next=await page.context().newPage();
+      await next.goto(new URL((await beside.getAttribute("href"))!,server.origin).href);
+      await saved(next);
+      assert.equal(idOf(next.url()),older);
+      await next.close();
+      assert.deepEqual([posts.length,owners().slice(before)],[sent+3,["alice","alice"]]);
+    }
+    await well(page);
+  });
   await t.test("unknown, malformed and legacy capabilities leave visible sharing available",async t=>{
     const {person,well}=await setup(t,browser);
     const page=await person("alice");

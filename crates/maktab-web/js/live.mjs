@@ -399,8 +399,8 @@ export function mount({loro,wasm,recovery},launch) {
   /** Which document was asked for last. Opening one takes several answers, and meanwhile the panel can be
       opened again and another one asked for. That is not the same as who was heard of last: see `numbered`.
       Each opening has its own, with the `id` once there is one. */
-  let aim={}, waits=[];
-  const decided=()=>{ for(const go of waits.splice(0)) go(); };
+  let aim={}, waits=[], turns=0;
+  const decided=()=>{ turns++; for(const go of waits.splice(0)) go(); };
   /** `trial` if it is to be created first: without an `id` nobody knows yet whether there will be one. */
   const aimAt=(id,trial=false)=>{
     aim={id,trial,who:here,era,ends,before:aim};
@@ -455,7 +455,8 @@ export function mount({loro,wasm,recovery},launch) {
   }
   window.addEventListener("focus",()=>{ if(!panel.open || !content.querySelector(".live-begin")) void survey(); });
   /** A document that is not opened here any more. What is open by now stays, with all that is said about
-      it, so this has a place and a link of its own. */
+      it, so this has a place and a link of its own. It is for the account that it was for, and ends with a
+      sign-out. */
   function beside({id,made,who,era,ends:then}) {
     if(!id || then!==ends || id===aim.id || ways.some(way=>way.id===id)) return;
     const row=el("p",made?tr("The other document was shared as well.","تمت مشاركة المستند الآخر أيضًا."):tr("The other document was not opened here.","لم يُفتح المستند الآخر هنا.")), link=el("a",tr("Open it in a new tab","فتحه في علامة تبويب جديدة"));
@@ -1592,7 +1593,8 @@ export function mount({loro,wasm,recovery},launch) {
   };
   /** `goal` is the opening that this is part of. If another one was begun since, it waits until that one is
       there, and ends without a trace, or until nothing came of it. Then it asks anew who is here, since that
-      may be why, and goes on only for the account that it began with. */
+      may be why, and goes on only for the account that it began with. The same if the other one has come and
+      gone while an answer was on its way, or if the page has heard of somebody else since. */
   const join=(id,info,before,goal=aimAt(id))=>towards(goal,()=>inside(async()=>{
     let store, first;
     const refresh=(info,current)=>edits(info.role) || info.waiting?provision(id,info,current):projectionJournal(id,info,current);
@@ -1601,13 +1603,17 @@ export function mount({loro,wasm,recovery},launch) {
         await turnOf(goal);
         // Only for what is said and shown when somebody else signs in later.
         before??=whoami();
+        const began=[turns,era], passed=()=>turns!==began[0] || era!==began[1];
         try {
           info??=await numbered(()=>roomInfo(id,first?.bound));
           if(first && !isOf(info,first)) throw Error("412");
           first??=info;
           if(goal===aim) store=await numbered(()=>refresh(info,store)).catch(error=>{ throw ["401","403"].includes(error.message)?error:Error("journal"); });
-          if(goal===aim) break;
-        } catch(error) { if(goal===aim) throw first && error.message==="412"?Error("403"):error; }
+          if(goal===aim && !passed()) break;
+        } catch(error) {
+          // The device is not to blame if the keys were refused because somebody else is here.
+          if(goal===aim && !(error.message==="journal" && passed())) throw first && error.message==="412"?Error("403"):error;
+        }
         info=undefined;
       }
     } catch(error) {
@@ -2081,11 +2087,13 @@ export function mount({loro,wasm,recovery},launch) {
     // there is one.
     try { await turnOf(goal); } catch { return beside(goal); }
     // It exists from here on. Whatever happens now, there is a way to it, for whoever it belongs to.
-    trail={id,who:goal.who,era:goal.era};
+    trail={id,who:goal.who,era:goal.era,ends:goal.ends,made:true};
     if(theirs(trail)) history.replaceState(null,"","#live/"+id); else noAddress();
     try { await join(id,undefined,undefined,goal); }
     catch(error) {
       if(goal!==aim) return;
+      // Nothing is on its way any more that could say where it is: see `sharing`.
+      if(trail?.id===id) trail.failed=true;
       const code=codeOf(error), foreign=["403","404"].includes(code), now=content.querySelector(".live-begin");
       // It may be somebody else, of whom nobody here has heard yet.
       if(foreign) { signin.hidden=false; void survey(); }
@@ -2213,6 +2221,9 @@ export function mount({loro,wasm,recovery},launch) {
       let last;
       return run(who?()=>inside(async()=>{
         const goal=Object.assign(aimAt(undefined,true),{who});
+        // What could not be opened before had its way back in the words that are gone now, and the address is
+        // for the next one.
+        if(trail?.failed) beside(trail);
         /** Whoever opened the panel again has a page of their own, and nothing here is about them. The same
             if something newer was begun: what that one says stays. */
         const passed=code=>{
