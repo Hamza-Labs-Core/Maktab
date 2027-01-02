@@ -982,10 +982,25 @@ impl<P: SessionPort> SessionSupervisor<P> {
             return Err(WebErrorCode::Conflict);
         }
         let source = self.active_source.as_ref().ok_or(WebErrorCode::Conflict)?;
-        let mut bundle = serde_json::to_vec(&serde_json::json!({
-            "version": 1, "release": maktab_protocol::web::frame::WEB_RELEASE, "format": source.format.as_str(), "revision": self.state.rev,
-            "originalBytes": source.original_bytes.len(), "draftBytes": self.draft_bytes.len()
-        }))
+        // Preserve the v1 key order while writing straight to the byte buffer.
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Header {
+            draft_bytes: usize,
+            format: &'static str,
+            original_bytes: usize,
+            release: &'static str,
+            revision: u32,
+            version: u8,
+        }
+        let mut bundle = serde_json::to_vec(&Header {
+            draft_bytes: self.draft_bytes.len(),
+            format: source.format.as_str(),
+            original_bytes: source.original_bytes.len(),
+            release: maktab_protocol::web::frame::WEB_RELEASE,
+            revision: self.state.rev,
+            version: 1,
+        })
         .map_err(|_| WebErrorCode::BadFrame)?;
         bundle.push(b'\n');
         bundle.extend_from_slice(&source.original_bytes);

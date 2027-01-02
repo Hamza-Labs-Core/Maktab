@@ -235,6 +235,7 @@ impl PdfRig {
                     | HostAction::PdfUnlockFailed(_)
                     | HostAction::SheetWorkbook(_)
                     | HostAction::SheetGrid(_)
+                    | HostAction::SheetTableCreated
                     | HostAction::SheetHit { .. }
                     | HostAction::SheetCell(_)
                     | HostAction::SheetClipboard(..)

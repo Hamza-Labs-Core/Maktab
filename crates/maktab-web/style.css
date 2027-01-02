@@ -3048,7 +3048,7 @@ html[dir="rtl"] :is(#richAlignStart, #richAlignEnd, #richBullets) svg { transfor
 #sheetToolbar { overflow-x: auto; }
 #sheetToolbar button { min-height: 34px; white-space: nowrap; }
 #sheetToolbar button svg { width: 17px; height: 17px; flex: none; }
-#sheetToolbar :is(#sheetRecalcBtn, #sheetExportXlsx, #sheetExportCsv, #sheetFillDownBtn)::after { content: attr(aria-label); }
+#sheetToolbar :is(#sheetRecalcBtn, #sheetExportXlsx, #sheetExportCsv, #sheetFillDownBtn, #sheetTableBtn)::after { content: attr(aria-label); }
 #sheetToolbar .tipw:has(button[hidden]) { display: none; }
 #sheetToolbar .sheet-toolbar-group { flex: none; }
 #sheetGridMode[aria-pressed="true"] { border-color: var(--accent-jadawel); }

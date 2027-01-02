@@ -62,6 +62,8 @@ const WRONG={
   unsent:["The document is not fully saved yet. Wait until it says “Saved”, then sign out.","لم يكتمل حفظ المستند بعد. انتظر حتى تظهر «تم الحفظ» ثم سجّل الخروج."],
   copy:["Save or discard your unsent edits first, then sign out.","احفظ تعديلاتك التي لم تُرسل أو تجاهلها أولًا، ثم سجّل الخروج."],
   draft:["Send or clear the comment you are writing, then sign out.","أرسل التعليق الذي تكتبه أو امسحه، ثم سجّل الخروج."],
+  entry:["Something that you typed in this document was not entered yet. Press Enter there to keep it, or Escape to leave the cell as it was, then sign out.",
+    "كتبت شيئًا في هذا المستند ولم تُدخله بعد. اضغط Enter هناك للاحتفاظ به، أو Escape لتبقى الخلية كما كانت، ثم سجّل الخروج."],
   tabs:["A shared document is open in another tab. There, wait until it says “Saved” and send or clear your comments. Then close the whole tab, not only this panel, and sign out here.",
     "يوجد مستند مشترك مفتوح في علامة تبويب أخرى. انتظر هناك حتى تظهر «تم الحفظ» وأرسل تعليقاتك أو امسحها. ثم أغلق علامة التبويب كلها، لا هذه اللوحة فقط، وسجّل الخروج من هنا."],
   opening:["A document is still opening. Wait until it is open, then sign out.","ما زال مستند قيد الفتح. انتظر حتى يُفتح ثم سجّل الخروج."],
@@ -162,7 +164,66 @@ export function mount({loro,wasm,recovery},launch) {
   panel.append(head,top,content,side);
   document.body.append(panel);
   // The application under the panel has shortcuts of its own. Here they mean nothing.
-  for(const event of ["keydown","keyup","keypress","beforeinput","input","copy","cut","paste"]) panel.addEventListener(event,e=>e.stopPropagation());
+  const isolated=["keydown","keyup","keypress","beforeinput","input","copy","cut","paste"];
+  for(const event of isolated) panel.addEventListener(event,e=>e.stopPropagation());
+  // When focus falls outside the open modal (for example, a focused control is removed or made
+  // inert), events target the page behind it and never pass through `panel`. Contain them at
+  // `window` only while `panel` is the active modal, leaving `panel` and modals above it untouched.
+  let guard=null;
+  const under=new Set(), watchUnder=new MutationObserver(records=>{ for(const {target} of records) under.delete(target); });
+  const inPanel=event=>event.composedPath?.().includes(panel) || (event.target instanceof Node && panel.contains(event.target));
+  const otherModal=()=>{
+    if(under.size) for(const {target} of watchUnder.takeRecords()) under.delete(target);
+    return [...document.querySelectorAll("dialog:modal")].some(box=>!panel.contains(box) && !under.has(box));
+  };
+  // Match `commands.rs::step_key`: Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, and Ctrl+Y (not Cmd+Y,
+  // Ctrl+Shift+Y, Alt, both modifiers, or composing).
+  const isUndo=event=>{
+    if(event.isComposing || event.altKey || event.ctrlKey===event.metaKey) return false;
+    const {key,code}=event, letter=typeof key==="string" && /^[a-z0-9]$/i.test(key)?key.toLowerCase():{KeyZ:"z",KeyY:"y"}[code];
+    return letter==="z" || (letter==="y" && event.ctrlKey && !event.shiftKey);
+  };
+  // When focus fell outside the active modal (e.g. a removed control at the end of the panel left
+  // the browser's sequential focus starting point past the last stop), recover focus into the
+  // topmost modal inside `panel` on plain Tab / Shift+Tab without affecting in-panel navigation.
+  const TABBABLE='a[href],area[href],button,input:not([type="hidden"]),select,textarea,summary,[contenteditable]:not([contenteditable="false"]),[tabindex]';
+  const activeScope=()=>[...panel.querySelectorAll("dialog:modal")].at(-1)??panel;
+  function recoverFocus(scope,backward) {
+    const stops=[...scope.querySelectorAll(TABBABLE)].filter(node=>{
+      if(node.tabIndex<0 || node.matches(":disabled") || node.closest("[hidden],[inert]")) return false;
+      if(!node.getClientRects().length) return false;
+      const {visibility}=getComputedStyle(node);
+      return visibility!=="hidden" && visibility!=="collapse";
+    });
+    for(const node of backward?stops.reverse():stops) {
+      node.focus();
+      if(scope.contains(document.activeElement)) return true;
+    }
+    return false;
+  }
+  const contain=event=>{
+    if(!panel.isConnected || !panel.open) return shield(false);
+    if(!panel.matches(":modal") || inPanel(event) || otherModal()) return;
+    if(event.type==="keydown" && event.key==="Tab" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing) {
+      if(recoverFocus(activeScope(),event.shiftKey)) event.preventDefault();
+      return event.stopPropagation();
+    }
+    if(event.type==="beforeinput" || (event.type==="keydown" && isUndo(event))) event.preventDefault();
+    event.stopPropagation();
+  };
+  function shield(on) {
+    if(on===!!guard) return;
+    if(on) {
+      guard=new AbortController();
+      for(const event of isolated) window.addEventListener(event,contain,{capture:true,signal:guard.signal});
+    } else {
+      watchUnder.disconnect();
+      under.clear();
+      guard.abort();
+      guard=null;
+    }
+  }
+  panel.addEventListener("close",event=>{ if(event.target===panel && (!panel.open || !panel.isConnected)) shield(false); });
   // Safari lets waiting work run between this event and the change it announces, and forgets the
   // change when that work touches the field. So what others write waits until the key is through.
   // It has to be the first listener that hears of it: the work begins when one is done.
@@ -178,7 +239,7 @@ export function mount({loro,wasm,recovery},launch) {
     if(!prompt) return;
     const {button}=prompt;
     prompt=null;
-    change.hidden=!suggest.checked;
+    change.hidden=veiled();
     if(button.isConnected) message.replaceChildren();
   }
   function lapse(closed=false) {
@@ -315,12 +376,13 @@ export function mount({loro,wasm,recovery},launch) {
   function freeze() {
     lapse();
     kept=false;
+    // Detach the reusable conflict card before disabling the outgoing view's buttons.
+    cells.clear();
     shown?.freeze();
     side.replaceChildren();
     for(const part of [downloads,comments,admin,people,revoke,stopArea]) part.replaceChildren();
     chips.clear();
     calls.clear();
-    cells.clear();
     for(const open of panel.querySelectorAll("dialog.juice")) open.close();
     equip();
   }
@@ -616,23 +678,49 @@ export function mount({loro,wasm,recovery},launch) {
   choice.append(suggest,tr("Suggest other words","اقتراح كلمات أخرى"));
   // `offeredWords` is what a suggestion began with. `spot` is the text that it is about, and what
   // the whole of it was: it stays when the selection goes, and the words may have moved since.
-  let offeredWords="", spot=null;
+  // `covered` is the last time that somebody wanted to see a suggestion again which was hidden, while
+  // it is not known who that is. `sight` is when it was shown last.
+  let offeredWords="", spot=null, covered=null, sight={};
   const suggesting=()=>change.value!==offeredWords && (suggest.checked || !!change.value);
+  const veiled=()=>prompt?.field!==change && (!!covered || !suggest.checked);
   function forget() {
+    covered=null;
     change.value=offeredWords="";
-    change.hidden=!(suggest.checked=false);
+    suggest.checked=false;
+    change.hidden=true;
     spot=null;
   }
   // The same words typed again are another draft.
   comments.addEventListener("input",({target})=>{ if(target===prompt?.field) prompt.edited=true; });
   suggest.onchange=()=>{
     withdraw();
-    change.hidden=!suggest.checked;
-    if(suggest.checked && !suggesting()) change.value=offeredWords=quote(session.at);
+    covered=null;
+    if(suggest.checked) {
+      if(!suggesting()) change.value=offeredWords=quote(session.at);
+      // Its words were written by somebody who may have left since they were on the screen.
+      else if(change.value && !(sight.room===session && sight.writer===writer && sight.visit===turn.visit && sight.looks===looks && sight.failures===failures)) return void reveal();
+      sight={room:session,writer,visit:turn.visit,looks,failures};
+    }
+    change.hidden=veiled();
   };
+  /** Shows a suggestion again that was hidden, if its writer is here. Until that is known nothing of it
+      is on the screen, and it is not sent. */
+  async function reveal() {
+    const mine=covered={}, room=session, page=writer, {link}=room, {visit}=turn;
+    change.hidden=veiled();
+    let why=await doubt(room);
+    if(covered!==mine) return;
+    covered=null;
+    if(!why && (room!==session || room.over || page!==writer || link!==room.link || visit.over || leaving)) why="409";
+    if(why) suggest.checked=false; else sight={room,writer,visit,looks,failures};
+    change.hidden=veiled();
+    if(why && room===session && !room.over && !visit.over && !leaving) say(wrong(why),...foreign(why)?[behind(room)]:[]);
+  }
   const send=run(async()=>{
     const raw=fresh.value, text=raw.trim(), suggestion=suggest.checked?change.value:undefined;
     if(!text) return fresh.focus();
+    // It is not known yet whether whoever is here wrote the suggestion.
+    if(covered) throw Error("409");
     const at=suggestion===undefined?session.at:spot?.at;
     // Never without the suggestion, and never about other words than those that were meant.
     if(suggestion!==undefined && (!at || ctx.node(at.target)?.text!==spot.words)) throw Error("place");
@@ -656,7 +744,7 @@ export function mount({loro,wasm,recovery},launch) {
     place.textContent=meant?tr("About: ","حول: ")+quote(meant):tr("Select something to comment on it.","حدّد شيئًا للتعليق عليه.");
     choice.hidden=!words && !written;
     if(prompt && (prompt.link!==session.link || prompt.about!==place.textContent)) withdraw();
-    change.hidden=!suggest.checked && prompt?.field!==change;
+    change.hidden=veiled();
   }
   // ---- What is being written ----
   // `writer` is who the fields belong to. Replies wait in `replies` until their thread is shown.
@@ -1101,17 +1189,27 @@ export function mount({loro,wasm,recovery},launch) {
       needs proof, and so does deleting. So does sending where there can be one (`copy` is false).
       "identity" if nobody can tell now. Then the work stays as it is.
       Every card and button asks here. When one of them gets no proof, the words of all go from the
-      screen, and an answer to what was asked before that proves nothing any more ("409"). */
-  let failures=0;
+      screen, and an answer to what was asked before that proves nothing any more ("409"). Nor does
+      one from before the window got the focus, a yes or a no: then it is asked again. If another
+      check has failed as well by then, the one who asked has to begin anew. */
+  let failures=0, looks=0;
   async function owned(work,copy=true) {
-    const asked=failures, info=await proof(work,copy).catch(error=>{
-      failures++;
-      veil?.hide();
-      withdraw();
-      throw error;
-    });
-    if(asked!==failures) throw Error("409");
-    return info;
+    for(let asked=failures;;) {
+      const look=looks;
+      let info, failed;
+      try { info=await proof(work,copy); }
+      catch(error) {
+        failed=error;
+        if(asked===failures) asked++;
+        failures++;
+        veil?.hide();
+        withdraw();
+      }
+      if(asked!==failures) throw look===looks && failed || Error("409");
+      if(look!==looks) continue;
+      if(failed) throw failed;
+      return info;
+    }
   }
   async function proof(work,copy) {
     const {room,bound,actor,generation}=work;
@@ -1125,6 +1223,8 @@ export function mount({loro,wasm,recovery},launch) {
   const workOf=({id,actor,bound,journal})=>({room:id,actor,bound,generation:journal.generation,doubt:journal.page?.doubt});
   // Somebody may have signed in elsewhere while this window was in the background or the panel closed.
   window.addEventListener("focus",()=>{
+    // First of all, and also if nothing is on the screen yet: what is still being asked was about before.
+    looks++;
     if(!panel.open) return;
     void veil?.look();
     void recheck();
@@ -1277,6 +1377,7 @@ export function mount({loro,wasm,recovery},launch) {
     if(!session || session.over) return;
     // What nobody here can decide about stays in the tab, behind its count.
     if(session.known?writer?.refused.size || session.withheld.length:session.sendable().length) return "copy";
+    if(shown?.pending()) return "entry";
     if(session.unsaved || session.outbox.length) return "unsent";
     if(drafts().some(field=>comments.contains(field))) return "draft";
   }
@@ -1290,6 +1391,8 @@ export function mount({loro,wasm,recovery},launch) {
       const why=blocked();
       if(why) return refuse(why,asked);
     } else {
+      // Also what was typed and not entered goes to its writer.
+      shown?.enter();
       await room.leaveBehind();
       if(room!==session) return;
       // Its fields go to what is kept for its writer.
@@ -1318,7 +1421,7 @@ export function mount({loro,wasm,recovery},launch) {
   /** Says so, and offers the way on. A draft is only shown if the user is still where they `asked`. */
   async function refuse(why,asked=turn) {
     const room=session, page=writer, link=room?.link, more=[];
-    if(why==="copy" || why==="draft") {
+    if(why==="copy" || why==="draft" || why==="entry") {
       const whose=room?await doubt(room):"";
       if(room!==session) return;
       // A draft is shown to be judged, and only to somebody who is known to have written it.
@@ -1336,6 +1439,8 @@ export function mount({loro,wasm,recovery},launch) {
       const ready=asked=>{
         // Meanwhile all of it may have arrived.
         if(room!==session || room.over || !room.unsaved && !room.outbox.length) return false;
+        // It would not be in the copy.
+        if(shown?.pending()) return void refuse("entry",asked);
         if(!drafts().some(field=>comments.contains(field))) return true;
         void refuse("draft",asked);
       };
@@ -1385,7 +1490,10 @@ export function mount({loro,wasm,recovery},launch) {
       if(field===change) choice.hidden=change.hidden=false;
       return field.focus();
     }
+    const entry=why==="entry" && shown?.pending();
+    if(why==="entry" && !entry) return say(wrong("409"));
     say(wrong(why),...more);
+    if(entry && panel.open) entry.focus();
   }
   /** Asks the server to end the session. "in" if it refused, and "unsure" if a request may still be
       on its way: it can take effect long after this browser stopped waiting for the answer. */
@@ -1679,12 +1787,24 @@ export function mount({loro,wasm,recovery},launch) {
       start.append(row);
     }).catch(()=>{});
   }
-  function open() {
+  function show() {
     if(!panel.open) {
-      cover();
+      watchUnder.disconnect();
+      under.clear();
+      const below=[...document.querySelectorAll("dialog:modal")].filter(box=>!panel.contains(box));
       panel.showModal();
-      void veil?.look();
+      for(const box of below) {
+        under.add(box);
+        watchUnder.observe(box,{attributes:true,attributeFilter:["open"]});
+      }
     }
+    shield(true);
+  }
+  function open() {
+    const closed=!panel.open;
+    if(closed) cover();
+    show();
+    if(closed) void veil?.look();
     if(!session && !leaving) begin();
   }
   launch.onclick=open;
@@ -1707,7 +1827,7 @@ export function mount({loro,wasm,recovery},launch) {
   if(link) {
     // The secret must not stay in the address or in the history.
     history.replaceState(null,"","/");
-    panel.showModal();
+    show();
     title.textContent=label();
     const pass=input(tr("Passcode, if you were given one","رمز المرور إن أُعطيت واحدًا"),"password");
     content.append(pass,action(tr("Open the shared document","فتح المستند المشترك"),run(()=>inside(async()=>{
@@ -1718,7 +1838,7 @@ export function mount({loro,wasm,recovery},launch) {
         tr("To comment, sign in and open the link again.","للتعليق، سجّل الدخول ثم افتح الرابط من جديد."),signin);
     }))));
   } else if(invited) {
-    panel.showModal();
+    show();
     title.textContent=label();
     const enter=run(()=>inside(async()=>{
       const id=invited[1], before=whoami();

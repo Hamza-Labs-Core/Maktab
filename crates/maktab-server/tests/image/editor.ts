@@ -1,6 +1,6 @@
 // The editor as a regional server hosts it: the real application, the real API and the real
 // sockets on one origin with TLS. crates/maktab-server/tests/image/editor.sh starts the server.
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { strict as assert } from "node:assert";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
@@ -8,7 +8,7 @@ import { request as ask } from "node:http";
 import { createServer } from "node:https";
 import { join } from "node:path";
 import { chromium } from "playwright";
-import type { BrowserContext, Page } from "playwright";
+import type { BrowserContext, Page, Request, Response } from "playwright";
 import { STRICT_CSP } from "../../../../workers/edge-gateway/src/shell.ts";
 import { region, session, type Name } from "./editor-seed.ts";
 
@@ -74,6 +74,81 @@ const post = (page: Page, path: string, body: unknown) => page.evaluate(async ([
   return { status: res.status, body: await res.json() };
 }, [path, body] as const);
 
+/** Renderer evaluation has no Playwright timeout. Only bound the optional diagnostics. */
+async function bestEffort<T>(operation: Promise<T>): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 1000); }),
+    ]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The first click imports the panel before it asks for the account. Passive discovery can
+ * swallow a network error, so distinguish that from a missed click or a failed import. */
+async function openShare(page: Page, t: TestContext) {
+  const account = ORIGIN + "/v1/live";
+  const liveScript = (req: Request) => req.resourceType() === "script" && req.url().startsWith(ORIGIN + "/assets/live-");
+  const seen = {
+    clickCompleted: false, pageErrors: 0, scriptRequests: 0, scriptResponses: 0, scriptFinished: 0,
+    scriptHttpErrors: 0, scriptFailures: 0, accountRequests: 0, accountFailures: 0,
+  };
+  const pageError = () => { seen.pageErrors++; };
+  const requested = (req: Request) => {
+    if (liveScript(req)) seen.scriptRequests++;
+    if (req.url() === account && req.method() === "GET") seen.accountRequests++;
+  };
+  const finished = (req: Request) => { if (liveScript(req)) seen.scriptFinished++; };
+  const failed = (req: Request) => {
+    if (liveScript(req)) seen.scriptFailures++;
+    if (req.url() === account && req.method() === "GET") seen.accountFailures++;
+  };
+  const answered = (res: Response) => {
+    if (!liveScript(res.request())) return;
+    seen.scriptResponses++;
+    if (!res.ok()) seen.scriptHttpErrors++;
+  };
+  const setup = page.evaluateHandle(() => {
+    let clickTarget = "none", fontsLoading = false;
+    document.addEventListener("click", event => {
+      clickTarget = event.target instanceof Element && event.target.closest("#liveShare") ? "share" : "other";
+      fontsLoading = document.fonts.status === "loading";
+    }, { capture: true, once: true });
+    return () => ({
+      clickTarget, fontsLoading,
+      shareDisabled: document.querySelector<HTMLButtonElement>("#liveShare")?.disabled,
+      panelOpen: !!document.querySelector("dialog.live-panel[open]"),
+      formMounted: !!document.querySelector(".live-begin"),
+    });
+  });
+  const probe = await bestEffort(setup);
+  page.on("pageerror", pageError).on("request", requested).on("requestfailed", failed).on("response", answered);
+  page.on("requestfinished", finished);
+  try {
+    const [response] = await Promise.all([
+      page.waitForResponse(res => res.url() === account && res.request().method() === "GET"),
+      page.locator("#liveShare").click().then(() => { seen.clickCompleted = true; }),
+    ]);
+    return response;
+  } catch (error) {
+    // No URLs, headers, page text or browser error messages in the diagnostic.
+    t.diagnostic("First Share click " + JSON.stringify(seen));
+    const panel = probe && await bestEffort(probe.evaluate(read => read()));
+    t.diagnostic("Share panel " + JSON.stringify(panel));
+    throw error;
+  } finally {
+    page.off("pageerror", pageError).off("request", requested).off("requestfailed", failed).off("response", answered);
+    page.off("requestfinished", finished);
+    // Attach cleanup to setup itself so even a handle arriving after the deadline is released.
+    await bestEffort(setup.then(handle => handle.dispose()));
+  }
+}
+
 test("chromium: the editor of a region, its API and its sockets are one origin", async t => {
   const proxy = await front();
   const browser = await chromium.launch({ args: [`--host-resolver-rules=MAP ${HOST}:443 127.0.0.1:${proxy.port}`] });
@@ -112,13 +187,11 @@ test("chromium: the editor of a region, its API and its sockets are one origin",
   // The regional API accepts only the visible model. Check the panel's actual exchange.
   const alice = await person("alice");
   await open(alice, "/");
-  const account = alice.waitForResponse(res => res.url() === ORIGIN + "/v1/live" && res.request().method() === "GET");
   const uploads: string[] = [];
   alice.on("request", req => {
     if (req.url() === ORIGIN + "/v1/live" && req.method() === "POST") uploads.push(req.headers()["content-type"] + " " + req.headers()["live-actor"]);
   });
-  await alice.locator("#liveShare").click();
-  const response = await account;
+  const response = await openShare(alice, t);
   assert.equal(response.headers()["cache-control"], "no-store");
   const { account: name, ...known } = await response.json();
   assert.deepEqual(known, { subject: "alice", originalUploadFormats: [] });

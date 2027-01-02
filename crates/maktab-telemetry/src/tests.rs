@@ -548,6 +548,42 @@ mod native {
         }
     }
 
+    #[test]
+    fn grid_event_keeps_scalar_types_key_order_and_redaction() {
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let lines = told.clone();
+        let page = page::PageSubscriber::new(move |line: &str| {
+            lines.lock().unwrap().push(line.to_owned());
+        });
+        tracing::subscriber::with_default(page, || {
+            let _span = tracing::info_span!("open", engine = "none", dedup = false).entered();
+            tracing::warn!(
+                name: "grid.open",
+                engine = "jadawel",
+                cell_count = u64::MAX,
+                code = "table_header",
+                formula = "SECRET",
+                "private message"
+            );
+        });
+        let lines = told.lock().unwrap();
+        assert_eq!(lines.len(), 1);
+        let line: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+        let time = line["timestamp_ms"].as_u64().unwrap();
+        // Compare bytes with the previous JSON object encoding. A duplicate
+        // key from the enclosing span would be invisible after parsing.
+        let expected = serde_json::json!({
+            "cell_count": u64::MAX,
+            "code": "table_header",
+            "dedup": false,
+            "engine": "jadawel",
+            "event": "grid.open",
+            "level": "WARN",
+            "timestamp_ms": time,
+        });
+        assert_eq!(lines[0], expected.to_string());
+    }
+
     /// What the page and the workers send is all there without the codes of servers, and those
     /// are not.
     #[test]

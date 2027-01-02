@@ -2660,6 +2660,319 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(alice,page);
   });
 
+  for(const lang of ["en","ar"]) await t.test("what was asked before the window got the focus decides nothing about a draft, in "+lang,{timeout:180000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,"commenter");
+    const page=await person("dave",lang,"nosos","#live/"+id), out=button(page,ar?"تسجيل الخروج":"Sign out");
+    await same(server,id,[alice,page]);
+    const box=page.getByLabel(ar?"اقتراح كلمات أخرى":"Suggest other words"), suggestion=page.getByLabel(ar?"النص المقترح":"Suggested text");
+    const discard=button(page,ar?"تجاهل هذا النص":"Discard this text"), leave=button(page,ar?"اتركها دون إرسال وسجّل الخروج":"Leave them unsent and sign out");
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const said=(en:string,arabic:string)=>page.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const owner=()=>said("Sign in with the account that wrote this","سجّل الدخول بالحساب الذي كتب هذا");
+    const focus=()=>page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+    /** Every answer about who is here waits, until the test lets the oldest or all of them go. */
+    const holdAll=()=>page.evaluate(()=>{
+      const state=globalThis as any, real=state.fetch;
+      state.waiting=[];
+      state.fetch=async(...request:any[])=>{
+        const answer=await real(...request);
+        if(String(request[0]).endsWith("/room")) await new Promise<void>(go=>{ state.waiting.push(go); });
+        return answer;
+      };
+      state.free=()=>{ state.fetch=real; for(const go of state.waiting.splice(0)) go(); };
+    });
+    const held=(count:number)=>page.waitForFunction(count=>(globalThis as any).waiting.length===count,count);
+    const next=()=>page.evaluate(()=>{ (globalThis as any).waiting.shift()(); }), free=()=>page.evaluate(()=>{ (globalThis as any).free(); });
+    const hidden=async()=>assert.deepEqual([await suggestion.isVisible(),await discard.count(),await suggestion.inputValue(),await warns(page)],[false,0,"one",true]);
+    await fields(page).nth(1).evaluate((area:HTMLTextAreaElement)=>{ area.focus(); area.setSelectionRange(0,4); area.dispatchEvent(new Event("select")); });
+    await box.check();
+    await suggestion.fill("one");
+    await box.uncheck();
+
+    // Before it is shown. The server said that it is Dave, and Erin looks at the window by then.
+    await holdAll();
+    await out.click();
+    await held(1);
+    await beCalled("erin");
+    await focus();
+    await next();
+    await held(1);
+    await hidden();
+    await free();
+    await owner();
+    await hidden();
+    assert.equal(await leave.count(),1);
+
+    // The other way round: the no was for Erin, and Dave is back.
+    await holdAll();
+    await out.click();
+    await held(1);
+    await beCalled("dave");
+    await focus();
+    await next();
+    await held(1);
+    await hidden();
+    await free();
+    await discard.waitFor();
+    assert.ok(await suggestion.isVisible());
+
+    // Before it is deleted. What is on the screen is asked about as well.
+    await holdAll();
+    await discard.click();
+    await held(1);
+    await beCalled("erin");
+    await focus();
+    await held(2);
+    await next();
+    await held(2);
+    assert.deepEqual([await suggestion.inputValue(),await warns(page)],["one",true]);
+    await free();
+    await owner();
+    await suggestion.waitFor({state:"hidden"});
+    await hidden();
+
+    // Dave only looked elsewhere for a moment, both times.
+    await beCalled("dave");
+    await holdAll();
+    await out.click();
+    await held(1);
+    await focus();
+    await next();
+    await held(1);
+    await hidden();
+    await free();
+    await discard.waitFor();
+    assert.ok(await suggestion.isVisible());
+    await holdAll();
+    await discard.click();
+    await held(1);
+    await focus();
+    await held(2);
+    await next();
+    await held(2);
+    assert.equal(await suggestion.inputValue(),"one");
+    await free();
+    await t.waitFor(async()=>assert.equal(await suggestion.inputValue(),""));
+    assert.equal(await warns(page),false);
+    await out.click();
+    await said("You are signed out of Maktab in this browser.","سُجّل خروجك من مكتب في هذا المتصفح.");
+    await well(alice,page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("a hidden suggestion is shown again only to its writer, and no stale refusal signs anybody out, in "+lang,{timeout:180000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,"commenter");
+    const page=await person("dave",lang,"nosos","#live/"+id), out=button(page,ar?"تسجيل الخروج":"Sign out");
+    await same(server,id,[alice,page]);
+    const comment=page.getByPlaceholder(ar?"علّق على التحديد":"Comment on the selection",{exact:true}), add=button(page,ar?"تعليق":"Comment");
+    const box=page.getByLabel(ar?"اقتراح كلمات أخرى":"Suggest other words"), suggestion=page.getByLabel(ar?"النص المقترح":"Suggested text");
+    const leave=button(page,ar?"اتركها دون إرسال وسجّل الخروج":"Leave them unsent and sign out");
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const said=(en:string,arabic:string)=>page.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const owner=()=>said("Sign in with the account that wrote this","سجّل الدخول بالحساب الذي كتب هذا"), changed=()=>said("The document changed meanwhile.","تغيّر المستند في هذه الأثناء.");
+    const focus=()=>page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+    const select=(end:number)=>fields(page).nth(1).evaluate((area:HTMLTextAreaElement,end)=>{ area.focus(); area.setSelectionRange(0,end); area.dispatchEvent(new Event("select")); },end);
+    /** Every answer about who is here waits, until the test lets the newest or all of them go. */
+    const holdAll=()=>page.evaluate(()=>{
+      const state=globalThis as any, real=state.fetch;
+      state.waiting=[];
+      state.fetch=async(...request:any[])=>{
+        const answer=await real(...request);
+        if(String(request[0]).endsWith("/room")) await new Promise<void>(go=>{ state.waiting.push(go); });
+        return answer;
+      };
+      state.free=()=>{ state.fetch=real; for(const go of state.waiting.splice(0)) go(); };
+    });
+    const held=(count:number)=>page.waitForFunction(count=>(globalThis as any).waiting.length===count,count);
+    const newest=()=>page.evaluate(()=>{ (globalThis as any).waiting.pop()(); }), free=()=>page.evaluate(()=>{ (globalThis as any).free(); });
+    /** The words are there, for nobody to see, and no part of a comment. */
+    const hidden=async(checked=false)=>assert.deepEqual([await suggestion.isVisible(),await suggestion.inputValue(),await box.isChecked(),await warns(page)],[false,"one",checked,true]);
+    let logouts=0;
+    page.on("request",req=>{ if(req.url().endsWith("/v1/live/logout")) logouts++; });
+    await select(4);
+    await box.check();
+    await suggestion.fill("one");
+    await box.uncheck();
+    await hidden();
+
+    // Erin was refused, and tries the box. Selecting other words while it is asked brings nothing back.
+    await beCalled("erin");
+    await out.click();
+    await owner();
+    await hidden();
+    await holdAll();
+    await box.click();
+    await held(1);
+    await hidden(true);
+    await select(2);
+    await select(4);
+    await hidden(true);
+    // Until it is known, no comment goes out with words that nobody has seen.
+    await comment.fill("without looking");
+    await add.click();
+    await changed();
+    await comment.fill("");
+    await free();
+    await owner();
+    await hidden();
+    assert.equal(await leave.count(),1);
+
+    // Nobody can tell who is here.
+    await beCalled("dave");
+    await page.route("**/v1/live/"+id+"/room",route=>route.fulfill({status:503,json:{}}),{times:1});
+    await box.click();
+    await said("Could not check who is signed in","تعذّر التحقق من الحساب المسجّل دخوله");
+    await hidden();
+    assert.equal(await leave.count(),0);
+
+    // The yes was for Dave, and Erin looks at the window by then.
+    await holdAll();
+    await box.click();
+    await held(1);
+    await beCalled("erin");
+    await focus();
+    await newest();
+    await held(1);
+    await hidden(true);
+    await free();
+    await owner();
+    await hidden();
+
+    // Another choice while it is asked counts, and so does a panel that was closed.
+    await beCalled("dave");
+    await holdAll();
+    await box.click();
+    await held(1);
+    await box.click();
+    await free();
+    await page.waitForTimeout(300);
+    await hidden();
+    await holdAll();
+    await box.click();
+    await held(1);
+    await page.evaluate(()=>{ document.querySelector(".live-content")!.closest("dialog")!.close(); });
+    await page.locator("#liveShare").click();
+    await free();
+    await t.waitFor(async()=>assert.equal(await box.isChecked(),false));
+    await hidden();
+
+    // Two checks are refused for Erin. Before the older answer arrives Dave is back: it is not about him.
+    await beCalled("erin");
+    await out.click();
+    await owner();
+    await holdAll();
+    await leave.click();
+    await held(1);
+    await box.click();
+    await held(2);
+    await newest();
+    await owner();
+    await beCalled("dave");
+    await focus();
+    await free();
+    await changed();
+    await page.waitForTimeout(300);
+    await hidden();
+    assert.equal(logouts,0);
+    await page.locator('output[data-state="saved"]').waitFor();
+
+    // Dave himself sees his words again. Nothing has to be asked while they were only put aside.
+    await box.click();
+    await suggestion.waitFor();
+    assert.deepEqual([await suggestion.inputValue(),await box.isChecked()],["one",true]);
+    await comment.fill("with a reason");
+    await add.click();
+    await alice.locator("article").getByText("with a reason").waitFor();
+    assert.equal(server.stored(id).threads()[0].suggestion,"one");
+    await t.waitFor(async()=>assert.equal(await warns(page),false));
+    await out.click();
+    await said("You are signed out of Maktab in this browser.","سُجّل خروجك من مكتب في هذا المتصفح.");
+    await well(alice,page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("what was typed and not entered is not lost by signing out, in "+lang,{timeout:180000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("jadawel",fixture("sales-ar-light.xlsx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,"editor");
+    const page=await person("dave",lang,"jadawel","#live/"+id), out=button(page,ar?"تسجيل الخروج":"Sign out");
+    await saved(page);
+    const leave=button(page,ar?"اتركها دون إرسال وسجّل الخروج":"Leave them unsent and sign out"), value=page.locator('.live-tools input[maxlength="10666"]'), name=page.locator("input.live-where").nth(1);
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const said=(en:string,arabic:string)=>page.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const entry=()=>said("Something that you typed in this document was not entered yet.","كتبت شيئًا في هذا المستند ولم تُدخله بعد.");
+    const focused=(field:typeof value)=>t.waitFor(async()=>assert.ok(await field.evaluate(el=>el===document.activeElement)));
+    const cell=()=>server.stored(id).list()[0].attrs["c:40:7"];
+    const start=async(key:string)=>{
+      await page.locator('td[data-cell="40,7"]').click();
+      await page.keyboard.press(key);
+      assert.equal(await value.inputValue(),key);
+    };
+    const quiet=()=>page.locator(".live-message").evaluate(el=>{ el.replaceChildren(); });
+    let logouts=0;
+    page.on("request",req=>{ if(req.url().endsWith("/v1/live/logout")) logouts++; });
+
+    // One character is in no event that a browser reports as a change.
+    await start("7");
+    await out.click();
+    await entry();
+    await focused(value);
+    assert.deepEqual([await value.inputValue(),cell(),logouts],["7",undefined,0]);
+    await page.keyboard.press("Enter");
+    await t.waitFor(()=>assert.equal(cell(),"7"));
+    await saved(page);
+
+    // The same when the button is reached without leaving the field, also for a word that is being composed.
+    await quiet();
+    await page.locator('td[data-cell="40,7"]').click();
+    await value.focus();
+    await value.evaluate(field=>{ field.dispatchEvent(new CompositionEvent("compositionstart",{bubbles:true})); });
+    await out.evaluate((el:HTMLElement)=>el.click());
+    await entry();
+    await value.evaluate(field=>{ field.dispatchEvent(new CompositionEvent("compositionend",{bubbles:true})); });
+    await quiet();
+    const before=await name.inputValue();
+    await name.focus();
+    await page.keyboard.press("End");
+    await page.keyboard.type("x");
+    await out.evaluate((el:HTMLElement)=>el.click());
+    await entry();
+    await focused(name);
+    await page.keyboard.press("Tab");
+    await t.waitFor(()=>assert.equal(server.stored(id).list()[0].attrs.name,before+"x"));
+    await saved(page);
+
+    // Erin is here by now. She is not asked to enter it, and it is not lost either.
+    await quiet();
+    await start("5");
+    await beCalled("erin");
+    await out.click();
+    await said("Sign in with the account that wrote this","سجّل الدخول بالحساب الذي كتب هذا");
+    await leave.click();
+    await said("You are signed out of Maktab in this browser.","سُجّل خروجك من مكتب في هذا المتصفح.");
+    assert.deepEqual([(await kept(page)).length,cell(),logouts],[1,"7",1]);
+    await beCalled("dave");
+    const back=await page.context().newPage();
+    back.setDefaultTimeout(15000);
+    await back.goto(server.origin+"/"+lang+"/jadawel#live/"+id);
+    await saved(back);
+    await t.waitFor(()=>assert.equal(cell(),"5"));
+
+    // Escape takes it back, and then nothing keeps anybody from leaving.
+    await back.locator('td[data-cell="40,7"]').click();
+    await back.keyboard.press("9");
+    await button(back,ar?"تسجيل الخروج":"Sign out").click();
+    await back.locator(".live-message").filter({hasText:ar?"ولم تُدخله بعد":"was not entered yet"}).waitFor();
+    await t.waitFor(async()=>assert.ok(await back.locator('.live-tools input[maxlength="10666"]').evaluate(el=>el===document.activeElement)));
+    await back.keyboard.press("Escape");
+    await button(back,ar?"تسجيل الخروج":"Sign out").click();
+    await back.locator(".live-message").filter({hasText:ar?"سُجّل خروجك من مكتب في هذا المتصفح.":"You are signed out of Maktab in this browser."}).waitFor();
+    assert.equal(cell(),"5");
+    await well(alice,page,back);
+  });
+
   await t.test("comments are sent, saved or discarded before signing out, and suggestions stay whole",{timeout:120000},async t=>{
     const {server,person,share,well}=await setup(t,browser);
     const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
@@ -3458,6 +3771,60 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(alice,bob,carol,dora,guest);
   });
 
+  for(const lang of ["en","ar"]) await t.test("an editor can settle a cell conflict after reopening a refused sheet in "+lang,{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser);
+    const {page:alice,id}=await share("jadawel",fixture("sales-en-light.xlsx"));
+    server.grant(id,"bob","editor");
+    const bob=await person("bob",lang,"jadawel","#live/"+id), ar=lang==="ar";
+    await saved(bob);
+    const cell=(page:Page)=>page.locator('[data-cell="2,8"]');
+    const put=async(page:Page,text:string)=>{
+      await cell(page).click();
+      await page.keyboard.type(text);
+      await page.keyboard.press("Enter");
+    };
+    // Refuse only this connection, leaving the edit on Bob's device.
+    const original=await cell(alice).textContent();
+    const {ws}=[...server.rooms.get(id).sockets].find(s=>s.who==="bob");
+    ws.removeAllListeners("message");
+    await put(bob,"77");
+    await bob.locator('output[data-state="local"]').waitFor();
+    await bob.locator(".live-sheet .conflict-card[hidden]").waitFor({state:"attached"});
+    ws.close(4002);
+    const recovery=bob.locator(".recovery-prompt"), discard=ar?"تجاهل":"Discard";
+    await recovery.waitFor();
+    assert.equal(await button(bob,ar?"إضافة ورقة":"Add sheet").isDisabled(),true);
+    assert.equal(await bob.locator(".live-sheet .conflict-card").count(),0);
+    await recovery.getByRole("button",{name:discard,exact:true}).click();
+    const confirm=bob.getByRole("dialog",{name:ar?"هل تريد تجاهل هذه التعديلات؟":"Discard these edits?"});
+    await confirm.getByRole("button",{name:discard,exact:true}).click();
+    await saved(bob);
+    assert.equal(await cell(bob).textContent(),original);
+
+    server.offline("bob");
+    await bob.locator('output[data-state="offline"]').waitFor();
+    await put(bob,"=1+1");
+    await put(alice,"=2+2");
+    await saved(alice);
+    server.online("bob");
+    await saved(bob);
+    const marked=(page:Page)=>cell(page).and(page.locator(".sheet-cell-conflict"));
+    for(const page of [alice,bob]) await marked(page).waitFor();
+    await cell(bob).click();
+    const card=bob.locator(".conflict-card"), keep=ar?"إبقاء الحالية":"Keep current";
+    await card.waitFor();
+    for(const name of [keep,ar?"استعادة الصيغة الأخرى":"Restore other formula",ar?"تجاهل":"Dismiss"]) {
+      assert.ok(await card.getByRole("button",{name,exact:true}).isEnabled(),name);
+    }
+    const current=await cell(bob).textContent();
+    await card.getByRole("button",{name:keep,exact:true}).click();
+    for(const page of [alice,bob]) {
+      await marked(page).waitFor({state:"detached"});
+      assert.equal(await cell(page).textContent(),current);
+    }
+    await well(alice,bob);
+  });
+
   await t.test("two formulas for one cell: keep one, take the other, or leave it",{timeout:60000},async t=>{
     const {server,person,share,well}=await setup(t,browser);
     const {page:alice,id}=await share("jadawel",fixture("sales-en-light.xlsx"));
@@ -3723,5 +4090,319 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await button(alice,"I have the file. Stop sharing").click();
     for(const page of [alice,guest]) await page.locator('output[data-state="revoked"]').waitFor();
     await well(alice,guest);
+  });
+
+  await t.test("keyboard events stay out of the host when modal focus falls outside the panel",{timeout:90000},async t=>{
+    const {server,person,well}=await setup(t,browser);
+    type HostEvent={type:string,key?:string,ctrl?:boolean,meta?:boolean,shift?:boolean};
+    const attachHost=(target:Page)=>target.evaluate(()=>{
+      const hostEvents:HostEvent[]=(globalThis as any).hostEvents=[];
+      for(const type of ["keydown","keyup","keypress","beforeinput","input","copy","cut","paste"]) {
+        window.addEventListener(type,event=>{
+          if(type==="keydown") {
+            const keyEvent=event as KeyboardEvent;
+            if((keyEvent.ctrlKey || keyEvent.metaKey) && keyEvent.key.toLowerCase()==="s") keyEvent.preventDefault();
+            hostEvents.push({type,key:keyEvent.key,ctrl:keyEvent.ctrlKey,meta:keyEvent.metaKey,shift:keyEvent.shiftKey});
+          } else hostEvents.push({type});
+        });
+      }
+      const hostField=document.createElement("textarea");
+      hostField.id="host-field";
+      hostField.value="host";
+      document.getElementById("main-workspace")!.append(hostField);
+    });
+    const hostEvents=(target:Page)=>target.evaluate(()=>(globalThis as any).hostEvents as HostEvent[]);
+    const leaked=(target:Page)=>target.evaluate(()=>(globalThis as any).leaked as string[]);
+    const active=(target:Page)=>target.evaluate(()=>({
+      tag:document.activeElement?.tagName,
+      inPanel:!!document.querySelector(".live-panel")?.contains(document.activeElement),
+      open:!!(document.querySelector(".live-panel") as HTMLDialogElement|null)?.open,
+    }));
+    /** Exercise external clipboard, input and undo beforeinput events while focus is outside `panel`. */
+    const probeExternalInput=(target:Page)=>target.evaluate(()=>{
+      for(const type of ["copy","cut","paste","input"]) document.body.dispatchEvent(new Event(type,{bubbles:true,cancelable:true}));
+      return !document.getElementById("host-field")!.dispatchEvent(
+        new InputEvent("beforeinput",{inputType:"historyUndo",bubbles:true,cancelable:true}));
+    });
+
+    const page=await person("alice","en","nosos");
+    // Register host listeners before the panel mounts, matching the real shell.
+    await attachHost(page);
+
+    await page.locator("#liveShare").click();
+    await page.locator('dialog input[type="file"]').setInputFiles(fixture("Loom Yard.docx"));
+    await saved(page);
+    const id=/#live\/(.*)/.exec(page.url())![1];
+
+    // Normal typing and IME inside the panel keep working with zero host leaks.
+    const first=fields(page).first(), original=await first.inputValue();
+    await first.evaluate((area:HTMLTextAreaElement)=>{ area.focus(); area.setSelectionRange(area.value.length,area.value.length); });
+    await page.keyboard.type(" ok");
+    await saved(page);
+    await first.evaluate((area:HTMLTextAreaElement)=>{
+      area.focus();
+      area.setSelectionRange(area.value.length,area.value.length);
+      area.dispatchEvent(new CompositionEvent("compositionstart",{bubbles:true}));
+      area.setRangeText("に",area.value.length,area.value.length,"end");
+      area.dispatchEvent(new InputEvent("input",{bubbles:true,isComposing:true}));
+      area.setRangeText("日本",area.value.length-1,area.value.length,"end");
+      area.dispatchEvent(new CompositionEvent("compositionend",{bubbles:true,data:"日本"}));
+    });
+    const edited=original+" ok日本";
+    assert.equal((await same(server,id,[page]))[0],edited);
+    assert.deepEqual(await hostEvents(page),[]);
+
+    // 1) Focus falls to body after blur (as when a control becomes inert): native focus stays on
+    //    body, and real typing + shortcuts + clipboard/input events never reach the host.
+    await page.evaluate(()=>(document.activeElement as HTMLElement|null)?.blur());
+    assert.deepEqual(await active(page),{tag:"BODY",inPanel:false,open:true});
+    await page.keyboard.type("lost");
+    await page.keyboard.type("lost");
+    for(const shortcut of ["Control+s","Control+k","Control+z","Meta+z","Control+y","Control+Shift+z","Meta+Shift+z","Meta+y","Control+Shift+y"]) {
+      await page.keyboard.press(shortcut);
+    }
+    assert.equal(await probeExternalInput(page),true);
+
+    // Explicit cancellation vs browser-reserved/composition non-cancellation contract (`commands.rs::step_key`).
+    const keyResults=await page.evaluate(()=>{
+      const check=(init:KeyboardEventInit)=>!document.body.dispatchEvent(new KeyboardEvent("keydown",{bubbles:true,cancelable:true,...init}));
+      return {
+        cancelled:[
+          check({key:"z",code:"KeyZ",ctrlKey:true}),
+          check({key:"Z",code:"KeyZ",ctrlKey:true,shiftKey:true}),
+          check({key:"z",code:"KeyZ",metaKey:true}),
+          check({key:"Z",code:"KeyZ",metaKey:true,shiftKey:true}),
+          check({key:"y",code:"KeyY",ctrlKey:true}),
+          check({key:"ئ",code:"KeyZ",ctrlKey:true}),
+          check({key:"غ",code:"KeyY",ctrlKey:true}),
+        ],
+        preserved:[
+          check({key:"y",code:"KeyY",metaKey:true}),
+          check({key:"Y",code:"KeyY",ctrlKey:true,shiftKey:true}),
+          check({key:"Y",code:"KeyY",metaKey:true,shiftKey:true}),
+          check({key:"z",code:"KeyZ",ctrlKey:true,metaKey:true}),
+          check({key:"z",code:"KeyZ",ctrlKey:true,altKey:true}),
+          check({key:"z",code:"KeyZ",ctrlKey:true,isComposing:true}),
+          check({key:"y",code:"KeyY",ctrlKey:true,isComposing:true}),
+          check({key:"w",code:"KeyZ",ctrlKey:true}),
+          check({key:"s",code:"KeyS",ctrlKey:true}),
+          check({key:"Tab",code:"Tab",ctrlKey:true}),
+          check({key:"Tab",code:"Tab",isComposing:true}),
+        ],
+      };
+    });
+    assert.deepEqual(keyResults.cancelled,Array(7).fill(true));
+    assert.deepEqual(keyResults.preserved,Array(11).fill(false));
+    assert.deepEqual(await active(page),{tag:"BODY",inPanel:false,open:true});
+    assert.equal(await first.inputValue(),edited);
+    assert.deepEqual(await hostEvents(page),[]);
+
+    // 2) Focus falls to body when a focused control inside the panel is removed (revoking a link).
+    await tab(page,"Invite").click();
+    await button(page,"Create view link").click();
+    const revokeLink=button(page,"Revoke link");
+    await revokeLink.waitFor();
+    await revokeLink.focus();
+    assert.equal(await revokeLink.evaluate(el=>el===document.activeElement),true);
+    await page.keyboard.press("Enter");
+    await revokeLink.waitFor({state:"detached"});
+    await page.waitForFunction(()=>document.activeElement===document.body);
+    await page.keyboard.type("lost");
+    for(const shortcut of ["Control+s","Control+z","Control+y","Control+Shift+z","Meta+z","Meta+Shift+z"]) {
+      await page.keyboard.press(shortcut);
+    }
+    assert.deepEqual(await active(page),{tag:"BODY",inPanel:false,open:true});
+    assert.deepEqual(await hostEvents(page),[]);
+
+    // Plain Tab and Shift+Tab recover focus to the specific first and last rendered controls of the
+    // modal from body (even when the removed control was at the end of the panel's tab order).
+    const firstPanelControl=button(page,"Version history"), lastPanelControl=button(page,"Create view link");
+    await page.keyboard.press("Tab");
+    const afterTab=await active(page);
+    assert.deepEqual([afterTab.inPanel,afterTab.open],[true,true]);
+    assert.equal(await firstPanelControl.evaluate(el=>el===document.activeElement),true);
+    await firstPanelControl.blur();
+    assert.deepEqual(await active(page),{tag:"BODY",inPanel:false,open:true});
+    await page.keyboard.press("Shift+Tab");
+    const afterShiftTab=await active(page);
+    assert.deepEqual([afterShiftTab.inPanel,afterShiftTab.open],[true,true]);
+    assert.equal(await lastPanelControl.evaluate(el=>el===document.activeElement),true);
+    assert.deepEqual(await hostEvents(page),[]);
+
+    // Nested dialogs inside the panel keep working (typing, body-focus containment, Tab/Shift+Tab, Escape).
+    await button(page,"Manage access").click();
+    const access=page.getByRole("dialog",{name:"Share this document",exact:true});
+    await access.waitFor();
+    await access.getByRole("listitem").first().waitFor();
+    const nestedClose=access.getByRole("button",{name:"Close",exact:true});
+    const nestedHistory=access.getByRole("checkbox",{name:"Viewers can see earlier versions",exact:true});
+    const account=access.getByLabel("Account ID");
+    await account.focus();
+    await page.keyboard.type("bob");
+    assert.equal(await account.inputValue(),"bob");
+    await account.blur();
+    assert.deepEqual(await active(page),{tag:"BODY",inPanel:false,open:true});
+    await page.keyboard.type("nested");
+    await page.keyboard.press("Control+z");
+    await page.keyboard.press("Tab");
+    assert.equal(await nestedClose.evaluate(el=>el===document.activeElement),true);
+    await nestedClose.blur();
+    assert.deepEqual(await active(page),{tag:"BODY",inPanel:false,open:true});
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await nestedHistory.evaluate(el=>el===document.activeElement),true);
+    await page.keyboard.press("Escape");
+    await access.waitFor({state:"detached"});
+    assert.equal((await active(page)).open,true);
+    assert.deepEqual(await hostEvents(page),[]);
+
+    // Same-task close + immediate reopen before the queued `close` event fires keeps the guard armed.
+    await page.evaluate(()=>new Promise<void>(resolve=>{
+      const panel=document.querySelector(".live-panel") as HTMLDialogElement;
+      panel.addEventListener("close",()=>resolve(),{once:true});
+      panel.close();
+      (document.getElementById("liveShare") as HTMLButtonElement).click();
+    }));
+    assert.equal((await active(page)).open,true);
+    await page.evaluate(()=>(document.activeElement as HTMLElement|null)?.blur());
+    assert.deepEqual(await active(page),{tag:"BODY",inPanel:false,open:true});
+    await page.keyboard.type("same-task");
+    await page.keyboard.press("Control+s");
+    await page.keyboard.press("Control+z");
+    assert.equal(await probeExternalInput(page),true);
+    assert.deepEqual(await hostEvents(page),[]);
+    // Verify the shell's own uncleared leak log stayed empty throughout the open modal (including same-task reopen).
+    await well(page);
+
+    // Stacking order A: unrelated modal opened ABOVE the panel is not interfered with; containment resumes on close.
+    await page.evaluate(()=>{
+      const box=document.createElement("dialog");
+      box.id="other-modal";
+      const field=document.createElement("input");
+      field.setAttribute("aria-label","Other modal input");
+      box.append(field);
+      (globalThis as any).otherKeys=[];
+      box.addEventListener("keydown",e=>(globalThis as any).otherKeys.push(e.key));
+      document.body.append(box);
+      box.showModal();
+      field.focus();
+    });
+    await page.keyboard.type("hi");
+    assert.equal(await page.locator("#other-modal input").inputValue(),"hi");
+    await page.keyboard.press("Control+z");
+    assert.equal(await page.evaluate(()=>((globalThis as any).otherKeys as string[]).some(k=>k==="h")),true);
+    assert.equal(await page.evaluate(()=>((globalThis as any).otherKeys as string[]).some(k=>k==="i")),true);
+    assert.equal(await page.evaluate(()=>((globalThis as any).otherKeys as string[]).some(k=>k.toLowerCase()==="z")),true);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(()=>!(document.getElementById("other-modal") as HTMLDialogElement).open);
+    await page.evaluate(()=>document.getElementById("other-modal")!.remove());
+    assert.equal((await active(page)).open,true);
+    await page.evaluate(()=>(document.activeElement as HTMLElement|null)?.blur());
+    const afterOther=(await hostEvents(page)).length, leakedAfterOther=(await leaked(page)).length;
+    await page.keyboard.type("contained");
+    await page.keyboard.press("Control+z");
+    assert.equal(await probeExternalInput(page),true);
+    assert.deepEqual((await hostEvents(page)).slice(afterOther),[]);
+    assert.deepEqual((await leaked(page)).slice(leakedAfterOther),[]);
+
+    // Closing the panel with Escape restores host shortcuts; ordinary reopening re-arms full containment.
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(()=>!(document.querySelector(".live-panel") as HTMLDialogElement).open);
+    const afterClose=(await hostEvents(page)).length;
+    await page.keyboard.press("Control+s");
+    await page.keyboard.press("Control+z");
+    await page.keyboard.press("k");
+    const resumed=(await hostEvents(page)).slice(afterClose);
+    assert.ok(resumed.some(k=>k.type==="keydown" && k.ctrl && k.key?.toLowerCase()==="s"),"host Ctrl+S resumes after close");
+    assert.ok(resumed.some(k=>k.type==="keydown" && k.ctrl && k.key?.toLowerCase()==="z"),"host Ctrl+Z resumes after close");
+    assert.ok(resumed.some(k=>k.type==="keydown" && !k.ctrl && !k.meta && k.key==="k"),"host plain key resumes after close");
+
+    await page.locator("#liveShare").click();
+    await page.waitForFunction(()=>(document.querySelector(".live-panel") as HTMLDialogElement).open);
+    await page.evaluate(()=>(document.activeElement as HTMLElement|null)?.blur());
+    const afterReopen=(await hostEvents(page)).length, leakedAfterReopen=(await leaked(page)).length;
+    await page.keyboard.type("reopened");
+    await page.keyboard.press("Control+s");
+    await page.keyboard.press("Control+z");
+    assert.equal(await probeExternalInput(page),true);
+    assert.deepEqual((await hostEvents(page)).slice(afterReopen),[]);
+    assert.deepEqual((await leaked(page)).slice(leakedAfterReopen),[]);
+    await button(page,"Close").click();
+    await page.waitForFunction(()=>!(document.querySelector(".live-panel") as HTMLDialogElement).open);
+    const afterSecondClose=(await hostEvents(page)).length;
+    await page.keyboard.press("Control+s");
+    assert.ok((await hostEvents(page)).slice(afterSecondClose).some(k=>k.type==="keydown" && k.ctrl && k.key?.toLowerCase()==="s"),"host shortcuts resume after second close");
+
+    // Stacking order B: unrelated modal opened UNDERNEATH the panel must not disable containment,
+    // stays unaffected after panel closes, and takes over if later reopened above the panel.
+    const underPage=await person("alice","en","nosos","#live/"+id);
+    await saved(underPage);
+    await attachHost(underPage);
+    await underPage.evaluate(()=>new Promise<void>(resolve=>{
+      const panel=document.querySelector(".live-panel") as HTMLDialogElement;
+      panel.addEventListener("close",()=>resolve(),{once:true});
+      panel.close();
+    }));
+    await underPage.evaluate(()=>{
+      const box=document.createElement("dialog");
+      box.id="under-modal";
+      const field=document.createElement("input");
+      field.setAttribute("aria-label","Under modal input");
+      box.append(field);
+      (globalThis as any).underKeys=[];
+      box.addEventListener("keydown",e=>(globalThis as any).underKeys.push(e.key));
+      document.body.append(box);
+      box.showModal();
+      (document.getElementById("liveShare") as HTMLButtonElement).click();
+    });
+    await underPage.waitForFunction(()=>(document.querySelector(".live-panel") as HTMLDialogElement).matches(":modal") &&
+      (document.getElementById("under-modal") as HTMLDialogElement).matches(":modal"));
+    await underPage.evaluate(()=>(document.activeElement as HTMLElement|null)?.blur());
+    assert.deepEqual(await active(underPage),{tag:"BODY",inPanel:false,open:true});
+    await underPage.keyboard.type("above");
+    await underPage.keyboard.press("Control+s");
+    await underPage.keyboard.press("Control+z");
+    assert.equal(await probeExternalInput(underPage),true);
+    assert.deepEqual(await hostEvents(underPage),[]);
+    assert.deepEqual(await underPage.evaluate(()=>(globalThis as any).underKeys),[]);
+    // Uncleared shell leak log also confirms zero keydown/input/paste leaks after close+reopen over another modal.
+    await well(underPage);
+
+    // Closing the shared panel leaves the underlying modal open and working normally.
+    await underPage.keyboard.press("Escape");
+    await underPage.waitForFunction(()=>!(document.querySelector(".live-panel") as HTMLDialogElement).open);
+    assert.equal(await underPage.evaluate(()=>(document.getElementById("under-modal") as HTMLDialogElement).matches(":modal")),true);
+    await underPage.locator("#under-modal input").focus();
+    await underPage.keyboard.type("ok");
+    assert.equal(await underPage.locator("#under-modal input").inputValue(),"ok");
+    assert.deepEqual(await underPage.evaluate(()=>(globalThis as any).underKeys),["o","k"]);
+
+    // Reopen panel above `#under-modal`, then re-stack `#under-modal` above `panel` in the same task.
+    const syncTop=await underPage.evaluate(()=>{
+      (document.getElementById("liveShare") as HTMLButtonElement).click();
+      const box=document.getElementById("under-modal") as HTMLDialogElement;
+      const field=box.querySelector("input") as HTMLInputElement;
+      box.close();
+      box.showModal();
+      field.focus();
+      field.setSelectionRange(field.value.length,field.value.length);
+      const before=(globalThis as any).underKeys.length;
+      field.dispatchEvent(new KeyboardEvent("keydown",{key:"x",bubbles:true,cancelable:true}));
+      return (globalThis as any).underKeys.slice(before) as string[];
+    });
+    assert.deepEqual(syncTop,["x"]);
+    await underPage.keyboard.type("top");
+    assert.equal(await underPage.locator("#under-modal input").inputValue(),"oktop");
+    await underPage.keyboard.press("Escape");
+    await underPage.waitForFunction(()=>!(document.getElementById("under-modal") as HTMLDialogElement).open);
+    await underPage.evaluate(()=>document.getElementById("under-modal")!.remove());
+    assert.equal((await active(underPage)).open,true);
+    await underPage.evaluate(()=>(document.activeElement as HTMLElement|null)?.blur());
+    const afterRestack=(await hostEvents(underPage)).length, leakedAfterRestack=(await leaked(underPage)).length;
+    await underPage.keyboard.type("guarded");
+    await underPage.keyboard.press("Control+s");
+    assert.equal(await probeExternalInput(underPage),true);
+    assert.deepEqual((await hostEvents(underPage)).slice(afterRestack),[]);
+    assert.deepEqual((await leaked(underPage)).slice(leakedAfterRestack),[]);
+    await well();
   });
 });
