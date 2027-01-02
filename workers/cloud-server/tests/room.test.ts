@@ -1118,6 +1118,95 @@ for(const during of ["deletion","writing"]) for(const tells of [true,false]) tes
   assert.deepEqual([b.role,b.outbox.length,b.withheld.length,journal.entries.size,here.posts,net.store.entries.length],["commenter",0,0,0,0,0]);
 });
 
+/** Bob edits, and his journal takes what he writes from now on only when `open` is called. */
+async function slowly(net:Net,older:boolean) {
+  net.grant("bob","editor");
+  const here=telling(net,"bob"), journal=new MemoryJournal(), add=journal.add.bind(journal), gate=Promise.withResolvers<void>();
+  here.older=older;
+  const b=net.join("bob",{journal,request:here.request});
+  await net.settle();
+  journal.add=async(item:any)=>{ await gate.promise; return add(item); };
+  const target=at(b,"p1").id;
+  return {b,here,journal,open:gate.resolve,say:(text:string)=>void b.note({kind:"comment",text,anchor:{target,start:0,end:5}})};
+}
+/** Without waiting for the journal, which the test holds. */
+const until=async(t:any,ready:()=>boolean)=>{ await t.waitFor(()=>assert.ok(ready())); await quiet(); };
+for(const later of ["the same older server","a server that was upgraded","a current server"]) test("comments that the journal takes only after the connection is back, on "+later,async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  const current=later==="a current server", {b,here,journal,open:release,say}=await slowly(net,!current);
+  net.offline(b);
+  await until(t,()=>b.status!=="saved" && !b.synced);
+  // The journal only begins with the second one when the server can tell already.
+  say("one"); say("two");
+  if(later!=="the same older server") here.older=false;
+  net.online(b);
+  await until(t,()=>b.synced);
+  assert.equal(!!b.bound,later!=="the same older server");
+  assert.deepEqual([here.posts,b.withheld.length,journal.entries.size],[0,0,0]);
+  release();
+  if(!current) {
+    await net.settle(()=>b.withheld.length===2 && b.status==="saved");
+    await quiet();
+    assert.deepEqual([here.posts,net.store.entries.length],[0,0]);
+    assert.deepEqual([...journal.entries.values()].map(({unsure})=>unsure),[true,true]);
+    await b.release();
+  }
+  // Whoever is known, or has said so, gets each of them written once.
+  await net.settle(()=>b.status==="saved" && net.store.entries.length===2);
+  await quiet();
+  assert.deepEqual([here.posts,net.store.entries.length,b.withheld.length,journal.entries.size],[2,2,0,0]);
+});
+test("on an older server a comment goes out at once only for the connection that it was written on",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  const {b,here,journal,open:release,say}=await slowly(net,true);
+  // The connection stays, so a slow journal changes nothing.
+  say("one");
+  await quiet();
+  assert.equal(here.posts,0);
+  release();
+  await net.settle(()=>b.status==="saved" && net.store.entries.length===1);
+  assert.deepEqual([here.posts,b.withheld.length],[1,0]);
+  // One fails while the journal still takes the next. That one waits as well.
+  const add=journal.add.bind(journal), gate=Promise.withResolvers<void>();
+  let writes=0;
+  journal.add=async(item:any)=>{ if(++writes===2) await gate.promise; return add(item); };
+  here.refuse=true;
+  say("two"); say("three");
+  await until(t,()=>b.withheld.length===1);
+  here.refuse=false;
+  gate.resolve();
+  await net.settle(()=>b.withheld.length===2 && b.status==="saved");
+  await quiet();
+  assert.deepEqual([here.posts,net.store.entries.length],[2,1]);
+  await b.release();
+  await net.settle(()=>b.status==="saved" && net.store.entries.length===3);
+  assert.deepEqual([here.posts,journal.entries.size],[4,0]);
+});
+for(const older of [true,false]) test("somebody's word is not for the next connection, on "+(older?"the same older server":"a server that was upgraded"),async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const {journal}=await unmarked(net), here=telling(net,"bob"), change=journal.change.bind(journal), gate=Promise.withResolvers<void>();
+  journal.change=async(key:number,value:any)=>{ await gate.promise; return change(key,value); };
+  const b=net.join("bob",{journal,request:here.request});
+  await until(t,()=>b.synced && b.withheld.length===1);
+  const sending=assert.rejects(b.release(),(e:any)=>e.message==="409");
+  net.offline(b);
+  await until(t,()=>!b.synced);
+  here.older=older;
+  net.online(b);
+  await until(t,()=>b.synced);
+  gate.resolve();
+  await sending;
+  await quiet();
+  assert.deepEqual([here.posts,net.store.entries.length,b.withheld.length,journal.entries.size],[0,0,1,1]);
+  await b.release();
+  await net.settle(()=>b.status==="saved" && !journal.entries.size);
+  assert.deepEqual([here.posts,net.store.entries.length],[1,1]);
+});
+
 test("a role that ends on a server that cannot tell accounts apart deletes and hands over nothing",async t=>{
   const net=await open("nosos");
   t.after(()=>net.close());
