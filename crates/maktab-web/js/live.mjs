@@ -429,8 +429,7 @@ export function mount({loro,wasm,recovery},launch) {
     const prove=async()=>{
       const asked=turn, same=()=>{ if(!here() || asked!==turn) throw Error("409"); };
       same();
-      try { await owned(work); }
-      catch(error){ hide(); throw error; }
+      await owned(work);
       same();
       if(branch.preview) preview.textContent=branch.preview;
     };
@@ -1062,8 +1061,22 @@ export function mount({loro,wasm,recovery},launch) {
   }
   /** Who is here, if the server says that they wrote this work and may still open the document. A copy
       needs proof, and so does deleting. So does sending where there can be one (`copy` is false).
-      "identity" if nobody can tell now. Then the work stays as it is. */
+      "identity" if nobody can tell now. Then the work stays as it is.
+      Every card and button asks here. When one of them gets no proof, the words of all go from the
+      screen, and an answer to what was asked before that proves nothing any more ("409"). */
+  let failures=0;
   async function owned(work,copy=true) {
+    const asked=failures, info=await proof(work,copy).catch(error=>{
+      failures++;
+      veil?.hide();
+      // Signing out may have shown a suggestion that is no part of the comment.
+      change.hidden=!suggest.checked;
+      throw error;
+    });
+    if(asked!==failures) throw Error("409");
+    return info;
+  }
+  async function proof(work,copy) {
     const {room,bound,actor,generation}=work;
     const info=await roomInfo(room,bound??actor).catch(({message:code})=>{
       throw Error(code==="412" && !bound?"unproven":["401","403","404","412"].includes(code)?"owner":"identity");
@@ -1230,7 +1243,7 @@ export function mount({loro,wasm,recovery},launch) {
     if(room!==session || leaving) return;
     const whose=await doubt(room);
     if(room!==session || leaving) return;
-    if(whose==="identity") return say(wrong(whose),behind(room));
+    if(whose && !foreign(whose)) return say(wrong(whose),behind(room));
     if(!whose) {
       const why=blocked();
       if(why) return refuse(why);
@@ -1251,16 +1264,21 @@ export function mount({loro,wasm,recovery},launch) {
     await signOut();
   }));
   /** Why it is not certain that the one who is here wrote what the open document has, or nothing. */
-  const doubt=room=>owned(workOf(room)).then(()=>"",({message})=>{
-    if(room===session && room.branch) veil?.hide();
-    return message;
-  });
+  const doubt=room=>owned(workOf(room)).then(()=>"",({message})=>message);
+  /** Whether that was an answer. Without one nobody can tell, and it has to be asked again. */
+  const foreign=whose=>whose==="owner" || whose==="unproven";
   /** Says so, and offers the way on. */
   async function refuse(why) {
-    const room=session, more=[];
+    const room=session, page=writer, link=room?.link, more=[];
     if(why==="copy" || why==="draft") {
       const whose=room?await doubt(room):"";
       if(room!==session) return;
+      // A draft is shown to be judged, and only to somebody who is known to have written it.
+      if(why==="draft") {
+        if(room.over) return;
+        if(whose) return say(wrong(whose),...foreign(whose)?[behind(room)]:[]);
+        if(leaving || page!==writer || link!==room.link) return say(wrong("409"));
+      }
       // None of it is for this account to see, send or discard, and it can go without that.
       if(whose==="owner") return say(wrong(whose),behind(room));
       if(whose==="unproven") more.push(behind(room));
@@ -1277,7 +1295,7 @@ export function mount({loro,wasm,recovery},launch) {
         // It is about to be shown. Until somebody can tell who is here it goes on waiting as it is.
         try { await owned(workOf(room)); }
         catch({message:code}) {
-          if(room===session && !room.over) say(wrong(code),aside,...code==="identity"?[]:[behind(room)]);
+          if(room===session && !room.over) say(wrong(code),aside,...foreign(code)?[behind(room)]:[]);
           return;
         }
         if(ready()) await room.sealConflict("aside");
@@ -1285,17 +1303,28 @@ export function mount({loro,wasm,recovery},launch) {
       more.push(aside);
     }
     if(why==="draft") {
-      const field=drafts().find(field=>comments.contains(field));
+      const field=drafts().find(field=>comments.contains(field)), text=field?.value, checked=suggest.checked;
       if(!field) return;
+      /** Throws if these are not the words that were shown, or not the page and the connection. */
+      const same=()=>{
+        if(room!==session || room.over || page!==writer || link!==room.link || leaving || field.value!==text ||
+          !comments.contains(field) || !drafts().includes(field) || field===change && suggest.checked!==checked) throw Error("409");
+      };
       selectTab(tabs.firstChild);
       // It has to be seen to be judged. Whether it goes with the comment stays as it was.
       if(field===change){ about(); choice.hidden=change.hidden=false; }
       field.focus();
-      more.push(action(tr("Discard this text","تجاهل هذا النص"),()=>{
+      more.push(action(tr("Discard this text","تجاهل هذا النص"),run(async()=>{
+        // Somebody else may have come since this button was shown, or while that is asked.
+        try { same(); await owned(workOf(room)); same(); }
+        catch({message:code}) {
+          if(room===session && !room.over) say(wrong(code),...foreign(code)?[behind(room)]:[]);
+          return;
+        }
         if(field===change){ forget(); about(); } else field.value="";
         say();
         signOutTool.focus();
-      }));
+      })));
     }
     say(wrong(why),...more);
   }
