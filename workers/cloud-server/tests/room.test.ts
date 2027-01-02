@@ -1266,6 +1266,41 @@ test("without a key a comment is sent on a word only over the connection that it
   await net.settle(()=>c.status==="saved" && net.store.entries.length===2);
   assert.equal(c.journal.entries.size,0);
 });
+test("the panel hears of a connection that changes what may be sent",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("carl","commenter");
+  const here=telling(net,"carl"), told:number[]=[];
+  const c=net.join("carl",{request:here.request,emit:(e:any)=>{ if(e.kind==="withheld") told.push(c.sendable().length); }}), target=(await clean(net)).nodes[1].id;
+  await net.settle();
+  here.refuse=true;
+  c.note({kind:"comment",text:"one",anchor:{target,start:0,end:3}});
+  await net.settle(()=>c.withheld.length===1);
+  assert.equal(told.at(-1),1);
+  // Nothing new is withheld, and it reads "saved" before and after.
+  told.length=0;
+  c.socketEnd.close(4001);
+  await net.settle(()=>c.synced && c.status==="saved" && told.length>0);
+  assert.deepEqual([told.at(-1),c.withheld.length],[0,1]);
+});
+for(const full of [false,true]) test("what is left behind stays for its writer, "+(full?"also what the device could not take":"in the journal"),async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("carl","commenter");
+  const held:any[]=[], journal=Object.assign(new MemoryJournal(),{hold:(items:any[])=>held.push(...items)});
+  const c=net.join("carl",{journal}), target=(await clean(net)).nodes[1].id;
+  await net.settle();
+  net.offline(c);
+  await net.settle(()=>!c.synced);
+  journal.fail=full;
+  await c.note({kind:"comment",text:"left",anchor:{target,start:0,end:3}});
+  if(full) await net.settle(()=>!!c.branch);
+  await c.leaveBehind();
+  net.online(c);
+  await quiet();
+  assert.deepEqual([c.over,c.branch,c.outbox.length,net.store.entries.length],[true,null,0,0]);
+  assert.deepEqual([journal.entries.size,held.map(({note})=>note.text)],full?[0,["left"]]:[1,[]]);
+});
 /** The answer to the first comment of `who` comes when the test says so. */
 function late(net:Net,who:string,older:boolean,status:number) {
   const here=telling(net,who), {request}=here, asked=Promise.withResolvers<void>(), gate=Promise.withResolvers<void>();
