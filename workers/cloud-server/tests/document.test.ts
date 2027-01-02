@@ -53,6 +53,31 @@ test("a screen that shows one version can go on with another one",async()=>{
     }
   }
 });
+for(const what of ["settled","brought back"]) for(const order of ["first","last"]) test("what the room has "+what+" stands over what was made right behind the value before it, if that comes "+order,async()=>{
+  const room=await Model.create(loro,id,sources.jadawel), {id:sheet}=room.list()[0], before=room.doc.frontiers(), start=room.snapshot();
+  const bob=new Model(loro,{id,peer:2**50,bytes:start}), cell="c:0:0";
+  for(const {update} of bob.set(sheet,{[cell]:"=2"})) room.take(update);
+  // Another number could not be closer: the room has the lowest one, and this is the highest.
+  const other=new Model(loro,{id,peer:Number.MAX_SAFE_INTEGER,bytes:room.snapshot()}), [{update:right}]=other.set(sheet,{[cell]:"=7"});
+  const {update:newer}=what==="settled"?room.settle(crypto.randomUUID(),{target:sheet,cell,value:"=8"}):room.back(before);
+  const wanted=what==="settled"?"=8":"10";
+  for(const update of order==="first"?[right]:[newer,right]) bob.take(update);
+  if(order==="first") bob.take(newer);
+  room.take(right);
+  assert.deepEqual([bob.get(sheet).attrs[cell],room.get(sheet).attrs[cell]],[wanted,wanted]);
+});
+test("an edit from before the numbers were divided is listed if it loses to what puts a value right at the same time",async()=>{
+  const room=await Model.create(loro,id,sources.jadawel), {id:sheet}=room.list()[0], cell="c:0:0";
+  const bob=new Model(loro,{id,peer:2**50,bytes:room.snapshot()});
+  for(const {update} of bob.set(sheet,{[cell]:"=2"})) room.take(update);
+  const bytes=room.snapshot(), [right]=new Model(loro,{id,peer:2**40-1,bytes}).set(sheet,{[cell]:"10"}), [old]=new Model(loro,{id,peer:100,bytes}).set(sheet,{[cell]:"=9"});
+  for(const [one,two] of [[{...right,peer:2**40-1},{...old,peer:100}],[{...old,peer:100},{...right,peer:2**40-1}]]) {
+    const there=new Model(loro,{id,peer:1,bytes});
+    for(const {update,peer,counter} of [one,two]) there.admit(update,peer,counter);
+    // It had seen the value, and nobody can say which of them is newer. So whoever is asked can put it back.
+    assert.deepEqual([there.get(sheet).attrs[cell],there.conflicts],["10",[{target:sheet,cell,lost:"=9",kept:"10"}]]);
+  }
+});
 async function open(app:string,count=3):Promise<Peers> {
   const room=await Model.create(loro,id,sources[app]);
   const bytes=room.snapshot();

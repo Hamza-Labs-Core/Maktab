@@ -88,15 +88,20 @@ async function emptied(journal,actor,options) {
   }
   return rows.filter(row=>row.actor===undefined || row.actor===actor);
 }
+/** Below this are only the numbers of what puts a cell right, see `corrections`, and that of the room itself. */
+const MODEST=2**40;
 /** Numbers of writers are never used again, so a tab that was copied is no danger. What another
     tab left in the journal still goes out under the number of that tab: see `rebind`. */
 function writer() {
   const raw=crypto.getRandomValues(new BigUint64Array(1))[0];
   const peer=Number(BigInt.asUintN(53,raw));
-  return peer>GENESIS_PEER?peer:writer();
+  return peer>=MODEST?peer:writer();
 }
 /** One with a small number, for what puts a cell right: see `corrections`. Of two writes with the same time the one
-    of the higher number stands, and nearly every other writer has a higher one. */
+    of the higher number stands, and no `writer` has a lower one, nor has a regional server: see
+    `MIN_MINTED_PEER_ID` in identity.rs. What the room itself writes in a cell has a later time: see `settle` and
+    `back` in the document. Versions from before that could take any number. If one of these loses to this, both
+    have been written without knowing of each other, and the room lists it as a conflict. */
 function modest() {
   const peer=Number(BigInt.asUintN(40,crypto.getRandomValues(new BigUint64Array(1))[0]));
   return peer>GENESIS_PEER?peer:modest();
@@ -1145,13 +1150,13 @@ export class Session {
       const note=into=>({from,into,...next.gone?.length && {...next.tried && {open:true},late:{base:op.base.vector,gone:next.gone,mends:[...next.mends??[],...former]}}});
       if(gone.length) for(const [id,{late,...one}] of notes) if(late && former.includes(one.from))
         plan.changes.push({id,note:{...one,late:{...late,gone:[...new Set([...late.gone,...gone])],mends:apart(...late.mends,...chain)}}});
-      if(!left.length) {
+      const drop=()=>{
         this.lose(lost,from);
         plan.turned.delete(item);
         plan.out.add(item);
         if(row) plan.changes.push({key:item.key,id:op.op_id,note:note(null)});
-        continue;
-      }
+      };
+      if(!left.length) { drop(); continue; }
       // What the device does not have cannot be changed there in one step with the rest.
       if(!row) return stop("dismissed");
       if(!doc) {
@@ -1170,7 +1175,9 @@ export class Session {
           if(tried || [...before].some(([peer,end])=>end>(all.get(peer)??0))) return stop("dismissed");
           if(new Model(loro,{id:this.id,peer:GENESIS_PEER,doc:where(before)}).shape()!==then.shape()) return stop("dismissed");
         }
-        const ops=then.again(left);
+        // To write the same words twice would give it a later time than what it must not go over.
+        const ops=next.mends?then.set(left[0].id,{[left[0].key]:left[0].value}):then.again(left);
+        if(next.mends && !ops.length) { drop(); continue; }
         if(ops.length!==1) return stop("dismissed");
         const {base:stamp,intent,update,counter}=ops[0];
         fresh={op:{peer:writes,counter,base:stamp,intent,update}};
