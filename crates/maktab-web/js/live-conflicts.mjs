@@ -9,6 +9,10 @@ const spot=cell=>cell.split(":").slice(1).map(Number);
 /** How many changes of its own a value names that it may go on top of, next to the undoing. */
 const OVER=15;
 const key=({target,cell,lost})=>JSON.stringify([target,cell,lost]);
+/** Why the room will not put a value on top of an undoing, however often it is asked. Nothing for a
+    refusal that says only who is here or that it is a bad moment. */
+const final=({message:code,reason})=>code==="409"?reason==="changed" && "changed":code==="413"?"size":
+  /^4\d\d$/.test(code) && !["401","403","408","412","425","429"].includes(code) && "failed";
 export function conflicts({panel,ctx,run}) {
   let list=[], marked=[], timer, turn=0, undoing;
   const later=new Set();
@@ -50,22 +54,34 @@ export function conflicts({panel,ctx,run}) {
   const watched=new Set(), sleep=ms=>new Promise(go=>setTimeout(go,ms));
   /** What was just written here. If it may have to go on top of an undoing, it says so itself: then the
       journal keeps it until that is known. `over` has the numbers of the changes that it may go on top
-      of: the undoing, and what was already put on top of that. `again` is its own number for that. */
+      of: the undoing, and what was already put on top of that. `again` is its own number for that.
+      Another tab may have asked for the one before under its number, so that counts from the start. */
   function edited(ops) {
-    if(watched.size) for(const op of ops) {
+    const {session}=ctx, newer=new Set();
+    if(watched.size || session.refused.size) for(const op of ops) {
       const all=JSON.parse(new TextDecoder().decode(op.intent));
-      for(const {kind,id,key:cell,value} of all.intents??[all]) for(const mine of watched)
-        if(mine.session===ctx.session && !(mine.done && !mine.typed) && kind==="set_attr" && id===mine.item.target && cell===mine.item.cell) {
+      for(const {kind,id,key:cell,value} of all.intents??[all]) {
+        if(kind==="set_attr") for(const old of session.refused.values()) if(old.target===id && old.cell===cell) newer.add(old.again);
+        for(const mine of watched) if(mine.session===ctx.session && !(mine.done && !mine.typed) && kind==="set_attr" && id===mine.item.target && cell===mine.item.cell) {
           mine.wrote=true;
           if(!mine.asked) continue;
           // To try the undoing again is not offered any more: this is newer.
           if(!mine.wanted) mine.note?.remove();
+          if(mine.typed) noteTried(mine);
           mine.typed={id:mine.id,undo:mine.op,...mine.item,value,over:[mine.id,...mine.tried.slice(-OVER)],again:crypto.randomUUID(),grant:mine.session.journal.generation};
           (op.over??=[]).push(mine.typed);
           void sure(mine);
         }
+      }
     }
+    // What was refused there is settled by that, once the journal has it.
+    if(newer.size) void session.writing.then(async()=>{
+      if(session.frozen) return;
+      for(const again of newer) await session.dismiss(again).catch(()=>{});
+      if(session===ctx.session) draw();
+    });
   }
+  const noteTried=mine=>{ if(!mine.tried.includes(mine.typed.again)) mine.tried.push(mine.typed.again); };
   /** What was written over an undoing and is not settled, from before the page was loaded again. Nobody
       knows whether the room was asked then to put it on top: the answer may have got lost, and the change
       may not be here yet. So what is written from now on may go on top of that one as well. */
@@ -77,6 +93,7 @@ export function conflicts({panel,ctx,run}) {
       watched.add(mine);
       void sure(mine);
     }
+    draw();
   }
   /** False if nobody waits for it any more: the document is closed, or this person may not edit it.
       Somebody who waits for a place among those who edit still may. */
@@ -89,7 +106,8 @@ export function conflicts({panel,ctx,run}) {
       once the room has it, the room is asked to put it on top. It looks itself what the cell has from by
       then, and writes in the same step: what anybody else wrote there stays, also the same words. This
       page cannot tell, for what is newer may still be on its way. It does not matter here whether the
-      undoing was ever answered. If it was not done before this was written, it never will be. */
+      undoing was ever answered. If it was not done before this was written, it never will be. If the
+      room refuses, this person is told so and decides: see `refusals`. */
   async function sure(mine) {
     if(mine.sure) return;
     mine.sure=true;
@@ -99,17 +117,25 @@ export function conflicts({panel,ctx,run}) {
       // The right that it was written under has ended, and it has ended with that.
       if(!session.claims.has(mine.id)) break;
       const {typed}=mine;
-      let rev=0;
-      if(!mine.tried.includes(typed.again)) mine.tried.push(typed.again);
+      let rev=0, refused;
+      noteTried(mine);
       try { ({rev}=await session.recover(typed)); }
       catch(error) {
-        if(error.reason!=="changed" && !["400","404"].includes(error.message)) { wait=Math.min(wait*2,30000); continue; }
+        refused=final(error);
+        if(!refused) { wait=Math.min(wait*2,30000); continue; }
+        rev=error.rev??0;
       }
       wait=250;
-      // Before it is here, what is written in the cell may lose to this as well.
+      // Before it is here, what is written in the cell may lose to this as well. Nor can anybody see
+      // yet what was kept instead.
       while(on(mine) && typed===mine.typed && !(session.synced && session.rev>=rev)) await sleep(50);
       if(typed!==mine.typed) continue;
-      if(on(mine)) void session.settleClaim(mine.id);
+      if(!on(mine)) break;
+      if(!refused) { void session.settleClaim(mine.id); break; }
+      await session.refuse(mine.id,refused);
+      if(typed!==mine.typed) { await session.dismiss(typed.again).catch(()=>{}); continue; }
+      console.debug("live.cell.unapplied",{why:refused});
+      if(stays(session)) draw();
       break;
     }
     drop(mine);
@@ -183,7 +209,52 @@ export function conflicts({panel,ctx,run}) {
   acts.append(keep,other,dismiss);
   card.append(title,desc,both,acts);
 
+  // ---- What was not applied ----
+  // It is in what shows the document, so nobody sees it who may not see that.
+  const refusals=el("section",null,"juice refused-changes");
+  refusals.setAttribute("aria-label",tr("Changes that were not applied","تغييرات لم تُطبَّق"));
+  let told="";
+  function notice({again,target,cell,value:mine,refused}) {
+    const box=el("div",null,"refused-change"), name=cellName(...spot(cell)), buttons=el("div",null,"conflict-actions"), {session}=ctx;
+    const said=el("p",tr("Your change to "+name+" was not applied. ","لم يُطبَّق تغييرك في "+name+". ")+(refused==="size"?
+      tr("The document is full. The shared value was kept. Make room in it, then try again.","المستند ممتلئ. أُبقيت القيمة المشتركة. أفسح مجالًا فيه ثم أعد المحاولة."):
+      tr("The shared value was kept.","أُبقيت القيمة المشتركة.")),"conflict-desc");
+    said.setAttribute("role","status");
+    box.append(said);
+    if(mine!==null) {
+      const pill=el("p",mine,"formula-pill");
+      pill.dir="auto";
+      box.append(pill);
+      buttons.append(press("btn-keep",mine.startsWith("=")?tr("Copy my formula","نسخ صيغتي"):tr("Copy my value","نسخ قيمتي"),run(async()=>{
+        try { await navigator.clipboard.writeText(mine); }
+        catch {
+          getSelection().selectAllChildren(pill);
+          return void toast(panel,tr("It is selected. Copy it with the keyboard.","النص محدّد. انسخه بلوحة المفاتيح."));
+        }
+        toast(panel,tr("Copied","تم النسخ"));
+      })));
+    } else if(ctx.node(target)) buttons.append(press("btn-keep",tr("Review my clear","مراجعة إفراغي للخلية"),()=>{
+      const at=cellNumber(...spot(cell));
+      ctx.shown?.show({target,start:at,end:at});
+    }));
+    // Over somebody else's newer value it is never put by itself.
+    if(refused!=="changed") buttons.append(press("btn-other",tr("Try again","إعادة المحاولة"),run(async()=>{ await session.askAgain(again); draw(); })));
+    buttons.append(press("btn-dismiss",tr("Dismiss","تجاهل"),run(async()=>{ await session.dismiss(again); draw(); })));
+    box.append(buttons);
+    return box;
+  }
+  function tell() {
+    const {shown}=ctx, items=shown && may()?[...ctx.session.refused.values()]:[];
+    const now=JSON.stringify(items.map(({again,refused,target})=>[again,refused,!!ctx.node(target)]));
+    if(!items.length) refusals.remove();
+    else if(refusals.parentNode!==shown.root) shown.root.prepend(refusals);
+    if(now===told) return;
+    told=now;
+    refusals.replaceChildren(...items.map(notice));
+  }
+
   function draw() {
+    tell();
     for(const box of marked){ box.classList.remove("sheet-cell-conflict"); box.removeAttribute("aria-description"); }
     marked=[];
     const {shown}=ctx;
@@ -218,7 +289,9 @@ export function conflicts({panel,ctx,run}) {
     /** Whether something is still to be undone, or it is not known yet whether what was written since is
         still there after it. */
     waiting:()=>[...watched].some(({wanted,typed})=>wanted || !!typed),
+    /** Whether this person has still to decide about a change that the room refused. It is on the device. */
+    refused:()=>!!ctx.session?.refused.size,
     /** After others wrote: at most once in a while, however much they write. */
     soon(){ if(may()) timer??=setTimeout(()=>{ timer=undefined; refresh(); },800); },
-    clear(){ clearTimeout(timer); timer=undefined; turn++; list=[]; later.clear(); card.remove(); undoing?.remove(); undoing=undefined; watched.clear(); }};
+    clear(){ clearTimeout(timer); timer=undefined; turn++; list=[]; later.clear(); card.remove(); refusals.remove(); refusals.replaceChildren(); told=""; undoing?.remove(); undoing=undefined; watched.clear(); }};
 }

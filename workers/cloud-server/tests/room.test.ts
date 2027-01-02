@@ -600,6 +600,77 @@ test("what was written over an undoing ends with the right to edit, and not with
   assert.ok(!b.events.slice(heard).some((event:any)=>event.kind==="claims"));
 });
 
+test("what the room refuses for good stays with its writer until they decide, and the document is not saved",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const journal=new MemoryJournal(), older={...claimed("=1")}, claim={...claimed(null,older.id),over:[older.id,older.again]}, other=claimed("=2");
+  let b=net.join("bob",{journal});
+  const write=(text:string,over:any[])=>{ for(const op of b.edit((m:any)=>m.edit(at(b,"p1").id,text))) op.over=over; };
+  const again=async()=>{ b.stop(); b=net.join("bob",{journal}); await net.settle(()=>b.synced && !b.outbox.length); };
+  const now=()=>[b.status,[...b.claims.keys()],[...b.refused.keys()],[...journal.entries.values()].map(({over})=>over.map((one:any)=>one.again+(one.refused??"")))];
+  await net.settle();
+  write("One",[older]);
+  write("Two",[claim,other]);
+  await net.settle(()=>b.status==="local" && !b.outbox.length && net.store.row.rev===2);
+  await b.refuse(claim.id,"changed");
+  // What it replaced has gone. An edit of two cells stays for both.
+  const kept=["local",[other.id],[claim.again],[[claim.again+"changed",other.again]]];
+  assert.deepEqual(now(),kept);
+  await again();
+  assert.deepEqual(now(),kept);
+  assert.equal(b.refused.get(claim.again).value,null);
+  assert.ok(b.events.some((event:any)=>event.kind==="claims"));
+  // The other one is settled, and does not come back.
+  await b.settleClaim(other.id);
+  await again();
+  assert.deepEqual(now(),["local",[],[claim.again],[[claim.again+"changed"]]]);
+  // It is asked for once more under its number, and refused for another reason.
+  await b.askAgain(claim.again);
+  assert.deepEqual(now(),["local",[claim.id],[],[[claim.again]]]);
+  await b.refuse(claim.id,"size");
+  assert.deepEqual(now(),["local",[],[claim.again],[[claim.again+"size"]]]);
+  // If the device does not let go of it, nobody is told that it has gone.
+  const remove=journal.remove.bind(journal);
+  journal.remove=async()=>{ throw Error("full"); };
+  await assert.rejects(b.dismiss(claim.again),/full/);
+  assert.deepEqual([b.status,b.refused.size],["local",1]);
+  journal.remove=remove;
+  await b.dismiss(claim.again);
+  assert.deepEqual(now(),["saved",[],[],[]]);
+  await again();
+  assert.deepEqual(now(),["saved",[],[],[]]);
+
+  // It ends with the grant that it was written under.
+  write("Three",[claimed("=3")]);
+  await net.settle(()=>b.status==="local" && !b.outbox.length);
+  await b.refuse([...b.claims.keys()][0],"changed");
+  assert.equal(journal.entries.size,1);
+  await net.http("alice",b.path+"invite",{subject:"bob",role:"viewer",expires:Date.now()+3600000});
+  await net.settle(()=>b.synced && b.role==="viewer");
+  assert.deepEqual([b.refused.size,b.owed.length,journal.entries.size],[0,0,0]);
+});
+
+for(const how of ["was settled","has something newer","knows nothing"]) test("a refusal is only told if no other tab "+how,async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const journal=new MemoryJournal(), claim=claimed("=1"), first=net.join("bob",{journal});
+  const write=(s:any,text:string,over:any[])=>{ for(const op of s.edit((m:any)=>m.edit(at(s,"p1").id,text))) op.over=over; };
+  await net.settle();
+  write(first,"One",[claim]);
+  await net.settle(()=>first.status==="local" && !first.outbox.length);
+  const second=net.join("bob",{journal});
+  await net.settle(()=>second.synced && first.synced && second.claims.size===1);
+  if(how==="was settled") await first.settleClaim(claim.id);
+  const newer={...claimed(null,claim.id),over:[claim.id,claim.again]};
+  if(how==="has something newer") { write(first,"Two",[newer]); await net.settle(()=>!first.outbox.length && first.claims.get(claim.id)===newer); }
+  await second.refuse(claim.id,"changed");
+  assert.deepEqual([second.status,second.claims.size,second.refused.size],how==="knows nothing"?["local",0,1]:["saved",0,0]);
+  // What the first tab still waits for is left to it.
+  assert.deepEqual([...journal.entries.values()].map(({over})=>over[0].again),how==="was settled"?[]:how==="knows nothing"?[claim.again]:[newer.again]);
+});
+
 function delayWrite(journal:MemoryJournal) {
   const started=Promise.withResolvers<void>(), release=Promise.withResolvers<void>();
   const add=journal.add.bind(journal);

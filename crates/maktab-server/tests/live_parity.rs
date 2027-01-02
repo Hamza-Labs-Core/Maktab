@@ -1936,8 +1936,13 @@ fn cells_written_at_once(addr: &Server, owner: &mut Client) {
                 head = seen.send(&back);
             }
             let now = held(key);
+            // Whoever is refused hears which state of the document it is about.
             let refused = ask(addr, EDITOR, &settling, Some(whole), 409);
-            assert_eq!(refused, json!({"error":"changed"}));
+            assert_eq!(refused, json!({"error":"changed","rev":head}));
+            // What they wanted to have there is there, though somebody else wrote it. Nothing is wrong.
+            let same = recover(op + 3, &[op + 1], now.clone());
+            let done = ask(addr, EDITOR, &settling, Some(same), 200);
+            assert_eq!(done, json!({"rev":head}));
             assert_eq!(held(key), now);
             // Nothing was written: the next change has the next number.
             let next = seen.write(cell("c:20:0", newer));
@@ -1998,7 +2003,8 @@ fn cells_written_at_once(addr: &Server, owner: &mut Client) {
     let refused = |over: &[Uuid], key: &str| {
         let before = page();
         let answer = ask(addr, EDITOR, &settling, recover(99, over, key), 409);
-        assert_eq!(answer, json!({"error":"changed"}));
+        assert_eq!(answer["error"], "changed");
+        assert!(answer["rev"].is_u64());
         assert_eq!(page(), before);
     };
     // Over one connection somebody writes one cell after the other, and one of them away and back.

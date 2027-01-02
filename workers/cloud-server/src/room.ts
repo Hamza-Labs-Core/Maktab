@@ -700,26 +700,28 @@ export class Room {
       person asked for. What else `over` names counts for nothing. Anybody's later write keeps it, also
       one of the same words: it is another change. `grant` is the recovery generation that it was
       written under. All requests and edits go one after the other, and the database looks at the grant
-      once more when it writes. */
+      once more when it writes. A refusal names the revision that it is about: once that is there, its
+      writer sees what was kept. */
   private async recover(row:Row,person:Person,{id,over,target,cell,value,grant,...rest}:any) {
     if(!isUuid(id) || !isUuid(grant) || Object.keys(rest).length || !Array.isArray(over) || !over.length || over.length>OVER || !over.every(one=>isUuid(one)) ||
       typeof target!=="string" || typeof cell!=="string" || !cell.startsWith("c:") || value!==null && typeof value!=="string") return respond({error:"invalid"},400);
     const {store}=this.o, prior=await store.find(id), changed=()=>respond({error:"changed"},409);
     if(prior) return prior.subject===person.sub?respond({rev:prior.rev}):denied();
     if(grant!==await store.recoveryGeneration(person.sub!)) return changed();
-    const model=await this.load(row), [op]=model.get(target)?model.wrote([{target,cell}]):[];
-    if(op?.peer!==GENESIS_PEER) return changed();
+    const model=await this.load(row), refused=(status:number,error:string)=>respond({error,rev:row.rev},status);
+    // It reads like that already, whoever wrote it. Then there is nothing to do.
+    if((model.get(target)?.attrs[cell]??null)===value) return respond({rev:row.rev});
+    const [op]=model.get(target)?model.wrote([{target,cell}]):[];
+    if(op?.peer!==GENESIS_PEER) return refused(409,"changed");
     const [now]=await store.revisions([op]), made=await Promise.all(over.map((one:string)=>store.find(one)));
     // The number of an undoing that failed can be that of another change by now.
-    if(!made.some(one=>one?.undone && one.subject===person.sub && one.rev===now)) return changed();
-    // The cell reads like that already, and nobody has written there since.
-    if((model.get(target).attrs[cell]??null)===value) return respond({rev:row.rev});
+    if(!made.some(one=>one?.undone && one.subject===person.sub && one.rev===now)) return refused(409,"changed");
     const before=this.stand();
     let put;
     try { put=model.settle(id,{target,cell,value}); }
     catch(error:any) {
       this.model=null;
-      if(error?.message==="budget_exceeded") throw Object.assign(Error("size"),{code:"MK413"});
+      if(error?.message==="budget_exceeded") return refused(413,"limit");
       if(error?.message==="invalid") return respond({error:"invalid"},400);
       throw error;
     }

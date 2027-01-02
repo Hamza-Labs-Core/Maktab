@@ -806,7 +806,8 @@ impl Room {
     ///
     /// All requests and edits go one after the other. The access of the room is read before the
     /// grant, and the log takes the change only while that is still the same: whoever ends a grant
-    /// or gives another one changes it.
+    /// or gives another one changes it. A refusal names the revision that it is about: once that
+    /// is there, its writer sees what was kept.
     fn recover(
         &mut self,
         store: &Store,
@@ -839,8 +840,16 @@ impl Room {
             return Err(CHANGED);
         }
         let session = who.session(&self.actor, uuid()?, PeerId(2))?;
+        let doc = self.actor.project()?;
+        let head = self.actor.room().head_lsn;
+        // It reads like that already, whoever wrote it. Then there is nothing to do.
+        if cell(&doc, target, key) == value {
+            return Ok(json_reply(200, json!({ "rev": head })));
+        }
+        let refused =
+            |Failure(status, why)| Ok(json_reply(status, json!({"error":why,"rev":head})));
         let Some(writer) = self.actor.attribute_writer(target, key)? else {
-            return Err(CHANGED);
+            return refused(CHANGED);
         };
         // Somebody's connection is the writer of all that they sent over it, so to have the same
         // writer says little. An undoing has one of its own, and the record says which. The number
@@ -855,25 +864,24 @@ impl Room {
                 mine |= actor == account.actor && self.actor.writer(rev)? == writer;
             }
         }
-        let doc = self.actor.project()?;
         if !mine || !doc.nodes.contains_key(&target) {
-            return Err(CHANGED);
-        }
-        // The cell reads like that already, and nobody has written there since.
-        if cell(&doc, target, key) == value {
-            return Ok(json_reply(200, json!({"rev":self.actor.room().head_lsn})));
+            return refused(CHANGED);
         }
         let peer = mint_random_peer_id().map_err(|_| BUSY)?;
         store.undoing(id, op, peer)?;
-        let rev = self.actor.write_attribute(
+        let written = self.actor.write_attribute(
             session,
             OperationId(op),
             peer,
             (target, key),
             value,
             &OsRandom,
-        )?;
-        Ok(json_reply(200, json!({ "rev": rev })))
+        );
+        match written {
+            Ok(rev) => Ok(json_reply(200, json!({ "rev": rev }))),
+            Err(WireErrorCode::BudgetExceeded) => refused(LIMIT),
+            Err(code) => Err(code.into()),
+        }
     }
 
     fn undone(&self, rev: u64) -> Result<Response> {

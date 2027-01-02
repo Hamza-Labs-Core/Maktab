@@ -64,6 +64,7 @@ const WRONG={
     "كتبت شيئًا في هذا المستند ولم تُدخله بعد. اضغط Enter هناك للاحتفاظ به، أو Escape لتبقى الخلية كما كانت، ثم سجّل الخروج."],
   tabs:["A shared document is open in another tab. There, press Enter to keep what you are still typing, or Escape to leave the cell as it was. Wait until it says “Saved” and send or clear your comments. Then close the whole tab, not only this panel, and sign out here.",
     "يوجد مستند مشترك مفتوح في علامة تبويب أخرى. اضغط Enter هناك للاحتفاظ بما ما زلت تكتبه، أو Escape لتبقى الخلية كما كانت. انتظر حتى تظهر «تم الحفظ» وأرسل تعليقاتك أو امسحها. ثم أغلق علامة التبويب كلها، لا هذه اللوحة فقط، وسجّل الخروج من هنا."],
+  stopRefused:["A change of yours was not applied. It is above the document: copy it if you need it and dismiss it, then stop sharing.","لم يُطبَّق أحد تغييراتك. ستجده أعلى المستند: انسخه إن احتجت إليه ثم تجاهله، وبعدها أوقف المشاركة."],
   opening:["A document is still opening. Wait until it is open, then sign out.","ما زال مستند قيد الفتح. انتظر حتى يُفتح ثم سجّل الخروج."],
   leaving:["Another tab is signing out. Try again in a moment.","تسجيل الخروج جارٍ في علامة تبويب أخرى. أعد المحاولة بعد لحظات."],
   locks:["This browser cannot check your other tabs for unsent work, so signing out here is not safe. You are still signed in. Update the browser, then sign out.",
@@ -1071,6 +1072,8 @@ export function mount({loro,wasm,recovery},launch) {
       }
     });
     const stop=action(tr("Save and stop sharing","حفظ وإيقاف المشاركة"),run(async()=>{
+      // Stopping ends what this device still has.
+      if(cells.refused()) throw Error("stopRefused");
       if(session.status!=="saved") throw Error("409");
       const {rev}=session;
       const end=run(async()=>{ if(room!==session || room.status!=="saved" || room.rev!==rev) throw Error("409"); await ask("stop",{savedRev:rev}); });
