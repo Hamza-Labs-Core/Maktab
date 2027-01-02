@@ -734,6 +734,64 @@ fn namesakes_are_separate(addr: &Server, owner: &mut Client, keys: &RegionalKeyr
     );
     assert_eq!((status, answer), (200, json!({"rev":rev+1})));
     assert_eq!(page().2["nodes"][0]["text"], "canary");
+
+    // Who has access, and the end of sharing: for the owner that was meant, or not at all.
+    let employee = format!("user{EMPLOYEE}");
+    let until = 4102444800000_i64;
+    let sharing = [
+        (
+            "invite",
+            json!({"subject":employee,"role":"viewer","expires":until}),
+        ),
+        ("link", json!({"expires":until})),
+        ("access", json!({"history":true})),
+        ("revoke", json!({"subject":employee})),
+        ("stop", json!({"savedRev":rev + 1})),
+    ];
+    let share = |actor: u8, leaf: &str, body: &Value, name: &str| {
+        let (status, _, answer) = meant(actor, leaf, Some(body.clone()), Some(name));
+        (status, answer)
+    };
+    let access = || {
+        let (status, _, answer) = meant(COMMENTER, "access", None, Some(&ours));
+        assert_eq!(status, 200);
+        answer
+    };
+    let role = |access: &Value| {
+        let mut people = access["people"].as_array().unwrap().iter();
+        people
+            .find(|person| person["subject"] == json!(employee))
+            .map(|person| person["role"].clone())
+    };
+    let before = access();
+    assert_eq!(role(&before), Some(json!("commenter")));
+    for (leaf, body) in &sharing {
+        for (actor, wrong) in [(NAMESAKE, &ours), (COMMENTER, &theirs)] {
+            let (status, answer) = share(actor, leaf, body, wrong);
+            assert_eq!((status, &answer["error"]), (412, &json!("actor")));
+        }
+        assert_eq!(share(NAMESAKE, leaf, body, &theirs).0, 403);
+    }
+    assert_eq!(access(), before);
+    for (leaf, body) in &sharing {
+        let (status, answer) = share(COMMENTER, leaf, body, &ours);
+        assert_eq!(status, 200, "{leaf}");
+        match *leaf {
+            "invite" => assert_eq!(role(&access()), Some(json!("viewer"))),
+            "link" => {
+                assert_eq!(access()["links"][0]["link"], answer["link"]);
+                let link = json!({"link":answer["link"]});
+                assert_eq!(share(NAMESAKE, "revoke", &link, &ours).0, 412);
+                assert_eq!(access()["links"].as_array().unwrap().len(), 1);
+                assert_eq!(share(COMMENTER, "revoke", &link, &ours).0, 200);
+                assert_eq!(access()["links"], json!([]));
+            }
+            "access" => assert_eq!(access()["history"], json!(true)),
+            "revoke" => assert_eq!(role(&access()), None),
+            _ => assert_ne!(meant(COMMENTER, "room", None, Some(&ours)).0, 200),
+        }
+    }
+
     // Each session has a name of its own. The one that is named ends, and no other, although both
     // accounts have the same subject.
     let session = |actor: u8| {

@@ -125,9 +125,9 @@ export function conflicts({panel,ctx,run}) {
     mine.sure=true;
     const {session}=mine;
     for(let wait=250;on(mine);await sleep(wait)) {
-      if(!may() || session.owing(mine.id)) continue;
-      // Something may have been written here while the journal was read.
-      if(await follow(mine) || !may() || session.owing(mine.id)) continue;
+      if(!may() || ctx.locked() || session.owing(mine.id)) continue;
+      // Something may have been written here while the journal was read, or somebody ends the sharing.
+      if(await follow(mine) || !may() || ctx.locked() || session.owing(mine.id)) continue;
       if(!on(mine)) break;
       // The right that it was written under has ended, and it has ended with that.
       if(!session.claims.has(mine.id)) break;
@@ -182,7 +182,8 @@ export function conflicts({panel,ctx,run}) {
       note.remove();
       if(words) toast(panel,words);
     };
-    if(!on(mine) || !may()) return;
+    // Nothing is undone while somebody ends the sharing. If that fails, it is still offered.
+    if(!on(mine) || !may() || ctx.locked()) return;
     const changed=tr("This cell was changed meanwhile. Nothing was undone.","تغيّرت هذه الخلية في هذه الأثناء. لم يُتراجع عن شيء.");
     if(mine.wrote) return end(changed);
     mine.wanted=mine.asked=true;

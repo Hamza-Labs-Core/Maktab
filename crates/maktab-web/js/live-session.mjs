@@ -1076,16 +1076,19 @@ export class Session {
     const moved=this.moving();
     let name=this.bound;
     if(body && !name && this.account) {
-      name=await this.recheck();
-      if(this.frozen) throw Error("409");
-      still?.();
+      try {
+        name=await this.recheck();
+        if(this.frozen) throw Error("409");
+        still?.();
+      } catch(error) { throw Object.assign(error,{unsent:true}); }
     }
     const res=await this.request(this.path+leaf,body,signal,name);
     if(!res.ok) {
-      if(moved()) throw Error("409");
-      if(body && name && [401,412].includes(res.status) && !this.over) this.revoke();
-      const {error:reason,rev}=await res.json().catch(()=>null)??{};
-      throw Object.assign(Error(String(res.status)),{reason,rev});
+      // A refusal from before says nothing about who is here, but it still says that nothing was done.
+      const late=moved();
+      if(!late && body && name && [401,412].includes(res.status) && !this.over) this.revoke();
+      const {error:reason,rev}=await res.json().catch(()=>null)??{}, refusal=res.status===409?reason:undefined;
+      throw Object.assign(Error(late?"409":String(res.status)),late?{refusal}:{reason,rev,refusal});
     }
     const answer=await res.json();
     if(moved() && !(name && name===this.bound)) throw Error("409");
