@@ -2292,7 +2292,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     for(const fails of [false,true]) {
       if(fails) await page.route("**/v1/live/"+id+"/room",route=>route.fulfill({status:503,json:{}}),{times:1});
       await out.click();
-      if(what==="draft") await said("Send or clear the comment you are writing","أرسل التعليق الذي تكتبه أو امسحه");
+      if(what==="draft") await (fails?said("Could not check who is signed in","تعذّر التحقق من الحساب المسجّل دخوله"):said("Send or clear the comment you are writing","أرسل التعليق الذي تكتبه أو امسحه"));
       else await said("Save or discard your unsent edits first","احفظ تعديلاتك التي لم تُرسل");
       assert.equal(await leave.count(),0);
     }
@@ -2327,6 +2327,212 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await card.getByRole("button",{name:ar?"لديّ النسخة":"I have the copy"}).click();
     await card.waitFor({state:"detached"});
     assert.equal(await warns(page),false);
+    await well(alice,page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("a check that fails on one card covers the words of the other, in "+lang,{timeout:180000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,"commenter");
+    const page=await person("dave",lang,"nosos","#live/"+id);
+    await same(server,id,[alice,page]);
+    await allowDownloads(page);
+    let files=0;
+    page.on("download",()=>{ files++; });
+    const copies=page.getByRole("region",{name:ar?"عُثر على تعديلات لم تُرسل":"Unsent edits found"}), card=page.getByRole("region",{name:ar?"عمل لم يُرسل في علامة التبويب هذه":"Unsent work in this tab"});
+    const named=(region:typeof card,en:string,arabic:string)=>region.getByRole("button",{name:ar?arabic:en,exact:true});
+    const open=named(copies,"Open recovery copy","فتح نسخة الاسترداد"), save=named(copies,"Save a separate copy","حفظ نسخة مستقلة"), words=copies.getByText("canary copy");
+    const comment=page.getByPlaceholder(ar?"علّق على التحديد":"Comment on the selection",{exact:true});
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const focus=()=>page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+    const write=async(text:string)=>{
+      await fields(page).nth(1).evaluate((area:HTMLTextAreaElement)=>{ area.focus(); area.setSelectionRange(0,4); area.dispatchEvent(new Event("select")); });
+      await comment.fill(text);
+      await button(page,ar?"تعليق":"Comment").click();
+      await t.waitFor(async()=>assert.equal(await comment.inputValue(),""));
+    };
+
+    // One comment was refused while the field was in use. Another is on its way when the room ends the connection.
+    const gate=Promise.withResolvers<void>();
+    await page.route("**/v1/live/"+id+"/comments",async route=>{ await gate.promise; await route.fulfill({status:409,json:{error:"changed"}}); },{times:1});
+    await write("canary refused");
+    await comment.fill("in the way");
+    gate.resolve();
+    await card.getByText(ar?"لم تُرسل: 1.":"were not sent: 1.").waitFor();
+    await comment.fill("");
+    await saved(page);
+    await page.route("**/v1/live/"+id+"/comments",()=>{},{times:1});
+    await write("canary copy");
+    [...server.rooms.get(id).sockets].find((s:any)=>s.who==="dave").ws.close(4002);
+    await words.waitFor();
+    await card.waitFor();
+
+    const shown=async()=>{
+      await focus();
+      await words.waitFor();
+      if(await open.count()) await open.click();
+      await save.waitFor();
+      await fields(page).first().waitFor();
+    };
+    const covered=async()=>{
+      await copies.getByText(ar?"تغييرات لم تُرسل: 1":"Unsent changes: 1",{exact:true}).waitFor();
+      await concealed(page);
+      assert.deepEqual([await fields(page).count(),await save.count(),await named(copies,"I have the copy","لديّ النسخة").count(),await card.count(),await warns(page)],[0,0,0,1,true]);
+    };
+    const error=(en:string,arabic:string)=>card.locator('output[data-state="error"]').filter({hasText:ar?arabic:en}).waitFor();
+    const owner=()=>error("Sign in with the account that wrote this","سجّل الدخول بالحساب الذي كتب هذا");
+    const discard=async(region:typeof card)=>{
+      await named(region,"Discard","تجاهل").click();
+      await page.getByRole("dialog",{name:ar?"هل تريد تجاهل هذه التعديلات؟":"Discard these edits?"}).getByRole("button",{name:ar?"تجاهل":"Discard",exact:true}).click();
+    };
+    const keep=named(card,"Save a separate copy","حفظ نسخة مستقلة");
+
+    // Nothing but the card for the refused comment asks who is here.
+    for(const act of [()=>keep.click(),()=>discard(card)]) for(const unsure of [false,true]) {
+      await shown();
+      if(unsure) await page.route("**/v1/live/"+id+"/room",route=>route.fulfill({status:503,json:{}}),{times:1});
+      else await beCalled("erin");
+      await act();
+      if(unsure) await error("Could not check who is signed in","تعذّر التحقق من الحساب المسجّل دخوله");
+      else await owner();
+      await covered();
+      await beCalled("dave");
+    }
+    assert.equal(files,0);
+
+    // An answer about Dave that comes after that brings nothing back, whichever card asked.
+    await shown();
+    await holdAnswer(page,"/room");
+    await focus();
+    await answerHeld(page);
+    await beCalled("erin");
+    await keep.click();
+    await owner();
+    await covered();
+    await giveAnswer(page);
+    await page.waitForTimeout(300);
+    await covered();
+    await beCalled("dave");
+    await shown();
+    await holdAnswer(page,"/room");
+    await keep.click();
+    await answerHeld(page);
+    await beCalled("erin");
+    await focus();
+    await covered();
+    await giveAnswer(page);
+    await error("The document changed meanwhile.","تغيّر المستند في هذه الأثناء.");
+    await covered();
+    assert.equal(files,0);
+
+    // A button that is there since Dave saved the file is not for Erin. He goes on where he was.
+    await beCalled("dave");
+    await shown();
+    const [copy]=await Promise.all([page.waitForEvent("download"),keep.click()]);
+    assert.deepEqual(JSON.parse(readFileSync(await copy.path(),"utf8")).pending.map(({text}:any)=>text),["canary refused"]);
+    const have=named(card,"I have the copy","لديّ النسخة");
+    await have.waitFor();
+    await beCalled("erin");
+    await have.click();
+    await owner();
+    await covered();
+    await beCalled("dave");
+    await shown();
+    await have.click();
+    await card.waitFor({state:"detached"});
+    assert.ok(await words.isVisible());
+    await discard(copies);
+    await copies.waitFor({state:"detached"});
+    await saved(page);
+    assert.deepEqual([files,server.stored(id).threads().length,await warns(page)],[1,0,false]);
+    await well(alice,page);
+  });
+
+  for(const lang of ["en","ar"]) for(const hidden of [false,true]) await t.test("a button that discards "+(hidden?"a hidden suggestion":"a draft")+" is for what it was shown with, in "+lang,{timeout:180000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,"commenter");
+    const page=await person("dave",lang,"nosos","#live/"+id), out=button(page,ar?"تسجيل الخروج":"Sign out");
+    await same(server,id,[alice,page]);
+    const comment=page.getByPlaceholder(ar?"علّق على التحديد":"Comment on the selection",{exact:true}), box=page.getByLabel(ar?"اقتراح كلمات أخرى":"Suggest other words"), suggestion=page.getByLabel(ar?"النص المقترح":"Suggested text");
+    const field=hidden?suggestion:comment, discard=button(page,ar?"تجاهل هذا النص":"Discard this text"), leave=button(page,ar?"اتركها دون إرسال وسجّل الخروج":"Leave them unsent and sign out");
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const said=(en:string,arabic:string)=>page.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const owner=()=>said("Sign in with the account that wrote this","سجّل الدخول بالحساب الذي كتب هذا"), changed=()=>said("The document changed meanwhile.","تغيّر المستند في هذه الأثناء.");
+    const identity=()=>said("Could not check who is signed in","تعذّر التحقق من الحساب المسجّل دخوله");
+    const unsure=()=>page.route("**/v1/live/"+id+"/room",route=>route.fulfill({status:503,json:{}}),{times:1});
+    const asked=async()=>{
+      await out.click();
+      await said("Send or clear the comment you are writing","أرسل التعليق الذي تكتبه أو امسحه");
+      await discard.waitFor();
+      assert.ok(await field.isVisible());
+    };
+    /** The words are all there, and the button is not. */
+    const stays=async(text:string,may:boolean)=>{
+      assert.equal(await field.inputValue(),text);
+      assert.deepEqual([await discard.count(),await leave.count(),await warns(page)],[0,may?1:0,true]);
+    };
+    if(hidden) {
+      await fields(page).nth(1).evaluate((area:HTMLTextAreaElement)=>{ area.focus(); area.setSelectionRange(0,4); area.dispatchEvent(new Event("select")); });
+      await box.check();
+      await suggestion.fill("one");
+      await box.uncheck();
+      assert.equal(await suggestion.isVisible(),false);
+    } else await comment.fill("one");
+
+    // Nobody can tell who is here: nothing is shown and nothing is offered.
+    await unsure();
+    await out.click();
+    await identity();
+    await stays("one",false);
+    if(hidden) assert.equal(await suggestion.isVisible(),false);
+
+    // It was shown to Dave, and somebody else presses it, or nobody can tell who.
+    for(const foreign of [true,false]) {
+      await asked();
+      if(foreign) await beCalled("erin"); else await unsure();
+      await discard.click();
+      await (foreign?owner():identity());
+      await stays("one",foreign);
+      if(hidden) assert.equal(await suggestion.isVisible(),false);
+      await beCalled("dave");
+    }
+
+    // It was about other words, before the click or while the server is asked.
+    await asked();
+    await field.fill("two");
+    await discard.click();
+    await changed();
+    await stays("two",false);
+    await asked();
+    await holdAnswer(page,"/room");
+    await discard.click();
+    await answerHeld(page);
+    await field.fill("three");
+    await giveAnswer(page);
+    await changed();
+    await stays("three",false);
+
+    // Another connection has begun meanwhile.
+    await asked();
+    await holdAnswer(page,"/room");
+    await discard.click();
+    await answerHeld(page);
+    const before=[...server.rooms.get(id).sockets].find((s:any)=>s.who==="dave");
+    before.ws.close(1001);
+    await t.waitFor(()=>assert.ok([...server.rooms.get(id).sockets].some((s:any)=>s.who==="dave" && s!==before)));
+    await saved(page);
+    await giveAnswer(page);
+    await changed();
+    await stays("three",false);
+
+    // Dave himself, with the words that he sees.
+    await asked();
+    await discard.click();
+    await t.waitFor(async()=>assert.equal(await field.inputValue(),""));
+    assert.equal(await warns(page),false);
+    await out.click();
+    await said("You are signed out of Maktab in this browser.","سُجّل خروجك من مكتب في هذا المتصفح.");
     await well(alice,page);
   });
 
