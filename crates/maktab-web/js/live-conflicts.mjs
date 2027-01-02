@@ -50,16 +50,57 @@ export function conflicts({panel,ctx,run}) {
     if(watched.size) for(const {intent} of ops) {
       const all=JSON.parse(new TextDecoder().decode(intent));
       for(const {kind,id,key:cell,value} of all.intents??[all]) for(const mine of watched)
-        if(kind==="set_attr" && id===mine.item.target && cell===mine.item.cell) mine.typed={value};
+        if(kind==="set_attr" && id===mine.item.target && cell===mine.item.cell) {
+          mine.typed={value};
+          if(mine.asked && !mine.wanted) void sure(mine);
+        }
     }
+  }
+  /** If the cell has what the undoing put there, what this person wrote goes on top of it, also if they
+      emptied the cell. That wrote without knowing of the other one, and lost to it only by the clock.
+      What anybody else wrote there stays. */
+  function onTop({session,typed,item},by) {
+    const {target,cell}=item, {model}=session;
+    if(!typed || !by || !may() || !model?.get(target)) return;
+    const [now]=model.wrote([item]);
+    if(now && now.peer===Number(by.peer) && (by.counter===undefined || now.counter===by.counter)) ctx.write(model=>model.set(target,{[cell]:typed.value}));
+  }
+  /** The answer got lost, and this person has written in the cell since. Nobody else says whether it was
+      undone, if that comes in one piece with other changes. So the room is asked under the same number,
+      and only once it has what was written: then it gives the old answer, or refuses, and undoes nothing. */
+  async function sure(mine) {
+    if(mine.sure) return;
+    mine.sure=true;
+    const {session}=mine, on=()=>watched.has(mine) && stays(session);
+    for(let wait=250;on();await sleep(wait)) {
+      if(mine.wanted || session.status!=="saved" || !may()) continue;
+      let answer;
+      try { answer=await session.undoSettled(mine.item,mine.op,mine.id); }
+      catch(error) {
+        if(error.reason==="changed" || ["400","403","404"].includes(error.message)) break;
+        wait=Math.min(wait*2,30000);
+        continue;
+      }
+      await reached(mine,answer);
+      break;
+    }
+    if(!on()) return;
+    watched.delete(mine);
+    mine.note?.remove();
+  }
+  /** Wait until the undoing is here. It may come by itself, which `arrived` hears of, or in a newer copy
+      of the whole document, and nobody says then what is in it. */
+  async function reached(mine,{rev,by}) {
+    const {session}=mine, on=()=>watched.has(mine) && stays(session);
+    while(on() && session.rev<rev) await sleep(50);
+    if(on() && !mine.done) onTop(mine,by);
   }
   /** A change of the room is here. If it undoes a formula, and something was written in the cell before
       that was seen, the newer words of this person go on top of it. */
   function arrived({id,peer}) {
     for(const mine of watched) if(mine.id===id && mine.session===ctx.session) {
-      const {typed,item:{target,cell}}=mine;
       mine.done=true;
-      if(typed && Number(mine.session.model.wrote([mine.item])[0]?.peer)===Number(peer)) ctx.write(model=>model.set(target,{[cell]:typed.value}));
+      onTop(mine,{peer});
       // It was done although the answer got lost.
       if(!mine.wanted){ watched.delete(mine); mine.note.remove(); }
     }
@@ -85,9 +126,9 @@ export function conflicts({panel,ctx,run}) {
     mine.wanted=mine.asked=true;
     reword(note.firstChild,tr("Undoing as soon as the change is here…","سيتم التراجع فور وصول التغيير…"));
     note.querySelector("button").setAttribute("aria-disabled","true");
-    let rev;
+    let answer;
     // Asked again under the same number, it is done once.
-    try { ({rev}=await session.undoSettled(item,mine.op,mine.id)); }
+    try { answer=await session.undoSettled(item,mine.op,mine.id); }
     catch(error) {
       if(!on()) return;
       mine.wanted=false;
@@ -95,9 +136,10 @@ export function conflicts({panel,ctx,run}) {
       if(error.reason==="changed") return end(changed);
       if(["400","404"].includes(error.message)) return end(tr("This cannot be undone here. Nothing was changed.","لا يمكن التراجع عن هذا هنا. لم يتغيّر شيء."));
       note.remove();
+      if(mine.typed) void sure(mine);
       return offer(mine,tr("That did not work. Try again.","تعذّر إكمال الطلب. أعد المحاولة."));
     }
-    while(on() && session.rev<rev) await sleep(50);
+    await reached(mine,answer);
     if(on()) end();
   }
   const other=press("btn-other","",run(async()=>{

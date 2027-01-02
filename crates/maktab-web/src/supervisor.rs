@@ -304,6 +304,8 @@ pub enum HostAction {
     SheetWorkbook(WorkbookSummary),
     /// Jadawel bounded virtual grid patch for the active viewport.
     SheetGrid(GridPatch),
+    /// A new table is in the journal. Replay does not announce it again.
+    SheetTableCreated,
     /// Jadawel viewport hit-test result for click `id`, or `None` if the worker could not say.
     SheetHit {
         id: u32,
@@ -1316,9 +1318,14 @@ impl WorkerSupervisor {
             self.journal.release(edit.reserved);
             self.queued.push_front(edit.op);
         }
-        // A move needs a fresh cut and confirmation in this generation.
-        // Only an acknowledged move may be replayed, never a pending draft.
-        let keep = |op: &Op| !matches!(op.command, Command::Grid(GridEdit::MoveRange { .. }));
+        // A move or table needs fresh confirmation in this generation.
+        // Only acknowledged changes may be replayed, never a pending draft.
+        let keep = |op: &Op| {
+            !matches!(
+                op.command,
+                Command::Grid(GridEdit::MoveRange { .. } | GridEdit::CreateTable { .. })
+            )
+        };
         self.queued.retain(keep);
         self.drafts.retain(keep);
         let typed = |op: &Op| matches!(op.command, Command::SceneOp(SceneOp::Type(_)));
@@ -3079,6 +3086,7 @@ impl WorkerSupervisor {
                     self.fail(&mut out, Fault::Decode);
                     return out;
                 }
+                let table = matches!(edit.op.command, Command::Grid(GridEdit::CreateTable { .. }));
                 self.journal.record(
                     edit.reserved,
                     Entry {
@@ -3117,6 +3125,9 @@ impl WorkerSupervisor {
                     }
                 }
                 if self.engine == WebEngine::Jadawel {
+                    if table {
+                        out.push(HostAction::SheetTableCreated);
+                    }
                     self.sheet_behind = true;
                     let _ = self.send(
                         &mut out,

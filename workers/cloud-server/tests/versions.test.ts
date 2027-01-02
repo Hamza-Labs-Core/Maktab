@@ -275,15 +275,55 @@ test("a formula that was put back is undone once, by whoever put it back",async 
     ["alice",{cell:"c:0:1"},409],["alice",{target:crypto.randomUUID()},409],["alice",{undo:"x"},400],["alice",{value:"=9"},400],["alice",{cell:7},400]] as [string,any,number][])
     assert.equal((await undo(who,more)).status,status,JSON.stringify([who,more]));
   assert.equal(net.store.row.rev,5);
-  assert.deepEqual(await undo("alice",{id}),{status:200,rev:6});
+  const done=await undo("alice",{id}), {peer,counter}=net.store.entries[5];
+  // The answer names the write itself, which is the room's, for whoever has all of it in one piece.
+  assert.deepEqual(done,{status:200,rev:6,by:{peer,counter}});
+  assert.notEqual(peer,net.store.entries[4].peer);
   // The answer got lost: it is done already. Another request is about a change that is over.
-  assert.deepEqual(await undo("alice",{id}),{status:200,rev:6});
+  assert.deepEqual(await undo("alice",{id}),done);
   assert.deepEqual(await undo(),{status:409,error:"changed"});
   await net.settle(()=>[a,b].every(s=>s.rev===6));
   for(const s of [a,b]) { assert.equal(value(s),kept); assert.deepEqual(await s.cellConflicts(),[]); }
   assert.deepEqual([a.view.list()[0].attrs["c:0:1"],a.view.list()[0].attrs["c:1:0"]],["beside it","below"]);
   net.wake();
   assert.equal((await undo()).status,409);
+});
+test("the number of anything but a formula that was put back undoes nothing",async t=>{
+  const {net,a,b,target,cell,kept,lost,undo,value,put}=await putBack(t), ids=()=>net.store.entries.map((e:any)=>e.id);
+  const refused=async(undone:string,at=cell)=>{
+    const {rev}=net.store.row;
+    assert.deepEqual(await undo("alice",{undo:undone,cell:at}),{status:409,error:"changed"});
+    assert.equal(net.store.row.rev,rev);
+  };
+  // An edit of her own, which is still what the cell has: one that wrote it first, and one on top.
+  put(a,"=9","c:2:0");
+  await net.settle(()=>[a,b].every(s=>s.rev===4 && s.status==="saved"));
+  await refused(ids()[3],"c:2:0");
+  put(a,"=8","c:2:0");
+  await net.settle(()=>[a,b].every(s=>s.rev===5 && s.status==="saved"));
+  await refused(ids()[4],"c:2:0");
+  assert.equal(value(a),lost);
+  // The undoing itself is not undone by its number either, and it stays.
+  const id=crypto.randomUUID();
+  assert.equal((await undo("alice",{id})).status,200);
+  await refused(id);
+  await net.settle(()=>[a,b].every(s=>s.rev===6));
+  assert.deepEqual([value(a),value(b)],[kept,kept]);
+  // Nor is a version that was brought back.
+  const back=crypto.randomUUID();
+  assert.equal((await restore(net,"alice",3,6,back)).status,200);
+  await refused(back);
+  await refused(back,"c:2:0");
+  await net.settle(()=>[a,b].every(s=>s.rev===7));
+  assert.deepEqual([value(a),a.view.get(target).attrs["c:2:0"]],[lost,undefined]);
+});
+test("to keep the current formula is nothing that can be undone",async t=>{
+  const net=await grid(), {a,b}=await contested(t,(path,body,actor,who)=>net.http(who,path,body,actor),net);
+  const [entry]=await a.cellConflicts(), {target,cell}=entry, made=await a.settle(entry,false), {rev}=net.store.row;
+  assert.equal(made.undo,undefined);
+  assert.deepEqual(await ask(net,"alice","settle",{id:crypto.randomUUID(),undo:net.store.entries.at(-1)!.id,target,cell}),{status:409,error:"changed"});
+  assert.equal(net.store.row.rev,rev);
+  await net.settle(()=>[a,b].every(s=>s.rev===rev));
 });
 for(const who of ["alice","bob"]) for(const again of [false,true]) test("nothing is undone once "+who+" wrote there, "+(again?"also the same words":"whatever it was"),async t=>{
   const {net,a,b,lost,undo,value,put}=await putBack(t), s=who==="alice"?a:b;

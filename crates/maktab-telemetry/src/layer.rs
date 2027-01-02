@@ -1,4 +1,4 @@
-use serde_json::{Map, Value};
+use serde::{Serialize, Serializer};
 use tracing::{
     field::{Field, Visit},
     span::Attributes,
@@ -9,6 +9,41 @@ use uuid::Uuid;
 /// The span whose fields say to which request everything in it belongs.
 const REQUEST_SPAN: &str = "maktab.request";
 
+// An event has a few allowlisted scalar fields. Keep the worker from linking
+// the general JSON tree, its map operations and floating-point formatting.
+#[derive(Clone, Serialize)]
+#[serde(untagged)]
+enum Scalar {
+    Text(String),
+    Count(u64),
+    Flag(bool),
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Fields(Vec<(&'static str, Scalar)>);
+
+impl Fields {
+    // Preserve the sorted JSON keys and last-write-wins precedence of the map.
+    fn insert(&mut self, name: &'static str, value: Scalar) {
+        match self.0.binary_search_by_key(&name, |&(key, _)| key) {
+            Ok(i) => self.0[i].1 = value,
+            Err(i) => self.0.insert(i, (name, value)),
+        }
+    }
+
+    fn extend(&mut self, other: Self) {
+        for (name, value) in other.0 {
+            self.insert(name, value);
+        }
+    }
+}
+
+impl Serialize for Fields {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.0.iter().map(|(key, value)| (*key, value)))
+    }
+}
+
 /// Never format arbitrary Debug/Display values, including the implicit message.
 /// Only typed correlation data and fixed diagnostic categories cross this boundary.
 /// Subsystem code allowlists are enabled only while recording matching subsystem events.
@@ -18,7 +53,7 @@ const REQUEST_SPAN: &str = "maktab.request";
 /// without, and does not have their codes.
 #[derive(Default)]
 struct SafeFields<const SERVER: bool> {
-    fields: Map<String, Value>,
+    fields: Fields,
     allow_native: bool,
     allow_ui: bool,
     allow_desktop: bool,
@@ -66,8 +101,8 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
             || (self.allow_agent && field.name() == "agent_id")
         {
             self.fields.insert(
-                field.name().into(),
-                Uuid::from_u128(value).to_string().into(),
+                field.name(),
+                Scalar::Text(Uuid::from_u128(value).to_string()),
             );
         }
     }
@@ -132,18 +167,18 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
                         | "paused"
                 ))
         {
-            self.fields.insert(field.name().into(), value.into());
+            self.fields.insert(field.name(), Scalar::Count(value));
         }
         // S06-02 sharing diagnostics add the ACL `epoch`. The link `generation` is the
         // bounded counter already allowed above.
         if self.allow_share && field.name() == "epoch" {
-            self.fields.insert(field.name().into(), value.into());
+            self.fields.insert(field.name(), Scalar::Count(value));
         }
         // S06-03 search/template diagnostics add `index_revision` and `returned_count`.
         if self.allow_search_templates
             && matches!(field.name(), "index_revision" | "returned_count")
         {
-            self.fields.insert(field.name().into(), value.into());
+            self.fields.insert(field.name(), Scalar::Count(value));
         }
     }
 
@@ -159,7 +194,7 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
                     "accepted" | "revoked" | "allowed" | "bulk" | "editable" | "released"
                 ))
         {
-            self.fields.insert(field.name().into(), value.into());
+            self.fields.insert(field.name(), Scalar::Flag(value));
         }
     }
 
@@ -214,6 +249,8 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
                         | "move_results"
                         | "results_unclear"
                         | "move_header"
+                        | "table_header"
+                        | "table_hidden"
                         | "trap"
                         | "timed_out"
                         | "cancelled"
@@ -327,7 +364,7 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
                 && field.name() == "code"
                 && matches!(value, "none" | "offline" | "remote" | "damaged" | "storage"))
         {
-            self.fields.insert(field.name().into(), value.into());
+            self.fields.insert(field.name(), Scalar::Text(value.into()));
         }
     }
 }
@@ -744,7 +781,7 @@ pub(crate) fn is_wanted(meta: &Metadata<'_>) -> bool {
 }
 
 /// What a span adds to the events inside it.
-pub(crate) fn span_fields<const SERVER: bool>(attrs: &Attributes<'_>) -> Map<String, Value> {
+pub(crate) fn span_fields<const SERVER: bool>(attrs: &Attributes<'_>) -> Fields {
     let mut fields = SafeFields::<SERVER>::default();
     if !is_engine_internal_target(attrs.metadata().target()) {
         let span_name = attrs.metadata().name();
@@ -759,7 +796,7 @@ pub(crate) fn span_fields<const SERVER: bool>(attrs: &Attributes<'_>) -> Map<Str
 // correlation scope. Only these typed fields on these exact server events pass.
 struct LiveOutcome {
     http: bool,
-    fields: Map<String, Value>,
+    fields: Fields,
 }
 
 impl Visit for LiveOutcome {
@@ -767,7 +804,7 @@ impl Visit for LiveOutcome {
 
     fn record_bool(&mut self, field: &Field, value: bool) {
         if self.http && field.name() == "accepted" {
-            self.fields.insert("accepted".into(), value.into());
+            self.fields.insert("accepted", Scalar::Flag(value));
         }
     }
 
@@ -776,12 +813,12 @@ impl Visit for LiveOutcome {
             (self.http, field.name(), value),
             (true, "status", 100..=599) | (false, "close_code", 1000..=4999)
         ) {
-            self.fields.insert(field.name().into(), value.into());
+            self.fields.insert(field.name(), Scalar::Count(value));
         }
     }
 }
 
-fn live_fields(event: &Event<'_>) -> Option<Map<String, Value>> {
+fn live_fields(event: &Event<'_>) -> Option<Fields> {
     let http = match event.metadata().name() {
         "live.room.create"
         | "live.policy.invite"
@@ -810,7 +847,7 @@ fn live_fields(event: &Event<'_>) -> Option<Map<String, Value>> {
     };
     let mut outcome = LiveOutcome {
         http,
-        fields: Map::new(),
+        fields: Fields::default(),
     };
     event.record(&mut outcome);
     Some(outcome.fields)
@@ -820,7 +857,7 @@ fn live_fields(event: &Event<'_>) -> Option<Map<String, Value>> {
 /// it is in, from the outermost one.
 pub(crate) fn event_line<const SERVER: bool>(
     event: &Event<'_>,
-    scope: &[(&str, Map<String, Value>)],
+    scope: &[(&str, Fields)],
 ) -> String {
     let mut fields = if SERVER {
         live_fields(event).unwrap_or_else(|| scoped_fields::<SERVER>(event, scope))
@@ -828,24 +865,21 @@ pub(crate) fn event_line<const SERVER: bool>(
         scoped_fields::<SERVER>(event, scope)
     };
     let meta = event.metadata();
-    fields.insert("timestamp_ms".into(), timestamp_ms().into());
-    fields.insert("level".into(), meta.level().as_str().into());
-    fields.insert("event".into(), meta.name().into());
-    Value::Object(fields).to_string()
+    fields.insert("timestamp_ms", Scalar::Count(timestamp_ms()));
+    fields.insert("level", Scalar::Text(meta.level().as_str().into()));
+    fields.insert("event", Scalar::Text(meta.name().into()));
+    serde_json::to_string(&fields).expect("log fields have string keys and scalar values")
 }
 
-fn scoped_fields<const SERVER: bool>(
-    event: &Event<'_>,
-    scope: &[(&str, Map<String, Value>)],
-) -> Map<String, Value> {
+fn scoped_fields<const SERVER: bool>(event: &Event<'_>, scope: &[(&str, Fields)]) -> Fields {
     let event_name = event.metadata().name();
-    let mut fields = Map::new();
+    let mut fields = Fields::default();
     for (_, parent) in scope.iter().filter(|(name, _)| *name != REQUEST_SPAN) {
         fields.extend(parent.clone());
     }
     let allow_drive_gateway = SERVER && is_drive_gateway_event(event_name);
     let mut own = SafeFields::<SERVER> {
-        fields: Map::new(),
+        fields: Fields::default(),
         allow_ui: SERVER
             && matches!(
                 event_name,

@@ -25,7 +25,9 @@ export type Mention = {thread:string,comment:string,at:string};
 export type Version = {rev:number,kind:"original"|"auto"|"named"|"restore",label?:string,subject?:string,restoredFrom?:number,at?:number};
 /** `editorOnly` is a decision that a commenter may not make. `restoredFrom` makes it a version. */
 export type Commit = Entry & {subject:string,digest?:string,kind:string,peer:number,counter:number,bytes:number,
-  conflicts?:Conflict[],restored?:Restored[],thread?:string,mentions?:string[],editorOnly?:boolean,restoredFrom?:number};
+  conflicts?:Conflict[],restored?:Restored[],thread?:string,mentions?:string[],editorOnly?:boolean,restoredFrom?:number,
+  /** It put the other value of a conflict back into its cell. Only such a change can be undone by its number. */
+  putBack?:boolean};
 export interface Store {
   read():Promise<Row|null>;
   envelope(subject:string,generation:string,material:string):Promise<{generation:string,material:string}>;
@@ -37,7 +39,7 @@ export interface Store {
   source():Promise<Uint8Array>;
   base(rev:number):Promise<Uint8Array>;
   since(rev:number,limit:number):Promise<Entry[]>;
-  find(id:string):Promise<{rev:number,subject:string,update:Uint8Array}|null>;
+  find(id:string):Promise<{rev:number,subject:string,update:Uint8Array,peer:number,counter:number,putBack:boolean}|null>;
   writer(peer:number):Promise<string|null>;
   /** Refuses with MK401 when this person may no longer write this. Gives the policy of the moment
       of writing and who of `mentions` could read then, or null if nothing was written. */
@@ -653,21 +655,24 @@ export class Room {
       if(error?.message==="budget_exceeded") throw Object.assign(Error("size"),{code:"MK413"});
       throw error;
     }
-    const rev=await this.write(row,person,before,{id,kind:"settle",update:made.update,restored:[{target,cell,lost}],editorOnly:true},{kind:"settle",id},made.patch);
+    const rev=await this.write(row,person,before,{id,kind:"settle",update:made.update,restored:[{target,cell,lost}],editorOnly:true,putBack:restore},{kind:"settle",id},made.patch);
     console.info("live.cell.settled",{restored:restore});
     return done(rev);
   }
   /** Take back what the change `undo` put into a cell, for the one who made it, and only while that is
       what the cell has from. Anybody's later write keeps it, even one of the same words and one that
       lost to it. What the cell had before comes from the history and not from the request. All
-      requests and edits go one after the other, so nothing comes in between. */
+      requests and edits go one after the other, so nothing comes in between. `by` in the answer is the
+      write itself: whoever wrote in the cell without knowing of it can tell by that what stands there. */
   private async unsettle(row:Row,person:Person,{id,undo,target,cell,...rest}:any) {
     if(!isUuid(id) || !isUuid(undo) || Object.keys(rest).length || typeof target!=="string" || typeof cell!=="string") return respond({error:"invalid"},400);
     const {store}=this.o, prior=await store.find(id);
-    if(prior) return prior.subject===person.sub?respond({rev:prior.rev}):denied();
+    if(prior) return prior.subject===person.sub?respond({rev:prior.rev,by:{peer:prior.peer,counter:prior.counter}}):denied();
     const made=await store.find(undo), changed=()=>respond({error:"changed"},409);
     if(!made) return changed();
     if(made.subject!==person.sub) return denied();
+    // An edit, a version that was brought back and another undoing have numbers as well.
+    if(!made.putBack) return changed();
     const model=await this.load(row), [op]=model.get(target)?model.wrote([{target,cell}]):[];
     if(!op || (await store.revisions([op]))[0]!==made.rev || model.rewritten(await this.then(row,made.rev),{target,cell})) return changed();
     const was=model.at(await this.then(row,made.rev-1)).find((node:any)=>node.id===target)?.attrs?.[cell]??null, before=this.stand();
@@ -680,7 +685,7 @@ export class Room {
     }
     const rev=await this.write(row,person,before,{id,kind:"settle",update:back.update,restored:this.revived(back.patch),editorOnly:true},{kind:"settle",id},back.patch);
     console.info("live.cell.undone");
-    return respond({rev});
+    return respond({rev,by:{peer:GENESIS_PEER,counter:before.counter}});
   }
   /** Who may be here, by the names that a comment can call them with. */
   private async people(row:Row,sub:string|undefined) {

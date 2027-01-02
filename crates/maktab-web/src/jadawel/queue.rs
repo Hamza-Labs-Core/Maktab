@@ -221,6 +221,8 @@ pub enum SheetEffect {
     Busy,
     /// No part of the clipboard block was applied.
     PasteRefused,
+    TableLimit,
+    TableRefused,
     /// Say what was dropped, because an entry before it waits for the user.
     Dropped(Dropped),
 }
@@ -339,6 +341,15 @@ struct Jump {
     asked: bool,
 }
 
+/// A confirmation belongs to one worker view, even across a round trip to the same cell.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TableSelection {
+    pub source: SheetRange,
+    epoch: u32,
+    seq: u64,
+    before: [u8; 32],
+}
+
 /// Steps that have not run yet, and what they wait for.
 #[derive(Clone, Debug, Default)]
 pub struct SheetQueue {
@@ -349,6 +360,7 @@ pub struct SheetQueue {
     edits_pending: bool,
     /// A confirmed move has no retry draft. Suppress duplicate paste until its answer.
     moving: bool,
+    creating_table: bool,
     /// The edit can add or remove merged cells.
     layout_pending: bool,
     /// Edits cannot be sent: the user has to decide about earlier ones first.
@@ -876,6 +888,7 @@ impl JadawelGridState {
         self.queue.layout_pending |= matches!(
             edit,
             GridEdit::MoveRange { .. }
+                | GridEdit::CreateTable { .. }
                 | GridEdit::FillRange { .. }
                 | GridEdit::Undo
                 | GridEdit::Redo { .. }
@@ -975,9 +988,10 @@ impl JadawelGridState {
         self.queue.moving
     }
 
-    pub(super) fn forget_move(&mut self) {
-        if self.queue.moving {
+    pub(super) fn forget_confirmation(&mut self) {
+        if self.queue.moving || self.queue.creating_table {
             self.queue.moving = false;
+            self.queue.creating_table = false;
             self.drop_dependent(None);
         }
     }
@@ -988,7 +1002,7 @@ impl JadawelGridState {
             .retain(|s| !matches!(s, Step::Input(SheetInput::Copy(n)) if *n == id));
     }
 
-    /// A copy may only observe a current selection with no newer input in line.
+    /// A range command may only observe a current selection with no newer input in line.
     pub fn clipboard_source(&self) -> Option<SheetRange> {
         if !self.is_current() || self.is_waiting() || self.recovery_conflict || self.is_truncated()
         {
@@ -999,6 +1013,48 @@ impl JadawelGridState {
             range: self.patch.as_ref()?.selection,
         };
         source.is_valid().then_some(source)
+    }
+
+    pub fn table_selection(&self, formula: &FormulaBarState) -> Option<TableSelection> {
+        if !self.is_editable() || !self.may_send() || formula.editing || formula.composing {
+            return None;
+        }
+        Some(TableSelection {
+            source: self.clipboard_source()?,
+            epoch: self.nav_epoch,
+            seq: self.nav_seq,
+            before: self.patch.as_ref()?.fingerprint,
+        })
+    }
+
+    /// Send only the rectangle shown in the dialog, never a later selection.
+    pub fn create_table(
+        &mut self,
+        formula: &mut FormulaBarState,
+        selected: TableSelection,
+        header_row: bool,
+        date: CivilDate,
+    ) -> Vec<SheetEffect> {
+        let r = selected.source.range;
+        if self.table_selection(formula) != Some(selected)
+            || (header_row && r.start_row == r.end_row)
+        {
+            return vec![SheetEffect::TableRefused];
+        }
+        let mut out = Vec::new();
+        self.queue.creating_table = true;
+        formula.loaded = false;
+        self.send(
+            GridEdit::CreateTable {
+                source: selected.source,
+                header_row,
+                before: selected.before,
+                date,
+            },
+            &mut out,
+        );
+        out.push(SheetEffect::Sync);
+        out
     }
 
     /// A confirmed cut never waits in the input queue or becomes a delayed clear.
@@ -1155,6 +1211,7 @@ impl JadawelGridState {
         }
         self.queue.edits_pending = false;
         self.queue.moving = false;
+        self.queue.creating_table = false;
         self.bump_nav_seq();
         true
     }

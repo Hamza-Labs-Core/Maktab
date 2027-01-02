@@ -56,7 +56,7 @@ jobs:
         run: npm ci
       - name: Exercise documents, rooms, permissions and migration without credentials
         run: |
-          node --test --experimental-strip-types workers/cloud-server/tests/*.test.ts
+          node --test --experimental-strip-types --test-reporter=./scripts/ci/failure-tail.mjs workers/cloud-server/tests/*.test.ts
           node scripts/db/migrate-neon.mjs --dry-run
           psql postgresql://postgres:ci-local@localhost/postgres -v ON_ERROR_STOP=1 \
             -f workers/cloud-server/schema.sql -f workers/cloud-server/schema.sql \
