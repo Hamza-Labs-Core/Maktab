@@ -58,18 +58,22 @@ export function conflicts({panel,ctx,run}) {
         if(mine.session===ctx.session && !(mine.done && !mine.typed) && kind==="set_attr" && id===mine.item.target && cell===mine.item.cell) {
           mine.wrote=true;
           if(!mine.asked) continue;
+          // To try the undoing again is not offered any more: this is newer.
+          if(!mine.wanted) mine.note?.remove();
           mine.typed={id:mine.id,undo:mine.op,...mine.item,value,over:[mine.id,...mine.tried.slice(-OVER)],again:crypto.randomUUID(),grant:mine.session.journal.generation};
           (op.over??=[]).push(mine.typed);
           void sure(mine);
         }
     }
   }
-  /** What was written over an undoing and is not settled, from before the page was loaded again. */
+  /** What was written over an undoing and is not settled, from before the page was loaded again. Nobody
+      knows whether the room was asked then to put it on top: the answer may have got lost, and the change
+      may not be here yet. So what is written from now on may go on top of that one as well. */
   function adopt() {
     const {session}=ctx;
     for(const claim of session.claims.values()) if(!claim.settled && ![...watched].some(mine=>mine.id===claim.id && mine.session===session)) {
-      const {id,undo,target,cell,over}=claim;
-      const mine={session,item:{target,cell},op:undo,id,typed:claim,wrote:true,tried:(over??[]).slice(1),wanted:false,asked:true,done:false,note:undefined};
+      const {id,undo,target,cell,over,again}=claim, tried=[...new Set([...over??[],again])].filter(one=>one && one!==id);
+      const mine={session,item:{target,cell},op:undo,id,typed:claim,wrote:true,tried,wanted:false,asked:true,done:false,note:undefined};
       watched.add(mine);
       void sure(mine);
     }
@@ -131,12 +135,7 @@ export function conflicts({panel,ctx,run}) {
     };
     if(!on(mine) || !may()) return;
     const changed=tr("This cell was changed meanwhile. Nothing was undone.","تغيّرت هذه الخلية في هذه الأثناء. لم يُتراجع عن شيء.");
-    if(mine.wrote) {
-      if(!mine.asked) return end(changed);
-      // Nobody knows whether it was undone when it was asked first. If so, what was written goes on top.
-      note.remove();
-      return void toast(panel,tr("This cell was changed meanwhile.","تغيّرت هذه الخلية في هذه الأثناء."));
-    }
+    if(mine.wrote) return end(changed);
     mine.wanted=mine.asked=true;
     reword(note.firstChild,tr("Undoing as soon as the change is here…","سيتم التراجع فور وصول التغيير…"));
     note.querySelector("button").setAttribute("aria-disabled","true");
@@ -149,6 +148,8 @@ export function conflicts({panel,ctx,run}) {
       if(mine.done) return end();
       if(error.reason==="changed") return end(changed);
       if(["400","404"].includes(error.message)) return end(tr("This cannot be undone here. Nothing was changed.","لا يمكن التراجع عن هذا هنا. لم يتغيّر شيء."));
+      // Something newer is there. Whether it was undone or not, that is settled by itself.
+      if(mine.typed) return end();
       note.remove();
       return offer(mine,tr("That did not work. Try again.","تعذّر إكمال الطلب. أعد المحاولة."));
     }
@@ -214,6 +215,9 @@ export function conflicts({panel,ctx,run}) {
     draw();
   }
   return {draw,refresh,arrived,edited,adopt,
+    /** Whether something is still to be undone, or it is not known yet whether what was written since is
+        still there after it. */
+    waiting:()=>[...watched].some(({wanted,typed})=>wanted || !!typed),
     /** After others wrote: at most once in a while, however much they write. */
     soon(){ if(may()) timer??=setTimeout(()=>{ timer=undefined; refresh(); },800); },
     clear(){ clearTimeout(timer); timer=undefined; turn++; list=[]; later.clear(); card.remove(); undoing?.remove(); undoing=undefined; watched.clear(); }};
