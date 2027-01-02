@@ -732,10 +732,12 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     };
     const shut=async()=>{ await page.keyboard.press("Escape"); await page.locator("dialog.live-panel").waitFor({state:"hidden"}); };
     /** The next requests like this one are refused, when the test says so. */
-    const refuse=async(path:string,status:number)=>{
+    const refuse=async(path:string,status:number,once=false)=>{
+      let done=false;
       const arrived=Promise.withResolvers<void>(), gate=Promise.withResolvers<void>();
       const turn=async(route:Route)=>{
-        if(route.request().method()!=="POST") return route.fallback();
+        if(route.request().method()!=="POST" || once && done) return route.fallback();
+        done=true;
         arrived.resolve();
         await gate.promise;
         await route.fulfill({status,json:{error:status===401?"login":"actor"}});
@@ -859,11 +861,12 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       await page.context().clearCookies();
       await back.click();
       await said("Sign in, then try again.","سجّل الدخول ثم أعد المحاولة.");
-      assert.deepEqual([await out.count(),await back.count()],[0,1]);
+      // What was agreed to for an original file ends with that, and Alice has to agree anew.
+      assert.deepEqual([await out.count(),await back.count(),await original.count()],[0,1,0]);
       await become("alice");
       await focus();
       await out.waitFor();
-      assert.equal(await back.count(),1);
+      assert.deepEqual([await back.count(),await original.isChecked()],[1,false]);
       await back.click();
       await saved(page);
       assert.deepEqual([posts.length,owners().slice(before)],[sent+1,["alice"]]);
@@ -883,11 +886,94 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       await saved(page);
       const url=page.url();
       gate.resolve();
-      await said("The other document was shared as well.","تمت مشاركة المستند الآخر أيضًا.");
-      const other=await page.locator(".live-message a").getAttribute("href"), ids=[...server.rooms.keys()].slice(before);
+      await page.locator(".live-others").filter({hasText:ar?"تمت مشاركة المستند الآخر أيضًا.":"The other document was shared as well."}).waitFor();
+      const other=await page.locator(".live-others a").getAttribute("href"), ids=[...server.rooms.keys()].slice(before);
       assert.equal(page.url(),url);
       assert.equal(ids.length,2);
       assert.deepEqual([url,other].map(path=>path!.split("#live/")[1]),ids);
+    }
+
+    const beside=page.locator(".live-others a"), idOf=(path:string|null)=>path!.split("#live/")[1];
+    // The first document exists and is being opened when the panel is opened again, and a second one is
+    // shared and open before that has its answer, be it a yes or a no.
+    for(const refused of [false,true]) {
+      await ready();
+      const before=owners().length, late=refused?await refuse("**/recovery/key",401,true):null;
+      if(!late) await holdAnswer(page,"/recovery/key");
+      await send("visible");
+      await (late?late.arrived:answerHeld(page));
+      await shut();
+      await begin(page);
+      await send("empty");
+      await saved(page);
+      const url=page.url(), [older,newer]=[...server.rooms.keys()].slice(before);
+      assert.equal(idOf(url),newer);
+      await fields(page).first().fill("written before");
+      await t.waitFor(()=>assert.ok(server.stored(newer).list().some((n:any)=>n.text==="written before")),{timeout:20000});
+      await saved(page);
+      if(late) late.now(); else await giveAnswer(page);
+      await beside.waitFor();
+      assert.deepEqual([page.url(),idOf(await beside.getAttribute("href")),await beside.count(),await back.count(),await out.count()],[url,older,1,0,1]);
+      assert.ok((await texts(page)).includes("written before"));
+      // The open document still hears what its session says.
+      await fields(page).first().fill("written after");
+      await t.waitFor(()=>assert.ok(server.stored(newer).list().some((n:any)=>n.text==="written after")),{timeout:20000});
+      await saved(page);
+      assert.ok(!server.stored(older).list().some((n:any)=>/^written/.test(n.text??"")));
+      await late?.end();
+    }
+
+    // Nothing came of the second one, so the first still opens.
+    {
+      await ready();
+      const before=owners().length;
+      await holdAnswer(page,"/recovery/key");
+      await send("visible");
+      await answerHeld(page);
+      await shut();
+      await begin(page);
+      const late=await refuse("**/v1/live",412,true);
+      await send("empty");
+      await late.arrived;
+      late.now();
+      await said("Nothing was shared.","لم تتم مشاركة أي شيء.");
+      await late.end();
+      await giveAnswer(page);
+      await saved(page);
+      assert.deepEqual([[...server.rooms.keys()].slice(before),await beside.count()],[[idOf(page.url())],0]);
+    }
+
+    // The second document exists and could not be opened. What becomes of the upload of the first one takes
+    // neither the way to sign in nor the way back.
+    for(const status of [401,412,0]) {
+      await ready();
+      const before=owners().length, late=status?await refuse("**/v1/live",status,true):null;
+      if(!late) await holdAnswer(page,"/v1/live");
+      await send("visible");
+      await (late?late.arrived:answerHeld(page));
+      await shut();
+      await begin(page);
+      const second=await refuse("**/recovery/key",401,true);
+      await send("empty");
+      await second.arrived;
+      second.now();
+      await said("Sign in, then try again.","سجّل الدخول ثم أعد المحاولة.");
+      await second.end();
+      const url=page.url(), signin=page.locator('.live-message a[href="/v1/live/login"]');
+      assert.deepEqual([await back.count(),await signin.count()],[1,1]);
+      if(late) {
+        late.now();
+        await page.locator(".juice-toast").filter({hasText:ar?"فُتحت اللوحة من جديد في هذه الأثناء. لم تتم مشاركة أي شيء.":"The panel was opened again meanwhile. Nothing was shared."}).waitFor();
+      } else {
+        await giveAnswer(page);
+        await beside.waitFor();
+      }
+      await said("Sign in, then try again.","سجّل الدخول ثم أعد المحاولة.");
+      assert.deepEqual([page.url(),await back.count(),await signin.count(),await beside.count(),owners().length],[url,1,1,status?0:1,before+(status?1:2)]);
+      await late?.end();
+      await back.click();
+      await saved(page);
+      assert.equal(page.url(),url);
     }
     await well(page);
   });
