@@ -188,7 +188,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     const {person,well}=await setup(t,browser);
     const page=await person("alice");
     for(const originalUploadFormats of [["unknown"],["docx","docx"],["docx",null],"docx",undefined]) {
-      await page.route("**/v1/live",route=>route.fulfill({json:{subject:"alice",originalUploadFormats}}),{times:1});
+      await page.route("**/v1/live",route=>route.fulfill({json:{subject:"alice",originalUploadFormats},headers:{"live-session":"canary"}}),{times:1});
       await page.locator("#liveShare").click();
       await page.getByText(/Only visible content is uploaded\.$/).waitFor();
       assert.equal(await page.getByRole("checkbox",{name:/original file/i}).count(),0);
@@ -207,20 +207,20 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     page.on("request",req=>{
       if(req.url()===server.origin+"/v1/live" && req.method()==="POST") uploads.push(req.headers()["content-type"]);
     });
-    await page.route("**/v1/live",route=>route.fulfill({json:{subject:"alice",originalUploadFormats:["docx"]}}),{times:1});
+    await page.route("**/v1/live",route=>route.fulfill({json:{subject:"alice",originalUploadFormats:["docx"]},headers:{"live-session":"canary"}}),{times:1});
     await page.locator("#liveShare").click();
     await page.getByRole("checkbox",{name:/original file/i}).check();
     const input=page.locator('dialog input[type="file"]'), refused=page.getByText("Nothing was uploaded.");
     await input.setInputFiles(fixture("agreement-en.pdf"));
     await refused.waitFor();
     // Even if DOCX is still allowed, the consent was for a different offer.
-    await page.route("**/v1/live",route=>route.fulfill({json:{subject:"alice",originalUploadFormats:["docx","pdf"]}}),{times:1});
+    await page.route("**/v1/live",route=>route.fulfill({json:{subject:"alice",originalUploadFormats:["docx","pdf"]},headers:{"live-session":"canary"}}),{times:1});
     await input.setInputFiles(fixture("Loom Yard.docx"));
     await page.getByText("Review the options and try again.").waitFor();
     const updated=page.getByRole("checkbox",{name:/original file.*DOCX, PDF/i});
     assert.equal(await updated.isChecked(),false);
     await updated.check();
-    await page.route("**/v1/live",route=>route.fulfill({json:{subject:"alice",originalUploadFormats:[]}}),{times:1});
+    await page.route("**/v1/live",route=>route.fulfill({json:{subject:"alice",originalUploadFormats:[]},headers:{"live-session":"canary"}}),{times:1});
     await input.setInputFiles(fixture("Loom Yard.docx"));
     await refused.waitFor();
     await page.getByText(/Only visible content is uploaded\.$/).waitFor();
@@ -4466,6 +4466,116 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await saved(page);
     assert.deepEqual(uploads,["application/octet-stream"]);
     await well(page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("an original file is only for the sign-in that the offer was made to, in "+lang,{timeout:90000},async t=>{
+    const {server,person,well}=await setup(t,browser), ar=lang==="ar", uploads:string[]=[];
+    server.namesakes("alice","erin");
+    const page=await person("alice",lang), file=fixture("Loom Yard.docx");
+    page.on("request",req=>{ if(req.url()===server.origin+"/v1/live" && req.method()==="POST") uploads.push(req.headers()["content-type"]); });
+    const original=page.getByRole("checkbox",{name:ar?/مشاركة الملف الأصلي/:/original file/i}), input=page.locator('dialog input[type="file"]');
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const line=page.locator(".live-message"), refused=line.filter({hasText:ar?"لم يُرفع أي شيء.":"Nothing was uploaded."});
+
+    // The offer is still on its way when the browser changes hands, and the window never gets the focus.
+    await holdAnswer(page,"/v1/live");
+    await page.locator("#liveShare").click();
+    await answerHeld(page);
+    await beCalled("erin");
+    await giveAnswer(page);
+    await original.check();
+    await input.setInputFiles(file);
+    await refused.waitFor();
+    await t.waitFor(async()=>assert.equal(await original.isChecked(),false));
+    assert.deepEqual([uploads,server.rooms.size],[[],0]);
+
+    // It changes hands after the last answer, and right before the server takes the file.
+    await original.check();
+    await line.evaluate(el=>{ el.replaceChildren(); });
+    server.beforeCreate(async()=>"alice");
+    await input.setInputFiles(file);
+    await refused.waitFor();
+    await t.waitFor(async()=>assert.equal(await original.isChecked(),false));
+    assert.deepEqual([uploads,server.rooms.size],[["application/octet-stream"],0]);
+
+    // A server that has no name for a sign-in is offered what can be seen, and nothing else.
+    server.unnamed(true);
+    server.namesakes();
+    await page.reload();
+    await page.locator("#liveShare").click();
+    await page.getByText(ar?/يُرفع المحتوى المرئي فقط\.$/:/Only visible content is uploaded\.$/).waitFor();
+    assert.equal(await original.count(),0);
+    await input.setInputFiles(file);
+    await saved(page);
+    assert.deepEqual(uploads,["application/octet-stream","application/json"]);
+    await well(page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("the focus covers a recovery copy before anybody has answered, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    for(const name of ["bob","erin"]) server.grant(id,name,"editor");
+    const page=await person("bob",lang,"nosos","#live/"+id), canary="canary of bob";
+    await same(server,id,[alice,page]);
+    const card=page.getByRole("region",{name:ar?"عُثر على تعديلات لم تُرسل":"Unsent edits found"}), words=card.getByText(canary);
+    const open=card.getByRole("button",{name:ar?"فتح نسخة الاسترداد":"Open recovery copy"}), save=card.getByRole("button",{name:ar?"حفظ نسخة مستقلة":"Save a separate copy"});
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    /** What can be seen in the very moment that the window has the focus: the words on the card, the document and what is beside it. */
+    const focus=()=>card.evaluate(region=>{
+      window.dispatchEvent(new Event("focus"));
+      return [region.textContent!.includes("canary"),...[".live-content",".live-panel > aside"].map(part=>!!document.querySelector(part)!.getClientRects().length)];
+    });
+    const unseen=[false,false,false];
+    const covered=async()=>{
+      await concealed(page);
+      assert.deepEqual([await fields(page).count(),await save.count(),await warns(page)],[0,0,true]);
+    };
+    await page.evaluate(()=>{ WebSocket.prototype.send=()=>{}; });
+    await fields(page).first().fill(canary);
+    await page.locator('output[data-state="local"]').waitFor();
+    [...server.rooms.get(id).sockets].find((s:any)=>s.who==="bob").ws.close(4002);
+    await words.waitFor();
+    await save.waitFor();
+
+    // Its writer is still here. All of it comes back, and so does the focus.
+    await fields(page).first().focus();
+    await holdAnswer(page,"/room");
+    assert.deepEqual(await focus(),unseen);
+    await answerHeld(page);
+    assert.equal(await words.count(),0);
+    assert.equal(await fields(page).first().isVisible(),false);
+    await giveAnswer(page);
+    await words.waitFor();
+    await fields(page).first().waitFor();
+    assert.equal((await texts(page))[0],canary);
+    assert.ok(await fields(page).first().evaluate(field=>field===document.activeElement));
+
+    // Somebody else is. Nothing was there for them, neither before the answer nor after it.
+    await holdAnswer(page,"/room");
+    await beCalled("erin");
+    assert.deepEqual(await focus(),unseen);
+    await answerHeld(page);
+    await giveAnswer(page);
+    await card.locator('output[data-state="error"]').filter({hasText:ar?"سجّل الدخول بالحساب الذي كتب هذا":"Sign in with the account that wrote this"}).waitFor();
+    await covered();
+    await beCalled("bob");
+    await focus();
+    await words.waitFor();
+    await open.click();
+    await save.waitFor();
+
+    // Without a network nobody can tell.
+    server.offline("bob");
+    assert.deepEqual(await focus(),unseen);
+    await card.locator('output[data-state="error"]').filter({hasText:ar?"تعذّر التحقق من الحساب المسجّل دخوله":"Could not check who is signed in"}).waitFor();
+    await covered();
+    server.online("bob");
+    await focus();
+    await words.waitFor();
+    await open.click();
+    await save.waitFor();
+    assert.equal((await texts(page))[0],canary);
+    await well(alice,page);
   });
 
   for(const lang of ["en","ar"]) await t.test("a refusal is hidden until the one who was refused is known to be here, in "+lang,{timeout:120000},async t=>{

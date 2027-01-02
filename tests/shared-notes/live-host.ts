@@ -52,7 +52,7 @@ export async function host(out:string) {
       .map(([name,value])=>[name,name==="cookie"?String(value).replaceAll("live_","__Host-live_"):String(value)] as [string,string])});
   // As with the real ones, the end of a session also ends what was opened with it: a room that
   // asks the database again finds that its digest is no longer signed in.
-  let older=false, alike:string[]=[], comment:null|(()=>Promise<string>)=null, fate:""|"refused"|"lost"="", posts=0;
+  let older=false, alike:string[]=[], comment:null|(()=>Promise<string>)=null, fate:""|"refused"|"lost"="", posts=0, creating:null|(()=>Promise<string>)=null;
   let unnamed=false, ending:null|(()=>Promise<string>)=null, over:null|(()=>Promise<unknown>)=null;
   const turns=new Map<string,number>(), ended=new Set<string>();
   const digest=(sub:string)=>"d-"+sub+"-"+(turns.get(sub)??0);
@@ -83,6 +83,11 @@ export async function host(out:string) {
       comment=null;
       req.headers.cookie="who="+await turn();
     }
+    if(creating && req.method==="POST" && url.pathname==="/v1/live") {
+      const turn=creating;
+      creating=null;
+      req.headers.cookie="who="+await turn();
+    }
     if(ending && url.pathname==="/v1/live/signout") {
       const turn=ending;
       ending=null;
@@ -100,6 +105,7 @@ export async function host(out:string) {
       if(req.method!=="GET" && request.headers.get("origin")!==origin) reply=denied();
       else if(!["GET","POST"].includes(req.method)) reply=respond({error:"missing"},404);
       else if(!owner) reply=respond({error:"login"},401);
+      else if(req.method==="POST" && request.headers.has(SESSION) && request.headers.get(SESSION)!==await nameOf(owner.digest)) reply=respond({error:"session"},412);
       else if(req.method==="GET") {
         reply=respond({subject:alike.includes(owner.sub)?alike[0]:owner.sub,originalUploadFormats:Object.values(nativeFormats)});
         if(!unnamed) reply.headers.set(SESSION,await nameOf(owner.digest));
@@ -195,6 +201,8 @@ export async function host(out:string) {
     /** Comments fail before the room has them, or after. And how many were sent. */
     comments(now:""|"refused"|"lost"){ fate=now; },
     posts:()=>posts,
+    /** Right before the next document is created, the browser belongs to somebody else. */
+    beforeCreate(turn:()=>Promise<string>){ creating=turn; },
     /** A server from before sessions had names, which cannot end one of them alone. */
     unnamed(now:boolean){ unnamed=now; },
     /** Right before the next request to sign out is looked at, the browser belongs to somebody else. */
