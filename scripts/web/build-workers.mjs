@@ -7,9 +7,9 @@
 // Usage: node scripts/web/build-workers.mjs <out-dir> [path-to-wasm-opt]
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
+import { withoutFolders } from "./cargo-flags.mjs";
 import { shorten } from "./shorten-imports.mjs";
 import { smallestSorted } from "./sort-functions.mjs";
 
@@ -20,16 +20,7 @@ const wasmOpt = process.argv[3] ?? "wasm-opt";
 if (!out) throw Error("Expected an output directory");
 mkdirSync(out, { recursive: true });
 const run = (command, args, env = process.env) => execFileSync(command, args, { stdio: "inherit", env });
-// Each place in a library that can stop the worker has the name of its source file in the module.
-// Those names start with where this computer keeps the libraries, which nobody needs to download.
-const libraries = process.env.CARGO_HOME ?? join(homedir(), ".cargo");
-const flags = process.env.CARGO_ENCODED_RUSTFLAGS?.split("\x1f") ?? process.env.RUSTFLAGS?.split(/\s+/) ?? [];
-const cargoEnv = {
-  ...process.env,
-  CARGO_ENCODED_RUSTFLAGS: [...flags.filter(Boolean),
-    `--remap-path-prefix=${join(libraries, "registry", "src")}=r`,
-    `--remap-path-prefix=${join(libraries, "git", "checkouts")}=g`].join("\x1f"),
-};
+const cargo = withoutFolders();
 // Whoever types in a document waits for its page to be drawn at every letter, and whoever drags
 // in a diagram or edits a sheet/slide/PDF waits on the engine's layout and raster path. Build
 // those hot crates for speed as far as the worker stays small enough, and the rest for size.
@@ -104,7 +95,7 @@ function optimizeWorker(engine, path, script) {
 for (const engine of ENGINES) {
   run("cargo", ["build", "-p", "maktab-wasm", "--bin", "maktab-wasm", "--features", engine,
     "--profile", "wasm-release", "--target", "wasm32-unknown-unknown",
-    ...(FAST[engine] ?? []).flatMap(name => ["--config", `profile.wasm-release.package.${name}.opt-level=3`])], cargoEnv);
+    ...(FAST[engine] ?? []).flatMap(name => ["--config", `profile.wasm-release.package.${name}.opt-level=3`]), ...cargo.args], cargo.env);
   run("wasm-bindgen", ["--target", "web", "--remove-name-section", "--remove-producers-section",
     "--out-dir", out, "--out-name", "maktab-wasm-" + engine, wasm]);
   const path = join(out, `maktab-wasm-${engine}_bg.wasm`);
