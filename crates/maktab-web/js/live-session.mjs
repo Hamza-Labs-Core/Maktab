@@ -283,7 +283,10 @@ export class Session {
       try { branches=await this.journal.listBranches(); }
       catch { if(current()) return this.sealConflict("journal"); return; }
       if(!current()) return;
-      const branch=branches.find(b=>b.actor===this.actor && (collab || !b.snapshotBytes && !b.entries.some(item=>item.op)));
+      // Another tab can have set a copy aside meanwhile. A document that is open here goes on, unless the copy has
+      // something that still waits in this tab: that must not go out as well.
+      const waits=new Set([...this.outbox,...this.withheld].map(numbered));
+      const branch=branches.find(b=>b.actor===this.actor && (!this.model || b.entries.some(item=>waits.has(numbered(item)))) && (collab || !b.snapshotBytes && !b.entries.some(item=>item.op)));
       if(branch) {
         this.stopTransport();
         this.emit({kind:"role"});
