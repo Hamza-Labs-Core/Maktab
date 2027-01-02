@@ -6208,6 +6208,44 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(bob);
   });
 
+  for(const lang of ["en","ar"]) await t.test("the saved copy names a dismissed value that its document shows, in "+lang,{timeout:90000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store}=server.rooms.get(id);
+    await first.close();
+    for(const name of ["dave","bob"]) server.grant(id,name,"editor");
+    const page=await person("dave",lang,"jadawel","#live/"+id), bob=await person("bob",lang,"jadawel","#live/"+id), target=server.stored(id).list().find((n:any)=>n.kind==="sheet").id;
+    for(const p of [page,bob]) await saved(p);
+    const {rev}=store.row;
+    server.offline("dave");
+    await page.locator('output[data-state="offline"]').waitFor();
+    await page.locator('[data-cell="6,8"]').click();
+    await page.keyboard.type("=7+9");
+    await page.keyboard.press("Enter");
+    await button(page,ar?"إضافة ورقة":"Add sheet").click();
+    await t.waitFor(async()=>assert.equal((await kept(page)).length,2),{timeout:20000});
+    const path=await page.evaluate(()=>performance.getEntriesByType("resource").find(e=>e.name.includes("/live-journal."))!.name);
+    await page.goto(server.origin+"/"+lang+"/jadawel?closed");
+    server.online("dave");
+    // It may have been on its way when it was dismissed. So the new sheet cannot be written without it.
+    await page.evaluate(async({id,target,path})=>{
+      const {provision}=await import(path), info=await (await fetch("/v1/live/"+id+"/room")).json(), store=await provision(id,info);
+      const [{key}]=await store.list();
+      await store.update(key,(value:any)=>({...value,over:[],gone:[JSON.stringify([target,"c:6:8"])],tried:true}));
+      store.close();
+    },{id,target,path});
+    await page.goto(server.origin+"/"+lang+"/jadawel?again#live/"+id);
+    await allowDownloads(page);
+    await button(page,ar?"فتح نسخة الاسترداد":"Open recovery copy").click();
+    const [copy]=await Promise.all([page.waitForEvent("download"),button(page,ar?"حفظ نسخة مستقلة":"Save a separate copy").click()]);
+    const text=readFileSync(await copy.path(),"utf8"), {pending=null,dismissed}=JSON.parse(text);
+    assert.deepEqual([pending,dismissed],[null,[{target,cell:"c:6:8",value:"=7+9"}]]);
+    // It is in the document of that file as well, and only this tells it from the rest.
+    assert.equal(text.split("=7+9").length,3);
+    await saved(bob);
+    assert.equal(store.row.rev,rev);
+    await well(bob);
+  });
+
   for(const lang of ["en","ar"]) await t.test("edits come back from the server's copy all at once, and go out in the order in which they were written, in "+lang,{timeout:90000},async t=>{
     const {server,person,share,well}=await setup(t,browser);
     const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store}=server.rooms.get(id);

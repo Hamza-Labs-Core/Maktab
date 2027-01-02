@@ -512,7 +512,7 @@ export class Model {
     return names.map(name=>found.get(name)??null);
   }
   /** If a cell has its value from one of these operations, what would stand there without them: `value` is
-      null if nothing would. Nothing if somebody else's write stands there, or there is no such cell any
+      null if nothing would, and `by` is the operation that it has its value from now. Nothing if somebody else's write stands there, or there is no such cell any
       more. Each of `spans` is a writer, the number of the first operation and that after the last one. What is in
       `aside` counts as if it was never written. */
   without({target,cell},spans,aside=[]) {
@@ -532,7 +532,7 @@ export class Model {
         if(!one.out && later(one,rest)) rest=one;
       }
     }
-    if(last?.out) return {value:rest?.value??null};
+    if(last?.out) return {value:rest?.value??null,by:[last.peer,last.counter]};
   }
   /** Whether anybody wrote this cell after that place in the history, also if it does not show. */
   rewritten(from,{target,cell}) {
