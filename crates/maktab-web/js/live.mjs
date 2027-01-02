@@ -32,8 +32,8 @@ const WRONG={
   loss:["Some changes cannot be preserved. Save a copy without history instead.","يتعذّر الاحتفاظ ببعض التغييرات. احفظ نسخة بدون سجلّ."],
   unsafe:["The editor refused this export. For a protected PDF, save the notes as XFDF.","رفض المحرّر التصدير. احفظ ملاحظات ملف PDF المحمي بصيغة XFDF."],
   integrity:["The original file could not be verified.","تعذّر التحقق من الملف الأصلي."],
-  outdated:["This original hides formulas and was shared under older rules, so it can no longer be saved. Save a copy without history instead.",
-    "يخفي هذا الملف الأصلي صيغًا، وقد شورك وفق قواعد أقدم، فلم يعد حفظه ممكنًا. احفظ نسخة بدون سجلّ."],
+  outdated:["This original was shared before hidden formulas were protected, so it can no longer be saved. Save a copy without history instead. The shared document and that copy may still contain those formulas.",
+    "شورك هذا الملف الأصلي قبل حماية الصيغ المخفية، فلم يعد حفظه ممكنًا. احفظ نسخة بدون سجلّ بدلًا منه. قد يظل المستند المشترك وتلك النسخة محتويين على تلك الصيغ."],
   changed:["The copy could not be verified. Nothing was saved.","تعذّر التحقق من النسخة. لم يُحفظ شيء."],
   403:["You have no access to this document.","لا تملك صلاحية الوصول إلى هذا المستند."],
   401:["Sign in, then try again.","سجّل الدخول ثم أعد المحاولة."],
@@ -53,6 +53,8 @@ const WRONG={
   unreadable:["This file could not be read.","تعذّرت قراءة هذا الملف."],
   hidden:["This workbook hides a formula that has no saved result. Nothing was uploaded. Open the workbook, save it again and retry.",
     "يخفي هذا المصنف صيغة ليست لها نتيجة محفوظة. لم يُرفع أي شيء. افتح المصنف واحفظه من جديد ثم أعد المحاولة."],
+  unclear:["This workbook does not say clearly which formulas it hides. Nothing was uploaded. Open the workbook, save it again and retry.",
+    "لا يوضح هذا المصنف أي الصيغ يخفيها. لم يُرفع أي شيء. افتح المصنف واحفظه من جديد ثم أعد المحاولة."],
   unsupported:["This kind of file cannot be shared yet.","لا يمكن مشاركة هذا النوع من الملفات بعد."],
   noOriginal:["The original file cannot be shared here. Nothing was uploaded.","لا يمكن مشاركة الملف الأصلي هنا. لم يُرفع أي شيء."],
   offerChanged:["Your account or sharing options changed. Nothing was uploaded. Review the options and try again.",
@@ -682,6 +684,8 @@ export function mount({loro,wasm,recovery},launch) {
         app==="wathaeq"?tr("Annotations only. PDF pages are omitted.","التعليقات فقط، بدون صفحات PDF."):
         format==="csv" || format==="tsv"?tr("Formatting and comments are omitted.","لن يُحفظ التنسيق أو التعليقات."):
         tr("Rebuilt copies may lose formatting. Comments are omitted.","قد تفقد النسخ المعاد إنشاؤها التنسيق. تُحذف التعليقات.");
+      if(app==="jadawel") risk.textContent+=" "+tr("A document that was shared with an older version of Maktab may still show formulas that its sheets hide, and any copy of it may contain them.",
+        "قد يظل المستند الذي شورك بإصدار أقدم من مكتب يُظهر صيغًا تخفيها أوراقه، وقد تحتوي عليها أي نسخة منه.");
     });
     const first=()=>group.querySelector("button:not([hidden])");
     select(first());
@@ -830,7 +834,7 @@ export function mount({loro,wasm,recovery},launch) {
     let made;
     if(found.nodes) made=found;
     else try { made=await read(found.bytes,found.ending); }
-    catch(error){ throw Error({budget_exceeded:"413",hidden:"hidden"}[error.message]??"unsupported"); }
+    catch(error){ throw Error({budget_exceeded:"413",hidden:"hidden",unclear:"unclear"}[error.message]??"unsupported"); }
     const {threads,...visible}=made;
     await join((await api("/v1/live",visible)).id);
   }

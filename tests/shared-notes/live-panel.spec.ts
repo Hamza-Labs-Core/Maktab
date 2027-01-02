@@ -357,7 +357,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
   });
 
   for(const lang of ["en","ar"]) await t.test("an original from before hidden formulas were protected leads to a clean copy in "+lang,async t=>{
-    const {pack}=await import("../../workers/cloud-server/tests/office.ts");
+    const {pack,manifestDigest}=await import("../../workers/cloud-server/tests/office.ts");
     const {person,well}=await setup(t,browser), ar=lang==="ar", sheet="application/vnd.openxmlformats-officedocument.spreadsheetml.";
     const rel=(id:string,type:string,target:string)=>`<Relationship Id="${id}" Type="http://x/${type}" Target="${target}"/>`;
     const part=(name:string,type:string)=>`<Override PartName="/xl/${name}.xml" ContentType="${sheet}${type}+xml"/>`;
@@ -372,29 +372,38 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     // The introduction tells the shared view from the original file.
     await page.getByText(ar?/لا يُظهر هذا العرض المشترك إلا نتائج الصيغ.*أما الملف الأصلي/:/shared view shows only the results of formulas.*An original file that you choose to share still contains them/).waitFor();
     await page.getByRole("checkbox",{name:ar?/الملف الأصلي/:/original file/i}).check();
-    await page.locator('dialog input[type="file"]').setInputFiles({name:"book.xlsx",mimeType:"application/octet-stream",buffer:Buffer.from(pack({
+    const parts={
       "[Content_Types].xml":`<Types><Default Extension="rels" ContentType="r"/>${part("workbook","sheet.main")}${part("styles","styles")}${part("worksheets/sheet1","worksheet")}</Types>`,
       "_rels/.rels":"<Relationships>"+rel("r","officeDocument","xl/workbook.xml")+"</Relationships>",
       "xl/workbook.xml":'<workbook><sheets><sheet name="S" sheetId="1" r:id="a"/></sheets></workbook>',
       "xl/_rels/workbook.xml.rels":"<Relationships>"+rel("a","worksheet","worksheets/sheet1.xml")+rel("b","styles","styles.xml")+"</Relationships>",
       "xl/styles.xml":'<styleSheet><cellXfs><xf/><xf><protection hidden="1"/></xf></cellXfs></styleSheet>',
-      "xl/worksheets/sheet1.xml":'<worksheet><sheetData><row r="1"><c r="A1" s="1"><f>SECRET(1)</f><v>7</v></c></row></sheetData><sheetProtection sheet="1"/></worksheet>'}))});
+      "xl/worksheets/sheet1.xml":'<worksheet><sheetData><row r="1"><c r="A1" s="1"><f>SECRET(1)</f><v>7</v></c></row></sheetData><sheetProtection sheet="1"/></worksheet>'}, book=Buffer.from(pack(parts));
+    await page.locator('dialog input[type="file"]').setInputFiles({name:"book.xlsx",mimeType:"application/octet-stream",buffer:book});
     await saved(page);
     await page.locator("aside").getByText(ar?"الملف الأصلي":"Original file",{exact:true}).waitFor();
     await radio(page,"XLSX").click();
-    let broken="manifest-digest";
+    let wrong:Record<string,string>={"manifest-digest":"0".repeat(64)};
     await page.route(/\/source$/,async route=>{
       const response=await route.fetch();
-      await route.fulfill({response,headers:{...response.headers(),[broken]:"0".repeat(64)}});
+      await route.fulfill({response,headers:{...response.headers(),...wrong}});
     });
     const save=button(page,ar?"تصدير XLSX":"Export XLSX");
+    const unverified=page.getByText(ar?"تعذّر التحقق من الملف الأصلي.":"The original file could not be verified.",{exact:true});
+    // Hidden formulas alone do not explain a digest that matches nothing.
     await save.click();
-    await page.getByText(ar?/وفق قواعد أقدم.*احفظ نسخة بدون سجلّ/:/shared under older rules.*Save a copy without history instead/).waitFor();
+    await unverified.waitFor();
+    // This is the one that the file got while its formula was still shared.
+    wrong={"manifest-digest":manifestDigest(book,"xlsx",Object.keys(parts),{app:"jadawel",nodes:[{ref:"1",kind:"sheet",attrs:{name:"S","c:0:0":"=SECRET(1)"}}]})};
+    await save.click();
+    await page.getByText(ar?/قبل حماية الصيغ المخفية.*احفظ نسخة بدون سجلّ.*وتلك النسخة محتويين على تلك الصيغ/:
+      /shared before hidden formulas were protected.*Save a copy without history instead\. The shared document and that copy may still contain those formulas/).waitFor();
+    await page.locator("#live-risk").getByText(ar?/بإصدار أقدم من مكتب.*أي نسخة منه/:/shared with an older version of Maktab.*any copy of it/).waitFor();
     assert.equal(await button(page,ar?"حفظ نسخة بدون سجلّ":"Save a copy without history").isEnabled(),true);
     // A file that is not the one that was shared is still refused as such.
-    broken="source-sha256";
+    wrong={"source-sha256":"0".repeat(64)};
     await save.click();
-    await page.getByText(ar?"تعذّر التحقق من الملف الأصلي.":"The original file could not be verified.",{exact:true}).waitFor();
+    await unverified.waitFor();
     await well(page);
   });
 

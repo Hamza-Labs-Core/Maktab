@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { deflateRawSync } from "node:zlib";
-import { pack } from "./office.ts";
+import { manifestDigest, pack } from "./office.ts";
 import { loro } from "./harness.ts";
 import { blank, letters, read, shift, unzip, xml } from "../../../crates/maktab-web/js/live-files.mjs";
 import { Model } from "../../../crates/maktab-web/js/live-document.mjs";
@@ -105,15 +105,59 @@ test("shared formulas, dates and text that looks like a formula read as a person
 
 const SHEET="application/vnd.openxmlformats-officedocument.spreadsheetml.";
 /** A workbook whose formats 1 and 2 hide formulas, the second through its named style. Format 3 is unlocked. */
-const guarded=(rows:string,protection='<sheetProtection sheet="1"/>')=>pack({
+const guarded=(rows:string,protection='<sheetProtection sheet="1"/>',columns="",usual=0)=>pack({
   "[Content_Types].xml":`<Types><Default Extension="rels" ContentType="r"/><Override PartName="/xl/workbook.xml" ContentType="${SHEET}sheet.main+xml"/>
     <Override PartName="/xl/styles.xml" ContentType="${SHEET}styles+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${SHEET}worksheet+xml"/></Types>`,
   "_rels/.rels":rels(["r","officeDocument","xl/workbook.xml"]),
   "xl/workbook.xml":'<workbook><sheets><sheet name="S" sheetId="1" r:id="a"/></sheets></workbook>',
   "xl/_rels/workbook.xml.rels":rels(["a","worksheet","worksheets/sheet1.xml"],["c","styles","styles.xml"]),
-  "xl/styles.xml":`<styleSheet><cellStyleXfs><xf/><xf><protection hidden="1"/></xf></cellStyleXfs><cellXfs><xf xfId="0"/>
+  "xl/styles.xml":`<styleSheet><cellStyleXfs><xf/><xf><protection hidden="1"/></xf></cellStyleXfs><cellXfs><xf xfId="${usual}"/>
     <xf xfId="0" applyProtection="1"><protection hidden="true"/></xf><xf xfId="1"/><xf xfId="0" applyProtection="1"><protection locked="0"/></xf></cellXfs></styleSheet>`,
-  "xl/worksheets/sheet1.xml":`<worksheet><sheetData>${rows}</sheetData>${protection}</worksheet>`});
+  "xl/worksheets/sheet1.xml":`<worksheet>${columns}<sheetData>${rows}</sheetData>${protection}</worksheet>`});
+
+test("a cell without a format hides its formula if its row or column does",async()=>{
+  const {nativeSource,convertLocal}=await import("../../../crates/maktab-web/js/live-files.mjs");
+  const row=(line:string,look="")=>`<row r="1" ${line}><c r="B1" ${look}><f>SECRET(1)</f><v>7</v></c></row>`;
+  const cols=(style:number|string,min=2,max=3)=>`<cols><col min="${min}" max="${max}" width="9" style="${style}"/></cols>`;
+  const protection='<sheetProtection sheet="1"/>', shown="=SECRET(1)";
+  const cases:[string,string,string,string][]=[
+    ["the row",row('s="1" customFormat="1"'),"","7"],["the row, without saying that it is its own",row('s="1"'),"","7"],
+    ["the named style of the row",row('s="2" customFormat="1"'),"","7"],["the column",row(""),cols(1),"7"],["the last column of a range",row(""),cols(1,1,2),"7"],
+    ["another column",row(""),cols(1,3,9),shown],["the row before the column",row('s="1" customFormat="1"'),cols(0),"7"],
+    ["format zero of the row before the column",row('s="0" customFormat="1"'),cols(1),shown],["an open row before the column",row('s="3" customFormat="1"'),cols(1),shown],
+    ["format zero of the cell before both",row('s="1" customFormat="1"','s="0"'),cols(1),shown],["the cell before both",row('s="0" customFormat="1"','s="1"'),cols(0),"7"],
+  ];
+  for(const [name,rows,columns,expected] of cases) {
+    const bytes=guarded(rows,protection,columns), doc:any=await read(bytes,"xlsx");
+    assert.equal(doc.nodes[0].attrs["c:0:1"],expected,name);
+    // What is uploaded, also in a room that gets the original, and what another format gets.
+    const model=await Model.create(loro,crypto.randomUUID(),doc), hidden=expected==="7";
+    assert.equal(model.list()[0].attrs["c:0:1"],expected,name);
+    assert.equal(JSON.stringify(doc).includes("SECRET"),!hidden,name);
+    assert.equal(new TextDecoder().decode(await convertLocal(bytes,"xlsx","csv")).includes("SECRET"),!hidden,name);
+    await nativeSource(bytes,"xlsx");
+    // Nothing is hidden without protection.
+    assert.equal((await read(guarded(rows,"",columns),"xlsx")).nodes[0].attrs["c:0:1"],shown,name);
+  }
+  // Jadawel gives this cell the open format of its row, and other programs the hidden format zero.
+  assert.equal((await read(guarded(row('s="3" customFormat="1"'),protection,"",1),"xlsx")).nodes[0].attrs["c:0:1"],"7");
+});
+
+test("a protected workbook that leaves open what it hides is not shared",async()=>{
+  const cell=(place:string,look="")=>`<c ${place} ${look}><f>SECRET(1)</f><v>7</v></c>`, protection='<sheetProtection sheet="1"/>';
+  const col=(more:string)=>`<col ${more}/>`, row=`<row r="1">${cell('r="A1"')}</row>`;
+  for(const [name,rows,columns] of [
+    ["a format that does not exist",`<row r="1">${cell('r="A1"','s="9"')}</row>`,""],["a format that is no number",`<row r="1">${cell('r="A1"','s="x"')}</row>`,""],
+    ["a row format that does not exist",`<row r="1" s="9">${cell('r="A1"')}</row>`,""],["a cell of another row",`<row r="1">${cell('r="A2"')}</row>`,""],
+    ["a place that cannot be read",`<row r="1">${cell('r="$A$1"')}</row>`,""],["a row that comes twice",'<row r="1" s="1"/>'+row,""],
+    ["columns that overlap",row,`<cols>${col('min="1" max="3" style="1"')}${col('min="1" max="1" style="0"')}</cols>`],
+    ["a column without an end",row,`<cols>${col('min="1" style="1"')}</cols>`],
+  ]) {
+    await assert.rejects(read(guarded(rows,protection,columns),"xlsx"),{message:"unclear"},name);
+    // Without protection there is nothing to decide.
+    assert.ok(JSON.stringify((await read(guarded(rows,"",columns),"xlsx")).nodes).includes("SECRET"),name);
+  }
+});
 
 test("formulas that a protected sheet hides are shared as their results",async()=>{
   const rows=`<row r="1"><c r="A1" s="1"><f>SECRET(1)</f><v>7</v></c><c r="B1" s="2"><f>SECRET(2)</f><v>8</v></c><c r="C1"><f>OPEN(3)</f><v>9</v></c>
@@ -161,21 +205,31 @@ test("an empty text is a saved result only if the workbook says so",async()=>{
 test("an original that was shared under older rules leads to a clean copy, a damaged one does not",async()=>{
   const {inspectSource,nativeSource,exportNative}=await import("../../../crates/maktab-web/js/live-files.mjs");
   const row=(look:number,result="<v>7</v>")=>guarded(`<row r="1"><c r="A1" s="${look}"><f>SECRET(1)</f>${result}</c></row>`);
-  const old="0".repeat(64), {headers}=await nativeSource(row(1),"xlsx"), given=(more:object)=>new Headers({...headers,...more});
+  // The older rules shared the formula. This is the digest that they gave.
+  const parts=["[Content_Types].xml","_rels/.rels","xl/workbook.xml","xl/_rels/workbook.xml.rels","xl/styles.xml","xl/worksheets/sheet1.xml"];
+  const earlier=(bytes:Uint8Array,formula="SECRET(1)")=>manifestDigest(bytes,"xlsx",parts,{app:"jadawel",nodes:[{ref:"1",kind:"sheet",attrs:{name:"S","c:0:0":"="+formula}}]});
+  const old=earlier(row(1)), forged="0".repeat(64), {headers}=await nativeSource(row(1),"xlsx"), given=(more:object)=>new Headers({...headers,...more});
   assert.equal((await inspectSource(row(1),given({}))).doc.nodes[0].attrs["c:0:0"],"7");
   await assert.rejects(inspectSource(row(1),given({"manifest-digest":old})),{message:"outdated"});
-  await assert.rejects(inspectSource(row(1),given({"source-sha256":old})),{message:"integrity"});
+  // A hidden formula does not explain any other digest, not even one that is almost right.
+  for(const digest of [forged,earlier(row(1),"SECRET(2)"),earlier(row(2)),old.slice(0,-1)+(old.endsWith("0")?"1":"0")])
+    await assert.rejects(inspectSource(row(1),given({"manifest-digest":digest})),{message:"integrity"});
+  await assert.rejects(inspectSource(row(1),given({"source-sha256":forged})),{message:"integrity"});
   await assert.rejects(inspectSource(row(2),given({})),{message:"integrity"});
   // Nothing is hidden here, so the rules cannot explain the difference.
   const open=row(0), plain=new Headers((await nativeSource(open,"xlsx")).headers);
-  plain.set("manifest-digest",old);
+  // The rules agree about a workbook that hides nothing.
+  assert.equal(plain.get("manifest-digest"),earlier(open));
+  plain.set("manifest-digest",forged);
   await assert.rejects(inspectSource(open,plain),{message:"integrity"});
   // Under the older rules a missing result did not stop anybody.
   const bare=row(1,""), {createHash}=await import("node:crypto");
   const sha=createHash("sha256").update(bare).digest("hex");
-  await assert.rejects(inspectSource(bare,given({"source-sha256":sha,"manifest-digest":old})),{message:"outdated"});
+  await assert.rejects(inspectSource(bare,given({"source-sha256":sha,"manifest-digest":earlier(bare)})),{message:"outdated"});
+  await assert.rejects(inspectSource(bare,given({"source-sha256":sha,"manifest-digest":forged})),{message:"integrity"});
   const view={app:"jadawel",list:()=>[{id:"1",kind:"sheet",attrs:{name:"S","c:0:0":"=SECRET(1)"}}]};
   await assert.rejects(exportNative(view,"xlsx",{profile:"preserve",source:async()=>new Response(row(1),{headers:{...headers,"manifest-digest":old}})}),{message:"outdated"});
+  await assert.rejects(exportNative(view,"xlsx",{profile:"preserve",source:async()=>new Response(row(1),{headers:{...headers,"manifest-digest":forged}})}),{message:"integrity"});
 });
 
 test("a saved original must still have its hidden formulas, whatever their new results",async()=>{
@@ -295,6 +349,15 @@ test("a repeated cell hides its formula only in the columns that hide it",async(
   await assert.rejects(sheet(row(3,50000)),{message:"too_large"});
   // The row speaks before the columns do.
   assert.equal((await sheet(row(1).replace("<t:table-row ",'<t:table-row t:default-cell-style-name="child" ')))["c:0:0"],"7");
+});
+test("rows in groups and headings of a sheet keep their places and hide their formulas",async()=>{
+  const row=(value:string,rows=1)=>`<t:table-row t:number-rows-repeated="${rows}"><t:table-cell o:value-type="float" o:value="${value}"/></t:table-row>`;
+  const secret='<t:table-row><t:table-cell t:style-name="child" t:formula="f:=SECRET([.A9])" o:value-type="float" o:value="7"/><t:table-cell t:formula="f:=OPEN([.A9])" o:value-type="float" o:value="8"/></t:table-row>';
+  const rows=`<t:table-header-rows>${row("1")}</t:table-header-rows><t:table-row-group>${row("2",2)}<t:table-row-group t:display="false"><t:table-rows>${secret}</t:table-rows></t:table-row-group></t:table-row-group>${row("3")}`;
+  assert.deepEqual((await read(foreign(rows),"ods")).nodes[0].attrs,{name:"S","c:0:0":"1","c:1:0":"2","c:2:0":"2","c:3:0":"7","c:3:1":"=OPEN(A9)","c:4:0":"3"});
+  // The limits count these rows like all others.
+  await assert.rejects(read(foreign(`<t:table-row-group>${row("1",50001)}</t:table-row-group><t:table-row-group>${row("1",50000)}</t:table-row-group>`),"ods"),{message:"too_large"});
+  await assert.rejects(read(foreign(`<t:table-row-group>${row("",1048576)}</t:table-row-group>${row("1")}`),"ods"),{message:"too_large"});
 });
 test("times without words are shown as times, also as the result of a hidden formula",async()=>{
   const times=[["PT01H02M03S","01:02:03"],["PT1H30M00S","01:30"],["P1DT2H","26:00"],["PT90M","01:30"],["-PT05M","-00:05"],["PT00H00M01.50S","00:00:01.5"],["PT0S","00:00"],["P1Y","P1Y"]];

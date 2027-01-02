@@ -606,27 +606,41 @@ test("chromium a shared original keeps its hidden formulas when it is saved",asy
   const font='<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders>';
   const xf='<xf numFmtId="0" fontId="0" fillId="0" borderId="0"';
   const original=Buffer.from(pack({
-    "[Content_Types].xml":`<Types xmlns="${ns}package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>${type("workbook","sheet.main")}${type("styles","styles")}${type("worksheets/sheet1","worksheet")}</Types>`,
+    "[Content_Types].xml":`<Types xmlns="${ns}package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>${type("workbook","sheet.main")}${type("styles","styles")}${type("worksheets/sheet1","worksheet")}${type("worksheets/sheet2","worksheet")}</Types>`,
     "_rels/.rels":rels(["r","officeDocument","xl/workbook.xml"]),
-    "xl/workbook.xml":`<workbook xmlns="${main}" xmlns:r="${links}"><sheets><sheet name="S" sheetId="1" r:id="a"/></sheets></workbook>`,
-    "xl/_rels/workbook.xml.rels":rels(["a","worksheet","worksheets/sheet1.xml"],["b","styles","styles.xml"]),
+    "xl/workbook.xml":`<workbook xmlns="${main}" xmlns:r="${links}"><sheets><sheet name="S" sheetId="1" r:id="a"/><sheet name="Open" sheetId="2" r:id="c"/></sheets></workbook>`,
+    "xl/_rels/workbook.xml.rels":rels(["a","worksheet","worksheets/sheet1.xml"],["b","styles","styles.xml"],["c","worksheet","worksheets/sheet2.xml"]),
     "xl/styles.xml":`<styleSheet xmlns="${main}">${font}<cellStyleXfs count="1">${xf}/></cellStyleXfs><cellXfs count="3">${xf} xfId="0"/>${xf} xfId="0" applyProtection="1"><protection hidden="1"/></xf>${xf} xfId="0" applyProtection="1"><protection locked="0"/></xf></cellXfs></styleSheet>`,
     "xl/worksheets/sheet1.xml":`<worksheet xmlns="${main}"><sheetData><row r="1"><c r="A1" s="2"><v>2</v></c><c r="B1" s="1"><f>A1*3</f><v>6</v></c></row></sheetData><sheetProtection sheet="1"/></worksheet>`,
+    // The editor changes nothing on a protected sheet, not even an unlocked cell. So the edit is made here.
+    "xl/worksheets/sheet2.xml":`<worksheet xmlns="${main}"><sheetData><row r="1"><c r="A1"><v>2</v></c></row></sheetData></worksheet>`,
   },true)).toString("base64");
   const result=await page.evaluate(async data=>{
     const {nativeSource,read,exportNative,unzip}=await import("/live-files.mjs");
+    // If the editor refuses, say at which request and with which code. Nothing of the workbook is in there.
+    const replies:number[][]=[], Plain=globalThis.Worker;
+    globalThis.Worker=class extends Plain {
+      constructor(...args:ConstructorParameters<typeof Plain>) {
+        super(...args);
+        this.addEventListener("message",({data})=>{ if(data.header instanceof ArrayBuffer) replies.push([...new Uint8Array(data.header).slice(34,36)]); });
+      }
+    };
     const original=Uint8Array.from(atob(data),c=>c.charCodeAt(0)), {headers}=await nativeSource(original,"xlsx");
     const {nodes}=await read(original,"xlsx"), cells=nodes[0].attrs, shown=cells["c:0:1"];
     const view={app:"jadawel",list:()=>nodes.map(({ref,attrs,...n}:any)=>({...n,id:ref,attrs:{...attrs,ref}}))};
     const save=()=>exportNative(view,"xlsx",{profile:"preserve",source:async()=>new Response(original,{headers})});
-    cells["c:0:0"]="5";
-    const sheet=await unzip(await save()).text("xl/worksheets/sheet1.xml");
+    nodes[1].attrs["c:0:0"]="5";
+    const saved=await save().catch(error=>{ throw Error(error.message+", replies "+JSON.stringify(replies)); });
+    const zip=unzip(saved), sheet=await zip.text("xl/worksheets/sheet1.xml"), open=await zip.text("xl/worksheets/sheet2.xml");
+    // Whoever gets that file is as little told of the formula as with the first one.
+    const again=await read(saved,"xlsx"), told=again.nodes[0].attrs["c:0:1"].startsWith("=");
     // The shared document cannot say that a formula is here, so a save must not replace it.
     cells["c:0:1"]="9";
     const refused=await save().then(()=>"saved",error=>error.message);
-    return {shown,kept:/<f[^>]*>A1\*3<\/f>/.test(sheet),edited:/<c r="A1"[^>]*><v>5<\/v>/.test(sheet),refused};
+    return {shown,kept:/<f[^>]*>A1\*3<\/f>/.test(sheet),edited:/<c r="A1"[^>]*><v>5<\/v>/.test(open),
+      guarded:/<sheetProtection[^>]* sheet="1"/.test(sheet),told,refused};
   },original);
-  assert.deepEqual(result,{shown:"6",kept:true,edited:true,refused:"loss"});
+  assert.deepEqual(result,{shown:"6",kept:true,edited:true,guarded:true,told:false,refused:"loss"});
 });
 
 test("chromium live native exports reopen in each pinned worker after an edit",async t=>{

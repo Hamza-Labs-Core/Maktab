@@ -237,7 +237,26 @@ function duration(value="") {
 }
 const flag=value=>/^(?:1|true)$/i.test(value??"");
 const literal=value=>/^[=']/.test(value)?"'"+value:value;
-async function xlsx(zip) {
+/** The format that a column gives to its cells. Damaged columns leave open which one that is. */
+function columnFormats(page) {
+  const known=new Map();
+  let columns;
+  return col=>{
+    if(known.has(col)) return known.get(col);
+    columns??=page.all("cols").flatMap(cols=>cols.all("col")).map(({attrs})=>{
+      need(/^\d+$/.test(attrs.min??"") && /^\d+$/.test(attrs.max??""),"unclear");
+      return {from:Number(attrs.min)-1,to:Number(attrs.max),style:attrs.style};
+    });
+    need(columns.length<=16384,"unclear");
+    const found=columns.filter(({from,to})=>from<=col && col<to);
+    need(found.length<2,"unclear");
+    known.set(col,found[0]?.style);
+    return found[0]?.style;
+  };
+}
+/** With `older`, a workbook as it was shared before hidden formulas were kept back. Only for telling such an
+ * original from a damaged one. Nobody gets to see it. */
+async function xlsx(zip,older=false) {
   const part=await main(zip,"xl/workbook.xml"), book=xml(await zip.text(part)), links=await relations(zip,part);
   const find=type=>[...links.values()].find(link=>link.type===type)?.path;
   const words=find("sharedStrings") && zip.has(find("sharedStrings"))?xml(await zip.text(find("sharedStrings"))).all("si"):[];
@@ -250,23 +269,35 @@ async function xlsx(zip) {
   const hiding=xf=>flag(xf.one("protection")?.attrs.hidden), named=(styles?.one("cellStyleXfs")?.all("xf")??[]).map(hiding);
   const hides=(styles?.one("cellXfs")?.all("xf")??[]).map(xf=>hiding(xf) ||
     (!xf.one("protection") || /^(?:0|false)$/i.test(xf.attrs.applyProtection??"")) && !!named[Number(xf.attrs.xfId)]);
+  // A format that the workbook does not have could mean anything.
+  const secretive=id=>{ const n=/^\d+$/.test(id)?Number(id):-1; need(n===0 || n>0 && n<hides.length,"unclear"); return !!hides[n]; };
   const since1904=["1","true"].includes(book.one("workbookPr")?.attrs.date1904), nodes=[], hidden=new Map();
   for(const {attrs:sheet} of book.one("sheets").all("sheet")) {
     const link=links.get(sheet["r:id"]??Object.entries(sheet).find(([key])=>key.endsWith(":id"))?.[1]);
     if(link?.type!=="worksheet") continue;
-    const page=xml(await zip.text(link.path)), attrs={name:sheet.name}, shared=new Map(), locked=flag(page.one("sheetProtection")?.attrs.sheet);
+    const page=xml(await zip.text(link.path)), attrs={name:sheet.name}, shared=new Map(), locked=!older && flag(page.one("sheetProtection")?.attrs.sheet);
+    const fromColumn=columnFormats(page), rows=new Set();
     if(["1","true"].includes(page.one("sheetViews","sheetView")?.attrs.rightToLeft)) attrs.dir="rtl";
     let row=-1;
     for(const line of page.one("sheetData")?.all("row")??[]) {
       row=line.attrs.r?Number(line.attrs.r)-1:row+1;
+      const again=rows.has(row);
+      rows.add(row);
       let col=-1;
       for(const cell of line.all("c")) {
-        const place=/^([A-Z]{1,3})\d+$/.exec(cell.attrs.r??"");
+        const place=/^([A-Z]{1,3})(\d+)$/.exec(cell.attrs.r??"");
         col=place?column(place[1]):col+1;
         const {t}=cell.attrs, raw=cell.one("v")?.words??"", formula=cell.one("f");
         let value=t==="s"?words[Number(raw)]?say(words[Number(raw)]):"":t==="inlineStr"?cell.one("is")?say(cell.one("is")):"":t==="b"?(raw==="1"?"TRUE":"FALSE"):
           raw && !t && dated[Number(cell.attrs.s)]?date(raw,since1904):raw;
-        const secret=!!formula && locked && hides[Number(cell.attrs.s??0)];
+        let secret=false;
+        if(formula && locked) {
+          const own=cell.attrs.s;
+          // Jadawel gives a cell without a format that of its row, also if that is format zero, or else that of
+          // its column. To other programs it has format zero. Whichever of the two hides the formula is followed.
+          if(own===undefined) need(row>=0 && !again && (cell.attrs.r===undefined || place && Number(place[2])===row+1),"unclear");
+          secret=own!==undefined?secretive(own):secretive(line.attrs.s??fromColumn(col)??0) || secretive(0);
+        }
         let text=formula?.words;
         if(formula) {
           const {si}=formula.attrs;
@@ -280,7 +311,7 @@ async function xlsx(zip) {
           hidden.set(nodes.length+" c:"+row+":"+col,text);
         }
         if(text && !secret) value="="+text;
-        else if(secret || t==="s" || t==="inlineStr" || t==="str") value=literal(value);
+        else if(secret || !(older && formula) && (t==="s" || t==="inlineStr" || t==="str")) value=literal(value);
         if(value!=="") attrs["c:"+row+":"+col]=value;
       }
     }
@@ -606,6 +637,9 @@ function columnStyles(table) {
   })(table);
   return col=>out.find(({end})=>col<end)?.name;
 }
+/** All rows of a table in their order, also those in groups and at the top of each printed page. */
+const tableRows=node=>node.kids.flatMap(kid=>kid.name==="table-row"?[kid]:
+  ["table-rows","table-header-rows","table-row-group"].includes(kid.name)?tableRows(kid):[]);
 async function ods(body,zip,content) {
   let remaining=100000, bytes=25000000;
   const repeat=(node,axis,max)=>{
@@ -618,7 +652,7 @@ async function ods(body,zip,content) {
   const nodes=body.all("table").map((table,index)=>{
     const attrs={name:table.attrs["table:name"]??"Sheet"+(index+1)}, usualStyle=isLocked(table) && columnStyles(table);
     let row=0;
-    for(const line of table.all("table-row")) {
+    for(const line of tableRows(table)) {
       const rows=repeat(line,"rows",1048576-row);
       let col=0;
       for(const cell of line.kids) {
@@ -932,13 +966,22 @@ async function describeSource(bytes,format,expected,maxInflatedBytes) {
   const sha256=await digest(bytes);
   if(expected) need(expected.get("source-sha256")===sha256 && expected.get("import-profile")==="native-review","integrity");
   const zip=format==="pdf"?null:unzip(bytes,maxInflatedBytes);
-  const parts=await inventory(bytes,format,zip), doc=await read(bytes,format,zip,maxInflatedBytes).catch(error=>{
-    // The file is the one that was shared. Only the rules for its hidden formulas are newer.
-    throw expected && error.message==="hidden"?Error("outdated"):error;
+  const parts=await inventory(bytes,format,zip);
+  const manifestOf=async doc=>{
+    const visible=await digest(encodeFile(JSON.stringify(doc)));
+    return digest(encodeFile(JSON.stringify({version:1,format,sha256,size:bytes.length,parts,visible})));
+  };
+  // The digest that the older rules give for this very file is the only proof that it was shared under them.
+  const refuse=async()=>{
+    const older=format==="xlsx" && await xlsx(unzip(bytes,maxInflatedBytes),true).then(manifestOf).catch(()=>null);
+    throw Error(older && expected.get("manifest-digest")===older?"outdated":"integrity");
+  };
+  const doc=await read(bytes,format,zip,maxInflatedBytes).catch(error=>{
+    if(expected && ["hidden","unclear"].includes(error.message)) return refuse();
+    throw error;
   });
-  const visible=await digest(encodeFile(JSON.stringify(doc)));
-  const manifest=await digest(encodeFile(JSON.stringify({version:1,format,sha256,size:bytes.length,parts,visible})));
-  if(expected) need(expected.get("manifest-digest")===manifest,doc.hidden?.size?"outdated":"integrity");
+  const manifest=await manifestOf(doc);
+  if(expected && expected.get("manifest-digest")!==manifest) await refuse();
   return {doc,source:{bytes,format,sha256,manifest}};
 }
 export function inspectSource(bytes,headers,maxInflatedBytes=MOST.bytes) {
@@ -971,7 +1014,7 @@ function sameNode(before,now) {
 export async function verifyNative(bytes,format,list,hidden=new Map()) {
   const zip=format==="pdf"?null:unzip(bytes);
   await inventory(bytes,format,zip);
-  const doc=await read(bytes,format,zip).catch(error=>{ throw error.message==="hidden"?Error("changed"):error; });
+  const doc=await read(bytes,format,zip).catch(error=>{ throw ["hidden","unclear"].includes(error.message)?Error("changed"):error; });
   for(const [place,formula] of hidden) need(doc.hidden?.get(place)===formula,"changed");
   const semantic=nodes=>nodes.filter(n=>format!=="pdf" || n.kind==="page").map(({kind,text,attrs={}},i)=>{
     if(kind==="sheet") return [kind,attrs.name,sorted(attrs).filter(([key])=>key.startsWith("c:") && !hidden.has(i+" "+key))];
