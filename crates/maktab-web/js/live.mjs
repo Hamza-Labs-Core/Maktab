@@ -2,7 +2,7 @@
 // opens a shared one, so the cold start carries nothing of it.
 import { cellPlace } from "./live-document.mjs";
 import { Session, edits } from "./live-session.mjs";
-import { own, owns, previous, provision, projectionJournal } from "./live-journal.mjs";
+import { bind, generationOf, held, holding, holds, owns, previous, provision, projectionJournal } from "./live-journal.mjs";
 import { blank, read, formats, exportFile, convertLocal, nativeSource, nativeFormats, exportNative } from "./live-files.mjs";
 import { openAccess } from "./live-access.mjs";
 import { openCompany, openOrganizations } from "./live-company.mjs";
@@ -65,6 +65,9 @@ const WRONG={
   locks:["This browser cannot check your other tabs for unsent work, so signing out here is not safe. You are still signed in. Update the browser, then sign out.",
     "لا يستطيع هذا المتصفح التحقق من وجود عمل لم يُرسل في علامات التبويب الأخرى، لذا فتسجيل الخروج هنا غير آمن. ما زلت مسجّل الدخول. حدّث المتصفح ثم سجّل الخروج."],
   unsure:["The server has not confirmed the sign-out. Editing is paused here, because it may still take effect.","لم يؤكد الخادم تسجيل الخروج. التحرير متوقف هنا لأنه قد يسري لاحقًا."],
+  lock:["This tab could not reserve a place for the document, so it was not opened. Nothing was lost. Try again.","تعذّر على علامة التبويب هذه حجز مكان للمستند، لذا لم يُفتح. لم يُفقد شيء. أعد المحاولة."],
+  place:["Select the words that your suggestion replaces, then send it again.","حدّد الكلمات التي يحل اقتراحك محلها، ثم أرسله من جديد."],
+  owner:["Sign in with the account that wrote this and can still open the document, then try again.","سجّل الدخول بالحساب الذي كتب هذا ولا يزال بإمكانه فتح المستند، ثم أعد المحاولة."],
   signout:["Could not confirm the sign-out. You may still be signed in. Try again.","تعذّر التأكد من تسجيل الخروج. ربما لا تزال مسجّل الدخول. أعد المحاولة."],
   nothing:["No document is open.","لا يوجد مستند مفتوح."],
   partial:["Not all of your latest edits could be read. Save the document and choose the file.","تعذّرت قراءة كل تعديلاتك الأخيرة. احفظ المستند ثم اختر الملف."]};
@@ -142,7 +145,9 @@ export function mount({loro,wasm,recovery},launch) {
   details.append(el("h3"),access,el("p",historyNotice(),"live-disclosure"));
   peoplePane.append(el("h3",tr("In this room","في هذه الغرفة")),self,people,revoke);
   invitePane.append(admin);
-  panel.append(head,message,content,side);
+  const top=el("div",null,"live-top"), heldBox=el("div",null,"live-held");
+  top.append(message,heldBox);
+  panel.append(head,top,content,side);
   document.body.append(panel);
   // The application under the panel has shortcuts of its own. Here they mean nothing.
   for(const event of ["keydown","keyup","keypress","beforeinput","input","copy","cut","paste"]) panel.addEventListener(event,e=>e.stopPropagation());
@@ -238,7 +243,7 @@ export function mount({loro,wasm,recovery},launch) {
   }
   /** While somebody signs out, nothing else may begin. The button itself keeps the focus. */
   function hush() {
-    content.inert=side.inert=leaving;
+    content.inert=side.inert=heldBox.inert=leaving;
     for(const tool of headTools.children) tool.inert=leaving && tool!==signOutTool;
     signOutTool.setAttribute("aria-disabled",String(leaving));
   }
@@ -295,6 +300,89 @@ export function mount({loro,wasm,recovery},launch) {
     kept=true;
     vacate();
     say(tr(...WRONG[reason]??["Your last changes could not be merged.","تعذّر دمج تغييراتك الأخيرة."]));
+  }
+  /** The button that throws work away, after a question. */
+  function discarding(region,busy,fn) {
+    const discard=action(tr("Discard","تجاهل"),()=>{
+      if(busy()) return;
+      const dialog=el("dialog",null,"recovery-confirm"), question=el("h3",tr("Discard these edits?","هل تريد تجاهل هذه التعديلات؟"));
+      question.id="recovery-question";
+      dialog.setAttribute("aria-labelledby",question.id);
+      dialog.append(question,action(tr("Cancel","إلغاء"),()=>dialog.close()),action(discard.textContent,()=>{ dialog.close(); return fn(); }));
+      dialog.onclose=()=>{ dialog.remove(); if(discard.isConnected) discard.focus(); };
+      region.append(dialog);
+      dialog.showModal();
+    });
+    return discard;
+  }
+  // ---- What only this page has ----
+  const cards=new Map();
+  /** The work of one writer that nothing is going to send by itself. */
+  function stuck(hold) {
+    const sending=hold===writer && session && (!session.over || session.branch);
+    return [...sending?[]:hold.pending.values(),...hold.refused.values(),...hold.drafts];
+  }
+  function drop(hold,items) {
+    for(const map of [hold.pending,hold.refused]) for(const [id,value] of map) if(items.includes(value)) map.delete(id);
+    hold.drafts=hold.drafts.filter(draft=>!items.includes(draft));
+    shelve();
+  }
+  /** One card for each writer, until their work is sent, saved or discarded. It says how much there
+      is and never what it says: somebody else may be looking by now. */
+  function shelve() {
+    for(const hold of holds()) {
+      const count=stuck(hold).length, shelf=cards.get(hold);
+      if(!count) {
+        shelf?.region.remove();
+        cards.delete(hold);
+        continue;
+      }
+      const {region,desc}=shelf??cards.set(hold,heldCard(hold)).get(hold);
+      reword(desc,tr("Comments, suggestions or edits that were not sent: "+count+". Only this tab has them. Open the document again with the same account to go on, or save a copy.",
+        "تعليقات أو اقتراحات أو تعديلات لم تُرسل: "+count+". لا توجد إلا في علامة التبويب هذه. افتح المستند من جديد بالحساب نفسه للمتابعة، أو احفظ نسخة."));
+      if(!region.isConnected) heldBox.append(region);
+    }
+  }
+  function heldCard(hold) {
+    const region=el("section",null,"recovery-prompt"), name=tr("Unsent work in this tab","عمل لم يُرسل في علامة التبويب هذه");
+    const desc=el("p",null,"recovery-desc"), actions=el("div",null,"recovery-actions"), buttons=el("div",null,"recovery-btns"), result=el("output");
+    region.setAttribute("role","region");
+    region.setAttribute("aria-label",name);
+    result.setAttribute("role","status");
+    let busy=false;
+    const attempt=fn=>async()=>{
+      if(busy) return;
+      busy=true;
+      result.textContent="";
+      delete result.dataset.state;
+      try { await fn(); }
+      catch(error) {
+        result.dataset.state="error";
+        result.textContent=error.name==="AbortError"?tr("Nothing was saved.","لم يُحفظ شيء."):wrong(error.message);
+      }
+      finally { busy=false; }
+    };
+    let confirmCopy;
+    const save=action(tr("Save a separate copy","حفظ نسخة مستقلة"),attempt(async()=>{
+      // Only for whoever wrote it, and only while they may open the document.
+      const info=await roomInfo(hold.room).catch(error=>{ throw Error(["401","403","404"].includes(error.message)?"owner":error.message); });
+      if(info.actor!==hold.actor) throw Error("owner");
+      const items=stuck(hold);
+      const text=new TextEncoder().encode(JSON.stringify({app:info.app,pending:items.map(intended)}));
+      const suggestedName="unsent-"+info.app+".json";
+      if(await deliver(await window.showSaveFilePicker?.({suggestedName}),suggestedName,text)) return drop(hold,items);
+      result.dataset.state="warning";
+      result.textContent=tr("Download offered","التنزيل متاح");
+      confirmCopy?.remove();
+      confirmCopy=action(tr("I have the copy","لديّ النسخة"),()=>drop(hold,items));
+      buttons.append(confirmCopy);
+      confirmCopy.focus();
+    }));
+    save.className="btn btn-primary";
+    buttons.append(discarding(region,()=>busy,()=>drop(hold,stuck(hold))),save);
+    actions.append(buttons);
+    region.append(el("h3",name,"recovery-title-group"),desc,actions,result);
+    return {region,desc};
   }
   function recover(branch) {
     const owner=session, {branchId,entries,reason}=branch;
@@ -368,19 +456,7 @@ export function mount({loro,wasm,recovery},launch) {
       save.focus();
     }));
     for(const button of [open,save]) button.className="btn btn-primary";
-    const discard=action(tr("Discard","تجاهل"),()=>{
-      if(busy) return;
-      const dialog=el("dialog",null,"recovery-confirm"), question=el("h3",tr("Discard these edits?","هل تريد تجاهل هذه التعديلات؟"));
-      question.id="recovery-question";
-      dialog.setAttribute("aria-labelledby",question.id);
-      dialog.append(question,action(tr("Cancel","إلغاء"),()=>dialog.close()),action(discard.textContent,attempt(async()=>{
-        dialog.close();
-        await finish(false);
-      })));
-      dialog.onclose=()=>{ dialog.remove(); if(discard.isConnected) discard.focus(); };
-      region.append(dialog);
-      dialog.showModal();
-    });
+    const discard=discarding(region,()=>busy,attempt(()=>finish(false)));
     if(!shown) content.replaceChildren();
     buttons.append(discard,shown?save:open);
     actions.append(meta,buttons);
@@ -427,29 +503,112 @@ export function mount({loro,wasm,recovery},launch) {
   change.hidden=true;
   suggest.type="checkbox";
   choice.append(suggest,tr("Suggest other words","اقتراح كلمات أخرى"));
-  let offeredWords="";
-  suggest.onchange=()=>{ change.hidden=!suggest.checked; if(suggest.checked) change.value=offeredWords=quote(session.at); };
-  const send=run(async()=>{
-    const {at}=session, text=fresh.value.trim();
-    if(!at || !text) return fresh.focus();
-    await session.note({kind:"comment",anchor:at,text,...suggest.checked && {suggestion:change.value}});
-    fresh.value=change.value="";
+  // `offeredWords` is what a suggestion began with. `spot` is the text that it is about, and what
+  // the whole of it was: it stays when the selection goes, and the words may have moved since.
+  let offeredWords="", spot=null;
+  const suggesting=()=>change.value!==offeredWords && (suggest.checked || !!change.value);
+  function forget() {
+    change.value=offeredWords="";
     change.hidden=!(suggest.checked=false);
+    spot=null;
+  }
+  suggest.onchange=()=>{
+    change.hidden=!suggest.checked;
+    if(suggest.checked && !suggesting()) change.value=offeredWords=quote(session.at);
+  };
+  const send=run(async()=>{
+    const raw=fresh.value, text=raw.trim(), suggestion=suggest.checked?change.value:undefined;
+    if(!text) return fresh.focus();
+    const at=suggestion===undefined?session.at:spot?.at;
+    // Never without the suggestion, and never about other words than those that were meant.
+    if(suggestion!==undefined && (!at || ctx.node(at.target)?.text!==spot.words)) throw Error("place");
+    if(!at) return fresh.focus();
+    await session.note({kind:"comment",anchor:at,text,...suggestion!==undefined && {suggestion}});
+    if(fresh.value===raw) fresh.value="";
+    if(suggestion!==undefined && change.value===suggestion){ forget(); about(); }
   });
   const add=action(tr("Comment","تعليق"),send);
   fresh.onkeydown=event=>{ if(event.key==="Enter" && !event.isComposing) send(); };
   const freshBox=mentionable(fresh,reachable);
   function about() {
     const at=session.at, node=at && ctx.node(at.target);
-    place.textContent=node?tr("About: ","حول: ")+quote(at):tr("Select something to comment on it.","حدّد شيئًا للتعليق عليه.");
-    // Other words need words that they can stand in for.
-    const words=!!node && at.end>at.start;
-    choice.hidden=!words;
-    if(!words) change.hidden=!(suggest.checked=false);
+    // Other words need words that they can stand in for. A suggestion that somebody wrote keeps
+    // those that it was written for, until others are selected.
+    const words=!!node && at.end>at.start, written=suggesting();
+    if(words) spot={at:{target:at.target,start:at.start,end:at.end},words:node.text};
+    else if(!written) forget();
+    if(words && suggest.checked && !written) change.value=offeredWords=quote(at);
+    const meant=written && !words?spot?.at:node && at;
+    place.textContent=meant?tr("About: ","حول: ")+quote(meant):tr("Select something to comment on it.","حدّد شيئًا للتعليق عليه.");
+    choice.hidden=!words && !written;
+    change.hidden=!suggest.checked;
+  }
+  // ---- What is being written ----
+  // `writer` is who the fields belong to. Replies wait in `replies` until their thread is shown.
+  let writer=null, replies=new Map();
+  const answerOf=({reply})=>reply.querySelector("input,textarea");
+  /** Out of the fields, into the memory that belongs to this writer alone. */
+  function stash() {
+    const texts=new Map(replies);
+    for(const [id,entry] of entries) if(answerOf(entry).value.trim()) texts.set(id,answerOf(entry).value);
+    if(writer) {
+      if(fresh.value.trim() || suggesting()) writer.drafts.push({kind:"comment",text:fresh.value,
+        ...suggesting() && {suggestion:change.value,...spot && {anchor:spot.at,words:spot.words}}});
+      for(const [id,text] of texts) writer.drafts.push({kind:"reply",thread:id,text});
+    }
+    entries.clear();
+    replies=new Map();
+    fresh.value="";
+    forget();
+    place.textContent="";
+  }
+  /** Back into the fields. What finds no free field stays where it is. */
+  function unstash() {
+    writer.drafts=writer.drafts.filter(draft=>!putBack(draft));
+  }
+  function putBack({kind,text="",thread:id,suggestion,anchor,words}) {
+    if(kind==="reply") {
+      const entry=entries.get(id);
+      if(entry?answerOf(entry).value.trim():replies.has(id)) return false;
+      if(entry) answerOf(entry).value=text; else replies.set(id,text);
+      return true;
+    }
+    if(kind!=="comment" || fresh.value.trim() || suggestion!==undefined && suggesting()) return false;
+    fresh.value=text;
+    if(suggestion!==undefined) {
+      change.value=suggestion;
+      offeredWords=null;
+      suggest.checked=true;
+      // Without the words that it is about, they have to be selected again.
+      spot=anchor && words!==undefined?{at:anchor,words}:null;
+    }
+    return true;
+  }
+  function handOver(next) {
+    if(writer===next) return;
+    stash();
+    writer=next;
+    if(writer) unstash();
+  }
+  /** The server did not take it, and will not take it again as it is. */
+  function returned(notes) {
+    // Somebody who only watches has no fields.
+    const watching=session.role==="viewer";
+    for(const item of notes) if((watching || !putBack(item.note)) && item.note.text) writer.refused.set(item.note.id,{note:item.note});
+    if(session.view && !session.over) about();
+    shelve();
   }
   /** What one keeps while it is there: somebody may be writing the reply or pressing a button. */
   function thread(id) {
-    const reply=input(tr("Write a reply","اكتب ردًا")), answer=run(async()=>{ const text=reply.value.trim(); if(!text) return; reply.value=""; await session.note({kind:"reply",thread:id,text}); });
+    const reply=input(tr("Write a reply","اكتب ردًا")), answer=run(async()=>{
+      const raw=reply.value, text=raw.trim();
+      if(!text) return;
+      reply.value="";
+      try { await session.note({kind:"reply",thread:id,text}); }
+      catch(error) { reply.value||=raw; throw error; }
+    });
+    reply.value=replies.get(id)??"";
+    replies.delete(id);
     reply.onkeydown=event=>{ if(event.key==="Enter" && !event.isComposing) answer(); };
     const entry={node:el("article"),reply:mentionable(reply,reachable),jump:action("",()=>shown?.show(entry.item.anchor)),answer:action(tr("Reply","رد"),answer),
       accept:action(tr("Accept","قبول"),run(()=>session.accept(entry.item))),
@@ -505,12 +664,18 @@ export function mount({loro,wasm,recovery},launch) {
     check();
     if(branch) {
       // A pending comment or an update that could not be replayed is absent from the projection.
-      const pending=branch.entries.filter(item=>item.note || !item.fresh || !current).map(({note,op})=>note??JSON.parse(new TextDecoder().decode(op.intent)));
+      const pending=branch.entries.filter(item=>item.note || !item.fresh || !current).map(intended);
       if(pending.length || !text) {
         const copy=text?JSON.parse(new TextDecoder().decode(text)):{app:room.app};
         text=new TextEncoder().encode(JSON.stringify({...copy,pending}));
       }
     }
+    return deliver(fileHandle,suggestedName,text);
+  }
+  /** What somebody did, as it can be read in a file. */
+  const intended=item=>item.op?JSON.parse(new TextDecoder().decode(item.op.intent)):item.note??item;
+  /** True if the file is known to be there, with just these bytes. */
+  async function deliver(fileHandle,suggestedName,text) {
     if(!fileHandle) {
       const link=el("a");
       Object.assign(link,{href:URL.createObjectURL(new Blob([text])),download:suggestedName});
@@ -723,44 +888,50 @@ export function mount({loro,wasm,recovery},launch) {
     freeze,
     status:({value,reason,branch})=>{
       state(value,reason,branch);
+      shelve();
       if(value==="saved"){ if(!known.told){ known.told=true; calls.refresh(); } cells.soon(); }
     },
     people:present,
     role() {
       title.textContent={nosos:"Nosos",jadawel:"Jadawel",shara2e7:"Shara2e7",rosoom:"Rosoom",wathaeq:"Wathaeq"}[session.app];
+      if(session.role==="viewer" && !session.waiting) stash(); else if(writer.drafts.length) unstash();
       say(session.waiting?tr("100 people are editing. You can watch until a place opens.","يحرّر ١٠٠ شخص الآن. يمكنك المشاهدة حتى يتاح مكان."):"");
       if(shown){ shown.role(); shown.sourceRole?.(); discuss(); }
       describeRoom();
       manage();
       signed(!!session.account);
+      shelve();
       cells.draw();
     },
     /** What became of the edits of somebody who was refused. Nothing to say if it was a revocation. */
-    ended({why,kept:safe,lost}) {
+    ended({why,kept:safe,lost,notes}) {
       kept=true;
       void vacate();
-      if(!why) return;
+      // Whoever may still comment sends these with the next visit.
+      for(const {note,actor} of notes) writer.pending.set(note.id,{note,actor});
+      handOver(null);
+      shelve();
+      if(!why) {
+        if(lost) say(tr("Your access ended. Changes that were not sent and are deleted now: "+lost+".","انتهت صلاحيتك. تغييرات لم تُرسل وحُذفت الآن: "+lost+"."));
+        return;
+      }
       signed(why!=="out");
       signin.hidden=false;
       status.textContent=tr("Closed","مغلق");
       launch.textContent=label()+" · "+status.textContent;
-      const texts=lost.flatMap(({note})=>note?.text?[note.text]:[]), words=[tr(...{
+      if(why==="other") conceal();
+      const words=[tr(...{
+        stale:["The connection belonged to an earlier sign-in.","كان الاتصال تابعًا لتسجيل دخول سابق."],
+        reduced:["You can no longer edit this document. Edits that were not sent are deleted.","لم يعد بإمكانك تعديل هذا المستند. حُذفت التعديلات التي لم تُرسل."],
         out:["You are signed out.","سُجّل خروجك."],
         other:["Another account is signed in now.","سُجّل الدخول الآن بحساب آخر."],
         unknown:["Your access could not be checked.","تعذّر التحقق من صلاحيتك."]}[why])];
       if(safe) words.push(tr("Your unsent edits are kept on this device, encrypted. Open the document again with the same account to restore them.",
         "تعديلاتك التي لم تُرسل محفوظة على هذا الجهاز ومشفّرة. افتح المستند من جديد بالحساب نفسه لاستعادتها."));
-      if(lost.some(({op})=>op)) words.push(tr("Some of your last edits could not be stored. Copy them from this page before you close it.",
-        "تعذّر تخزين بعض تعديلاتك الأخيرة. انسخها من هذه الصفحة قبل إغلاقها."));
-      if(texts.length) {
-        // Back in the field, so that it can be sent from here later.
-        if(!fresh.value) fresh.value=texts[0];
-        words.push(tr("These comments were not sent. Copy them before you close this page:","لم تُرسل هذه التعليقات. انسخها قبل إغلاق هذه الصفحة:"),...texts.map(text=>el("q",text)));
-      }
       again(session.id,...words);
     },
     refused({note,status}) {
-      if(note.text && !fresh.value) fresh.value=note.text;
+      returned([{note}]);
       say(tr(...status===409?["The text changed meanwhile. Select it again.","تغيّر النص في هذه الأثناء. حدّده من جديد."]:["This comment was not accepted.","لم يُقبل هذا التعليق."]));
     },
     mention:()=>void calls.refresh(),
@@ -769,8 +940,24 @@ export function mount({loro,wasm,recovery},launch) {
       equip();
       if(!session.history) past?.close();
     },
-    unsent:({count})=>say(tr(count+" changes were not sent: you can no longer edit this document.","لم يُرسل "+count+" من التغييرات: لم يعد بإمكانك تعديل هذا المستند.")),
+    unsent({count,notes=[]}) {
+      returned(notes);
+      if(count) say(tr(count+" changes were not sent: you can no longer edit this document.","لم يُرسل "+count+" من التغييرات: لم يعد بإمكانك تعديل هذا المستند."));
+    },
   };
+  /** Another account is here now. What the one before had on the screen is not for it. */
+  function conceal() {
+    shown=last=company=null;
+    known={at:0};
+    title.textContent=label();
+    content.replaceChildren();
+  }
+  window.addEventListener("focus",async()=>{
+    const room=session;
+    if(room?.status!=="revoked" || !room.subject) return;
+    const now=await whoami();
+    if(room===session && now && now!==room.subject) conceal();
+  });
   // Every tab with a room shares this lock, from before it asks for the room and for as long as it
   // may have something to lose. Whoever signs out needs it alone, until the server has answered.
   const ROOM="live-room";
@@ -781,10 +968,11 @@ export function mount({loro,wasm,recovery},launch) {
     const mine=occupied={}, signal=AbortSignal.timeout(75000);
     mine.ready=new Promise((ready,fail)=>{
       mine.done=(async()=>navigator.locks.request(ROOM,{mode:"shared",signal},()=>new Promise(free=>{ mine.free=free; ready(); })))().catch(()=>{
-        // Without locks documents open as before. It is signing out that is refused then.
-        if(!signal.aborted || mine.free) return ready();
+        // Without locks documents open as before: then no tab of this browser can sign out. If
+        // there are locks and this one was refused, another tab could, and would not see this one.
+        if(!navigator.locks) return ready();
         if(occupied===mine) occupied=null;
-        fail(Error("leaving"));
+        fail(Error(signal.aborted?"leaving":"lock"));
       });
     });
     return mine.ready;
@@ -828,23 +1016,19 @@ export function mount({loro,wasm,recovery},launch) {
     before??=whoami();
     info??=await roomInfo(id);
     let store;
-    const refresh=({role,waiting,actor},current)=>edits(role) || waiting?provision(id,actor,current):projectionJournal();
+    const refresh=({role,waiting,actor},current)=>edits(role) || waiting?provision(id,actor,current):projectionJournal(id,actor);
     try { store=await refresh(info); }
     catch(error) {
       if(["401","403"].includes(error.message)) throw error;
-      say(tr(...WRONG.journal)); return;
+      throw Error("journal");
     }
-    if(edits(info.role) || info.waiting) void before.then(subject=>own(id,subject));
+    // The rows belong to an account only if it was there before and after they were set up.
+    if(store.generation) void before.then(async subject=>{ if(subject && subject===await whoami()) await bind(id,store,subject); });
+    handOver(held(id,info.actor));
     shown=last=paused=null;
     known={at:0};
     company=null;
-    const mine=session=new Session({id,journal:store,refresh,load,request,async lapsed() {
-      const was=await before;
-      // Somebody without an account cannot have lost it.
-      if(was===null && !mine.account) return "";
-      const now=await whoami();
-      return now===null?"out":now===undefined || !was?"unknown":now===was?"":"other";
-    },emit:event=>{ if(mine===session) heard[event.kind](event); },
+    const mine=session=new Session({id,journal:store,refresh,load,request,lapsed:()=>verdict(mine,before),emit:event=>{ if(mine===session) heard[event.kind](event); },
       open:(path,protocol)=>new WebSocket(location.origin.replace(/^http/,"ws")+path,protocol),later:(fn,ms)=>setTimeout(fn,ms)});
     // Only who belongs to an organization has one, and only its admins may read its log.
     api("/v1/live/organization").then(found=>{ if(mine!==session) return; company=found.handle?found:null; equip(); }).catch(()=>{});
@@ -854,23 +1038,52 @@ export function mount({loro,wasm,recovery},launch) {
     state("pending");
     await session.start(info);
   });
-  /** What is on the screen stays there to be read. The way back first asks who is signed in. */
+  /** What a refusal meant. A connection may be older than the sign-in that this browser has now, so
+      only the server's answer of this moment, to the same account, makes it a revocation. */
+  async function verdict(mine,before) {
+    const was=await before, now=await whoami(), {generation}=mine.journal;
+    mine.subject=was;
+    // Somebody without an account has nothing here that they could lose.
+    if(was===null && !mine.account) return "";
+    if(now===null) return "out";
+    if(was && now && was!==now) return "other";
+    try {
+      const info=await roomInfo(mine.id);
+      if(info.actor!==mine.actor) return "other";
+      if(!generation) return "stale";
+      if(!edits(info.role) && !info.waiting) return "reduced";
+      // Another grant: the one that these edits were made under has ended.
+      const current=await generationOf(mine.id,mine.actor).catch(()=>null);
+      return current===null?"unknown":current===generation?"stale":"";
+    } catch(error) {
+      if(!["403","404"].includes(error.message) || !was) return "unknown";
+      // The refusal counts only if nobody signed out meanwhile.
+      return await whoami()===was?"":"unknown";
+    }
+  }
+  /** What is on the screen stays there to be read. The way back first asks who is signed in, and
+      the words stay until it is open. */
   function again(id,...words) {
-    say(...words,signin,action(tr("Open the document again","فتح المستند من جديد"),run(()=>inside(async()=>{
-      if(await whoami()===null) {
-        signed(false);
-        return again(id,wrong("401"));
-      }
-      try { await join(id); } catch(error) { again(id,wrong(error.message)); }
-    }))));
+    let busy=false;
+    say(...words,signin,action(tr("Open the document again","فتح المستند من جديد"),async()=>{
+      if(busy || leaving) return;
+      busy=true;
+      try {
+        await inside(async()=>{
+          if(await whoami()===null) throw Error("401");
+          await join(id);
+        });
+      } catch(error) {
+        if(error.message==="401") signed(false);
+        again(id,wrong(error.message));
+      } finally { busy=false; }
+    }));
   }
   /** What was typed for the discussion and not sent. The words that a suggestion starts with are not. */
-  const drafts=()=>[freshBox,...[...entries.values()].map(({reply})=>reply)].map(box=>box.querySelector("input,textarea")).concat(change)
-    .filter(field=>field.value.trim() && (field!==change || field.value!==offeredWords));
+  const drafts=()=>[fresh,...[...entries.values()].map(answerOf)].filter(field=>field.value.trim()).concat(suggesting()?[change]:[]);
   window.addEventListener("online",()=>session?.wake());
-  // Edits wait on this device and come back. Comments of people who may not edit wait in this page only.
-  const waits=()=>session && !session.over && (session.unsaved || session.outbox.length && !session.journal.generation);
-  window.addEventListener("beforeunload",event=>{ if(!kept || waits() || drafts().length){ event.preventDefault(); event.returnValue=true; } });
+  // Edits wait on this device and come back. What only this page has does not.
+  window.addEventListener("beforeunload",event=>{ if(!kept || session?.unsaved && !session.over || holding() || drafts().length || replies.size){ event.preventDefault(); event.returnValue=true; } });
 
   // ---- Signing out ----
   /** Why signing out has to wait, or nothing. An edit that was not sent would be left behind. */
@@ -878,6 +1091,7 @@ export function mount({loro,wasm,recovery},launch) {
     if(opening) return "opening";
     if(!kept) return "copy";
     if(!session || session.over) return;
+    if(writer?.refused.size) return "copy";
     if(session.unsaved || session.outbox.length) return "unsent";
     if(drafts().some(field=>comments.contains(field))) return "draft";
   }
@@ -893,12 +1107,11 @@ export function mount({loro,wasm,recovery},launch) {
     if(why==="draft") {
       const field=drafts().find(field=>comments.contains(field));
       selectTab(tabs.firstChild);
-      // A suggestion stays when its words are no longer selected. It has to be seen to be judged.
-      if(field===change) change.hidden=false;
+      // It has to be seen to be judged, and it is part of the comment again.
+      if(field===change){ suggest.checked=true; about(); }
       field.focus();
       more.push(action(tr("Discard this text","تجاهل هذا النص"),()=>{
-        field.value="";
-        if(field===change) change.hidden=!(suggest.checked=false);
+        if(field===change){ forget(); about(); } else field.value="";
         say();
         signOutTool.focus();
       }));
@@ -953,6 +1166,7 @@ export function mount({loro,wasm,recovery},launch) {
       const words=wrong(end==="in" || end==="unsure"?"signout":end);
       if(!live) return ()=>paused?again(paused,words):say(words);
       return async()=>{
+        say(words);
         try { await join(back); } catch { /* Said below, with the way back. */ }
         if(session===room) again(back,words); else say(words);
       };
@@ -961,8 +1175,8 @@ export function mount({loro,wasm,recovery},launch) {
     session=shown=last=company=paused=null;
     known={at:0};
     marked=[];
-    entries.clear();
-    fresh.value=change.value="";
+    handOver(null);
+    shelve();
     if(room) history.replaceState(null,"",location.pathname+location.search);
     status.textContent="";
     delete status.dataset.state;

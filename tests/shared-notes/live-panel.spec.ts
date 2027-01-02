@@ -875,12 +875,14 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(alice);
   });
 
-  for(const how of ["missing","rejected"]) await t.test("nobody signs out when the locks between tabs are "+how,{timeout:60000},async t=>{
+  for(const how of ["missing","query","exclusive"]) await t.test("nobody signs out when the locks between tabs fail: "+how,{timeout:60000},async t=>{
     const {server,share,well}=await setup(t,browser);
     const {page,id}=await share("nosos",fixture("Loom Yard.docx"));
     await page.addInitScript(how=>{
       if(how==="missing") return void Object.defineProperty(Navigator.prototype,"locks",{configurable:true,value:undefined});
-      LockManager.prototype.request=LockManager.prototype.query=()=>Promise.reject(new DOMException("refused","SecurityError"));
+      const refused=()=>Promise.reject(new DOMException("refused","SecurityError")), proto=LockManager.prototype as any, request=proto.request;
+      if(how==="query") proto.query=refused;
+      else proto.request=function(name:string,...rest:any[]){ return name==="live-room" && rest[0]?.mode!=="shared"?refused():request.call(this,name,...rest); };
     },how);
     let asked=0;
     page.on("request",req=>{ if(req.url().endsWith("/v1/live/logout")) asked++; });
@@ -889,12 +891,209 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await button(page,"Sign out").click();
     await page.locator(".live-message").filter({hasText:"You are still signed in. Update the browser, then sign out."}).waitFor();
     assert.equal(asked,0);
+    await saved(page);
     await fields(page).first().fill("still open");
     assert.equal((await same(server,id,[page]))[0],"still open");
     await well(page);
   });
 
-  await t.test("comments that only this tab has are sent, saved or discarded before signing out",{timeout:90000},async t=>{
+  for(const lang of ["en","ar"]) await t.test("a tab that other tabs cannot see opens nothing, in "+lang,{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("nosos",fixture("Loom Yard.docx"));
+    await first.close();
+    const page=await person("alice",lang);
+    await page.addInitScript(()=>{
+      const proto=LockManager.prototype as any, request=proto.request;
+      (globalThis as any).refuse=true;
+      proto.request=function(name:string,...rest:any[]){
+        return name==="live-room" && (globalThis as any).refuse?Promise.reject(new DOMException("refused","SecurityError")):request.call(this,name,...rest);
+      };
+    });
+    const asked:string[]=[];
+    page.on("request",req=>{ if(req.url().endsWith("/room")) asked.push(req.url()); });
+    await page.goto(server.origin+"/"+lang+"/nosos?again#live/"+id);
+    await page.locator(".live-message").filter({hasText:ar?"تعذّر على علامة التبويب هذه حجز مكان":"could not reserve a place for the document"}).waitFor();
+    assert.deepEqual(asked,[]);
+    assert.equal(await fields(page).count(),0);
+    await page.evaluate(()=>{ (globalThis as any).refuse=false; });
+    await button(page,ar?"إعادة المحاولة":"Try again").click();
+    await saved(page);
+    await well(page);
+  });
+
+  for(const lang of ["en","ar"]) for(const how of ["fails","stalls"]) await t.test("a refused sign-out offers the way back when opening again "+how+", in "+lang,{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("nosos",fixture("Loom Yard.docx"));
+    await first.close();
+    const page=await person("alice",lang,"nosos","#live/"+id), room="**/v1/live/*/room";
+    await saved(page);
+    const back=button(page,ar?"فتح المستند من جديد":"Open the document again"), message=page.locator(".live-message");
+    // A server that does not answer is given up on sooner here.
+    await page.evaluate(()=>{ const real=AbortSignal.timeout.bind(AbortSignal); AbortSignal.timeout=ms=>real(Math.min(ms,2000)); });
+    await page.route("**/v1/live/logout",route=>route.fulfill({status:403,json:{error:"denied"}}),{times:1});
+    let asked=0;
+    await page.route(room,route=>{ asked++; return how==="fails"?route.abort():undefined; });
+    await button(page,ar?"تسجيل الخروج":"Sign out").click();
+    await message.filter({hasText:ar?"ربما لا تزال مسجّل الدخول.":"You may still be signed in."}).waitFor();
+    await back.waitFor();
+    assert.equal(asked,1);
+    assert.equal(await page.locator("dialog .live-content").evaluate((el:HTMLElement)=>el.inert),false);
+    assert.equal(await fields(page).first().getAttribute("readonly"),"");
+    // The way back is still there after another try that fails.
+    await back.click();
+    await t.waitFor(()=>assert.equal(asked,2),{timeout:5000});
+    await message.filter({hasText:ar?"تعذّر إكمال الطلب.":"That did not work."}).waitFor();
+    await back.waitFor();
+    await page.unroute(room);
+    await back.click();
+    await saved(page);
+    await fields(page).first().fill("back again");
+    assert.equal((await same(server,id,[page]))[0],"back again");
+    await well(page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("the refusal of an older sign-in deletes nothing of another tab, in "+lang,{timeout:90000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("nosos",fixture("Loom Yard.docx"));
+    await first.close();
+    const old=await person("alice",lang,"nosos","#live/"+id);
+    await saved(old);
+    // Out and in again with the same account. Only then the second tab opens the document.
+    server.renew("alice");
+    const fresh=await old.context().newPage();
+    fresh.setDefaultTimeout(15000);
+    await fresh.goto(server.origin+"/"+lang+"/nosos#live/"+id);
+    await saved(fresh);
+    await fresh.evaluate(()=>{ WebSocket.prototype.send=()=>{}; });
+    await fields(fresh).nth(1).fill("waiting in the other tab");
+    await fresh.locator('output[data-state="local"]').waitFor();
+    const before=(await kept(fresh)).length;
+    assert.ok(before>0);
+    await fields(old).first().fill("refused in the old tab");
+    await old.locator(".live-message").filter({hasText:ar?"كان الاتصال تابعًا لتسجيل دخول سابق.":"The connection belonged to an earlier sign-in."}).waitFor();
+    assert.ok((await kept(old)).length>before,"the rows of both tabs are there");
+    await button(old,ar?"فتح المستند من جديد":"Open the document again").click();
+    await saved(old);
+    await fresh.reload();
+    const now=await same(server,id,[old,fresh]);
+    assert.deepEqual(now.slice(0,2),["refused in the old tab","waiting in the other tab"]);
+    await t.waitFor(async()=>assert.deepEqual(await kept(old),[]));
+    await well(old,fresh);
+  });
+
+  await t.test("an edit that the device could not store while access was checked is sent later",{timeout:60000},async t=>{
+    const {server,share,well}=await setup(t,browser);
+    const {page,id}=await share("nosos",fixture("Loom Yard.docx"));
+    const card=page.getByRole("region",{name:"Unsent work in this tab"});
+    await page.evaluate(()=>{
+      const add=IDBObjectStore.prototype.add, encrypt=SubtleCrypto.prototype.encrypt, state=globalThis as any;
+      const gate=new Promise<void>(resolve=>{ state.release=resolve; });
+      state.full=true;
+      IDBObjectStore.prototype.add=function(...args){
+        if(this.name==="edits" && state.full) throw new DOMException("full","QuotaExceededError");
+        return add.apply(this,args);
+      };
+      SubtleCrypto.prototype.encrypt=async function(...args){ await gate; return encrypt.apply(this,args); };
+    });
+    await fields(page).first().fill("neither stored nor sent");
+    server.signOut("alice");
+    [...server.rooms.get(id).sockets].find((s:any)=>s.who==="alice").ws.close(4003);
+    await page.locator('output[data-state="revoked"]').waitFor();
+    assert.equal(await warns(page),true);
+    await page.evaluate(()=>(globalThis as any).release());
+    await card.getByText("were not sent: 1.").waitFor();
+    assert.deepEqual(await kept(page),[]);
+    assert.equal(await warns(page),true);
+    server.signIn("alice");
+    await page.evaluate(()=>{ (globalThis as any).full=false; });
+    await button(page,"Open the document again").click();
+    assert.equal((await same(server,id,[page]))[0],"neither stored nor sent");
+    await card.waitFor({state:"detached"});
+    assert.equal(await warns(page),false);
+    await well(page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("everything that waits in the page comes back for its writer only, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    for(const name of ["dave","carol"]) server.grant(id,name,"commenter");
+    const page=await person("dave",lang,"nosos","#live/"+id);
+    await same(server,id,[alice,page]);
+    const words={comment:ar?"علّق على التحديد":"Comment on the selection",send:ar?"تعليق":"Comment",suggest:ar?"اقتراح كلمات أخرى":"Suggest other words",
+      text:ar?"النص المقترح":"Suggested text",reply:ar?"اكتب ردًا":"Write a reply",answer:ar?"رد":"Reply",open:ar?"فتح المستند من جديد":"Open the document again",
+      save:ar?"حفظ نسخة مستقلة":"Save a separate copy"};
+    const comment=page.getByPlaceholder(words.comment,{exact:true}), message=page.locator(".live-message");
+    const card=page.getByRole("region",{name:ar?"عمل لم يُرسل في علامة التبويب هذه":"Unsent work in this tab"});
+    const select=(p:Page,nth:number,end:number)=>fields(p).nth(nth).evaluate((area:HTMLTextAreaElement,end)=>{ area.focus(); area.setSelectionRange(0,end); area.dispatchEvent(new Event("select")); },end);
+    const said=(en:string,arabic:string)=>message.filter({hasText:ar?arabic:en}).waitFor();
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    await select(alice,0,4);
+    await alice.getByPlaceholder("Comment on the selection").fill("a thread");
+    await button(alice,"Comment").click();
+    await page.locator("article").getByText("a thread").waitFor();
+
+    server.offline("dave");
+    await page.locator('output[data-state="offline"]').waitFor();
+    const cleared=()=>page.waitForFunction(name=>!(document.querySelector('[placeholder="'+name+'"]') as HTMLInputElement).value,words.comment);
+    await select(page,1,4);
+    await comment.fill("canary one");
+    await button(page,words.send).click();
+    await cleared();
+    await select(page,1,4);
+    await page.getByLabel(words.suggest).check();
+    await page.getByLabel(words.text).fill("canary words");
+    await comment.fill("canary two");
+    await button(page,words.send).click();
+    await cleared();
+    await page.getByPlaceholder(words.reply).fill("canary reply");
+    await button(page,words.answer).click();
+    await comment.fill("canary draft");
+    server.signOut("dave");
+    server.online("dave");
+    await page.evaluate(()=>window.dispatchEvent(new Event("online")));
+    await said("You are signed out.","سُجّل خروجك.");
+    await card.getByText(ar?"لم تُرسل: 4.":"were not sent: 4.").waitFor();
+    assert.equal(await warns(page),true);
+    const hidden=async()=>assert.doesNotMatch(await page.locator("dialog.live-panel").evaluate(el=>el.textContent+[...el.querySelectorAll("input,textarea")].map(field=>(field as HTMLInputElement).value).join()),/canary/);
+    await hidden();
+    const denied=async()=>{
+      await card.getByRole("button",{name:words.save}).click();
+      await card.locator('output[data-state="error"]').filter({hasText:ar?"سجّل الدخول بالحساب الذي كتب هذا":"Sign in with the account that wrote this"}).waitFor();
+    };
+    await denied();
+
+    // Somebody else signs in: the page of the one before goes, and its work is neither shown nor sent.
+    await beCalled("carol");
+    await page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+    await t.waitFor(async()=>assert.equal(await fields(page).count(),0),{timeout:5000});
+    await button(page,words.open).click();
+    await saved(page);
+    assert.equal(await comment.inputValue(),"");
+    await hidden();
+    await denied();
+    assert.equal(server.stored(id).threads().length,1);
+
+    // The same account again. All of it arrives as it was written, and the draft is still a draft.
+    server.signIn("dave");
+    await beCalled("dave");
+    [...server.rooms.get(id).sockets].find((s:any)=>s.who==="carol").ws.close(4003);
+    await said("Another account is signed in now.","سُجّل الدخول الآن بحساب آخر.");
+    await button(page,words.open).click();
+    await saved(page);
+    await card.waitFor({state:"detached"});
+    const threads=server.stored(id).threads();
+    assert.equal(threads.length,3);
+    assert.deepEqual(threads.find((item:any)=>item.text==="a thread").replies.map((item:any)=>item.text),["canary reply"]);
+    assert.equal(threads.find((item:any)=>item.text==="canary one").suggestion,undefined);
+    assert.equal(threads.find((item:any)=>item.text==="canary two").suggestion,"canary words");
+    assert.equal(await comment.inputValue(),"canary draft");
+    assert.equal(await warns(page),true);
+    await comment.fill("");
+    assert.equal(await warns(page),false);
+    await well(alice,page);
+  });
+
+  await t.test("comments are sent, saved or discarded before signing out, and suggestions stay whole",{timeout:120000},async t=>{
     const {server,person,share,well}=await setup(t,browser);
     const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
     server.grant(id,"dave","commenter");
@@ -902,6 +1101,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await same(server,id,[alice,dave]);
     await allowDownloads(dave);
     const comment=dave.getByPlaceholder("Comment on the selection"), card=dave.getByRole("region",{name:"Unsent edits found"});
+    const waiting=dave.getByRole("region",{name:"Unsent work in this tab"}), suggestion=dave.getByLabel("Suggested text");
     const select=(nth:number,end:number)=>fields(dave).nth(nth).evaluate((area:HTMLTextAreaElement,end)=>{ area.focus(); area.setSelectionRange(0,end); area.dispatchEvent(new Event("select")); },end);
     const queue=async(text:string)=>{
       server.offline("dave");
@@ -926,34 +1126,66 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await saved(dave);
     assert.equal(await warns(dave),false);
 
-    // The account goes while a comment is still waiting. Nothing but this page has it.
+    // What the page kept after a sign-out can be saved by its writer, with all that belongs to it, or discarded.
+    const lose=async()=>{
+      server.signOut("dave");
+      server.online("dave");
+      await dave.evaluate(()=>window.dispatchEvent(new Event("online")));
+      await waiting.getByText("were not sent: 1.").waitFor();
+      server.signIn("dave");
+    };
     await queue("waiting words");
-    server.signOut("dave");
-    server.online("dave");
-    await dave.evaluate(()=>window.dispatchEvent(new Event("online")));
-    await message.filter({hasText:"These comments were not sent."}).locator("q").getByText("waiting words").waitFor();
-    assert.equal(await warns(dave),true);
-    server.signIn("dave");
+    await lose();
+    const [copy]=await Promise.all([dave.waitForEvent("download"),waiting.getByRole("button",{name:"Save a separate copy"}).click()]);
+    const {pending}=JSON.parse(readFileSync(await copy.path(),"utf8"));
+    assert.equal(pending.length,1);
+    assert.deepEqual([pending[0].kind,pending[0].text,pending[0].anchor.end],["comment","waiting words",4]);
+    assert.equal(await warns(dave),true,"an offered file may not be there");
+    await waiting.getByRole("button",{name:"I have the copy"}).click();
+    await waiting.waitFor({state:"detached"});
     await button(dave,"Open the document again").click();
     await saved(dave);
-    assert.equal(await comment.inputValue(),"waiting words");
-    await out.click();
-    await message.filter({hasText:"Send or clear the comment"}).waitFor();
-    assert.ok(await comment.evaluate(el=>el===document.activeElement));
-    await button(dave,"Discard this text").click();
-    assert.equal(await comment.inputValue(),"");
+    await queue("unwanted words");
+    await lose();
+    await waiting.getByRole("button",{name:"Discard"}).click();
+    await dave.getByRole("dialog",{name:"Discard these edits?"}).getByRole("button",{name:"Discard",exact:true}).click();
+    await waiting.waitFor({state:"detached"});
+    assert.equal(await warns(dave),false);
+    await button(dave,"Open the document again").click();
+    await saved(dave);
+    assert.equal(server.stored(id).threads().length,0);
 
-    // A suggestion is hidden once its words are no longer selected, and must not block unseen.
-    const suggestion=dave.getByLabel("Suggested text");
+    // A suggestion stays with its words when they are no longer selected, and goes with the comment.
     await select(1,4);
     await dave.getByLabel("Suggest other words").check();
     await suggestion.fill("other words");
     await select(1,0);
-    await suggestion.waitFor({state:"hidden"});
+    assert.ok(await suggestion.isVisible());
     await out.click();
     await message.filter({hasText:"Send or clear the comment"}).waitFor();
-    assert.equal(await suggestion.inputValue(),"other words");
     assert.ok(await suggestion.evaluate(el=>el===document.activeElement));
+    await comment.fill("with a reason");
+    await button(dave,"Comment").click();
+    await alice.locator("article").getByText("Suggested: other words").waitFor();
+    await suggestion.waitFor({state:"hidden"});
+    const [thread]=server.stored(id).threads();
+    assert.deepEqual([thread.text,thread.suggestion,thread.anchor.start,thread.anchor.end],["with a reason","other words",0,4]);
+
+    // The words changed meanwhile: it is not sent about others, and nothing of it is lost.
+    await select(0,4);
+    await dave.getByLabel("Suggest other words").check();
+    await suggestion.fill("more words");
+    await select(0,0);
+    await fields(alice).first().fill("Alice changed this");
+    await same(server,id,[alice,dave]);
+    await comment.fill("still about it");
+    await button(dave,"Comment").click();
+    await message.filter({hasText:"Select the words that your suggestion replaces"}).waitFor();
+    assert.deepEqual([await comment.inputValue(),await suggestion.inputValue()],["still about it","more words"]);
+    assert.equal(server.stored(id).threads().length,1);
+    await comment.fill("");
+    await out.click();
+    await message.filter({hasText:"Send or clear the comment"}).waitFor();
     await button(dave,"Discard this text").click();
     await suggestion.waitFor({state:"hidden"});
     assert.ok(await out.evaluate(el=>el===document.activeElement));

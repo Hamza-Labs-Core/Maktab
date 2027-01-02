@@ -30,8 +30,8 @@ async function device(db) {
 // A tab can count or purge its own rows after a refused room request. This
 // opaque index name is not sufficient to decrypt them.
 export async function previous(room) {
-  const name=sessionStorage.getItem("maktab-live-index-"+room);
-  if(name) return local(await database(),room,name);
+  const index=indexed(room);
+  if(index) return local(await database(),room,index.name);
   const old=sessionStorage.getItem("maktab-live-"+room);
   if(old) return journal(room,new Uint8Array(JSON.parse(old)));
 }
@@ -135,17 +135,79 @@ function local(db,room,name,key) {
 const identity=item=>item.op?.op_id??item.note?.id;
 const indexName=room=>"maktab-live-index-"+room;
 const options={credentials:"same-origin",cache:"no-store",redirect:"error"};
-// Whose rows a tab left behind, as a digest. Another account that is refused must not purge them.
-const ownerName=room=>"maktab-live-owner-"+room;
-const ownerMark=(room,subject)=>digest(encoder.encode(JSON.stringify([room,subject])));
-export async function own(room,subject) {
+// Which rows this tab wrote last, and as whom: one entry, so that the two cannot come apart. The
+// account is a digest over exactly these rows. One that is refused may purge only its own.
+function indexed(room) {
+  const raw=sessionStorage.getItem(indexName(room));
+  if(!raw) return null;
+  try { const index=JSON.parse(raw); if(typeof index?.name==="string") return index; } catch { /* Older tabs kept the name alone. */ }
+  return {name:raw};
+}
+const ownerMark=(room,{name,actor},subject)=>digest(encoder.encode(JSON.stringify([room,name,actor,subject])));
+/** `subject` was signed in before and after this journal was provisioned. */
+export async function bind(room,{name,actor},subject) {
   try {
-    if(subject) sessionStorage.setItem(ownerName(room),await ownerMark(room,subject));
-    else sessionStorage.removeItem(ownerName(room));
+    const owner=await ownerMark(room,{name,actor},subject), index=indexed(room);
+    if(index?.name===name && index.actor===actor) sessionStorage.setItem(indexName(room),JSON.stringify({name,actor,owner}));
   } catch { /* Without the mark the rows stay, encrypted. */ }
 }
 export async function owns(room,subject) {
-  try { return sessionStorage.getItem(ownerName(room))===await ownerMark(room,subject); } catch { return false; }
+  try {
+    const index=indexed(room);
+    return !!index?.owner && index.owner===await ownerMark(room,index,subject);
+  } catch { return false; }
+}
+
+// What only this page has, for each writer of each document: comments of people who may not edit,
+// and what the device could not store. It outlives a session, so that the same writer can send it
+// later. Nobody else is shown it. `refused` and `drafts` are never sent on their own.
+const pages=new Map();
+export function held(room,actor) {
+  const key=JSON.stringify([room,actor]);
+  if(!pages.has(key)) pages.set(key,{room,actor,generation:undefined,pending:new Map(),refused:new Map(),drafts:[]});
+  return pages.get(key);
+}
+export const holds=()=>[...pages.values()];
+export const holding=()=>holds().some(({pending,refused,drafts})=>pending.size || refused.size || drafts.length);
+/** An edit builds on those that the same writer made before it. */
+function place(rows,item) {
+  const {op}=item.value, at=op?rows.findIndex(({value})=>value.op?.peer===op.peer && value.op.counter>op.counter):-1;
+  rows.splice(at<0?rows.length:at,0,item);
+}
+/** The journal on this device, together with what it could not take. */
+async function together(store,hold) {
+  if(hold.generation!==undefined && hold.generation!==store.generation) {
+    // Written under a right that has ended since. It is not replayed into the new one.
+    for(const [id,value] of hold.pending) hold.refused.set(id,value);
+    hold.pending.clear();
+  }
+  hold.generation=store.generation;
+  if(hold.pending.size) {
+    const known=[...(await store.list()).map(({value})=>value),...(await store.listBranches()).flatMap(({entries})=>entries)];
+    for(const value of known) hold.pending.delete(identity(value));
+  }
+  return {
+    ...store,
+    async list() {
+      const rows=await store.list();
+      for(const [key,value] of hold.pending) place(rows,{key,value});
+      return rows;
+    },
+    hold(items){ for(const {key,fresh,sent,...value} of items) hold.pending.set(identity(value),value); },
+    async remove(key){ if(!hold.pending.delete(key)) await store.remove(key); },
+    async sealBranch(branch) {
+      await store.sealBranch(branch);
+      for(const {key} of branch.entries) hold.pending.delete(key);
+    },
+    async deleteBranch(id,entries=[]) {
+      await store.deleteBranch(id,entries);
+      for(const {key} of entries) hold.pending.delete(key);
+    },
+    async clear(options) {
+      hold.pending.clear();
+      await store.clear(options);
+    },
+  };
 }
 
 // A v3 tab may still hold its old seed. Re-encrypt matching rows before
@@ -171,13 +233,19 @@ async function migrate(room,actor,store) {
   } finally { old.close(); }
 }
 
-/** One authenticated account on one device. Neither input alone opens a draft. */
-export async function provision(room,actor,current) {
-  const path="/v1/live/"+room+"/recovery";
-  const response=await fetch(path+"/key",{...options,method:"POST",signal:AbortSignal.timeout(20000)});
+/** What the server gives whoever may edit now. */
+async function envelopeOf(room,actor) {
+  const response=await fetch("/v1/live/"+room+"/recovery/key",{...options,method:"POST",signal:AbortSignal.timeout(20000)});
   if(!response.ok) throw Error(String(response.status));
   const envelope=await response.json();
   if(envelope.actor!==actor) throw Error("403");
+  return envelope;
+}
+/** The number of the grant that this account has now. Another one is another right. */
+export const generationOf=async(room,actor)=>(await envelopeOf(room,actor)).generation;
+/** One authenticated account on one device. Neither input alone opens a draft. */
+export async function provision(room,actor,current) {
+  const path="/v1/live/"+room+"/recovery", envelope=await envelopeOf(room,actor);
   const {generation,material}=envelope;
   if(current?.generation) {
     if(current.generation!==generation) throw Error("403");
@@ -190,20 +258,20 @@ export async function provision(room,actor,current) {
     root.key,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
   const name=await digest(info), store=local(db,room,name,key);
   await migrate(room,actor,store);
-  try { sessionStorage.setItem(indexName(room),name); } catch { /* Optional sign-in hint only. */ }
-  return checkpoints(store,path,generation,name,actor);
+  try { if(indexed(room)?.name!==name) sessionStorage.setItem(indexName(room),JSON.stringify({name,actor})); } catch { /* Optional sign-in hint only. */ }
+  return together(await checkpoints(store,path,generation,name,actor),held(room,actor));
 }
 
 // Projections have no right to the writer's key. Comments can queue in the
 // open page, without leaving a readable copy for another account.
-export function projectionJournal() {
-  const pending=new Map();
+export function projectionJournal(room,actor) {
+  const {pending}=held(room,actor);
   return {
-    async list(){ return []; },
+    async list(){ return [...pending].map(([key,value])=>({key,value})); },
     async add(value){ const id=identity(value); pending.set(id,value); return id; },
     async remove(id){ pending.delete(id); },
     async clear(){ pending.clear(); },
-    async deleteBranch(){ pending.clear(); },
+    async deleteBranch(_,entries=[]){ for(const {key} of entries) pending.delete(key); },
   };
 }
 
@@ -293,7 +361,7 @@ async function checkpoints(store,path,generation,name,actor) {
     // A missing checkpoint service must not strand verified local rows.
   }
   return {
-    ...store,generation,schedule,
+    ...store,generation,schedule,name,actor,
     async add(value){ const id=await store.add(value); schedule(); return id; },
     async remove(id){ await store.remove(id); schedule(); },
     async sealBranch(branch) {

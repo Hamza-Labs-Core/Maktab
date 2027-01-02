@@ -16,9 +16,9 @@ function writer() {
 }
 
 export class Session {
-  /** `load` gives the Loro module. Only somebody who edits needs it. `lapsed` says why the server
-      may refuse somebody who still has the right: their sign-in ended. Without it every refusal
-      is a revocation. */
+  /** `load` gives the Loro module. Only somebody who edits needs it. `lapsed` asks the server what a
+      refusal meant: nothing if the access is gone, "reduced" if only the right to edit is, and
+      any other word if that is not certain. Without it every refusal is a revocation. */
   constructor({id,journal,refresh,load,request,open,emit,lapsed,later=setTimeout}) {
     Object.assign(this,{id,journal,refresh,load,request,open,emit,lapsed,later,path:"/v1/live/"+id+"/",status:"pending",reason:null,
       role:null,waiting:false,app:null,actor:null,rev:-1,head:0,model:null,outline:null,notes:[],outbox:[],unsaved:0,
@@ -84,7 +84,7 @@ export class Session {
     if(!this.actor) this.outbox=this.outbox.filter(item=>item.actor===undefined || item.actor===info.actor);
     const collab=edits(info.role), waiting=info.role==="viewer" && info.waiting===true;
     const wasWaiting=this.waiting;
-    let unsent=0;
+    let unsent=0, notes=[];
     Object.assign(this,{role:info.role,waiting,app:info.app,actor:info.actor,policy:info.policy_rev,history:info.history,
       account:info.account??info.role!=="viewer"});
     if(!waiting && info.role!=="viewer" && this.journal.listBranches) {
@@ -115,6 +115,7 @@ export class Session {
         console.debug("live.outbox.pause",{queued:this.outbox.length});
       } else if(hadModel || this.outbox.some(item=>item.op || info.role==="viewer")) {
         unsent=this.outbox.filter(item=>item.op).length;
+        notes=this.outbox.filter(item=>item.note);
         console.debug("live.outbox.discard",{reason:"downgrade",queued:this.outbox.length});
         this.outbox=[];
         await this.journal.clear({activeOnly:!this.journal.generation}).catch(()=>{});
@@ -125,7 +126,7 @@ export class Session {
       this.journal=this.refresh(info);
     }
     this.emit({kind:"role"});
-    if(unsent) this.emit({kind:"unsent",count:unsent});
+    if(unsent || notes.length) this.emit({kind:"unsent",count:unsent,...notes.length && {notes}});
     const socket=this.socket=this.open(this.path+"room",collab?COLLAB:LIVE);
     socket.binaryType="arraybuffer";
     this.inbound=new Inbound(this.id);
@@ -195,16 +196,18 @@ export class Session {
     if(this.lapsed) void this.retire(journal,outbox);
   }
   /** The document is closed already. What was not sent goes only if the right to send it is gone.
-      After a mere sign-out it stays, encrypted, for when the same account is back. */
+      Otherwise it stays, encrypted, for when the same account is back: another tab may have
+      written it, and the refusal may have been meant for an older sign-in. */
   async retire(journal,outbox) {
     await this.writing;
     const why=await this.lapsed().catch(()=>"unknown");
     console.debug("live.outbox.retire",{why:why||"revoked",queued:outbox.length+this.outbox.length});
-    if(!why) await journal.clear().catch(()=>{});
-    // Without a generation the journal is only the memory of this page.
-    const kept=!!why && !!journal.generation && await journal.hasPending().catch(()=>false);
-    const lost=why?[...outbox,...this.outbox].filter(({key})=>!journal.generation || key===undefined):[];
-    this.emit({kind:"ended",why,kept,lost});
+    const items=[...outbox,...this.outbox], over=!why || why==="reduced";
+    if(over) await journal.clear().catch(()=>{});
+    // What the device could not store stays in this page.
+    else journal.hold?.(items.filter(({key})=>key===undefined));
+    const kept=!over && !!journal.generation && await journal.hasPending().catch(()=>false);
+    this.emit({kind:"ended",why,kept,lost:over?items.length:0,notes:why==="reduced"?items.filter(({note})=>note):[]});
   }
   /** After a revocation nothing more is written. After a sign-out what was typed before it is. */
   get dropped(){ return this.status==="revoked" && !this.lapsed; }
