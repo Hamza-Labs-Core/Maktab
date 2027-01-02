@@ -2362,6 +2362,130 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(alice,page);
   });
 
+  for(const lang of ["en","ar"]) await t.test("a question about a draft ends with what it was about, in "+lang,{timeout:180000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,"commenter");
+    const page=await person("dave",lang,"nosos","#live/"+id), out=button(page,ar?"تسجيل الخروج":"Sign out");
+    await same(server,id,[alice,page]);
+    const box=page.getByLabel(ar?"اقتراح كلمات أخرى":"Suggest other words"), suggestion=page.getByLabel(ar?"النص المقترح":"Suggested text");
+    const discard=button(page,ar?"تجاهل هذا النص":"Discard this text"), leave=button(page,ar?"اتركها دون إرسال وسجّل الخروج":"Leave them unsent and sign out");
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const said=(en:string,arabic:string)=>page.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const changed=()=>said("The document changed meanwhile.","تغيّر المستند في هذه الأثناء.");
+    const focus=()=>page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+    const select=(to:number)=>fields(page).nth(1).evaluate((area:HTMLTextAreaElement,to)=>{ area.focus(); area.setSelectionRange(0,to); area.dispatchEvent(new Event("select")); },to);
+    const awayAndBack=async()=>{ await select(2); await select(4); };
+    const shut=()=>page.evaluate(()=>{ document.querySelector(".live-content")!.closest("dialog")!.close(); });
+    const reopen=()=>page.locator("#liveShare").click();
+    const asked=async()=>{
+      await out.click();
+      await discard.waitFor();
+      assert.ok(await suggestion.isVisible());
+    };
+    /** The text is there, for nobody to see, and nothing offers to delete it. */
+    const gone=async(quiet=false)=>{
+      await suggestion.waitFor({state:"hidden"});
+      assert.deepEqual([await discard.count(),await suggestion.inputValue(),await warns(page)],[0,"one",true]);
+      if(quiet) assert.equal(await page.locator(".live-message").textContent(),"");
+    };
+    await select(4);
+    await box.check();
+    await suggestion.fill("one");
+    await box.uncheck();
+
+    // Other words are selected while it is shown. Selecting the first ones again asks nothing.
+    await asked();
+    await select(2);
+    await gone(true);
+    await select(4);
+    await gone(true);
+    // While the server is asked before it is shown, and before it is deleted.
+    await holdAnswer(page,"/room");
+    await out.click();
+    await answerHeld(page);
+    await awayAndBack();
+    await giveAnswer(page);
+    await changed();
+    await gone();
+    await asked();
+    await holdAnswer(page,"/room");
+    await discard.click();
+    await answerHeld(page);
+    await awayAndBack();
+    await gone();
+    await giveAnswer(page);
+    await changed();
+    await gone();
+
+    // The same words, written anew.
+    await asked();
+    await holdAnswer(page,"/room");
+    await discard.click();
+    await answerHeld(page);
+    await suggestion.fill("two");
+    await suggestion.fill("one");
+    await giveAnswer(page);
+    await changed();
+    await gone();
+
+    // It is not in sight any more.
+    await asked();
+    await tab(page,ar?"الأشخاص":"People").click();
+    await gone(true);
+    await tab(page,ar?"الغرفة":"Room").click();
+    await gone(true);
+    await asked();
+    await shut();
+    await reopen();
+    await gone(true);
+
+    // The panel closes before the answer, and somebody else is here when it opens again.
+    for(const first of [true,false]) for(const deleting of [false,true]) {
+      if(deleting) await asked();
+      await holdAnswer(page,"/room");
+      await (deleting?discard:out).click();
+      await answerHeld(page);
+      await shut();
+      await beCalled("erin");
+      if(first) await reopen();
+      await giveAnswer(page);
+      await page.waitForTimeout(300);
+      assert.equal(await suggestion.evaluate(field=>(field as HTMLElement).hidden),true);
+      if(!first) await reopen();
+      await gone(true);
+      await beCalled("dave");
+    }
+
+    // Somebody else has signed in elsewhere, or nobody can tell, when this window is looked at again.
+    await asked();
+    await beCalled("erin");
+    await focus();
+    await said("Sign in with the account that wrote this","سجّل الدخول بالحساب الذي كتب هذا");
+    await gone();
+    assert.equal(await leave.count(),1);
+    await beCalled("dave");
+    await asked();
+    await page.route("**/v1/live/"+id+"/room",route=>route.fulfill({status:503,json:{}}),{times:1});
+    await focus();
+    await said("Could not check who is signed in","تعذّر التحقق من الحساب المسجّل دخوله");
+    await gone();
+    assert.equal(await leave.count(),0);
+
+    // Dave still sees it and has changed nothing. What others write elsewhere is no reason to ask again.
+    await asked();
+    await fields(alice).last().fill("Alice goes on");
+    await same(server,id,[alice,page]);
+    await focus();
+    assert.ok(await suggestion.isVisible());
+    await discard.click();
+    await t.waitFor(async()=>assert.equal(await suggestion.inputValue(),""));
+    assert.equal(await warns(page),false);
+    await out.click();
+    await said("You are signed out of Maktab in this browser.","سُجّل خروجك من مكتب في هذا المتصفح.");
+    await well(alice,page);
+  });
+
   await t.test("comments are sent, saved or discarded before signing out, and suggestions stay whole",{timeout:120000},async t=>{
     const {server,person,share,well}=await setup(t,browser);
     const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
