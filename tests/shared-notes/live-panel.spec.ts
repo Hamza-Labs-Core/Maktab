@@ -2911,7 +2911,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await alice.keyboard.press("Enter");
     await page.locator('td[data-cell="41,7"]').filter({hasText:"8"}).waitFor();
     await paused(false);
-    assert.equal(await name.inputValue(),before+"ع");
+    assert.deepEqual([await name.inputValue(),server.stored(id).list()[0].attrs.name,await warns(page)],[before+"ع",before,true]);
     await name.focus();
     await page.keyboard.press("Tab");
     await t.waitFor(()=>assert.equal(server.stored(id).list()[0].attrs.name,before+"ع"),{timeout:10000});
