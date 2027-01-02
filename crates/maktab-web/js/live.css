@@ -36,6 +36,7 @@
 .live-top { max-block-size: 45dvh; overflow: auto; }
 .live-held > .recovery-prompt { margin: 12px auto; box-sizing: border-box; }
 .live-message { margin: 0; }
+.live-top > .live-curtain { padding: 14px; }
 .live-message:not(:empty) { padding: 8px 14px; background: var(--status-warn-bg); }
 .live-message code { user-select: all; overflow-wrap: anywhere; }
 .live-content { overflow: auto; padding: 14px; }

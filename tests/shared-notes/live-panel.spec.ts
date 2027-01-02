@@ -2782,12 +2782,14 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await show.click();
     await answerHeld(page);
     await page.evaluate(()=>{ document.querySelector(".live-content")!.closest("dialog")!.close(); });
+    await beCalled("erin");
     await page.locator("#liveShare").click();
     await giveAnswer(page);
     await page.waitForTimeout(300);
     await gone();
 
     // Dave himself gets it with the button, and also by looking at the window again.
+    await beCalled("dave");
     await show.click();
     await back();
     await beCalled("erin");
@@ -2846,7 +2848,8 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       await page.waitForTimeout(500);
       assert.deepEqual([logouts,await leave.count(),await comment.inputValue(),await warns(page)],[0,0,"a draft",true]);
       await page.locator('output[data-state="saved"]').waitFor();
-      await show.click();
+      // The panel asked about Dave when it opened, and the old no may have come after that.
+      if(await show.isVisible()) await show.click();
       await comment.waitFor();
     }
 
@@ -3021,6 +3024,318 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await back.locator(".live-message").filter({hasText:ar?"سُجّل خروجك من مكتب في هذا المتصفح.":"You are signed out of Maktab in this browser."}).waitFor();
     assert.equal(cell(),"5");
     await well(alice,page,back);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("what is not entered or not sent is covered in the whole document until its writer is here, in "+lang,{timeout:180000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("jadawel",fixture("sales-ar-light.xlsx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,"editor");
+    const page=await person("dave",lang,"jadawel","#live/"+id), out=button(page,ar?"تسجيل الخروج":"Sign out");
+    await saved(page);
+    const show=button(page,ar?"إظهار ما كان يُكتب":"Show what was being written"), leave=button(page,ar?"اتركها دون إرسال وسجّل الخروج":"Leave them unsent and sign out");
+    const value=page.locator('.live-tools input[maxlength="10666"]'), name=page.locator("input.live-where").nth(1), at=(place:string)=>page.locator('td[data-cell="'+place+'"]');
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const said=(en:string,arabic:string)=>page.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const owner=()=>said("Sign in with the account that wrote this","سجّل الدخول بالحساب الذي كتب هذا");
+    const focus=()=>page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+    const attrs=()=>server.stored(id).list()[0].attrs;
+    const press=()=>out.evaluate((el:HTMLElement)=>el.click());
+    /** Nothing of the document can be seen or used, and what was typed is still in its field. */
+    const covered=async(field:typeof value,text:string)=>{
+      await show.waitFor();
+      assert.deepEqual(await page.evaluate(()=>[".live-content","aside"].map(part=>{
+        const el=document.querySelector("dialog.live-panel > "+part) as HTMLElement;
+        return [el.inert,el.getClientRects().length];
+      })),[[true,0],[true,0]]);
+      assert.equal(await field.evaluate((el:HTMLElement)=>{ el.focus(); return el===document.activeElement; }),false);
+      assert.deepEqual([await field.inputValue(),await warns(page)],[text,true]);
+    };
+    const back=async(field:typeof value,text:string)=>{
+      await field.waitFor();
+      assert.deepEqual([await show.isVisible(),await field.inputValue(),await warns(page)],[false,text,true]);
+    };
+
+    // The first character of a cell. Erin is refused, and neither asking for it nor no answer shows it.
+    await at("40,7").click();
+    await page.keyboard.press("5");
+    await beCalled("erin");
+    await out.click();
+    await owner();
+    await leave.waitFor();
+    await covered(value,"5");
+    await show.click();
+    await owner();
+    await covered(value,"5");
+    await page.route("**/v1/live/"+id+"/room",route=>route.fulfill({status:503,json:{}}),{times:1});
+    await show.click();
+    await said("Could not check who is signed in","تعذّر التحقق من الحساب المسجّل دخوله");
+    await covered(value,"5");
+    // What others write meanwhile changes nothing about it.
+    await alice.locator('td[data-cell="41,7"]').click();
+    await alice.keyboard.press("8");
+    await alice.keyboard.press("Enter");
+    await t.waitFor(async()=>assert.equal(await at("41,7").textContent(),"8"),{timeout:10000});
+    await covered(value,"5");
+    // Dave goes on where he was.
+    await beCalled("dave");
+    await show.click();
+    await back(value,"5");
+    assert.ok(await value.evaluate(el=>el===document.activeElement));
+    assert.equal(attrs()["c:40:7"],undefined);
+    await page.keyboard.press("Enter");
+    await t.waitFor(()=>assert.equal(attrs()["c:40:7"],"5"),{timeout:10000});
+    await saved(page);
+
+    // A field that counts when it is left does not count because it was covered.
+    const before=await name.inputValue();
+    await name.focus();
+    await page.keyboard.press("End");
+    await page.keyboard.type("ع");
+    await beCalled("erin");
+    await press();
+    await owner();
+    await covered(name,before+"ع");
+    await page.waitForTimeout(300);
+    assert.equal(attrs().name,before);
+    await beCalled("dave");
+    await focus();
+    await back(name,before+"ع");
+    await name.focus();
+    await page.keyboard.press("Tab");
+    await t.waitFor(()=>assert.equal(attrs().name,before+"ع"),{timeout:10000});
+    await saved(page);
+
+    // Nobody was refused here. The panel was closed, and somebody else opens it.
+    await at("42,7").click();
+    await page.keyboard.press("6");
+    await page.evaluate(()=>{ document.querySelector(".live-content")!.closest("dialog")!.close(); });
+    await beCalled("erin");
+    await page.locator("#liveShare").click();
+    await covered(value,"6");
+    await page.waitForTimeout(300);
+    await covered(value,"6");
+    await beCalled("dave");
+    await focus();
+    await back(value,"6");
+
+    // It is entered, and the room does not have it yet: it is in the cell, and in every copy.
+    await page.evaluate(()=>{ WebSocket.prototype.send=()=>{}; });
+    await value.focus();
+    await page.keyboard.press("Enter");
+    await page.locator('output[data-state="local"]').waitFor();
+    assert.equal(await at("42,7").textContent(),"6");
+    await beCalled("erin");
+    await out.click();
+    await said("The document is not fully saved yet.","لم يكتمل حفظ المستند بعد.");
+    await button(page,ar?"حفظ نسخة منها أو تجاهلها":"Save a copy or discard them").click();
+    await owner();
+    await show.waitFor();
+    assert.deepEqual([await at("42,7").isVisible(),await page.getByRole("radiogroup").count()],[false,0]);
+    await beCalled("dave");
+    await focus();
+    await at("42,7").waitFor();
+    await page.evaluate(()=>{ document.querySelector(".live-content")!.closest("dialog")!.close(); });
+    await beCalled("erin");
+    await page.locator("#liveShare").click();
+    await show.waitFor();
+    await page.waitForTimeout(300);
+    assert.equal(await at("42,7").isVisible(),false);
+
+    // She can go, and nothing of it is lost.
+    await show.click();
+    await owner();
+    await leave.click();
+    await said("You are signed out of Maktab in this browser.","سُجّل خروجك من مكتب في هذا المتصفح.");
+    assert.equal(await page.locator("dialog .live-content").isVisible(),true);
+    assert.deepEqual([(await kept(page)).length,attrs()["c:42:7"]],[1,undefined]);
+    await beCalled("dave");
+    const next=await page.context().newPage();
+    next.setDefaultTimeout(15000);
+    await next.goto(server.origin+"/"+lang+"/jadawel#live/"+id);
+    await saved(next);
+    await t.waitFor(()=>assert.equal(attrs()["c:42:7"],"6"),{timeout:10000});
+    await well(alice,page,next);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("a draft is covered when the panel closes, and shown again only to its writer, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,"commenter");
+    const page=await person("dave",lang,"nosos","#live/"+id);
+    await same(server,id,[alice,page]);
+    const comment=page.getByPlaceholder(ar?"علّق على التحديد":"Comment on the selection",{exact:true}), add=button(page,ar?"تعليق":"Comment"), reply=page.locator("article").getByPlaceholder(ar?"اكتب ردًا":"Write a reply");
+    const box=page.getByLabel(ar?"اقتراح كلمات أخرى":"Suggest other words"), suggestion=page.getByLabel(ar?"النص المقترح":"Suggested text"), show=button(page,ar?"إظهار ما كان يُكتب":"Show what was being written");
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const focus=()=>page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+    const shut=()=>page.evaluate(()=>{ document.querySelector(".live-content")!.closest("dialog")!.close(); });
+    const reopen=()=>page.locator("#liveShare").click();
+    const select=()=>fields(page).nth(1).evaluate((area:HTMLTextAreaElement)=>{ area.focus(); area.setSelectionRange(0,4); area.dispatchEvent(new Event("select")); });
+
+    // A comment that is on its way comes back when somebody else is here.
+    const gate=Promise.withResolvers<void>();
+    await page.route("**/v1/live/"+id+"/comments",async route=>{ await gate.promise; await route.fulfill({status:409,json:{error:"changed"}}); },{times:1});
+    await select();
+    await comment.fill("on its way");
+    await add.click();
+    await t.waitFor(async()=>assert.equal(await comment.inputValue(),""));
+    await shut();
+    await beCalled("erin");
+    await reopen();
+    gate.resolve();
+    await t.waitFor(async()=>assert.equal(await comment.inputValue(),"on its way"),{timeout:10000});
+    await show.waitFor();
+    assert.equal(await comment.isVisible(),false);
+    await beCalled("dave");
+    await focus();
+    await comment.waitFor();
+    await select();
+    await add.click();
+    await reply.waitFor();
+    await saved(page);
+
+    // One of each, and nobody is refused or signs out.
+    const write={
+      comment:()=>comment.fill("a comment"),
+      reply:()=>reply.fill("a reply"),
+      suggestion:async()=>{ await select(); await box.check(); await suggestion.fill("a suggestion"); },
+    }, all={comment,reply,suggestion};
+    for(const what of ["comment","reply","suggestion"] as const) {
+      const field=all[what];
+      await write[what]();
+      const text=await field.inputValue();
+      // The same task closes and opens it, and then it is open again when the event arrives.
+      for(const quick of [false,true]) {
+        await beCalled("erin");
+        if(quick) await page.evaluate(()=>{
+          document.querySelector(".live-content")!.closest("dialog")!.close();
+          (document.getElementById("liveShare") as HTMLButtonElement).click();
+        });
+        else { await shut(); await reopen(); }
+        await show.waitFor();
+        await page.waitForTimeout(300);
+        assert.deepEqual([await show.isVisible(),await field.isVisible(),await field.inputValue(),await warns(page),await page.locator(".live-message").textContent()],[true,false,text,true,""]);
+        // Dave opens it, and has to press nothing.
+        await beCalled("dave");
+        await shut();
+        await reopen();
+        await field.waitFor();
+        assert.deepEqual([await show.isVisible(),await field.inputValue()],[false,text]);
+      }
+      await field.fill("");
+      if(what==="suggestion") await box.uncheck();
+    }
+    await well(alice,page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("no request to sign out is sent for somebody who came back before it, in "+lang,{timeout:180000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,"commenter");
+    const page=await person("dave",lang,"nosos","#live/"+id), out=button(page,ar?"تسجيل الخروج":"Sign out");
+    await same(server,id,[alice,page]);
+    const comment=page.getByPlaceholder(ar?"علّق على التحديد":"Comment on the selection",{exact:true}), again=button(page,ar?"فتح المستند من جديد":"Open the document again");
+    const leave=button(page,ar?"اتركها دون إرسال وسجّل الخروج":"Leave them unsent and sign out");
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const said=(en:string,arabic:string)=>page.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const unsure=()=>said("The server has not confirmed the sign-out.","لم يؤكد الخادم تسجيل الخروج.");
+    const refused=async()=>{
+      await beCalled("erin");
+      await out.click();
+      await said("Sign in with the account that wrote this","سجّل الدخول بالحساب الذي كتب هذا");
+    };
+    const returned=async()=>{
+      await again.click();
+      await saved(page);
+      await comment.waitFor();
+      assert.deepEqual([await comment.inputValue(),await warns(page)],["a draft",true]);
+    };
+    let logouts=0;
+    page.on("request",req=>{ if(req.url().endsWith("/v1/live/logout")) logouts++; });
+    await comment.fill("a draft");
+
+    // The last answers were about Erin: which account this is, and then that it is not the writer.
+    for(const last of ["account","writer"]) {
+      await refused();
+      await page.evaluate(last=>{
+        const real=globalThis.fetch, state=globalThis as any;
+        let account=false;
+        state.answer=null;
+        globalThis.fetch=async(...request)=>{
+          const path=String(request[0]), mine=last==="account"?path==="/v1/live":account && path.endsWith("/room");
+          account||=path==="/v1/live";
+          if(!mine) return real(...request);
+          globalThis.fetch=real;
+          const answer=await real(...request);
+          await new Promise<void>(go=>{ state.answer=go; });
+          return answer;
+        };
+      },last);
+      await leave.click();
+      await answerHeld(page);
+      assert.equal(logouts,0);
+      await page.evaluate(()=>{ document.querySelector(".live-content")!.closest("dialog")!.close(); });
+      await beCalled("dave");
+      await page.locator("#liveShare").click();
+      await giveAnswer(page);
+      await said("The document changed meanwhile.","تغيّر المستند في هذه الأثناء.");
+      assert.equal(logouts,0);
+      await returned();
+    }
+
+    // The first request got lost, and Dave is back before the second one.
+    await refused();
+    await page.route("**/v1/live/logout",async route=>{ await beCalled("dave"); await route.abort(); },{times:1});
+    await leave.click();
+    await unsure();
+    assert.equal(logouts,1);
+    await returned();
+
+    // While it is still Erin, the second one is sent.
+    await refused();
+    await page.route("**/v1/live/logout",route=>route.abort(),{times:1});
+    await leave.click();
+    await said("You are signed out of Maktab in this browser.","سُجّل خروجك من مكتب في هذا المتصفح.");
+    assert.equal(logouts,3);
+
+    // Dave signs out himself, and the second request would have been about somebody else.
+    await beCalled("dave");
+    const own=await page.context().newPage();
+    own.setDefaultTimeout(15000);
+    own.on("request",req=>{ if(req.url().endsWith("/v1/live/logout")) logouts++; });
+    await own.goto(server.origin+"/"+lang+"/nosos#live/"+id);
+    await saved(own);
+    await own.route("**/v1/live/logout",async route=>{ await beCalled("erin"); await route.abort(); },{times:1});
+    await button(own,ar?"تسجيل الخروج":"Sign out").click();
+    await own.locator(".live-message").filter({hasText:ar?"لم يؤكد الخادم تسجيل الخروج.":"The server has not confirmed the sign-out."}).waitFor();
+    assert.equal(logouts,4);
+    await well(alice,page,own);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("the browser warns until the device has what somebody leaves behind, in "+lang,{timeout:90000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("jadawel",fixture("sales-ar-light.xlsx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,"editor");
+    const page=await person("dave",lang,"jadawel","#live/"+id);
+    await saved(page);
+    const said=(en:string,arabic:string)=>page.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    await page.evaluate(()=>{
+      const encrypt=SubtleCrypto.prototype.encrypt, state=globalThis as any, gate=new Promise<void>(resolve=>{ state.release=resolve; });
+      SubtleCrypto.prototype.encrypt=async function(...args){ state.writing=true; await gate; return encrypt.apply(this,args); };
+    });
+    await page.locator('td[data-cell="40,7"]').click();
+    await page.keyboard.press("5");
+    await page.context().addCookies([{name:"who",value:"erin",url:server.origin}]);
+    await button(page,ar?"تسجيل الخروج":"Sign out").click();
+    await said("Sign in with the account that wrote this","سجّل الدخول بالحساب الذي كتب هذا");
+    await button(page,ar?"اتركها دون إرسال وسجّل الخروج":"Leave them unsent and sign out").click();
+    await page.waitForFunction(()=>(globalThis as any).writing);
+    assert.deepEqual([await warns(page),(await kept(page)).length],[true,0]);
+    await page.waitForTimeout(300);
+    assert.equal(await warns(page),true);
+    await page.evaluate(()=>(globalThis as any).release());
+    await said("You are signed out of Maktab in this browser.","سُجّل خروجك من مكتب في هذا المتصفح.");
+    assert.deepEqual([(await kept(page)).length,await warns(page)],[1,false]);
+    await well(alice,page);
   });
 
   await t.test("comments are sent, saved or discarded before signing out, and suggestions stay whole",{timeout:120000},async t=>{
