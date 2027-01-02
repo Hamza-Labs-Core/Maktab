@@ -1435,15 +1435,16 @@ test("an edit of an older version stays as a copy if nothing shows whose correct
   assert.deepEqual(await stands(net,target,...cells),["=1","=2"]);
 });
 
-/** Alice writes that on top of all that the room has, by a writer with this number. */
-async function taking(net:any,peer:number,target:string,cell:string) {
+/** Somebody writes that on top of all that the room has, by a writer with this number. A number belongs to one account:
+    what another device has taken of this one is of the same person. */
+async function taking(net:any,who:string,peer:number,target:string,cell:string) {
   const model:any=new Model(loro,{id:net.id,peer,bytes:net.store.blobs.get(0)}), journal=new MemoryJournal(), rev=net.store.row.rev+1;
   for(const {update} of net.store.entries) model.take(new Uint8Array(update));
   const [{counter,base,intent,update}]=model.set(target,{[cell]:"other"});
   await journal.add({op:{peer,counter,base,intent,update}});
-  const alice=net.join("alice",{journal});
-  await net.settle(()=>alice.status==="saved" && alice.rev===rev && !journal.entries.size);
-  alice.stop();
+  const tab=net.join(who,{journal});
+  await net.settle(()=>tab.status==="saved" && tab.rev===rev && !journal.entries.size);
+  tab.stop();
   return counter;
 }
 
@@ -1470,7 +1471,7 @@ test("an edit of an older version stays as a copy if something that it was writt
   assert.deepEqual(await stands(net,target,...cells),["=1","=2"]);
 });
 
-test("an edit of an older version stays on top of two own corrections whose numbers are taken one after the other",async t=>{
+for(const left of ["older","between","this"]) test("an edit stays on top of two own corrections whose numbers are taken one after the other, "+({older:"also if an older version has left it",between:"also if a version in between has noted only the first one",this:"and its row goes on naming all of them"} as any)[left],async t=>{
   const net=await open("jadawel"), cells=["c:5:0","c:6:0"], edit="c:7:0", journal=new MemoryJournal();
   t.after(()=>net.close());
   net.grant("bob","editor");
@@ -1492,23 +1493,32 @@ test("an edit of an older version stays on top of two own corrections whose numb
   second.edit((m:any)=>m.set(target,{[edit]:"=7"}));
   await net.settle(()=>!second.unsaved && second.outbox.length===3);
   second.stop();
-  aged(journal);
+  const all=left==="this", names=own.map(({peer,counter}:any)=>peer+":"+counter);
+  if(!all) aged(journal);
   const written=()=>([...journal.entries.values()] as any[]).find(({mends})=>!mends);
-  assert.equal(written().on,undefined);
+  assert.deepEqual(written().on,all?names:undefined);
   // First the number of one of them is taken. It goes by what the edit itself shows, and nothing goes out yet.
-  await taking(net,2**41+21,target,"c:8:0");
-  assert.equal(await taking(net,own[0].peer,target,"c:9:0"),own[0].counter);
+  await taking(net,"alice",2**41+21,target,"c:8:0");
+  assert.equal(await taking(net,"bob",own[0].peer,target,"c:9:0"),own[0].counter);
   const found=unheard(net,journal);
-  await net.settle(()=>found.synced && found.outbox.length===3 && found.outbox[0].sent);
+  await net.settle(()=>found.status==="conflict" || found.synced && found.outbox.length===3 && found.outbox[0].sent);
+  // Each on a line of its own, for a report names only the line.
+  assert.notEqual(found.reason,"foreign_client_id");
+  assert.notEqual(found.reason,"dismissed");
+  assert.notEqual(found.status,"conflict");
   const anew=found.outbox[0].op;
   found.stop();
   assert.notEqual(anew.peer,own[0].peer);
-  // Only this one was asked about, so nothing is said about the other one.
-  assert.deepEqual([written().on,written().sure],[undefined,{on:[anew.peer+":"+anew.counter],off:[]}]);
+  // Only this one was asked about, so nothing is said about the other one, unless the edit has named both from the start.
+  const now=anew.peer+":"+anew.counter, {on,sure,whole,was}=written();
+  assert.deepEqual([on,sure,whole,was.length],all?[[names[1],now],undefined,true,1]:[undefined,{on:[now],off:[]},undefined,1]);
+  // That version has put it where otherwise all of them are named.
+  if(left==="between") for(const [key,{sure,...row}] of [...journal.entries] as any) if(sure) journal.entries.set(key,{...row,on:sure.on});
   // Then that of the other one.
-  assert.equal(await taking(net,own[1].peer,target,"c:9:1"),own[1].counter);
+  assert.equal(await taking(net,"bob",own[1].peer,target,"c:9:1"),own[1].counter);
   const last=net.join("bob",{journal});
-  await net.settle(()=>last.status==="saved" && net.store.row.rev===10 && last.rev===10);
+  await net.settle(()=>last.status==="conflict" || last.status==="saved" && net.store.row.rev===10 && last.rev===10);
+  assert.notEqual(last.status,"conflict");
   nothing(last);
   const base=new Map<string,number>(last.vectorOf(decodeFrame(net.store.entries[9].offer).body.base.vector));
   assert.deepEqual([base.has(String(anew.peer)),...own.map(({peer}:any)=>base.has(String(peer)))],[true,false,false]);
