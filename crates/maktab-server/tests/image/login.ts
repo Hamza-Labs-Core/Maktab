@@ -1,8 +1,8 @@
 // Signing in to a regional server and out again, with every step real but the issuer, which is
 // login-issuer.ts. crates/maktab-server/tests/image/login.sh starts both. No session is made here.
-import test, { after, before } from "node:test";
+import nodeTest, { after, before, type TestContext } from "node:test";
 import { strict as assert } from "node:assert";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import type { IncomingHttpHeaders } from "node:http";
@@ -23,6 +23,30 @@ const LOGIN = ORIGIN + "/v1/live/login", CALLBACK = ORIGIN + "/v1/live/callback"
 const SESSION_COOKIE = "__Host-maktab_session", FLOW_COOKIE = "__Host-maktab_login";
 const ports: Record<string, number> = { [ISSUER_HOST]: 8443 };
 const file = (name: string) => readFileSync(join(certs, name));
+
+/** What the tests were given or saw on the way: cookies, codes and what goes with them. None of
+    it may be in an output of the server, and none of it is printed here. */
+const secrets = new Set<string>();
+const secret = (value: string | null | undefined) => { if (value) secrets.add(value); };
+function secretsOf(address: string) {
+  const { searchParams } = new URL(address, ORIGIN);
+  for (const name of ["code", "state", "nonce", "code_challenge"]) secret(searchParams.get(name));
+}
+/** An error that is safe to print. Assertions compare cookies, addresses and bodies, and a browser
+    says where it was going, so only words written in this file, the kind of error and the place
+    are kept. */
+function safe(error: unknown) {
+  const { name = "Error", message = "", stack = "", generatedMessage } = error as Error & { generatedMessage?: boolean };
+  const ours = name === "AssertionError" && generatedMessage === false;
+  const words = ours ? message : name === "AssertionError" ? "an assertion failed" : `${/^[\w.]{1,40}$/.test(name) ? name : "Error"}, details withheld`;
+  const places = stack.split("\n").flatMap(line => /^\s+at .*\blogin\.ts:(\d+:\d+)\)?$/.exec(line)?.[1] ?? []);
+  const clean = new Error(words);
+  clean.stack = [words, ...places.map(place => "    at login.ts:" + place)].join("\n");
+  return clean;
+}
+const test = (name: string, fn: (t: TestContext) => Promise<void>) => nodeTest(name, async t => {
+  try { await fn(t); } catch (error) { throw safe(error); }
+});
 
 /** The proxy that a region has in front: TLS ends here, and nothing is changed. */
 const open = new Set<Socket>();
@@ -50,7 +74,7 @@ after(() => {
 /** In the throwaway database, as its administrator. */
 const sql = (statement: string) => execFileSync("docker", ["compose", "-p", "maktab-login", "-f",
   fileURLToPath(new URL("compose.yaml", import.meta.url)), "exec", "-T", "db",
-  "psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "maktab", "-qAtc", statement], { encoding: "utf8" }).trim();
+  "psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "maktab", "-qAtc", statement], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 const sessions = () => Number(sql("SELECT count(*) FROM web_sessions"));
 
 type Answer = { status: number; headers: IncomingHttpHeaders; cookies: string[]; body: string };
@@ -64,6 +88,8 @@ function wire(url: string, cookie?: string, method = "GET", headers: Record<stri
     }, res => {
       let body = "";
       res.setEncoding("utf8").on("data", part => { body += part; }).on("error", reject);
+      if (res.headers.location) secretsOf(res.headers.location);
+      for (const cookie of res.headers["set-cookie"] ?? []) secret(cookie.split(";")[0].split("=")[1]);
       res.on("end", () => resolve({ status: res.statusCode!, headers: res.headers, cookies: res.headers["set-cookie"] ?? [], body }));
     });
     req.on("timeout", () => req.destroy(Error("No answer")));
@@ -74,7 +100,7 @@ function wire(url: string, cookie?: string, method = "GET", headers: Record<stri
 function given(answer: Answer, name: string) {
   const set = answer.cookies.filter(cookie => cookie.startsWith(name + "="));
   assert.equal(set.length, 1, name);
-  assert.match(set[0], /^[\w-]+=[\w-]{43}; Secure; HttpOnly; Path=\/; SameSite=Lax$/);
+  assert.ok(/^[\w-]+=[\w-]{43}; Secure; HttpOnly; Path=\/; SameSite=Lax$/.test(set[0]), name + " has another form");
   return set[0].split(";")[0];
 }
 const expired = (name: string) => `${name}=; Secure; HttpOnly; Path=/; SameSite=Lax; Max-Age=0`;
@@ -82,21 +108,22 @@ const expired = (name: string) => `${name}=; Secure; HttpOnly; Path=/; SameSite=
 /** As far as the way back from the issuer, which nobody has gone yet. */
 async function begin(choice: string) {
   const start = await wire(LOGIN);
-  assert.equal(start.status, 302);
+  assert.equal(start.status, 302, `the sign-in began with ${start.status}`);
   const flow = given(start, FLOW_COOKIE), to = start.headers.location!;
-  assert.ok(to.startsWith(ISSUER + "/authorize?"));
+  assert.ok(to.startsWith(ISSUER + "/authorize?"), "the server sends people to another address than the issuer's");
   const page = await wire(to);
   assert.equal(page.status, 200, "the issuer takes what the server asks");
-  const path = new RegExp(`href="([^"]+)">${choice}<`).exec(page.body)![1];
+  const path = new RegExp(`href="([^"]+)">${choice}<`).exec(page.body)?.[1];
+  assert.ok(path, "the issuer's page has no such choice");
   const chosen = await wire(ISSUER + path);
-  assert.equal(chosen.status, 302);
-  assert.ok(chosen.headers.location!.startsWith(CALLBACK + "?"));
+  assert.equal(chosen.status, 302, `the issuer answered the choice with ${chosen.status}`);
+  assert.ok(chosen.headers.location!.startsWith(CALLBACK + "?"), "the issuer sends people to another address than the server's");
   return { flow, back: chosen.headers.location! };
 }
 /** Refused, with no session, and the sign-in that was under way is over. */
 function refused(answer: Answer, status: number) {
-  assert.equal(answer.status, status, answer.body);
-  assert.deepEqual(answer.cookies, [expired(FLOW_COOKIE)]);
+  assert.equal(answer.status, status, `expected a refusal with ${status} and got ${answer.status}`);
+  assert.deepEqual(answer.cookies, [expired(FLOW_COOKIE)], "a refusal has to end the sign-in, and to set no other cookie");
 }
 const account = (session?: string) => wire(ORIGIN + "/v1/live", session);
 
@@ -107,15 +134,15 @@ test("a sign-in belongs to the browser that began it, and works once", async () 
   assert.equal(sessions(), had);
 
   const signedIn = await wire(back, flow);
-  assert.equal(signedIn.status, 302, signedIn.body);
-  assert.equal(signedIn.headers.location, ORIGIN + "/");
+  assert.equal(signedIn.status, 302, `the way back ended with ${signedIn.status}`);
+  assert.equal(signedIn.headers.location, ORIGIN + "/", "the way back leads to another address than the editor's");
   assert.equal(signedIn.headers["cache-control"], "no-store");
-  assert.ok(signedIn.cookies.includes(expired(FLOW_COOKIE)));
+  assert.ok(signedIn.cookies.includes(expired(FLOW_COOKIE)), "the finished sign-in kept its cookie");
   const session = given(signedIn, SESSION_COOKIE);
   assert.equal(sessions(), had + 1);
   const me = await account(session);
   assert.equal(me.status, 200);
-  assert.equal(JSON.parse(me.body).subject, "alice");
+  assert.equal(JSON.parse(me.body).subject, "alice", "the session is somebody else's");
   refused(await wire(back, flow), 400);
   assert.equal(sessions(), had + 1);
 
@@ -127,7 +154,7 @@ test("a sign-in belongs to the browser that began it, and works once", async () 
   assert.equal((await account(session)).status, 200);
   const signedOut = await wire(logout, session, "POST", { origin: ORIGIN });
   assert.equal(signedOut.status, 204);
-  assert.deepEqual(signedOut.cookies, [expired(SESSION_COOKIE)]);
+  assert.deepEqual(signedOut.cookies, [expired(SESSION_COOKIE)], "signing out has to end the session's cookie, and nothing else");
   assert.equal((await account(session)).status, 401);
   assert.equal((await account()).status, 401);
 });
@@ -152,8 +179,8 @@ test("an organization of another region cannot sign in here", async () => {
   try {
     const start = await wire(LOGIN);
     assert.equal(start.status, 403);
-    assert.equal(start.headers.location, undefined);
-    assert.deepEqual(start.cookies, []);
+    assert.equal(start.headers.location, undefined, "a refused sign-in led somewhere");
+    assert.deepEqual(start.cookies, [], "a refused sign-in set a cookie");
     // Nor can somebody who was on the way when it moved.
     refused(await wire(back, flow), 403);
     assert.equal(sessions(), had);
@@ -185,11 +212,12 @@ test("chromium: people sign in from the editor, write together, lose their membe
   const person = async () => {
     const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 800 }, ignoreHTTPSErrors: true });
     context.setDefaultTimeout(30000);
-    context.on("weberror", error => wrong.push(error.error().message));
+    context.on("weberror", () => wrong.push("an error in a page"));
     context.on("request", req => {
       // Without the query, which may have a code in it.
       const { protocol, origin, pathname } = new URL(req.url());
-      if (/^(https?|wss?):$/.test(protocol) && ![ORIGIN, ISSUER].includes(origin)) wrong.push("another origin: " + origin + pathname);
+      if ([ORIGIN, ISSUER].includes(origin)) secretsOf(req.url());
+      if (/^(https?|wss?):$/.test(protocol) && ![ORIGIN, ISSUER].includes(origin)) wrong.push("a request to another origin");
     });
     return context;
   };
@@ -203,23 +231,28 @@ test("chromium: people sign in from the editor, write together, lose their membe
     await page.locator("#liveShare").click();
     await page.locator("dialog.live-panel[open]").waitFor();
   };
-  const session = async (context: BrowserContext) => (await context.cookies(ORIGIN)).find(cookie => cookie.name === SESSION_COOKIE);
+  const session = async (context: BrowserContext) => {
+    const cookies = await context.cookies(ORIGIN);
+    for (const { value } of cookies) secret(value);
+    return cookies.find(cookie => cookie.name === SESSION_COOKIE);
+  };
   /** From the panel, over the issuer's page, to the editor in the tab that this opened. */
   const signIn = async (context: BrowserContext, name: string) => {
     const page = await visit(context);
     assert.equal(await status(page, "/v1/live"), 401);
-    assert.equal(await session(context), undefined);
+    assert.equal(await session(context), undefined, "there is a session before the sign-in");
     await panel(page);
     const [tab] = await Promise.all([context.waitForEvent("page"), page.getByRole("link", { name: "Sign in", exact: true }).click()]);
     await tab.getByRole("link", { name, exact: true }).click();
     await tab.locator("#main-workspace").waitFor();
-    assert.equal(tab.url(), ORIGIN + "/");
+    assert.equal(tab.url(), ORIGIN + "/", "the sign-in ended at another address than the editor's");
     const cookie = await session(context);
-    assert.ok(cookie);
-    assert.deepEqual([cookie.domain, cookie.path, cookie.secure, cookie.httpOnly, cookie.sameSite], [HOST, "/", true, true, "Lax"]);
-    assert.ok(!(await context.cookies(ORIGIN)).some(left => left.name === FLOW_COOKIE));
-    assert.equal(await tab.evaluate(() => document.cookie), "");
-    assert.equal(await tab.evaluate(async () => (await (await fetch("/v1/live")).json()).subject), name);
+    assert.ok(cookie, "the sign-in left no session");
+    assert.deepEqual([cookie.domain, cookie.path, cookie.secure, cookie.httpOnly, cookie.sameSite], [HOST, "/", true, true, "Lax"],
+      "the session's cookie has other limits");
+    assert.ok(!(await context.cookies(ORIGIN)).some(left => left.name === FLOW_COOKIE), "the finished sign-in kept its cookie");
+    assert.equal(await tab.evaluate(() => document.cookie), "", "a page can read a cookie");
+    assert.equal(await tab.evaluate(async () => (await (await fetch("/v1/live")).json()).subject), name, "the session is somebody else's");
     await page.close();
     return tab;
   };
@@ -275,9 +308,9 @@ test("chromium: people sign in from the editor, write together, lose their membe
   const [ended] = await Promise.all([alice.waitForResponse(ORIGIN + "/v1/live/logout"), signOut.click()]);
   assert.equal(ended.status(), 204);
   await alice.getByText("You are signed out of Maktab in this browser. You may still be signed in with your identity provider.").waitFor();
-  assert.equal(new URL(alice.url()).hash, "");
+  assert.equal(new URL(alice.url()).hash, "", "the address still names the document");
   assert.equal(await fields(alice).count(), 0);
-  assert.equal(await session(aliceBrowser), undefined);
+  assert.equal(await session(aliceBrowser), undefined, "the browser still has the session's cookie");
   await alice.close();
   assert.equal((await account(`${SESSION_COOKIE}=${kept.value}`)).status, 401);
   const out = await visit(aliceBrowser);
@@ -294,5 +327,49 @@ test("chromium: people sign in from the editor, write together, lose their membe
   const again = await visit(aliceBrowser, "/#live/" + id);
   await saved(again);
   await shows(again, ["canary from bob", "canary two"]);
-  assert.deepEqual(wrong, []);
+  assert.equal(wrong.length, 0, `went wrong in the browser: ${wrong.join(", ")}`);
+});
+
+/** How often the tests above sign in, come back and sign out, by what the server answers. */
+const OUTCOMES: Record<string, number> = {
+  "live.oidc.login 302": 10, "live.oidc.login 403": 1,
+  "live.oidc.callback 302": 4, "live.oidc.callback 400": 3, "live.oidc.callback 403": 5,
+  "live.oidc.logout 204": 2, "live.oidc.logout 403": 2,
+};
+
+test("the server's logs say that people came and went, and nothing about them", async () => {
+  // The structured log is in memory that only the server's own account in its container can read.
+  const read = (what: string, ...args: string[]) => {
+    const { status, stdout, stderr } = spawnSync("docker", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 30000 });
+    assert.equal(status, 0, `could not read the ${what}`);
+    return stdout + stderr;
+  };
+  const text = read("console", "logs", "maktab-login");
+  const structured = read("structured log", "exec", "maktab-login", "sh", "-c", "cat /logs/maktab.*.json");
+
+  const seen: Record<string, number> = {};
+  let started = 0;
+  for (const line of structured.split("\n").filter(Boolean)) {
+    let entry: Record<string, unknown> = {};
+    try { entry = JSON.parse(line); } catch { assert.fail("a line of the structured log is not JSON"); }
+    const { event, status, accepted, level, timestamp_ms } = entry;
+    if (event === "telemetry.started") started++;
+    if (typeof event !== "string" || !event.startsWith("live.oidc.")) continue;
+    assert.ok(/^live\.oidc\.(login|callback|logout)$/.test(event) && typeof status === "number", "an unknown sign-in event");
+    assert.deepEqual(Object.keys(entry).sort(), ["accepted", "event", "level", "status", "timestamp_ms"], event + " has other fields");
+    assert.ok(accepted === status < 400 && level === "INFO" && Number.isSafeInteger(timestamp_ms), event + " has a wrong value");
+    seen[`${event} ${status}`] = (seen[`${event} ${status}`] ?? 0) + 1;
+  }
+  assert.equal(started, 1, "the structured log did not begin once");
+  for (const key of new Set([...Object.keys(OUTCOMES), ...Object.keys(seen)])) {
+    assert.equal(seen[key] ?? 0, OUTCOMES[key] ?? 0, `${key}: logged ${seen[key] ?? 0} times, expected ${OUTCOMES[key] ?? 0}`);
+  }
+
+  assert.ok(text.includes("listening on port"), "the console is not the server's");
+  // Two cookies and four parameters for each way through the issuer are more than this.
+  assert.ok(secrets.size >= 40, `only ${secrets.size} values to look for`);
+  for (const [name, output] of [["console", text], ["structured log", structured]]) {
+    const found = [...secrets, "alice", "mallory"].filter(value => output.includes(value)).length;
+    assert.equal(found, 0, `the ${name} has ${found} values of a sign-in`);
+  }
 });
