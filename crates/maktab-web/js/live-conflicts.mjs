@@ -7,7 +7,7 @@ import { press, toast } from "./live-tools.mjs";
 const spot=cell=>cell.split(":").slice(1).map(Number);
 const key=({target,cell,lost})=>JSON.stringify([target,cell,lost]);
 export function conflicts({panel,ctx,run}) {
-  let list=[], marked=[], timer, turn=0;
+  let list=[], marked=[], timer, turn=0, undoing;
   const later=new Set();
   const card=el("section",null,"juice conflict-card"), title=el("strong",null,"conflict-title"), desc=el("p",null,"conflict-desc"), both=el("dl",null,"conflict-both");
   const acts=el("div",null,"conflict-actions"), kept=el("dd"), lost=el("dd");
@@ -22,25 +22,31 @@ export function conflicts({panel,ctx,run}) {
     const at=ctx.session?.at;
     return may() && at && list.find(item=>item.target===at.target && cellNumber(...spot(item.cell))===at.start);
   };
+  /** Whether this is still the document that is open. An answer that comes later is not about the
+      one that is here now. What was decided is in the room, and is seen when it is opened again. */
+  const stays=session=>session===ctx.session && !session.over;
   const gone=item=>{ list=list.filter(other=>key(other)!==key(item)); draw(); };
   /** `kept` is what this person sees there, and `written` in the item the change it came with.
       The room refuses if it is not that any more. */
   async function decide(item,restore) {
-    try { await ctx.session.settle({...item,kept:value(item)},restore); }
+    const {session}=ctx;
+    try { await session.settle({...item,kept:value(item)},restore); }
     catch(error) {
+      if(!stays(session)) throw error;
       if(error.reason==="settled"){ gone(item); throw Error("settled"); }
       if(error.reason==="changed") refresh();
       throw error;
     }
-    gone(item);
+    if(stays(session)) gone(item);
   }
   const other=press("btn-other","",run(async()=>{
-    const item=here(), before=value(item), {target,cell}=item;
+    const {session}=ctx, item=here(), before=value(item), {target,cell}=item;
     await decide(item,true);
     console.debug("live.cell.restored");
-    toast(panel,tr("Other formula restored","استُعيدت الصيغة الأخرى"),()=>{
+    if(!stays(session)) return;
+    undoing=toast(panel,tr("Other formula restored","استُعيدت الصيغة الأخرى"),()=>{
       // Only back to what this undoes. Somebody may have written there since.
-      if(may() && value(item)===item.lost) ctx.write(model=>model.set(target,{[cell]:before}));
+      if(stays(session) && may() && value(item)===item.lost) ctx.write(model=>model.set(target,{[cell]:before}));
     });
   }));
   const keep=press("btn-keep",tr("Keep current","إبقاء الحالية"),run(async()=>{
@@ -87,5 +93,5 @@ export function conflicts({panel,ctx,run}) {
   return {draw,refresh,
     /** After others wrote: at most once in a while, however much they write. */
     soon(){ if(may()) timer??=setTimeout(()=>{ timer=undefined; refresh(); },800); },
-    clear(){ clearTimeout(timer); timer=undefined; turn++; list=[]; later.clear(); card.remove(); }};
+    clear(){ clearTimeout(timer); timer=undefined; turn++; list=[]; later.clear(); card.remove(); undoing?.remove(); undoing=undefined; }};
 }

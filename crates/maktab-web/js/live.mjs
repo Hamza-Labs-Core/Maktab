@@ -186,10 +186,12 @@ export function mount({loro,wasm,recovery},launch) {
       if(code==="403") api("/v1/live").then(({subject})=>more(tr("Your account ID: ","معرّف حسابك: "),el("code",subject)),()=>{ signin.hidden=false; more(signin); });
     }
   };
-  // The same for what stands in a window over the panel, where the line above is covered.
+  // The same for what stands in a window over the panel, where the line above is covered. Once the
+  // document that it was about is closed, that line has said why, and nothing is added to it.
   const runTool=fn=>async()=>{
+    const asked=session, open=asked && !asked.over;
     try { await fn(); }
-    catch(error) { if(error.name!=="AbortError") toast(panel,tr(...error.message==="404"?["This is not available for this document.","هذا غير متاح لهذا المستند."]:
+    catch(error) { if(asked===session && !(open && asked.over) && error.name!=="AbortError") toast(panel,tr(...error.message==="404"?["This is not available for this document.","هذا غير متاح لهذا المستند."]:
       WRONG[error.message]??["That did not work. Try again.","تعذّر إكمال الطلب. أعد المحاولة."])); }
   };
   const ctx={

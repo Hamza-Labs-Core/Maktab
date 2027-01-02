@@ -104,7 +104,9 @@ export function inbox({panel,ctx,run,go,changed}) {
     tell();
   }
   async function seen(item) {
-    await ctx.session.seen(item.comment);
+    const {session}=ctx;
+    await session.seen(item.comment);
+    if(session!==ctx.session || session.over) return;
     list=list.filter(({comment})=>comment!==item.comment);
     console.debug("live.mention.seen",{left:list.length});
     tell();
