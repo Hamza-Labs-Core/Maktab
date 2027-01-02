@@ -18,10 +18,11 @@ function writer() {
 export class Session {
   /** `load` gives the Loro module. Only somebody who edits needs it. `lapsed` asks the server what a
       refusal meant: nothing if the access is gone, "reduced" if only the right to edit is, and
-      any other word if that is not certain. Without it every refusal is a revocation. */
+      any other word if that is not certain. Without it every refusal is a revocation. The fourth
+      argument of `request` is whom it is meant for: a server that is `bound` refuses anybody else. */
   constructor({id,journal,refresh,load,request,open,emit,lapsed,later=setTimeout}) {
     Object.assign(this,{id,journal,refresh,load,request,open,emit,lapsed,later,path:"/v1/live/"+id+"/",status:"pending",reason:null,
-      role:null,waiting:false,app:null,actor:null,rev:-1,head:0,model:null,outline:null,notes:[],outbox:[],unsaved:0,
+      role:null,waiting:false,app:null,actor:null,rev:-1,head:0,model:null,outline:null,notes:[],outbox:[],withheld:[],bound:false,unsaved:0,
       others:new Map(),socket:null,own:null,peer:null,synced:false,lost:false,frozen:false,over:false,attempt:0,turn:0,at:null,
       chain:Promise.resolve(),writing:Promise.resolve(),gate:null,holds:new Set(),told:new Set(),named:null,beside:[],gathering:0});
   }
@@ -82,6 +83,9 @@ export class Session {
     // A tab can change accounts while signed out. Only replay the returning writer's queue.
     // Older journal rows predate actor tags and retain their original tab scope.
     if(!this.actor) this.outbox=this.outbox.filter(item=>item.actor===undefined || item.actor===info.actor);
+    this.bound=info.bound===true;
+    // What waited for a server that can tell in whose name it writes.
+    if(this.bound) this.outbox.push(...this.withheld.splice(0));
     const collab=edits(info.role), waiting=info.role==="viewer" && info.waiting===true;
     const wasWaiting=this.waiting;
     let unsent=0, notes=[];
@@ -113,11 +117,12 @@ export class Session {
       if(!current()) return;
       if(waiting) {
         console.debug("live.outbox.pause",{queued:this.outbox.length});
-      } else if(hadModel || this.outbox.some(item=>item.op || info.role==="viewer")) {
+      } else if(hadModel || [...this.outbox,...this.withheld].some(item=>item.op || info.role==="viewer")) {
         unsent=this.outbox.filter(item=>item.op).length;
-        notes=this.outbox.filter(item=>item.note);
-        console.debug("live.outbox.discard",{reason:"downgrade",queued:this.outbox.length});
+        notes=[...this.outbox,...this.withheld].filter(item=>item.note);
+        console.debug("live.outbox.discard",{reason:"downgrade",queued:this.outbox.length+this.withheld.length});
         this.outbox=[];
+        this.withheld=[];
         await this.journal.clear({activeOnly:!this.journal.generation}).catch(()=>{});
         if(!current()) return;
       }
@@ -127,7 +132,7 @@ export class Session {
     }
     this.emit({kind:"role"});
     if(unsent || notes.length) this.emit({kind:"unsent",count:unsent,...notes.length && {notes}});
-    const socket=this.socket=this.open(this.path+"room",collab?COLLAB:LIVE);
+    const socket=this.socket=this.open(this.path+"room"+(this.bound?"?actor="+this.actor:""),collab?COLLAB:LIVE);
     socket.binaryType="arraybuffer";
     this.inbound=new Inbound(this.id);
     this.outbound=new Outbound(this.id);
@@ -187,10 +192,10 @@ export class Session {
   revoke(){
     // A late answer to somebody who has left already says nothing about their rights.
     if(this.lapsed && (this.status==="revoked" || this.over && this.status!=="conflict")) return;
-    const {journal,outbox}=this;
+    const {journal}=this, outbox=[...this.outbox,...this.withheld];
     if(!this.lapsed) console.debug("live.outbox.discard",{reason:"revoked",queued:outbox.length});
     this.dispose();
-    Object.assign(this,{status:"revoked",model:null,outline:null,notes:[],beside:[],outbox:[],branch:null});
+    Object.assign(this,{status:"revoked",model:null,outline:null,notes:[],beside:[],outbox:[],withheld:[],branch:null});
     if(!this.lapsed) journal.clear().catch(()=>{});
     this.emit({kind:"status",value:"revoked"});
     if(this.lapsed) void this.retire(journal,outbox);
@@ -299,9 +304,34 @@ export class Session {
     if(this.synced || !this.view || this.rev<this.head) return;
     Object.assign(this,{synced:true,lost:false,attempt:0});
     if(this.model) this.listen();
+    this.withhold();
     this.flush();
     this.look(this.at,true);
     this.tell();
+  }
+  /** A server that cannot tell whom a comment is meant for would write it in the name of whoever is
+      signed in by then. So what was queued before this connection waits for somebody's word. It
+      stays in the journal. */
+  withhold() {
+    if(this.bound || this.waiting) return;
+    const notes=this.outbox.filter(({note})=>note);
+    if(!notes.length) return;
+    this.outbox=this.outbox.filter(({note})=>!note);
+    this.withheld.push(...notes);
+    this.emit({kind:"withheld",count:this.withheld.length});
+  }
+  /** Somebody has looked at it and wants it sent. */
+  release() {
+    if(this.frozen || !this.synced) throw Error("409");
+    this.outbox.push(...this.withheld.splice(0));
+    this.flush();
+    this.tell();
+  }
+  /** Somebody has a copy of these, or does not want them. */
+  async forget(items) {
+    const gone=this.withheld.filter(item=>items.includes(item));
+    this.withheld=this.withheld.filter(item=>!gone.includes(item));
+    for(const {key} of gone) await this.journal.remove(key).catch(()=>{});
   }
   beat(ms) {
     const {socket}=this;
@@ -605,8 +635,9 @@ export class Session {
   async post(item) {
     item.sent=true;
     let status=0;
-    try { status=(await this.request(this.path+"comments",item.note)).status; } catch {}
-    if([401,403,404].includes(status)) return this.revoke();
+    try { status=(await this.request(this.path+"comments",item.note,undefined,this.bound?this.actor:undefined)).status; } catch {}
+    // 412: somebody else is signed in by now. Nothing was written, and it is kept for its writer.
+    if([401,403,404,412].includes(status)) return this.revoke();
     if(this.frozen) return;
     if(status>=400 && status<500 && status!==429) this.emit({kind:"refused",note:item.note,status});
     else if(status!==200) { item.sent=false; this.later(()=>this.flush(),2000); return; }
@@ -614,9 +645,10 @@ export class Session {
   }
   async confirm(id) {
     if(this.frozen) return;
-    const item=this.outbox.find(({op,note})=>(op?.op_id??note.id)===id);
-    if(!item) return;
-    this.outbox.splice(this.outbox.indexOf(item),1);
+    const is=({op,note})=>(op?.op_id??note.id)===id, list=[this.outbox,this.withheld].find(items=>items.some(is));
+    if(!list) return;
+    const [item]=list.splice(list.findIndex(is),1);
+    if(list===this.withheld) this.emit({kind:"withheld",count:list.length});
     // If this fails it is sent once more after a reload, and the room knows it by its id.
     await this.journal.remove(item.key).catch(()=>{});
     this.flush();

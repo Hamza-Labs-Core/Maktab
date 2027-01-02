@@ -99,6 +99,13 @@ const DENIED: Failure = Failure(403, "denied");
 const INVALID: Failure = Failure(400, "invalid");
 const LIMIT: Failure = Failure(413, "limit");
 const CHANGED: Failure = Failure(409, "changed");
+const LOGIN: Failure = Failure(401, "login");
+/// The request is meant for another account than the one that is signed in.
+const OTHER: Failure = Failure(412, "actor");
+/// In a request, whom it is meant for. In an answer, the account that it was given to. So a
+/// browser whose account changes meanwhile writes nothing in another name, and knows whom a
+/// refusal was about.
+const ACTOR: &str = "live-actor";
 type Result<T> = std::result::Result<T, Failure>;
 impl From<postgres::Error> for Failure {
     fn from(_: postgres::Error) -> Self {
@@ -453,7 +460,7 @@ impl Socket {
         {
             Ok(frames) => frames,
             Err(e) => vec![Frame::close(match e.0 {
-                403 => 4003,
+                401 | 403 => 4003,
                 409 => 4001,
                 400 => 4002,
                 _ => 1011,
@@ -534,6 +541,8 @@ fn answers(path: &str, query: &str) -> bool {
         _ => match path.rsplit('/').next() {
             Some("versions") => &["rev", "before"],
             Some("mentions") => &["cursor"],
+            // A browser cannot give a socket the header.
+            Some("room") => &["actor"],
             _ => &[],
         },
     };
@@ -713,7 +722,7 @@ impl RoomRegistry {
                     AUDIT | AUDIT_LIVE => return store.audit(&head),
                     _ => return store.oidc(&head),
                 }
-                let account = store.account(&head)?.ok_or(Failure(401, "login"))?;
+                let account = store.account(&head)?.ok_or(LOGIN)?;
                 if post {
                     store.create(account.actor, &data)
                 } else {
@@ -732,6 +741,26 @@ impl RoomRegistry {
 
 impl Runtime {
     fn http(&mut self, id: Uuid, head: RequestHead, data: &[u8]) -> Result<Response> {
+        if head.path().starts_with("/s/") || recovery::asked(head.path()).is_some() {
+            return self.answer(id, head, data, None);
+        }
+        let account = self.store.account(&head)?;
+        let name = account.as_ref().map(|a| policy::handle(id, &a.subject));
+        let response = self.answer(id, head, data, account).unwrap_or_else(error);
+        match name {
+            Some(name) => header(response, ACTOR, &name),
+            None => Ok(response),
+        }
+    }
+
+    /// `account` is who asks. Nobody else is looked up, or the name on the answer could be wrong.
+    fn answer(
+        &mut self,
+        id: Uuid,
+        head: RequestHead,
+        data: &[u8],
+        account: Option<auth::Account>,
+    ) -> Result<Response> {
         let body = || {
             serde_json::from_slice::<Value>(data)
                 .ok()
@@ -753,7 +782,8 @@ impl Runtime {
         if let Some(rest) = recovery::asked(head.path()) {
             return store.recover(id, &head, rest, data);
         }
-        let mut visitor = store.visitor(id, &head)?;
+        let asking = account.as_ref().map(|a| a.id);
+        let mut visitor = store.visit(id, &head, account)?;
         let leaf = head.path().rsplit('/').next().ok_or(INVALID)?;
         let post = head.method == Method::Post;
         if matches!(leaf, "invite" | "link" | "stop" | "revoke" | "access") {
@@ -771,7 +801,11 @@ impl Runtime {
         }
         let store = store.clone();
         if self.reopen(id)? {
-            visitor = store.visitor(id, &head)?;
+            let account = store.account(&head)?;
+            if account.as_ref().map(|a| a.id) != asking {
+                return Err(CHANGED);
+            }
+            visitor = store.visit(id, &head, account)?;
         }
         let room = self.room(id)?;
         let actor = &room.actor;
@@ -836,7 +870,7 @@ impl Runtime {
                     // An offer names the policy of the log. The others learn of the owner's.
                     "policy_rev":if edits(role) { actor.room().policy_rev } else { visitor.policy_rev },
                     "actor":visitor.actor, "history":visitor.history,
-                    "account":visitor.account.is_some()
+                    "account":visitor.account.is_some(), "bound":visitor.account.is_some()
                 }),
             ));
         }
@@ -1110,6 +1144,9 @@ mod tests {
             ("conflicts", true),
             ("access", true),
             ("room?rev=1", false),
+            ("room?actor=0123456789ab", true),
+            ("room?actor=0123456789ab&rev=1", false),
+            ("projection?actor=0123456789ab", false),
             ("restore", false),
             ("settle", false),
             ("unknown", false),

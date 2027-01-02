@@ -136,27 +136,15 @@ const identity=item=>item.op?.op_id??item.note?.id;
 const indexName=room=>"maktab-live-index-"+room;
 const options={credentials:"same-origin",cache:"no-store",redirect:"error"};
 // Which rows this tab wrote last, and as whom: one entry, so that the two cannot come apart. The
-// account is a digest over exactly these rows. One that is refused may purge only its own.
+// server gave the name of the account together with the key of these rows.
 function indexed(room) {
   const raw=sessionStorage.getItem(indexName(room));
   if(!raw) return null;
   try { const index=JSON.parse(raw); if(typeof index?.name==="string") return index; } catch { /* Older tabs kept the name alone. */ }
   return {name:raw};
 }
-const ownerMark=(room,{name,actor},subject)=>digest(encoder.encode(JSON.stringify([room,name,actor,subject])));
-/** `subject` was signed in before and after this journal was provisioned. */
-export async function bind(room,{name,actor},subject) {
-  try {
-    const owner=await ownerMark(room,{name,actor},subject), index=indexed(room);
-    if(index?.name===name && index.actor===actor) sessionStorage.setItem(indexName(room),JSON.stringify({name,actor,owner}));
-  } catch { /* Without the mark the rows stay, encrypted. */ }
-}
-export async function owns(room,subject) {
-  try {
-    const index=indexed(room);
-    return !!index?.owner && index.owner===await ownerMark(room,index,subject);
-  } catch { return false; }
-}
+/** Whose rows this tab wrote last. Only a refusal that names the same account may purge them. */
+export const writerOf=room=>{ try { return indexed(room)?.actor; } catch { return undefined; } };
 
 // What only this page has, for each writer of each document: comments of people who may not edit,
 // and what the device could not store. It outlives a session, so that the same writer can send it

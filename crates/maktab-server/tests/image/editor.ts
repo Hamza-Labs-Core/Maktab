@@ -143,7 +143,26 @@ test("chromium: the editor of a region, its API and its sockets are one origin",
   await fields(alice).nth(1).fill("canary from alice");
   await shows(bob, ["canary from bob", "canary from alice"]);
   await Promise.all([saved(alice), saved(bob)]);
-  assert.ok(sockets.length >= 2 && sockets.every(url => url === `wss://${HOST}/v1/live/${id}/room`), sockets.join());
+  assert.ok(sockets.length >= 2 && sockets.every(url => /^[0-9a-f]{12}$/.test(url.split(`wss://${HOST}/v1/live/${id}/room?actor=`)[1])), sockets.join());
+
+  // A request can say whom it is meant for. Nobody else is answered, and nothing is written.
+  const meant = (page: Page, leaf: string, actor?: string, body?: unknown) => page.evaluate(async ([path, actor, body]) => {
+    const res = await fetch(path as string, { method: body ? "POST" : "GET", body: body ? JSON.stringify(body) : undefined,
+      headers: { "content-type": "application/json", ...actor ? { "live-actor": actor as string } : {} } });
+    return { status: res.status, actor: res.headers.get("live-actor"), body: await res.json() };
+  }, [`/v1/live/${id}/${leaf}`, actor, body] as const);
+  const [hers, his] = [await meant(alice, "room"), await meant(bob, "room")];
+  assert.deepEqual([hers.body.bound, hers.body.actor, his.body.actor], [true, hers.actor, his.actor]);
+  assert.notEqual(hers.actor, his.actor);
+  const target = (await meant(alice, "projection")).body.nodes[0].id;
+  const note = { id: crypto.randomUUID(), kind: "comment", text: "canary note", anchor: { target, start: 0, end: 3 } };
+  const other = await meant(bob, "comments", hers.actor!, note);
+  assert.deepEqual([other.status, other.body.error, other.actor], [412, "actor", his.actor]);
+  assert.equal((await meant(guest, "comments", hers.actor!, note)).status, 401);
+  assert.deepEqual((await meant(alice, "projection")).body.threads, []);
+  const nobody = await meant(guest, "room");
+  assert.deepEqual([nobody.status, nobody.actor], [403, null]);
+  assert.equal((await meant(bob, "room", his.actor!)).status, 200);
 
   // An edit that could not be sent is kept on the server. Nothing of the edits before is left
   // there, so the next copy that arrives is the one of this edit.
@@ -209,5 +228,7 @@ test("chromium: the editor of a region, its API and its sockets are one origin",
   // Taking the right back closes the document at once.
   assert.equal((await post(alice, `/v1/live/${id}/revoke`, { subject: "bob" })).status, 200);
   await bob.waitForFunction(() => document.querySelector("dialog output")?.textContent === "No longer shared");
+  const gone = await meant(bob, "room", his.actor!);
+  assert.deepEqual([gone.status, gone.actor], [403, his.actor]);
   assert.deepEqual(wrong, []);
 });

@@ -2,7 +2,7 @@
 // opens a shared one, so the cold start carries nothing of it.
 import { cellPlace } from "./live-document.mjs";
 import { Session, edits } from "./live-session.mjs";
-import { bind, generationOf, held, holding, holds, owns, previous, provision, projectionJournal } from "./live-journal.mjs";
+import { generationOf, held, holding, holds, previous, provision, projectionJournal, writerOf } from "./live-journal.mjs";
 import { blank, read, formats, exportFile, convertLocal, nativeSource, nativeFormats, exportNative } from "./live-files.mjs";
 import { openAccess } from "./live-access.mjs";
 import { openCompany, openOrganizations } from "./live-company.mjs";
@@ -12,20 +12,21 @@ import { inbox, mentionable, said } from "./live-mentions.mjs";
 import { ICONS, icon, picture, press, toast } from "./live-tools.mjs";
 import { action, arrange, cellName, color, el, input, reword, tr, view } from "./live-view.mjs";
 
-const request=(path,body,signal)=>fetch(path,{method:body?"POST":"GET",headers:{"content-type":"application/json"},
+/** `actor` is whom the request is meant for. The server refuses it if somebody else is signed in. */
+const request=(path,body,signal,actor)=>fetch(path,{method:body?"POST":"GET",headers:{"content-type":"application/json",...actor && {"live-actor":actor}},
   body:body?JSON.stringify(body):undefined,signal,credentials:"same-origin",cache:"no-store",redirect:"error"});
 /** Refusals that say more than their number. */
 const WORDED={issuer:"issuer",mfa:"mfa",secret:"secret"};
-async function api(path,body,signal) {
-  const response=await request(path,body,signal);
+async function api(path,body,signal,actor) {
+  const response=await request(path,body,signal,actor);
   if(!response.ok) {
     const {error:reason,field}=await response.json().catch(()=>null)??{};
-    throw Object.assign(Error(Object.hasOwn(WORDED,reason)?WORDED[reason]:String(response.status)),{reason,field});
+    throw Object.assign(Error(Object.hasOwn(WORDED,reason)?WORDED[reason]:String(response.status)),{reason,field,actor:response.headers.get("live-actor")});
   }
   return response.json();
 }
 /** What may be needed to sign out or to come back is not waited for without an end. */
-const roomInfo=id=>api("/v1/live/"+id+"/room",undefined,AbortSignal.timeout(20000));
+const roomInfo=(id,actor)=>api("/v1/live/"+id+"/room",undefined,AbortSignal.timeout(20000),actor);
 const once=fn=>{ let running; return ()=>running??=fn().catch(error=>{ running=undefined; throw error; }); };
 const STATUS={saved:["Saved","تم الحفظ"],local:["Saved on this device","تم الحفظ على هذا الجهاز"],offline:["Offline","غير متصل"],
   revoked:["No longer shared","لم تعد المشاركة متاحة"],conflict:["Not saved","لم يتم الحفظ"],pending:["Saving…","جارٍ الحفظ…"]};
@@ -320,11 +321,12 @@ export function mount({loro,wasm,recovery},launch) {
   /** The work of one writer that nothing is going to send by itself. */
   function stuck(hold) {
     const sending=hold===writer && session && (!session.over || session.branch);
-    return [...sending?[]:hold.pending.values(),...hold.refused.values(),...hold.drafts];
+    return [...sending?session.withheld:hold.pending.values(),...hold.refused.values(),...hold.drafts];
   }
   function drop(hold,items) {
     for(const map of [hold.pending,hold.refused]) for(const [id,value] of map) if(items.includes(value)) map.delete(id);
     hold.drafts=hold.drafts.filter(draft=>!items.includes(draft));
+    if(hold===writer) void session?.forget(items);
     shelve();
   }
   /** One card for each writer, until their work is sent, saved or discarded. It says how much there
@@ -337,8 +339,11 @@ export function mount({loro,wasm,recovery},launch) {
         cards.delete(hold);
         continue;
       }
-      const {region,desc}=shelf??cards.set(hold,heldCard(hold)).get(hold);
-      reword(desc,tr("Comments, suggestions or edits that were not sent: "+count+". Only this tab has them. Open the document again with the same account to go on, or save a copy.",
+      const {region,desc,sendNow}=shelf??cards.set(hold,heldCard(hold)).get(hold);
+      const asks=hold===writer && !!session && !session.over && session.withheld.length>0;
+      sendNow.hidden=!asks;
+      reword(desc,asks?tr("Waiting to be sent: "+count+". This server cannot confirm whose name queued comments are sent in. Check that the account that wrote them is signed in, then send them or save a copy.",
+        "في انتظار الإرسال: "+count+". لا يستطيع هذا الخادم تأكيد الاسم الذي ستُرسل به التعليقات المؤجلة. تأكد من تسجيل الدخول بالحساب الذي كتبها، ثم أرسلها أو احفظ نسخة."):tr("Comments, suggestions or edits that were not sent: "+count+". Only this tab has them. Open the document again with the same account to go on, or save a copy.",
         "تعليقات أو اقتراحات أو تعديلات لم تُرسل: "+count+". لا توجد إلا في علامة التبويب هذه. افتح المستند من جديد بالحساب نفسه للمتابعة، أو احفظ نسخة."));
       if(!region.isConnected) heldBox.append(region);
     }
@@ -350,6 +355,12 @@ export function mount({loro,wasm,recovery},launch) {
     region.setAttribute("aria-label",name);
     result.setAttribute("role","status");
     let busy=false;
+    // Only for whoever wrote it, and only while they may open the document.
+    const own=async()=>{
+      const info=await roomInfo(hold.room,hold.actor).catch(error=>{ throw Error(["401","403","404","412"].includes(error.message)?"owner":error.message); });
+      if(info.actor!==hold.actor) throw Error("owner");
+      return info;
+    };
     const attempt=fn=>async()=>{
       if(busy) return;
       busy=true;
@@ -364,10 +375,7 @@ export function mount({loro,wasm,recovery},launch) {
     };
     let confirmCopy;
     const save=action(tr("Save a separate copy","حفظ نسخة مستقلة"),attempt(async()=>{
-      // Only for whoever wrote it, and only while they may open the document.
-      const info=await roomInfo(hold.room).catch(error=>{ throw Error(["401","403","404"].includes(error.message)?"owner":error.message); });
-      if(info.actor!==hold.actor) throw Error("owner");
-      const items=stuck(hold);
+      const info=await own(), items=stuck(hold);
       const text=new TextEncoder().encode(JSON.stringify({app:info.app,pending:items.map(intended)}));
       const suggestedName="unsent-"+info.app+".json";
       if(await deliver(await window.showSaveFilePicker?.({suggestedName}),suggestedName,text)) return drop(hold,items);
@@ -379,10 +387,17 @@ export function mount({loro,wasm,recovery},launch) {
       confirmCopy.focus();
     }));
     save.className="btn btn-primary";
-    buttons.append(discarding(region,()=>busy,()=>drop(hold,stuck(hold))),save);
+    const sendNow=action(tr("Send now","إرسال الآن"),attempt(async()=>{
+      const room=session;
+      await own();
+      if(hold!==writer || room!==session) throw Error("409");
+      room.release();
+      shelve();
+    }));
+    buttons.append(discarding(region,()=>busy,()=>drop(hold,stuck(hold))),save,sendNow);
     actions.append(buttons);
     region.append(el("h3",name,"recovery-title-group"),desc,actions,result);
-    return {region,desc};
+    return {region,desc,sendNow};
   }
   function recover(branch) {
     const owner=session, {branchId,entries,reason}=branch;
@@ -553,7 +568,7 @@ export function mount({loro,wasm,recovery},launch) {
     for(const [id,entry] of entries) if(answerOf(entry).value.trim()) texts.set(id,answerOf(entry).value);
     if(writer) {
       if(fresh.value.trim() || suggesting()) writer.drafts.push({kind:"comment",text:fresh.value,
-        ...suggesting() && {suggestion:change.value,...spot && {anchor:spot.at,words:spot.words}}});
+        ...suggesting() && {suggestion:change.value,checked:suggest.checked,...spot && {anchor:spot.at,words:spot.words}}});
       for(const [id,text] of texts) writer.drafts.push({kind:"reply",thread:id,text});
     }
     entries.clear();
@@ -566,7 +581,7 @@ export function mount({loro,wasm,recovery},launch) {
   function unstash() {
     writer.drafts=writer.drafts.filter(draft=>!putBack(draft));
   }
-  function putBack({kind,text="",thread:id,suggestion,anchor,words}) {
+  function putBack({kind,text="",thread:id,suggestion,checked=true,anchor,words}) {
     if(kind==="reply") {
       const entry=entries.get(id);
       if(entry?answerOf(entry).value.trim():replies.has(id)) return false;
@@ -578,7 +593,8 @@ export function mount({loro,wasm,recovery},launch) {
     if(suggestion!==undefined) {
       change.value=suggestion;
       offeredWords=null;
-      suggest.checked=true;
+      // Somebody may have written it and then decided against it.
+      suggest.checked=checked;
       // Without the words that it is about, they have to be selected again.
       spot=anchor && words!==undefined?{at:anchor,words}:null;
     }
@@ -934,6 +950,7 @@ export function mount({loro,wasm,recovery},launch) {
       returned([{note}]);
       say(tr(...status===409?["The text changed meanwhile. Select it again.","تغيّر النص في هذه الأثناء. حدّده من جديد."]:["This comment was not accepted.","لم يُقبل هذا التعليق."]));
     },
+    withheld:()=>shelve(),
     mention:()=>void calls.refresh(),
     conflicts:()=>void cells.refresh(),
     policy() {
@@ -1011,8 +1028,7 @@ export function mount({loro,wasm,recovery},launch) {
     } catch { return undefined; }
   };
   const join=(id,info,before)=>inside(async()=>{
-    // Asked first: if the account changes before the room answers, the two do not match, and
-    // nothing is taken for a revocation later.
+    // Only for what is said and shown when somebody else signs in later.
     before??=whoami();
     info??=await roomInfo(id);
     let store;
@@ -1022,8 +1038,6 @@ export function mount({loro,wasm,recovery},launch) {
       if(["401","403"].includes(error.message)) throw error;
       throw Error("journal");
     }
-    // The rows belong to an account only if it was there before and after they were set up.
-    if(store.generation) void before.then(async subject=>{ if(subject && subject===await whoami()) await bind(id,store,subject); });
     handOver(held(id,info.actor));
     shown=last=paused=null;
     known={at:0};
@@ -1038,17 +1052,16 @@ export function mount({loro,wasm,recovery},launch) {
     state("pending");
     await session.start(info);
   });
-  /** What a refusal meant. A connection may be older than the sign-in that this browser has now, so
-      only the server's answer of this moment, to the same account, makes it a revocation. */
+  /** What a refusal meant. A connection may be older than the sign-in that this browser has now, and
+      a server refuses people who are not signed in with the same number. So it is a revocation only
+      if the answer of this moment names the account that it refuses, and it is the one of here. */
   async function verdict(mine,before) {
-    const was=await before, now=await whoami(), {generation}=mine.journal;
-    mine.subject=was;
+    const {generation}=mine.journal;
+    mine.subject=await before;
     // Somebody without an account has nothing here that they could lose.
-    if(was===null && !mine.account) return "";
-    if(now===null) return "out";
-    if(was && now && was!==now) return "other";
+    if(!mine.account) return "";
     try {
-      const info=await roomInfo(mine.id);
+      const info=await roomInfo(mine.id,mine.actor);
       if(info.actor!==mine.actor) return "other";
       if(!generation) return "stale";
       if(!edits(info.role) && !info.waiting) return "reduced";
@@ -1056,9 +1069,13 @@ export function mount({loro,wasm,recovery},launch) {
       const current=await generationOf(mine.id,mine.actor).catch(()=>null);
       return current===null?"unknown":current===generation?"stale":"";
     } catch(error) {
-      if(!["403","404"].includes(error.message) || !was) return "unknown";
-      // The refusal counts only if nobody signed out meanwhile.
-      return await whoami()===was?"":"unknown";
+      const {message:code,actor}=error;
+      if(code==="403" && actor===mine.actor) return "";
+      if(code==="401") return "out";
+      if(code==="412") return "other";
+      // Nobody can tell whom this was about, so nothing is deleted. This is only for the words.
+      const now=await whoami();
+      return now===null?"out":now && mine.subject && now!==mine.subject?"other":"unknown";
     }
   }
   /** What is on the screen stays there to be read. The way back first asks who is signed in, and
@@ -1091,7 +1108,7 @@ export function mount({loro,wasm,recovery},launch) {
     if(opening) return "opening";
     if(!kept) return "copy";
     if(!session || session.over) return;
-    if(writer?.refused.size) return "copy";
+    if(writer?.refused.size || session.withheld.length) return "copy";
     if(session.unsaved || session.outbox.length) return "unsent";
     if(drafts().some(field=>comments.contains(field))) return "draft";
   }
@@ -1107,8 +1124,8 @@ export function mount({loro,wasm,recovery},launch) {
     if(why==="draft") {
       const field=drafts().find(field=>comments.contains(field));
       selectTab(tabs.firstChild);
-      // It has to be seen to be judged, and it is part of the comment again.
-      if(field===change){ suggest.checked=true; about(); }
+      // It has to be seen to be judged. Whether it goes with the comment stays as it was.
+      if(field===change){ about(); choice.hidden=change.hidden=false; }
       field.focus();
       more.push(action(tr("Discard this text","تجاهل هذا النص"),()=>{
         if(field===change){ forget(); about(); } else field.value="";
@@ -1390,12 +1407,11 @@ export function mount({loro,wasm,recovery},launch) {
       catch(error) {
         if(error.message==="401" && pending) return recoverLogin();
         if(pending && ["403","404"].includes(error.message)) {
-          // Signed out between the two requests, or refused as somebody else: not a revocation.
-          const now=await whoami();
-          if(now===null) return recoverLogin();
-          if(now && now===await before && await owns(id,now)) {
+          // It is a revocation only if the answer names whoever wrote these rows. Otherwise it may
+          // be about somebody else, or about nobody who is signed in.
+          if(error.message==="403" && error.actor && error.actor===writerOf(id)) {
             try { await store.clear(); } catch { /* Preserve the original access error. */ }
-          }
+          } else if(await whoami()===null) return recoverLogin();
         }
         throw error;
       }

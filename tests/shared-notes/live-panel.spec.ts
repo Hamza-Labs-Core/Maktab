@@ -1093,6 +1093,192 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(alice,page);
   });
 
+  await t.test("only a refusal that names the account deletes its edits",{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser);
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    server.grant(id,"bob","editor");
+    const bob=await person("bob","en","nosos","#live/"+id), room="**/v1/live/"+id+"/room", message=bob.locator(".live-message");
+    const refuse=()=>[...server.rooms.get(id).sockets].find((s:any)=>s.who==="bob").ws.close(4003);
+    const unsure=()=>message.filter({hasText:"Your access could not be checked."}).waitFor();
+    const draft=async(text:string)=>{
+      await saved(bob);
+      await bob.evaluate(()=>{ WebSocket.prototype.send=()=>{}; });
+      await fields(bob).first().fill(text);
+      await t.waitFor(async()=>assert.equal((await kept(bob)).length,1));
+    };
+
+    // The session ends while access is checked, and is there again right after it. The answer was for nobody.
+    await draft("still wanted");
+    await bob.route(room,route=>route.fulfill({status:403,json:{error:"denied"}}),{times:1});
+    refuse();
+    await unsure();
+    assert.equal((await kept(bob)).length,1);
+    await bob.reload();
+    assert.equal((await same(server,id,[alice,bob]))[0],"still wanted");
+
+    // An older server never says whom it refuses. The edits stay until one does, and nobody sees them.
+    await draft("no longer allowed");
+    server.older(true);
+    delete server.rooms.get(id).store.row.policy.grants.bob;
+    refuse();
+    await unsure();
+    assert.equal((await kept(bob)).length,1);
+    const denied=()=>message.filter({hasText:"You have no access to this document."}).waitFor();
+    await bob.reload();
+    await denied();
+    assert.equal((await kept(bob)).length,1);
+    assert.equal(await fields(bob).count(),0);
+    server.older(false);
+    await bob.reload();
+    await denied();
+    await t.waitFor(async()=>assert.deepEqual(await kept(bob),[]));
+    assert.equal((await same(server,id,[alice]))[0],"still wanted");
+    await well(alice,bob);
+  });
+
+  for(const lang of ["en","ar"]) for(const how of ["role","generation","access"]) await t.test("a confirmed loss of "+how+" ends the edits that were not sent, in "+lang,{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    server.grant(id,"bob","editor");
+    const bob=await person("bob",lang,"nosos","#live/"+id), {store,sockets}=server.rooms.get(id);
+    const before=await same(server,id,[alice,bob]);
+    const comment=bob.getByPlaceholder(ar?"علّق على التحديد":"Comment on the selection",{exact:true});
+    const card=bob.getByRole("region",{name:ar?"عمل لم يُرسل في علامة التبويب هذه":"Unsent work in this tab"});
+    const said=(en:string,arabic:string)=>bob.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    await bob.evaluate(()=>{ (globalThis as any).send=WebSocket.prototype.send; WebSocket.prototype.send=()=>{}; });
+    await fields(bob).first().fill("an unsent edit");
+    await fields(bob).nth(1).evaluate((area:HTMLTextAreaElement)=>{ area.focus(); area.setSelectionRange(0,4); area.dispatchEvent(new Event("select")); });
+    await comment.fill("an unsent comment");
+    await button(bob,ar?"تعليق":"Comment").click();
+    await t.waitFor(async()=>assert.equal((await kept(bob)).length,2));
+
+    if(how==="role") server.grant(id,"bob","commenter");
+    // As after access that was taken away and given again meanwhile.
+    else if(how==="generation") store.envelopes.delete("bob");
+    else delete store.row.policy.grants.bob;
+    [...sockets].find((s:any)=>s.who==="bob").ws.close(4003);
+    if(how==="role") {
+      await said("You can no longer edit this document. Edits that were not sent are deleted.","لم يعد بإمكانك تعديل هذا المستند. حُذفت التعديلات التي لم تُرسل.");
+      // The comment is still theirs to make.
+      await card.getByText(ar?"لم تُرسل: 1.":"were not sent: 1.").waitFor();
+      assert.deepEqual(await kept(bob),[]);
+      await bob.evaluate(()=>{ WebSocket.prototype.send=(globalThis as any).send; });
+      await button(bob,ar?"فتح المستند من جديد":"Open the document again").click();
+      await saved(bob);
+      await card.waitFor({state:"detached"});
+      assert.deepEqual(server.stored(id).threads().map((item:any)=>item.text),["an unsent comment"]);
+    } else {
+      await said("Changes that were not sent and are deleted now: 2.","تغييرات لم تُرسل وحُذفت الآن: 2.");
+      assert.deepEqual(await kept(bob),[]);
+      assert.equal(await card.count(),0);
+      assert.equal(await warns(bob),false);
+      assert.equal(server.stored(id).threads().length,0);
+    }
+    assert.deepEqual(await same(server,id,[alice]),before);
+    await well(alice,bob);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("a queued comment is written for its writer or not at all, in "+lang,{timeout:90000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    for(const name of ["dave","carol"]) server.grant(id,name,"commenter");
+    const dave=await person("dave",lang,"nosos","#live/"+id), threads=()=>server.stored(id).threads();
+    await same(server,id,[alice,dave]);
+    const comment=dave.getByPlaceholder(ar?"علّق على التحديد":"Comment on the selection",{exact:true}), send=button(dave,ar?"تعليق":"Comment");
+    const card=dave.getByRole("region",{name:ar?"عمل لم يُرسل في علامة التبويب هذه":"Unsent work in this tab"});
+    const said=(en:string,arabic:string)=>dave.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const beCalled=(value:string)=>dave.context().addCookies([{name:"who",value,url:server.origin}]);
+    const write=async(text:string)=>{
+      await fields(dave).nth(1).evaluate((area:HTMLTextAreaElement)=>{ area.focus(); area.setSelectionRange(0,4); area.dispatchEvent(new Event("select")); });
+      await comment.fill(text);
+      await send.click();
+      await t.waitFor(async()=>assert.equal(await comment.inputValue(),""));
+    };
+    const queue=async(text:string)=>{
+      server.offline("dave");
+      await dave.locator('output[data-state="offline"]').waitFor();
+      await write(text);
+    };
+    const back=async()=>{ server.online("dave"); await dave.evaluate(()=>window.dispatchEvent(new Event("online"))); };
+    const by=(name:string)=>createHash("sha256").update(id+name).digest("hex").slice(0,12);
+
+    // Carol may comment as well, and signs in after the room was asked and before the comment arrives.
+    await queue("canary of dave");
+    server.beforeComment(async()=>{ await beCalled("carol"); return "carol"; });
+    await back();
+    await said("Another account is signed in now.","سُجّل الدخول الآن بحساب آخر.");
+    await card.getByText(ar?"لم تُرسل: 1.":"were not sent: 1.").waitFor();
+    assert.equal(threads().length,0);
+    assert.equal(await warns(dave),true);
+    assert.doesNotMatch(await dave.locator("dialog.live-panel").innerText(),/canary/);
+    await beCalled("dave");
+    await button(dave,ar?"فتح المستند من جديد":"Open the document again").click();
+    await saved(dave);
+    await card.waitFor({state:"detached"});
+    assert.deepEqual(threads().map(({text,actor}:any)=>[text,actor]),[["canary of dave",by("dave")]]);
+
+    // A server that cannot tell gets a queued comment only on somebody's word, and a new one at once.
+    server.older(true);
+    await queue("looked at first");
+    await back();
+    await saved(dave);
+    await card.getByText(ar?"في انتظار الإرسال: 1.":"Waiting to be sent: 1.").waitFor();
+    assert.equal(threads().length,1);
+    assert.equal(await warns(dave),true);
+    await button(dave,ar?"تسجيل الخروج":"Sign out").click();
+    await said("Save or discard your unsent edits first","احفظ تعديلاتك التي لم تُرسل");
+    await write("written just now");
+    await t.waitFor(()=>assert.equal(threads().length,2));
+    await card.getByRole("button",{name:ar?"إرسال الآن":"Send now"}).click();
+    await t.waitFor(()=>assert.equal(threads().length,3));
+    await card.waitFor({state:"detached"});
+    assert.deepEqual(threads().map(({text}:any)=>text),["canary of dave","written just now","looked at first"]);
+    await t.waitFor(async()=>assert.equal(await warns(dave),false));
+    await well(alice,dave);
+  });
+
+  for(const checked of [false,true]) await t.test("a suggestion that is "+(checked?"part":"no part")+" of a comment stays that way when the document is opened again",{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser);
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    server.grant(id,"dave","commenter");
+    const dave=await person("dave","en","nosos","#live/"+id);
+    await same(server,id,[alice,dave]);
+    const comment=dave.getByPlaceholder("Comment on the selection"), box=dave.getByLabel("Suggest other words"), words=dave.getByLabel("Suggested text");
+    const select=()=>fields(dave).nth(1).evaluate((area:HTMLTextAreaElement)=>{ area.focus(); area.setSelectionRange(0,4); area.dispatchEvent(new Event("select")); });
+    await select();
+    await box.check();
+    await words.fill("other words");
+    if(!checked) await box.uncheck();
+    await comment.fill("a reason");
+    server.signOut("dave");
+    [...server.rooms.get(id).sockets].find((s:any)=>s.who==="dave").ws.close(4003);
+    await dave.locator(".live-message").filter({hasText:"You are signed out."}).waitFor();
+    server.signIn("dave");
+    await button(dave,"Open the document again").click();
+    await saved(dave);
+    assert.equal(await comment.inputValue(),"a reason");
+    assert.equal(await box.isChecked(),checked);
+    assert.equal(await words.isVisible(),checked);
+    if(!checked) await select();
+    await button(dave,"Comment").click();
+    await alice.locator("article").getByText("a reason").waitFor();
+    assert.equal(server.stored(id).threads()[0].suggestion,checked?"other words":undefined);
+    await t.waitFor(async()=>assert.equal(await comment.inputValue(),""));
+    if(!checked) {
+      // The words are still there. Signing out shows them, and does not make them part of anything.
+      assert.equal(await warns(dave),true);
+      await button(dave,"Sign out").click();
+      await dave.locator(".live-message").filter({hasText:"Send or clear the comment"}).waitFor();
+      assert.equal(await words.inputValue(),"other words");
+      assert.ok(await words.isVisible());
+      assert.equal(await box.isChecked(),false);
+      await button(dave,"Discard this text").click();
+      await words.waitFor({state:"hidden"});
+    }
+    assert.equal(await warns(dave),false);
+    await well(alice,dave);
+  });
+
   await t.test("comments are sent, saved or discarded before signing out, and suggestions stay whole",{timeout:120000},async t=>{
     const {server,person,share,well}=await setup(t,browser);
     const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
@@ -1259,8 +1445,9 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       db.close();
       return rows;
     });
-    const deny=async(status:number)=>{
-      await page.route(path,route=>route.fulfill({status,json:{}}),{times:1});
+    const actor=createHash("sha256").update(id+"alice").digest("hex").slice(0,12);
+    const deny=async(status:number,named?:string)=>{
+      await page.route(path,route=>route.fulfill({status,json:{},headers:named?{"live-actor":named}:{}}),{times:1});
       await page.reload();
       await alert.waitFor();
       assert.equal(await card.count(),0);
@@ -1299,8 +1486,16 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     }
     assert.equal((await texts(page))[0],copy);
     if(!sealed) await draft("Another unsent edit");
-    await deny(sealed?403:404);
-    assert.match(await alert.innerText(),sealed?/no access/:/That did not work/);
+    // A refusal that does not name this account may have been meant for nobody at all.
+    const unsent=await counts();
+    assert.ok(unsent[sealed?1:0]>0);
+    for(const [status,named] of [[403,undefined],[403,"0".repeat(12)],[404,undefined],[404,actor]] as const) {
+      await deny(status,named);
+      assert.match(await alert.innerText(),status===403?/no access/:/That did not work/);
+      assert.deepEqual(await counts(),unsent);
+    }
+    await deny(403,actor);
+    assert.match(await alert.innerText(),/no access/);
     assert.deepEqual(await counts(),[0,0,0]);
     await deny(401);
     assert.match(await alert.innerText(),/Sign in, then try again/);

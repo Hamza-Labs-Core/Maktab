@@ -93,6 +93,19 @@ pub(super) fn digest(value: &str) -> String {
 pub(super) fn handle(id: Uuid, subject: &str) -> String {
     digest(&format!("{id}{subject}"))[..12].to_owned()
 }
+/// Whom a request is meant for, if it says so.
+fn meant(head: &RequestHead) -> Result<Option<&str>> {
+    let named = head.single_header(ACTOR).map_err(|_| INVALID)?;
+    Ok(named.or_else(|| head.query()?.strip_prefix("actor=")))
+}
+/// Whether whoever is signed in is the one that the request is meant for.
+fn bound(id: Uuid, meant: &str, subject: Option<&str>) -> Result<()> {
+    match subject {
+        None => Err(LOGIN),
+        Some(subject) if handle(id, subject) == meant => Ok(()),
+        Some(_) => Err(OTHER),
+    }
+}
 /// Only the keys that a request may have.
 pub(super) fn only(body: &Value, keys: &[&str]) -> Result<()> {
     let known = |key: &String| keys.contains(&key.as_str());
@@ -153,7 +166,22 @@ fn policy(row: &Access) -> Result<Value> {
 impl Store {
     pub(super) fn visitor(&self, id: Uuid, head: &RequestHead) -> Result<Visitor> {
         let account = self.account(head)?;
-        let ticket = read_cookie(head, &format!("__Host-live_{id}")).map_err(|_| DENIED)?;
+        self.visit(id, head, account)
+    }
+
+    /// The same for an account that was looked up already.
+    pub(super) fn visit(
+        &self,
+        id: Uuid,
+        head: &RequestHead,
+        account: Option<auth::Account>,
+    ) -> Result<Visitor> {
+        let mut ticket = read_cookie(head, &format!("__Host-live_{id}")).map_err(|_| DENIED)?;
+        if let Some(name) = meant(head)? {
+            bound(id, name, account.as_ref().map(|a| a.subject.as_str()))?;
+            // A link is not that account.
+            ticket = None;
+        }
         if account.is_none() && ticket.is_none() {
             return Err(DENIED);
         }
