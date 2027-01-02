@@ -147,10 +147,11 @@ pub enum SheetInput {
     Save(LocalFormat),
     ExportCsv(SheetId),
     /// The save or export that was asked about, after the user agreed to leave out the
-    /// entries that were not made, and (if `stale`) to save results that may be out of date.
+    /// entries that were not made, and to save results that may be out of date, if `stale` is
+    /// the fingerprint of the workbook with them.
     Agreed {
         save: Box<SheetInput>,
-        stale: bool,
+        stale: Option<[u8; 32]>,
     },
 }
 
@@ -383,8 +384,9 @@ pub struct SheetQueue {
     /// Entries that were not made, kept for the user to correct.
     refused: VecDeque<((CellRef, String), RefusedWhy)>,
     /// The save or export that waits for the user's answer: it would leave out entries, or
-    /// (if the second is true) write results that may be out of date.
-    asked_save: Option<(SheetInput, bool)>,
+    /// write results that may be out of date. Then the second is the fingerprint of the
+    /// workbook with these results.
+    asked_save: Option<(SheetInput, Option<[u8; 32]>)>,
     /// How many saves and exports were asked for, and how often one led to the question.
     saves: u32,
     questions: u32,
@@ -971,7 +973,7 @@ impl JadawelGridState {
             SheetInput::Copy(id) => out.push(SheetEffect::Copy(id)),
             SheetInput::Save(_) | SheetInput::ExportCsv(_) => {
                 let stale = self.holds_stale(&input);
-                if self.left_out(&input).is_empty() && !stale {
+                if self.left_out(&input).is_empty() && stale.is_none() {
                     save_now(&input, out);
                 } else {
                     // Nothing the user typed is left out, and no result that may be out of
@@ -980,9 +982,11 @@ impl JadawelGridState {
                 }
             }
             SheetInput::Agreed { save, stale } => {
-                // An edit that was made since they agreed can have left old results.
-                if !stale && self.holds_stale(&save) {
-                    self.ask_about(*save, true);
+                // An edit since the question can have left old results, or more of them. They
+                // agreed to those of the workbook they were asked about.
+                let now = self.holds_stale(&save);
+                if now.is_some() && now != stale {
+                    self.ask_about(*save, now);
                 } else {
                     save_now(&save, out);
                 }
@@ -993,7 +997,7 @@ impl JadawelGridState {
     }
 
     /// Ask the user about a save. There is one question at a time.
-    fn ask_about(&mut self, save: SheetInput, stale: bool) {
+    fn ask_about(&mut self, save: SheetInput, stale: Option<[u8; 32]>) {
         if self
             .queue
             .asked_save
@@ -1009,27 +1013,32 @@ impl JadawelGridState {
         self.queue.questions = self.queue.questions.wrapping_add(1);
     }
 
-    /// Whether the file this input makes has results that may be out of date. The bytes of an
-    /// untouched file are given back as they came, so they need no question.
-    fn holds_stale(&self, save: &SheetInput) -> bool {
+    /// The fingerprint of the workbook, if the file this input makes has results that may be
+    /// out of date. The bytes of an untouched file are given back as they came, so they need no
+    /// question.
+    fn holds_stale(&self, save: &SheetInput) -> Option<[u8; 32]> {
         let summary = self.summary.as_ref();
         if let SheetInput::Save(format) = save {
             if summary.is_some_and(|s| !s.dirty && s.source_format == *format) {
-                return false;
+                return None;
             }
         }
-        // Without a current view the last one and the summary are all there is to go by.
-        let stale = self.patch.as_ref().is_some_and(|p| p.recalc.stale)
-            || !self.is_current() && summary.is_some_and(|s| s.recalc.stale);
-        stale
-            && match save {
+        let patch = self.patch.as_ref();
+        if let Some(now) = patch.filter(|_| self.is_current()) {
+            let stale = match save {
                 // A CSV file has only its own sheet.
-                SheetInput::ExportCsv(sheet) => self
-                    .patch
-                    .as_ref()
-                    .is_none_or(|p| p.stale_here || p.sheet != *sheet),
-                _ => true,
-            }
+                SheetInput::ExportCsv(sheet) if now.sheet == *sheet => now.stale_here,
+                _ => now.recalc.stale,
+            };
+            return stale.then_some(now.fingerprint);
+        }
+        // The view failed. The last one and the summary are all there is to go by, and neither
+        // says which sheets have old results now.
+        let stale =
+            patch.is_some_and(|p| p.recalc.stale) || summary.is_some_and(|s| s.recalc.stale);
+        let last = summary.map(|s| s.fingerprint);
+        last.or_else(|| patch.map(|p| p.fingerprint))
+            .filter(|_| stale)
     }
 
     pub fn moving(&self) -> bool {
@@ -1404,7 +1413,7 @@ impl JadawelGridState {
     /// would be in it. Nothing if there is no such question.
     pub fn asks_about_stale(&self) -> Option<LocalFormat> {
         let (save, stale) = self.queue.asked_save.as_ref()?;
-        stale.then(|| save.saves()).flatten()
+        stale.and_then(|_| save.saves())
     }
 
     /// Changes with every save or export the user asks for.

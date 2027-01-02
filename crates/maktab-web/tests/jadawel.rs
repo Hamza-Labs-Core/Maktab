@@ -3,8 +3,8 @@
 //! paste sanitization, ARIA grid projection and bilingual strings.
 
 use maktab_protocol::web::frame::{
-    release_tag, Caps, Command, Envelope, Meta, PixelMode, Reply, MAX_COMMAND_TEXT_BYTES,
-    PROTOCOL_VERSION, WEB_RELEASE,
+    engine_tag, release_tag, Caps, Command, Envelope, Meta, PixelMode, Reply,
+    MAX_COMMAND_TEXT_BYTES, PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::pack::{PackId, PackRef};
 use maktab_protocol::web::sheet::{
@@ -646,6 +646,9 @@ struct Keyboard {
     date: CivilDate,
     merges: bool,
     focus: Focus,
+    /// The workbook the worker has: what its fingerprint is made of, and whether it and the
+    /// active sheet have old results.
+    workbook: (u8, bool, bool),
 }
 
 impl Keyboard {
@@ -663,6 +666,7 @@ impl Keyboard {
             date: CivilDate::new(2026, 6, 15).unwrap(),
             merges,
             focus: Focus::Grid,
+            workbook: (3, false, false),
         };
         assert_eq!(keyboard.show("old", None), []);
         keyboard
@@ -796,6 +800,7 @@ impl Keyboard {
         self.formula.set_active_cell(at);
         let (r0, c0, r1, c1) = self.grid.selection_bounds();
         let rtl = self.grid.is_rtl();
+        let (version, stale, here) = self.workbook;
         assert!(self.grid.on_patch(GridPatch {
             sheet: vp.sheet,
             rtl,
@@ -820,16 +825,19 @@ impl Keyboard {
             total_width_px: 1000,
             total_height_px: 1000,
             cells: Vec::new(),
-            recalc: RecalcStatus::default(),
+            recalc: RecalcStatus {
+                stale,
+                ..RecalcStatus::default()
+            },
             can_undo: true,
             can_redo: true,
             cells_truncated: false,
-            fingerprint: [3; 32],
+            fingerprint: [version; 32],
             nav_epoch: vp.nav_epoch,
             nav_seq: vp.nav_seq,
             selection: selection.unwrap_or(GridRange::spanning((r0, c0), (r1, c1))),
             has_merges: self.merges,
-            stale_here: false,
+            stale_here: here,
         }));
         self.grid.show_contents(&mut self.formula, raw);
         let out = self.grid.run(&mut self.formula, self.date);
@@ -1415,6 +1423,38 @@ impl Keyboard {
         patch.stale_here = here;
         self.grid.summary.as_mut().unwrap().dirty = true;
     }
+
+    /// The worker made the edits, which left the workbook in this state, and says so.
+    fn edited(&mut self, version: u8, stale: bool) {
+        self.workbook = (version, stale, stale);
+        let mut summary = self.grid.summary.clone().unwrap();
+        summary.dirty = true;
+        summary.recalc.stale = stale;
+        summary.fingerprint = [version; 32];
+        self.grid.on_summary(summary);
+        assert_eq!(self.acked(), [SheetEffect::Sync]);
+    }
+
+    /// The worker cannot describe the sheet.
+    fn fail_view(&mut self) -> Vec<SheetEffect> {
+        let _ = self.grid.request_view();
+        self.grid.view_answered();
+        let (epoch, seq) = (self.grid.nav_epoch, self.grid.nav_seq);
+        self.grid.on_nav_failed(false, epoch, seq);
+        let out = self.grid.run(&mut self.formula, self.date);
+        self.effects(out)
+    }
+
+    /// An entry in the active cell that the worker has not made yet.
+    fn enter(&mut self, text: &str) {
+        let (row, col) = (self.grid.active_row, self.grid.active_col);
+        self.typ(text);
+        let set = self.set(row, col, text);
+        assert_eq!(
+            self.press(key("Enter")),
+            [SheetEffect::FocusGrid, set, SheetEffect::Sync]
+        );
+    }
 }
 
 #[test]
@@ -1482,6 +1522,112 @@ fn a_save_asks_before_it_writes_results_that_may_be_out_of_date() {
         "a worker that stops ends the question"
     );
     assert_eq!(k.grid.asks_about_stale(), None);
+}
+
+/// The last view is from before the edit: it does not say what the sheet has now.
+#[test]
+fn a_csv_export_asks_when_the_view_after_an_edit_failed() {
+    use SheetEffect::{ExportCsv, Held, Sync};
+    let here = SheetId(1);
+    for stale in [true, false] {
+        let mut k = Keyboard::at(0, 0, false);
+        k.enter("5");
+        assert_eq!(k.send(SheetInput::ExportCsv(here)), [Held]);
+        k.edited(4, stale);
+        if !stale {
+            assert_eq!(k.fail_view(), [ExportCsv(here)]);
+            continue;
+        }
+        assert_eq!(k.fail_view(), []);
+        assert_eq!(k.grid.asks_about_stale(), Some(LocalFormat::Csv));
+        // The user is asked once about this workbook, also if the view fails again.
+        assert_eq!(k.grid.agree_to_leave_out(&mut k.formula, k.date), [Sync]);
+        assert_eq!(k.fail_view(), [ExportCsv(here)]);
+        assert_eq!(k.grid.asks_about_stale(), None);
+    }
+
+    // A view that arrives does say it: the old results are on another sheet.
+    let mut k = Keyboard::at(0, 0, false);
+    k.enter("5");
+    assert_eq!(k.send(SheetInput::ExportCsv(here)), [Held]);
+    k.edited(4, true);
+    k.workbook.2 = false;
+    assert_eq!(k.show("", None), [ExportCsv(here)]);
+}
+
+/// The user agreed to the old results they were asked about, not to those of a later edit.
+#[test]
+fn an_edit_after_the_question_about_old_results_asks_again() {
+    use SheetEffect::{ExportCsv, Held, Save, Sync};
+    let (xlsx, csv) = (LocalFormat::Xlsx, SheetId(1));
+    for (input, done) in [
+        (SheetInput::Save(xlsx), Save(xlsx)),
+        (SheetInput::ExportCsv(csv), ExportCsv(csv)),
+    ] {
+        for is_view_lost in [false, true] {
+            for is_made in [false, true] {
+                let mut k = Keyboard::at(0, 0, false);
+                k.stale(true, true);
+                assert_eq!(k.send(input.clone()), [Held]);
+                let before = k.grid.questions_asked();
+                // One more precedent, while the question is open.
+                k.enter("6");
+                let answer = |k: &mut Keyboard| {
+                    if is_view_lost {
+                        k.fail_view()
+                    } else {
+                        k.show("", None)
+                    }
+                };
+                let agree = |k: &mut Keyboard| k.grid.agree_to_leave_out(&mut k.formula, k.date);
+                if is_made {
+                    k.edited(4, true);
+                    assert_eq!(answer(&mut k), []);
+                    // After a failed view the next step asks for it again.
+                    if is_view_lost {
+                        assert_eq!(agree(&mut k), [Sync]);
+                        assert_eq!(answer(&mut k), []);
+                    } else {
+                        assert_eq!(agree(&mut k), [Held]);
+                    }
+                } else {
+                    assert_eq!(agree(&mut k), [Held]);
+                    k.edited(4, true);
+                    assert_eq!(answer(&mut k), []);
+                }
+                assert_eq!(k.grid.questions_asked(), before + 1);
+                assert!(k.grid.asks_about_stale().is_some());
+                // Asked about the workbook as it is now, they agree once.
+                if is_view_lost {
+                    assert_eq!(agree(&mut k), [Sync]);
+                    assert_eq!(answer(&mut k), [done.clone()]);
+                } else {
+                    assert_eq!(agree(&mut k), [done.clone()]);
+                }
+                assert_eq!(k.grid.asks_about_stale(), None);
+            }
+        }
+    }
+
+    // Moving around changes no result, and an edit that leaves no old ones needs no answer.
+    for (version, stale) in [(3, true), (4, false)] {
+        let mut k = Keyboard::at(0, 0, false);
+        k.stale(true, true);
+        assert_eq!(k.send(SheetInput::Save(xlsx)), [Held]);
+        if stale {
+            k.workbook = (version, stale, stale);
+            assert_eq!(k.press(key("ArrowDown")), [SheetEffect::Sync]);
+            assert_eq!(k.show("", None), []);
+        } else {
+            k.enter("6");
+            k.edited(version, stale);
+            assert_eq!(k.show("", None), []);
+        }
+        assert_eq!(
+            k.grid.agree_to_leave_out(&mut k.formula, k.date),
+            [Save(xlsx)]
+        );
+    }
 }
 
 #[test]
@@ -2754,7 +2900,7 @@ fn synchronous_edit_refusal_reconciles_state_and_cancels_waiting_export() {
         view: 0,
         body: Reply::Ready(Caps {
             engine: WebEngine::Jadawel,
-            release: release_tag(WEB_RELEASE),
+            release: engine_tag(WebEngine::Jadawel, release_tag(WEB_RELEASE)),
             pixel: PixelMode::Bitmap,
             frame_credits: 2,
             max_surface_px: 4_000_000,

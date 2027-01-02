@@ -807,12 +807,52 @@ fn a_worker_from_before_paragraphs_were_set_is_used_without_it() {
     assert_eq!(rig.sup.stage(), Stage::Ready);
     assert_eq!(rig.sup.rev(), 1);
 
-    // The other engines are greeted as ever.
+    // The other engines are greeted without it.
+    for engine in [WebEngine::Jadawel, WebEngine::Shara2e7] {
+        let own = engine_tag(engine, plain);
+        let mut rig = Rig::new(engine);
+        let actions = rig.sup.start(DocSource::Blank { rtl: false });
+        rig.run(actions);
+        assert!(matches!(rig.posts[0].0, Request::Hello { release, .. } if release == own));
+        assert!(!rig.sup.sets_paragraphs());
+    }
+}
+
+/// A worker of sheets of this release that does not say which results may be out of date
+/// describes a sheet in a way that this shell cannot read. It never receives the document,
+/// and the edits wait for one that can bring it back.
+#[test]
+fn a_worker_from_before_old_results_never_receives_the_sheet() {
     let mut rig = Rig::new(WebEngine::Jadawel);
-    let actions = rig.sup.start(DocSource::Blank { rtl: false });
+    rig.no_old_results = true;
+    let actions = rig.sup.start(DocSource::Bytes {
+        format: LocalFormat::Xlsx,
+        bytes: Rc::from(SENTINEL.as_bytes()),
+    });
     rig.run(actions);
-    assert!(matches!(rig.posts[0].0, Request::Hello { release, .. } if release == plain));
-    assert!(!rig.sup.sets_paragraphs());
+    let stopped = EngineStatus::Stopped(WebErrorCode::BadVersion);
+    assert_eq!(rig.sup.status(), stopped);
+    assert_eq!(rig.spawned, [1], "version skew is not retried by itself");
+    let sent: Vec<&str> = rig.posts.iter().map(|(post, _)| post.name()).collect();
+    assert_eq!(sent, ["hello"], "the document stays here");
+
+    // Nothing else is wrong: a worker that knows them opens the same document.
+    rig.no_old_results = false;
+    let actions = rig.sup.retry();
+    rig.run(actions);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+
+    // The same after a worker stopped.
+    rig.no_old_results = true;
+    let before = rig.posts.len();
+    rig.fault(Fault::WorkerError);
+    assert_eq!(rig.sup.status(), stopped);
+    let sent: Vec<&str> = rig.posts[before..]
+        .iter()
+        .map(|(post, _)| post.name())
+        .collect();
+    assert_eq!(sent, ["hello"]);
+    assert!(rig.sup.recovery_copy().is_some());
 }
 
 /// A document in which paragraphs were set is not given to such a worker, which could not do

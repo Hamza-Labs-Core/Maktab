@@ -7,8 +7,8 @@ mod support;
 use jadawel_core::model::{Cell, CellValue, MergedRange, Sheet, SourceFormat, Workbook};
 use jadawel_core::write::write_xlsx;
 use maktab_protocol::web::frame::{
-    release_tag, Command, Envelope, Op, Reply, Request, SheetEdit, Viewport, PROTOCOL_VERSION,
-    WEB_RELEASE,
+    engine_tag, release_tag, Command, Envelope, Op, Reply, Request, SheetEdit, Viewport,
+    PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::sheet::{
     CellDetail, CellRef, CellValueState, CivilDate, ColId, GridEdit, GridFillDirection, GridPatch,
@@ -44,7 +44,7 @@ impl Rig {
             rig.send(
                 Request::Hello {
                     engine: WebEngine::Jadawel,
-                    release: release_tag(WEB_RELEASE),
+                    release: engine_tag(WebEngine::Jadawel, release_tag(WEB_RELEASE)),
                     bitmap: false,
                 },
                 None
@@ -726,4 +726,42 @@ fn the_reason_tells_nothing_of_a_hidden_formula() {
     assert_eq!(rig.view(2, 0, 0).active_stale, Some(StaleReason::Formula));
     let shown = Some(StaleReason::Function("PRIVATE_RATE".into()));
     assert_eq!(rig.cell(2, 1, 0).stale, shown);
+}
+
+/// Only the first cell of an array has the formula. The others say no more than that one.
+#[test]
+fn the_reason_tells_nothing_of_a_hidden_formula_that_fills_other_cells() {
+    for spills in [false, true] {
+        for (is_protected, is_hidden) in [(true, true), (true, false), (false, true)] {
+            let mut wb = Workbook::new("Secret", SourceFormat::Xlsx);
+            let mut style = wb.styles[0].clone();
+            style.hidden_formula = is_hidden;
+            let style_id = wb.add_style(style);
+            let mut secret = Sheet::new("Secret");
+            secret.protected = is_protected;
+            let mut first = Cell {
+                style_id,
+                ..number(10.0, Some("PRIVATE_RATE(Input!A1)"))
+            };
+            first.array_range = Some(MergedRange::clamped(0, 1, 1, 1));
+            first.spill = spills.then(Arc::default);
+            secret.set_cell(0, 1, first);
+            secret.set_cell(1, 1, number(20.0, None));
+            let mut input = Sheet::new("Input");
+            input.set_cell(0, 0, number(5.0, None));
+            wb.sheets = vec![secret, input];
+            let mut rig = Rig::opened(LocalFormat::Xlsx, &write_xlsx(&wb).unwrap());
+            rig.set(2, 0, 0, "6");
+            let why = if is_protected && is_hidden {
+                StaleReason::Formula
+            } else {
+                StaleReason::Function("PRIVATE_RATE".into())
+            };
+            for row in [0, 1] {
+                let cell = same_everywhere(&mut rig, row, 1);
+                let case = (spills, is_protected, is_hidden, row);
+                assert_eq!(cell.stale.as_ref(), Some(&why), "{case:?}");
+            }
+        }
+    }
 }

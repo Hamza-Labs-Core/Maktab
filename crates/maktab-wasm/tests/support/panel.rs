@@ -3,7 +3,7 @@
 
 use crate::support::BuiltPack;
 use maktab_protocol::web::frame::{
-    release_tag, Command, Envelope, Op, Reply, Request, PROTOCOL_VERSION, WEB_RELEASE,
+    engine_tag, release_tag, Command, Envelope, Op, Reply, Request, PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::patch::Patch;
 use maktab_protocol::web::studio::{StudioAsk, StudioEdit, StudioView};
@@ -39,7 +39,7 @@ impl<E: EngineSession> Worker<E> {
     pub fn hello(&mut self, engine: WebEngine) {
         let hello = Request::Hello {
             engine,
-            release: release_tag(WEB_RELEASE),
+            release: engine_tag(engine, release_tag(WEB_RELEASE)),
             bitmap: false,
         };
         assert!(matches!(self.send(hello, None).0, Reply::Ready(_)));
