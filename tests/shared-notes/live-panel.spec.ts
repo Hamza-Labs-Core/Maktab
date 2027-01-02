@@ -838,7 +838,8 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       await focus();
       await moved();
       late.now();
-      await said("The document was shared, but the sign-in changed while it was being opened.","تمت مشاركة المستند، لكن تسجيل الدخول تغيّر أثناء فتحه.");
+      // That was about Alice, so the document is asked for again, and Bella is refused.
+      await said("The document was shared, but the account that is signed in now cannot open it.","تمت مشاركة المستند، لكن الحساب المسجّل الآن لا يستطيع فتحه.");
       assert.deepEqual([await out.count(),await back.count(),owners().slice(before)],[1,1,["alice"]]);
       // Its number is Alice's alone, and nobody else gets to see it.
       assert.doesNotMatch(page.url(),/#live/);
@@ -849,9 +850,11 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       await said("You have no access to this document.","لا تملك صلاحية الوصول إلى هذا المستند.");
       assert.deepEqual([await out.count(),await back.count()],[1,1]);
 
-      // The same for the next try: the panel was opened again and knows who is here.
+      // The same for the next try: the panel was opened again and knows who is here. The refusal from before that
+      // decides nothing, and the key is asked for once more.
       await become("alice");
-      late=await refuse("**/recovery/key",401);
+      const current=await refuse("**/recovery/key",401);
+      late=await refuse("**/recovery/key",401,true);
       await back.click();
       await late.arrived;
       await shut();
@@ -859,9 +862,18 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       await original.check();
       assert.match(page.url(),/#live\//);
       late.now();
-      await said("The sign-in changed meanwhile. Try again.","تغيّر تسجيل الدخول في هذه الأثناء. أعد المحاولة.");
+      await current.arrived;
       assert.deepEqual([await original.isChecked(),await out.count(),await back.count()],[true,1,1]);
+      // The second one is about now.
+      current.now();
+      await said("Sign in, then try again.","سجّل الدخول ثم أعد المحاولة.");
+      assert.deepEqual([await out.count(),await back.count(),await original.count()],[0,1,0]);
       await late.end();
+      await current.end();
+      await focus();
+      await out.waitFor();
+      assert.deepEqual([await back.count(),await original.isChecked()],[1,false]);
+      await original.check();
 
       // Nobody has been here since this one. It counts, and the way stays also when Alice is back.
       await page.context().clearCookies();
@@ -1207,9 +1219,11 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
   });
   for(const lang of ["en","ar"]) await t.test("a document that was just shared opens only for whoever is here by then, in "+lang,{timeout:240000},async t=>{
     const {server,person,well}=await setup(t,browser), ar=lang==="ar";
+    // Bella has the same subject with another provider.
+    server.call("bella","alice");
     /** Lets go of the answer that was held first. Another one can be held by then. */
     const first=(page:Page)=>page.evaluate(()=>{ (globalThis as any).first(); });
-    for(const held of ["created","opening"]) for(const how of ["focus","panel"]) for(const next of ["carol","alice"]) {
+    for(const held of ["created","opening"]) for(const how of ["focus","panel"]) for(const next of ["carol","bella","alice"]) {
       const page=await person("alice",lang), posts:string[]=[], which=[held,how,next].join();
       page.on("request",req=>{ if(req.url()===server.origin+"/v1/live" && req.method()==="POST") posts.push(req.url()); });
       const become=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
@@ -1233,7 +1247,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       if(how==="panel") await page.locator("#liveShare").click(); else await focus();
       await answerHeld(page);
       await first(page);
-      if(next==="carol") {
+      if(next!=="alice") {
         await page.locator(".live-message").filter({hasText:ar?"تمت مشاركة المستند، لكن الحساب المسجّل الآن لا يستطيع فتحه.":"The document was shared, but the account that is signed in now cannot open it."}).waitFor();
         await t.waitFor(()=>assert.doesNotMatch(page.url(),/#live/,which));
         assert.deepEqual(await page.evaluate(()=>(globalThis as any).addresses.filter((url:string)=>url.includes("#live"))),[],which);
