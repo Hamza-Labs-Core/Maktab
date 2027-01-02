@@ -15,6 +15,9 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+#[cfg(unix)]
+#[path = "support/membership.rs"]
+mod membership;
 #[path = "support/share_db.rs"]
 mod share_db;
 #[path = "support/write_guard.rs"]
@@ -1361,6 +1364,22 @@ const WRITES: &[Write] = &[
     ),
     // Members, groups and the organization.
     (
+        "drive/pg/membership.rs::restrict_member",
+        &[
+            (
+                "drive/pg/membership.rs::revoke_membership",
+                Rows(&[
+                    "member removed",
+                    "account suspended",
+                    "member made a guest",
+                    "member's end date brought forward, and passed",
+                    "member made a guest with an end date, and it passed",
+                ]),
+            ),
+            ("drive/pg/membership.rs::reconcile_membership", RECONCILE),
+        ],
+    ),
+    (
         "drive/pg/share.rs::acl_put_member",
         &[
             (
@@ -1380,6 +1399,7 @@ const WRITES: &[Write] = &[
         "drive/pg/share.rs::acl_remove_member",
         &[
             ("drive/acl.rs::remove_member", Rows(&["member removed"])),
+            ("drive/pg/membership.rs::restrict_member", PASSES_ON),
             ("drive/gateway/pg_store.rs::redo_identity", RECONCILE),
         ],
     ),
@@ -1552,6 +1572,7 @@ const WRITES: &[Write] = &[
             ("drive/acl.rs::put_group", EPOCH),
             ("drive/acl.rs::put_group_member", EPOCH),
             ("drive/acl.rs::put_member", EPOCH),
+            ("drive/pg/membership.rs::revoke_membership", EPOCH),
             ("drive/acl.rs::remove_group", EPOCH),
             ("drive/acl.rs::remove_group_member", EPOCH),
             ("drive/acl.rs::remove_member", EPOCH),
@@ -1621,6 +1642,15 @@ const SQL_WRITES: &[(&str, &str)] = &[
 /// Functions that build the name of a table they write at run time, with why that is
 /// safe. Any other is refused: the guards cannot tell which table it writes.
 const DYNAMIC_WRITES: &[(&str, &str)] = &[];
+
+#[test]
+fn regional_workspace_recovery_has_no_serving_caller() {
+    for body in write_guard::rust_functions() {
+        for entry in ["revoke_membership", "reconcile_membership"] {
+            assert!(!write_guard::references(&body.code, entry), "{}", body.at);
+        }
+    }
+}
 
 #[test]
 fn every_write_to_an_access_table_is_accounted_for() {

@@ -21,6 +21,9 @@ mod regional;
 #[cfg(unix)]
 pub use regional::SingleTenantBindingLedger;
 
+#[cfg(unix)]
+use crate::ledger_io::MAX_BYTES;
+#[cfg(not(unix))]
 const MAX_BYTES: u64 = 4096;
 
 #[derive(Serialize, Deserialize)]

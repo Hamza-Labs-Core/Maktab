@@ -16,7 +16,7 @@
 //!    helpers, one account, workspace, or tenant can NEVER read or modify another's data.
 //! 6. Transaction-local `SET LOCAL ROLE` + `set_config(..., true)` leaves zero session state
 //!    after transaction end (safe under PgBouncer transaction pooling).
-//! 7. `0906` through `0911` install over existing accounts as that owner: they change
+//! 7. `0906` through `0912` install over existing accounts as that owner: they change
 //!    no identity or membership, bind nobody and grant no runtime role table access.
 //!
 //! When `MAKTAB_REQUIRE_POSTGRES=1` (CI) a missing `DATABASE_URL` fails; elsewhere skipped.
@@ -892,11 +892,13 @@ fn regional_auth_bindings_install_over_existing_accounts_without_changing_them()
              REVOKE maktab_preauth, maktab_collab_definer FROM CURRENT_USER GRANTED BY CURRENT_USER; \
              DROP POLICY identities_lock_only ON public.identities; \
              REVOKE UPDATE (created_at) ON public.identities FROM maktab_preauth; \
+             ALTER TABLE public.drive_ledger_applied DROP COLUMN membership_after, DROP COLUMN membership_limit, DROP COLUMN membership_checksum; \
              DROP TABLE public.regional_auth_bindings; \
              ALTER TABLE public.identities DROP CONSTRAINT identities_id_iss_sub_key; \
              DELETE FROM public.schema_migrations WHERE id IN \
                  ('0906_regional_auth_bindings', '0907_regional_binding_restore', '0908_identity_restore_scope', \
-                  '0909_regional_removal_lock', '0910_regional_membership', '0911_regional_org_revocation'); COMMIT; \
+                  '0909_regional_removal_lock', '0910_regional_membership', '0911_regional_org_revocation', \
+                  '0912_workspace_member_tenure'); COMMIT; \
              INSERT INTO public.org_identity_bindings \
                  (tenant_id, org_handle, region, environment, identity_mode, enabled) \
              VALUES ('00000000-0000-0000-0000-0000000906a1', 'one', 'eu', 'qa', \
@@ -929,7 +931,7 @@ fn regional_auth_bindings_install_over_existing_accounts_without_changing_them()
 
     // The second run finds it recorded and changes nothing.
     for _ in 0..2 {
-        apply_all_migrations(&mut owner).expect("apply 0906 through 0911");
+        apply_all_migrations(&mut owner).expect("apply 0906 through 0912");
         assert_eq!(accounts(&mut owner), before);
         let row = owner
             .query_one(
