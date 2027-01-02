@@ -71,7 +71,7 @@ async function same(server:any,id:string,pages:Page[]) {
   return want;
 }
 async function setup(t:any,browser:Browser) {
-  const server=await host(files.out), errors:string[]=[];
+  const server=await host(files.out), errors:string[]=[], refused:string[]=[];
   t.after(()=>server.close());
   const person=async(name:string,lang="en",app="nosos",hash="")=>{
     const context=await browser.newContext({viewport:{width:1280,height:800},acceptDownloads:true});
@@ -80,7 +80,7 @@ async function setup(t:any,browser:Browser) {
     const page=await context.newPage();
     page.setDefaultTimeout(15000);
     page.on("pageerror",error=>errors.push(name+": "+error.message));
-    page.on("console",message=>{ if(/Content.Security.Policy|refused/i.test(message.text())) errors.push(name+": "+message.text()); });
+    page.on("console",message=>{ if(/Content.Security.Policy|refused/i.test(message.text())) refused.push(name+": "+message.text()); });
     await page.goto(server.origin+"/"+lang+"/"+app+hash);
     return page;
   };
@@ -96,10 +96,13 @@ async function setup(t:any,browser:Browser) {
   const well=async(...pages:Page[])=>{
     assert.deepEqual(server.problems,[]);
     assert.deepEqual(errors,[]);
+    assert.deepEqual(refused,[]);
     for(const page of pages) assert.deepEqual(await page.evaluate(()=>(globalThis as any).leaked),[]);
   };
   return {server,person,share,well};
 }
+/** The same tab opens this address as a new page, also if only its end is another one. */
+const anew=async(page:Page,url:string)=>{ await page.goto("about:blank"); await page.goto(url); };
 /** The next sign-out request of a page stays unanswered until the test answers it. */
 async function holdLogout(page:Page) {
   // The page gives up after a while. Here only the test decides when.
@@ -1421,7 +1424,8 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     }
     await sendNow.click();
     await card.waitFor({state:"detached"});
-    assert.deepEqual(threads().map(({text,actor}:any)=>[text,actor]),[["canary comment",createHash("sha256").update(id+"dave").digest("hex").slice(0,12)]]);
+    // The card goes when the comment is on its way, which is before the room has it.
+    await t.waitFor(()=>assert.deepEqual(threads().map(({text,actor}:any)=>[text,actor]),[["canary comment",createHash("sha256").update(id+"dave").digest("hex").slice(0,12)]]));
     assert.equal(server.posts(),posts+1);
     await comment.fill("");
     assert.equal(await warns(page),false);
@@ -1501,7 +1505,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     assert.deepEqual([server.posts(),threads().length],[posts,0]);
     await sendNow.click();
     await card.waitFor({state:"detached"});
-    assert.deepEqual(threads().map(({text,actor}:any)=>[text,actor]),[["canary comment",createHash("sha256").update(id+"dave").digest("hex").slice(0,12)]]);
+    await t.waitFor(()=>assert.deepEqual(threads().map(({text,actor}:any)=>[text,actor]),[["canary comment",createHash("sha256").update(id+"dave").digest("hex").slice(0,12)]]));
     assert.equal(server.posts(),posts+1);
     await comment.fill("");
     assert.equal(await warns(page),false);
@@ -1721,7 +1725,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       store.close();
     },{id,target});
     const card=page.getByRole("region",{name:"Unsent work in this tab"}), asks=()=>card.getByText("Waiting to be sent: 1.").waitFor();
-    const visit=async()=>{ await page.goto(server.origin+"/en/nosos#live/"+id); await page.reload(); await saved(page); await asks(); };
+    const visit=async()=>{ await anew(page,server.origin+"/en/nosos#live/"+id); await saved(page); await asks(); };
     await visit();
     server.comments("refused");
     const posts=server.posts();
@@ -2086,7 +2090,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await page.locator(".live-message").filter({hasText:ar?"سُجّل خروجك من مكتب في هذا المتصفح.":"You are signed out of Maktab in this browser."}).waitFor();
     await concealed(page);
     assert.equal(await card.count(),0);
-    const back=async(name:string)=>{ server.signIn(name); await beCalled(name); await page.goto(url); await page.reload(); };
+    const back=async(name:string)=>{ server.signIn(name); await beCalled(name); await anew(page,url); };
     await back("erin");
     await saved(page);
     await concealed(page);
@@ -2228,11 +2232,16 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await card.getByText(ar?"لم تُرسل: 1.":"were not sent: 1.").waitFor();
     await comment.fill("");
     await saved(page);
-    await page.route("**/v1/live/"+id+"/comments",()=>{},{times:1});
+    // The request stays here until it is answered. A route that is taken away would let it go on to the room.
+    const sent=Promise.withResolvers<Route>(), hold=(route:Route)=>route.request().method()==="POST"?sent.resolve(route):route.fallback();
+    await page.route("**/v1/live/"+id+"/comments",hold);
     await write("canary copy");
+    const held=await sent.promise;
     [...server.rooms.get(id).sockets].find((s:any)=>s.who==="dave").ws.close(4002);
     await words.waitFor();
     await card.waitFor();
+    await held.fulfill({status:503,json:{}});
+    await page.unroute("**/v1/live/"+id+"/comments",hold);
 
     const shown=async()=>{
       // The words may be there already. So they are taken away here, and only the page puts them back, once it
@@ -2330,7 +2339,9 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await discard(copies);
     await copies.waitFor({state:"detached"});
     await saved(page);
-    assert.deepEqual([files,server.stored(id).threads().length,await warns(page)],[1,0,false]);
+    assert.equal(files,1);
+    assert.equal(server.stored(id).threads().length,0);
+    assert.equal(await warns(page),false);
     await well(alice,page);
   });
 
@@ -3050,9 +3061,14 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await name.focus();
     await page.keyboard.press("End");
     await page.keyboard.type("x");
-    await out.evaluate((el:HTMLElement)=>el.click());
-    await entry();
-    await focused(name);
+    // Neither a press from a script nor one with the pointer enters it.
+    for(const press of [()=>out.evaluate((el:HTMLElement)=>el.click()),()=>out.click()]) {
+      await quiet();
+      await press();
+      await entry();
+      await focused(name);
+      assert.deepEqual([await name.inputValue(),server.stored(id).list()[0].attrs.name,logouts],[before+"x",before,0]);
+    }
     await page.keyboard.press("Tab");
     await t.waitFor(()=>assert.equal(server.stored(id).list()[0].attrs.name,before+"x"));
     await saved(page);
@@ -3226,14 +3242,16 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     for(const name of ["dave","erin"]) server.grant(id,name,"editor");
     const page=await person("dave",lang,"jadawel"), room="**/v1/live/"+id+"/room";
     // The panel fixture has no compiled engines. The native format is offered, and needs none to be refused.
-    await page.waitForFunction(()=>(globalThis as any).maktabManifest);
-    await page.evaluate(id=>{
-      const g=globalThis as any, manifest=JSON.parse(g.maktabManifest.json);
-      manifest.workers.jadawel="/unused.js";
-      g.maktabManifest={json:JSON.stringify(manifest)};
-      location.hash="live/"+id;
-    },id);
-    await page.locator("#liveShare").click();
+    await page.addInitScript(()=>{
+      let set:any;
+      Object.defineProperty(globalThis,"maktabManifest",{configurable:true,get:()=>set,set:({json})=>{
+        const manifest=JSON.parse(json);
+        manifest.workers.jadawel="/unused.js";
+        set={json:JSON.stringify(manifest)};
+      }});
+    });
+    // The panel reads the address only once, when the page begins.
+    await anew(page,server.origin+"/"+lang+"/jadawel#live/"+id);
     await saved(page);
     const at=(place:string)=>page.locator('td[data-cell="'+place+'"]'), cell=at("42,7"), comment=page.getByPlaceholder(ar?"علّق على التحديد":"Comment on the selection");
     const show=button(page,ar?"إظهار ما كان يُكتب":"Show what was being written");
@@ -3403,6 +3421,118 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await saved(next);
     await t.waitFor(()=>assert.equal(server.stored(id).list()[0].attrs["c:42:7"],"6"),{timeout:10000});
     await well(alice,next);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("edits that ended with the right to edit are only for their writer until the room's document is here, in "+lang,{timeout:90000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("jadawel",fixture("sales-ar-light.xlsx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,"editor");
+    const page=await person("dave",lang,"jadawel","#live/"+id), cell=page.locator('td[data-cell="42,7"]');
+    await saved(page);
+    await allowDownloads(page);
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const show=button(page,ar?"إظهار ما كان يُكتب":"Show what was being written"), json=button(page,(ar?"تصدير ":"Export ")+"JSON");
+    const focus=()=>page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+    let files=0;
+    page.on("download",()=>{ files++; });
+    const file=async()=>{ const [copy]=await Promise.all([page.waitForEvent("download"),json.click()]); return readFileSync(await copy.path(),"utf8"); };
+    server.offline("dave");
+    await page.locator('output[data-state="offline"]').waitFor();
+    await cell.click();
+    await page.keyboard.press("6");
+    await page.keyboard.press("Enter");
+    await t.waitFor(async()=>assert.equal((await kept(page)).length,1));
+    // He may only watch by now, and the document of the room is on its way.
+    const arrived=Promise.withResolvers<void>(), go=Promise.withResolvers<void>();
+    await page.route("**/v1/live/"+id+"/projection",async route=>{ arrived.resolve(); await go.promise; await route.fallback(); });
+    server.grant(id,"dave","viewer");
+    server.online("dave");
+    await page.evaluate(()=>{ window.dispatchEvent(new Event("online")); });
+    await arrived.promise;
+    await t.waitFor(async()=>assert.equal((await kept(page)).length,0));
+    assert.equal(await cell.textContent(),"6");
+    await radio(page,"JSON").click();
+
+    // Somebody else gets no file, and the document is covered, also when the panel is opened again.
+    await beCalled("erin");
+    await json.click();
+    await page.locator(".live-message").filter({hasText:ar?"سجّل الدخول بالحساب الذي كتب هذا":"Sign in with the account that wrote this"}).waitFor();
+    await show.waitFor();
+    await page.evaluate(()=>{ document.querySelector(".live-content")!.closest("dialog")!.close(); });
+    await page.locator("#liveShare").click();
+    await page.waitForTimeout(300);
+    assert.deepEqual([await show.isVisible(),await cell.isVisible(),files],[true,false,0]);
+    // Its writer does.
+    await beCalled("dave");
+    await focus();
+    await cell.waitFor();
+    assert.ok((await file()).includes('"c:42:7":"6"'));
+
+    // What the room has is for everybody who may open it, and needs no such answer.
+    go.resolve();
+    await t.waitFor(async()=>assert.equal(await cell.textContent(),""));
+    await radio(page,"JSON").click();
+    await page.route("**/v1/live/"+id+"/room",route=>route.fulfill({status:503,json:{}}));
+    assert.ok(!(await file()).includes('"c:42:7"'));
+    assert.deepEqual([files,server.stored(id).list()[0].attrs["c:42:7"]],[2,undefined]);
+    await well(alice,page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("saving a recovery copy ends with the panel, and is offered again, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    server.grant(id,"bob","editor");
+    const page=await person("bob",lang,"nosos","#live/"+id), canary="canary of bob";
+    await same(server,id,[alice,page]);
+    const card=page.getByRole("region",{name:ar?"عُثر على تعديلات لم تُرسل":"Unsent edits found"}), words=card.getByText(canary);
+    const open=card.getByRole("button",{name:ar?"فتح نسخة الاسترداد":"Open recovery copy"}), save=card.getByRole("button",{name:ar?"حفظ نسخة مستقلة":"Save a separate copy"});
+    const branches=()=>page.evaluate(()=>new Promise<number>((resolve,reject)=>{
+      const opening=indexedDB.open("maktab-live");
+      opening.onerror=()=>reject(opening.error);
+      opening.onsuccess=()=>{ const count=opening.result.transaction("branches").objectStore("branches").count(); count.onsuccess=()=>{ opening.result.close(); resolve(count.result); }; };
+    }));
+    await page.evaluate(()=>{
+      const state=globalThis as any, count=(name:string)=>{ state.count[name]=(state.count[name]??0)+1; };
+      Object.assign(state,{count:{},at:"",text:""});
+      /** Waits there if the test wants that. */
+      const stop=(step:string)=>{ count(step); return state.at===step?new Promise<void>(go=>{ state.go=go; }):undefined; };
+      state.showSaveFilePicker=async()=>{
+        await stop("picker");
+        let bytes=new Uint8Array();
+        return {createWritable:async()=>({write:async(data:Uint8Array)=>{ bytes=data.slice(); await stop("write"); },
+          close:async()=>{ state.text=new TextDecoder().decode(bytes); await stop("close"); },abort:async()=>{ count("abort"); }}),
+          getFile:async()=>({arrayBuffer:async()=>bytes.buffer})};
+      };
+      WebSocket.prototype.send=()=>{};
+    });
+    await fields(page).first().fill(canary);
+    await page.locator('output[data-state="local"]').waitFor();
+    [...server.rooms.get(id).sockets].find((s:any)=>s.who==="bob").ws.close(4002);
+    await words.waitFor();
+    assert.equal(await branches(),1);
+    const counts=()=>page.evaluate(()=>{ const {picker=0,write=0,close=0,abort=0}=(globalThis as any).count; return [picker,write,close,abort]; });
+    const want=[[1,0,0,0],[2,1,0,1],[3,2,1,1]];
+    for(const [n,step] of ["picker","write","close"].entries()) {
+      await page.evaluate(step=>{ Object.assign(globalThis as any,{at:step,go:null}); },step);
+      await save.click();
+      await page.waitForFunction(()=>(globalThis as any).go);
+      await page.evaluate(()=>{ document.querySelector(".live-content")!.closest("dialog")!.close(); });
+      await page.locator("#liveShare").click();
+      await words.waitFor();
+      await open.waitFor();
+      await page.evaluate(()=>{ const state=globalThis as any; state.at=""; state.go(); });
+      await t.waitFor(async()=>assert.deepEqual(await counts(),want[n]));
+      await page.waitForTimeout(300);
+      assert.deepEqual([await branches(),await card.count(),await warns(page),await card.locator('output[data-state="error"]').count()],[1,1,true,0],step);
+      // Whoever wrote it goes on from here.
+      await open.click();
+      await save.waitFor();
+    }
+    await save.click();
+    await card.waitFor({state:"detached"});
+    assert.ok((await page.evaluate(()=>(globalThis as any).text)).includes(canary));
+    assert.deepEqual([await branches(),server.rooms.get(id).store.row.rev],[0,0]);
+    await well(alice,page);
   });
 
   for(const lang of ["en","ar"]) await t.test("a draft is covered when the panel closes, and shown again only to its writer, in "+lang,{timeout:120000},async t=>{
@@ -3795,6 +3925,8 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await waits();
     assert.deepEqual([await warns(page),server.stored(id).list()[0].attrs["c:40:7"]],[true,undefined]);
     assert.ok(!(await card.innerText()).includes("half"));
+    // That the field loses the focus changes nothing about it.
+    await page.evaluate(()=>{ (document.activeElement as HTMLElement|null)?.blur(); });
 
     // Nobody else sees it or gets it.
     await beCalled("erin");
@@ -4056,6 +4188,16 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       assert.deepEqual([await named.count(),await names()],[0,[]],how);
     }
 
+    // Somebody of another provider who has the same subject is not her either.
+    for(const how of ["panel","window"]) {
+      await refused(false);
+      if(how==="panel") await shut();
+      server.renew("alice");
+      if(how==="panel") await reopen(); else await focus();
+      await gone();
+      assert.equal(await named.count(),0,how);
+    }
+
     // For Alice herself it stays, also if its first answer comes after she has opened the panel again.
     for(const held of [true,false]) {
       await refused(held);
@@ -4071,6 +4213,54 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     }
     assert.equal(server.rooms.size,0);
     await well(page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("a refusal that comes late is about whoever asked, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:owner,id}=await share("nosos",fixture("Loom Yard.docx")), room="**/v1/live/"+id+"/room";
+    server.grant(id,"carol","editor");
+    const refusal=ar?"لا تملك صلاحية الوصول إلى هذا المستند.":"You have no access to this document.";
+    for(const how of ["window","panel"]) for(const next of ["carol","dave"]) {
+      const page=await person("",lang), line=page.locator(".live-message"), named=line.locator("code"), again=button(page,ar?"إعادة المحاولة":"Try again");
+      const become=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+      await become("dave");
+      // The answer to Dave is there, and the page does not have it yet.
+      const answered=Promise.withResolvers<void>(), go=Promise.withResolvers<void>();
+      await page.route(room,async route=>{ const response=await route.fetch(); answered.resolve(); await go.promise; await route.fulfill({response}); });
+      await anew(page,server.origin+"/"+lang+"/nosos#live/"+id);
+      await answered.promise;
+      await page.evaluate(words=>{
+        const state=globalThis as any, line=document.querySelector(".live-message")!;
+        state.told=0;
+        new MutationObserver(()=>{ if(line.textContent!.includes(words)) state.told++; }).observe(line,{childList:true,subtree:true,characterData:true});
+      },refusal);
+      if(how==="panel") await page.evaluate(()=>{ document.querySelector(".live-content")!.closest("dialog")!.close(); });
+      await become(next);
+      // Nobody has answered yet who is here now when the refusal arrives.
+      await holdAnswer(page,"/v1/live");
+      if(how==="panel") await page.locator("#liveShare").click(); else await page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+      go.resolve();
+      await answerHeld(page);
+      // The panel asks on its own when it is opened again, and then only that answer waits.
+      if(how==="window" || next!=="dave") assert.equal(await page.evaluate(()=>(globalThis as any).told),0);
+      await giveAnswer(page);
+      if(next==="dave") {
+        await line.filter({hasText:refusal}).waitFor();
+        await named.waitFor();
+        assert.equal(await named.textContent(),"dave");
+      } else {
+        await page.waitForTimeout(300);
+        assert.deepEqual([await page.evaluate(()=>(globalThis as any).told),await named.count()],[0,0]);
+        // Carol may open it.
+        if(how==="window") {
+          await page.unroute(room);
+          await again.click();
+          await saved(page);
+        }
+      }
+      await page.context().close();
+    }
+    await well(owner);
   });
 
   await t.test("the panel follows the account, and nothing else begins while it signs out",{timeout:60000},async t=>{

@@ -21,16 +21,18 @@ export function icon(path) {
   svg.append(shape);
   return svg;
 }
-export const press=(cls,words,fn)=>{
+/** While `stays` says so, the button does not take the focus from the field that has it. */
+export const press=(cls,words,fn,stays)=>{
   const button=el("button",words,cls);
   button.type="button";
   // Safari gives a button no focus for a click, and closing a window hands it back to nobody.
-  button.onclick=event=>{ button.focus({preventScroll:true}); return fn(event); };
+  button.onclick=event=>{ if(!stays?.()) button.focus({preventScroll:true}); return fn(event); };
+  if(stays) button.onmousedown=event=>{ if(stays()) event.preventDefault(); };
   return button;
 };
 /** A picture for a button. Its name is what the tooltip says, and nothing more. */
-export const picture=(cls,name,path,fn)=>{
-  const button=press(cls,null,fn);
+export const picture=(cls,name,path,fn,stays)=>{
+  const button=press(cls,null,fn,stays);
   button.append(icon(path));
   button.title=name;
   button.setAttribute("aria-label",name);

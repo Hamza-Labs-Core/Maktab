@@ -194,8 +194,32 @@ test("a tab that is open when the recovery copy is made puts right what arrives,
   assert.deepEqual([second.frozen,await stands(net,target,A)],[false,["=1"]]);
   const [branch]=await tab.journal.listBranches();
   assert.deepEqual([branch.branchId,branch.entries.length],[tab.branch.branchId,2]);
+  // Nor does a new connection end the document there.
+  second.socketEnd.close(1006);
+  await net.settle(()=>calm(second));
+  assert.deepEqual([second.frozen,second.branch??null,net.store.row.rev],[false,null,3]);
   await tab.clearBranch(branch.branchId);
   await t.waitFor(()=>assert.equal(store.notes.filter(({late})=>late).length,0));
+});
+
+test("a tab that is open does not send what another tab has set aside in a recovery copy",async t=>{
+  fresh();
+  const net:any=await Net.create("jadawel",[{ref:"s1",kind:"sheet",attrs:{name:"Sales"}}]);
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const first=net.join("bob",{journal:await visit(net)});
+  await net.settle(()=>calm(first));
+  const end=first.socketEnd, target=at(first,"s1").id;
+  end.send=()=>{};
+  first.edit((m:any)=>m.set(target,{[A]:"=2"}));
+  await net.settle(()=>!first.unsaved && first.outbox.length===1);
+  const second=unheard(net,await visit(net));
+  await net.settle(()=>second.synced && second.outbox.length===1);
+  await second.sealConflict("aside");
+  assert.equal(second.branch.entries.length,1);
+  end.close(1006);
+  await net.settle(()=>!!first.branch);
+  assert.deepEqual([first.branch.branchId,first.frozen,net.store.row.rev],[second.branch.branchId,true,0]);
 });
 
 for(const copy of ["the device has the copy","only the server has the copy"])
