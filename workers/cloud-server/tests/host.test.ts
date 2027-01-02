@@ -16,7 +16,7 @@ const imports=new Map([
   ["@neondatabase/serverless","export const neon=()=>globalThis.sql"],
   ["./auth.ts",`export const account=async req=>req.headers.get('x-fixture')?{sub:req.headers.get('x-fixture'),digest:'session',mfa:req.headers.has('x-mfa')}:null;
     export const organization=async(env,sub)=>globalThis.org;export const auth=()=>{throw Error()};
-    export const HANDLE=/^$/, discover=auth, secretOf=auth`],
+    export const HANDLE=/^$/, discover=auth, secretOf=auth, signOut=auth`],
   ["./policy.ts","export const allows=globalThis.allows"],
 ]);
 const hooks=registerHooks({resolve(specifier,ctx,next) {

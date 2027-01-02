@@ -50,12 +50,13 @@ function secretsOf(address: string, way: Way) {
   try { query = new URL(address, ORIGIN).searchParams; } catch { throw new Told("an address cannot be read"); }
   for (const name of ["code", "state", "nonce", "code_challenge"]) secret(`${name}, ${way}`, query.get(name));
 }
-/** How many different values of each kind the tests below see: six sign-ins begin without a
+/** How many different values of each kind the tests below see: seven sign-ins begin without a
     browser and four in one. A kind that is missing here or there is a hole in the search. */
 const COVERAGE: Record<string, number> = {
-  subject: SUBJECTS.length, "session cookie, direct": 1, "session cookie, browser": 3,
+  subject: SUBJECTS.length, "session cookie, direct": 2, "session cookie, browser": 3,
+  "session name, direct": 2, "session name, browser": 3,
   ...Object.fromEntries(["login cookie", "code", "state", "nonce", "code_challenge"].flatMap(kind =>
-    [[`${kind}, direct`, 6], [`${kind}, browser`, 4]])),
+    [[`${kind}, direct`, 7], [`${kind}, browser`, 4]])),
 };
 const gaps = (seen: Seen) => [...new Set([...Object.keys(COVERAGE), ...seen.keys()])].flatMap(kind => {
   const have = seen.get(kind)?.size ?? 0, want = COVERAGE[kind] ?? 0;
@@ -130,6 +131,7 @@ function wire(url: string, cookie?: string, method = "GET", headers: Record<stri
           cookieSeen(name, value, "direct");
         }
         if (res.headers.location) secretsOf(res.headers.location, "direct");
+        secret("session name, direct", res.headers["live-session"] as string | undefined);
       } catch (error) {
         reject(error instanceof Told ? error : new Told("an answer cannot be read"));
         req.destroy();
@@ -269,10 +271,30 @@ test("a sign-in belongs to the browser that began it, and works once", async () 
   assert.equal(sessions(), had + 1);
 
   // Another site cannot sign somebody out. The region itself can, and the handle is then worth nothing.
-  const logout = ORIGIN + "/v1/live/logout";
+  const logout = ORIGIN + "/v1/live/logout", signout = ORIGIN + "/v1/live/signout";
+  const name = me.headers["live-session"] as string;
+  assert.ok(/^[\w-]{43}$/.test(name ?? ""), told("the session has no name, or one of another form"));
+  assert.ok(!session.includes(name), told("the name of the session is its handle"));
   for (const origin of [{}, { origin: `https://${other}.maktab.qa.hamzalabs.dev` }]) {
     assert.equal((await wire(logout, session, "POST", origin)).status, 403);
+    assert.equal((await wire(signout, session, "POST", { "live-session": name, ...origin })).status, 403);
   }
+  // The request of the panel names one session, and ends that or none. Another sign-in of the same
+  // account stays, and no answer takes a cookie from the browser.
+  const later = await begin("alice"), newer = given(await wire(later.back, later.flow), SESSION_COOKIE);
+  const newest = (await account(newer)).headers["live-session"] as string;
+  assert.notEqual(newest, name, told("two sessions have one name"));
+  const ends = (cookie: string | undefined, named: Record<string, string>) => wire(signout, cookie, "POST", { origin: ORIGIN, ...named });
+  for (const [cookie, named, status] of [[session, {}, 400], [undefined, { "live-session": name }, 401], [newer, { "live-session": name }, 412]] as const) {
+    const answer = await ends(cookie, named);
+    assert.equal(answer.status, status, told(`expected a refused sign-out with ${status} and got ${answer.status}`));
+    assert.deepEqual(answer.cookies, [], told("a refused sign-out touched a cookie"));
+  }
+  assert.deepEqual([(await account(session)).status, (await account(newer)).status], [200, 200]);
+  const gone = await ends(newer, { "live-session": newest });
+  assert.equal(gone.status, 204, told(`the sign-out of one session ended with ${gone.status}`));
+  assert.deepEqual(gone.cookies, [], told("the sign-out of one session touched a cookie"));
+  assert.equal((await account(newer)).status, 401);
   assert.equal((await account(session)).status, 200);
   const signedOut = await wire(logout, session, "POST", { origin: ORIGIN });
   assert.equal(signedOut.status, 204);
@@ -343,6 +365,7 @@ test("chromium: people sign in from the editor, write together, lose their membe
         if (/^(https?|wss?):$/.test(protocol) && ![ORIGIN, ISSUER].includes(origin)) wrong.push("a request to another origin");
       } catch { wrong.push("a request to an address that cannot be read"); }
     });
+    context.on("response", res => secret("session name, browser", res.headers()["live-session"]));
     return context;
   };
   const visit = async (context: BrowserContext, path = "/") => {
@@ -372,7 +395,8 @@ test("chromium: people sign in from the editor, write together, lose their membe
   const signIn = async (context: BrowserContext, name: string) => {
     const page = await visit(context);
     assert.equal(await status(page, "/v1/live"), 401);
-    assert.equal(await session(context), undefined, told("there is a session before the sign-in"));
+    // One of a session that has ended may still be there.
+    const before = await session(context);
     await panel(page);
     const [tab] = await Promise.all([context.waitForEvent("page"), page.getByRole("link", { name: "Sign in", exact: true }).click()]);
     await underway(context, tab);
@@ -381,6 +405,7 @@ test("chromium: people sign in from the editor, write together, lose their membe
     assert.equal(tab.url(), ORIGIN + "/", told("the sign-in ended at another address than the editor's"));
     const cookie = await session(context);
     assert.ok(cookie, told("the sign-in left no session"));
+    assert.notEqual(cookie.value, before?.value, told("the sign-in left the session of before"));
     assert.deepEqual([cookie.domain, cookie.path, cookie.secure, cookie.httpOnly, cookie.sameSite], [HOST, "/", true, true, "Lax"],
       told("the session's cookie has other limits"));
     assert.ok(!(await context.cookies(ORIGIN)).some(left => left.name === FLOW_COOKIE), told("the finished sign-in kept its cookie"));
@@ -429,7 +454,8 @@ test("chromium: people sign in from the editor, write together, lose their membe
   assert.equal(sessions(), had);
   assert.equal(await status(alice, "/v1/live"), 200, told("nobody else is out"));
 
-  // Signing out takes the handle from the browser, and a copy of it is worth nothing.
+  // Signing out ends the session. Its handle stays in the browser and is worth nothing, there or
+  // elsewhere: when the answer arrives, a newer one could be in its place.
   const kept = (await session(aliceBrowser))!;
   const beside = await visit(aliceBrowser, "/#live/" + id);
   await saved(beside);
@@ -439,12 +465,12 @@ test("chromium: people sign in from the editor, write together, lose their membe
   assert.equal(await status(alice, "/v1/live"), 200);
   await beside.close();
   await alice.waitForFunction(async () => (await navigator.locks.query()).held!.filter(({ name }) => name === "live-room").length === 1);
-  const [ended] = await Promise.all([alice.waitForResponse(ORIGIN + "/v1/live/logout"), signOut.click()]);
+  const [ended] = await Promise.all([alice.waitForResponse(ORIGIN + "/v1/live/signout"), signOut.click()]);
   assert.equal(ended.status(), 204);
   await alice.getByText("You are signed out of Maktab in this browser. You may still be signed in with your identity provider.").waitFor();
   assert.equal(new URL(alice.url()).hash, "", told("the address still names the document"));
   assert.equal(await fields(alice).count(), 0);
-  assert.equal(await session(aliceBrowser), undefined, told("the browser still has the session's cookie"));
+  assert.equal((await session(aliceBrowser))?.value, kept.value, told("signing out changed the browser's cookie"));
   await alice.close();
   assert.equal((await account(`${SESSION_COOKIE}=${kept.value}`)).status, 401);
   const out = await visit(aliceBrowser);
@@ -466,9 +492,9 @@ test("chromium: people sign in from the editor, write together, lose their membe
 
 /** How often the tests above sign in, come back and sign out, by what the server answers. */
 const OUTCOMES: Record<string, number> = {
-  "live.oidc.login 302": 10, "live.oidc.login 403": 1,
-  "live.oidc.callback 302": 4, "live.oidc.callback 400": 3, "live.oidc.callback 403": 5,
-  "live.oidc.logout 204": 2, "live.oidc.logout 403": 2,
+  "live.oidc.login 302": 11, "live.oidc.login 403": 1,
+  "live.oidc.callback 302": 5, "live.oidc.callback 400": 3, "live.oidc.callback 403": 5,
+  "live.oidc.logout 204": 3, "live.oidc.logout 400": 1, "live.oidc.logout 401": 1, "live.oidc.logout 403": 4, "live.oidc.logout 412": 1,
 };
 
 test("the server's logs say that people came and went, and nothing about them", async () => {

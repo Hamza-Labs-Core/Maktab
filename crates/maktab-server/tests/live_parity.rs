@@ -469,6 +469,21 @@ fn handle(id: Uuid, actor: u8) -> String {
     hash[..6].iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// Asks to end the session that `name` names, with the cookie of `actor`.
+fn sign_out(addr: &Server, actor: Option<u8>, name: Option<&str>) -> (u16, String) {
+    let cookie = actor.map_or_else(String::new, |actor| {
+        let token = base64url_encode(&[actor; 32]);
+        format!("Cookie: __Host-maktab_session={token}\r\n")
+    });
+    let name = name.map_or_else(String::new, |name| format!("live-session: {name}\r\n"));
+    let mut io = addr.connect();
+    write!(io.get_mut(), "POST /v1/live/signout HTTP/1.1\r\nHost: {HOST}\r\nOrigin: https://{HOST}\r\n{cookie}{name}Connection: close\r\nContent-Length: 0\r\n\r\n").unwrap();
+    let mut answer = String::new();
+    io.read_to_string(&mut answer).unwrap();
+    let status = answer.split_whitespace().nth(1).unwrap().parse().unwrap();
+    (status, answer.to_ascii_lowercase())
+}
+
 /// Two accounts that their providers call the same are two people: in their names, their
 /// comments and their drafts. The older name of one is worth something only while nobody shares it.
 fn namesakes_are_separate(addr: &Server, owner: &mut Client, keys: &RegionalKeyring) {
@@ -661,6 +676,48 @@ fn namesakes_are_separate(addr: &Server, owner: &mut Client, keys: &RegionalKeyr
     assert_eq!((status, &alone["sole"]), (200, &json!(true)));
     assert_eq!(alone["actor"], json!(former));
     assert!(key(EMPLOYEE, &former).2 == alone, "one key for one account");
+
+    // Each session has a name of its own. The one that is named ends, and no other, although both
+    // accounts have the same subject.
+    let session = |actor: u8| {
+        let (status, head, mut io) = talk(addr, actor, "/v1/live", None, "");
+        let name = head
+            .lines()
+            .find_map(|line| line.strip_prefix("live-session: "))
+            .map(str::to_owned);
+        let mut bytes = Vec::new();
+        io.read_to_end(&mut bytes).unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        (status, name, body["subject"].clone())
+    };
+    let (one, two) = (session(COMMENTER), session(NAMESAKE));
+    assert_eq!((one.0, two.0), (200, 200));
+    assert_eq!(one.2, two.2);
+    let (stays, goes) = (one.1.unwrap(), two.1.unwrap());
+    assert_ne!(stays, goes);
+    // Nobody gets in with it, and nothing that the database keeps can be read from it.
+    assert_ne!(goes, base64url_encode(&[NAMESAKE; 32]));
+    assert_ne!(goes, base64url_encode(mac.as_bytes()));
+    for (cookie, name, refused) in [
+        (Some(NAMESAKE), None, 400),
+        (Some(NAMESAKE), Some("x"), 400),
+        (None, Some(goes.as_str()), 401),
+        (Some(COMMENTER), Some(goes.as_str()), 412),
+        (Some(NAMESAKE), Some(stays.as_str()), 412),
+    ] {
+        let (status, answer) = sign_out(addr, cookie, name);
+        assert_eq!(status, refused);
+        assert!(!answer.contains("set-cookie"));
+    }
+    assert_eq!((session(COMMENTER).0, session(NAMESAKE).0), (200, 200));
+    // Once or twice: the browser may not have heard the first answer. Its cookie is not touched,
+    // because a newer one may be there when this arrives.
+    for _ in 0..2 {
+        let (status, answer) = sign_out(addr, Some(NAMESAKE), Some(&goes));
+        assert_eq!(status, 204);
+        assert!(!answer.contains("set-cookie"));
+        assert_eq!((session(COMMENTER).0, session(NAMESAKE).0), (200, 401));
+    }
 
     owner
         .batch_execute("DELETE FROM organization_logins")

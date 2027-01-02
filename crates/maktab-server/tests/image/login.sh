@@ -171,6 +171,7 @@ elsewhere() {
 elsewhere sign-in "$base/v1/live/login"
 elsewhere callback "$base/v1/live/callback?code=a&state=b"
 elsewhere sign-out -X POST -H "origin: https://$other.maktab.qa.hamzalabs.dev" "$base/v1/live/logout"
+elsewhere "sign-out of one session" -X POST -H "origin: https://$other.maktab.qa.hamzalabs.dev" "$base/v1/live/signout"
 passed "nobody signs in or out under the host of another region"
 
 MAKTAB_TEST_CERTS="$CERTS" node --test --test-timeout=300000 --experimental-strip-types "$here/login.ts"

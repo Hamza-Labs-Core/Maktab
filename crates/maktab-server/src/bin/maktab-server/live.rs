@@ -475,7 +475,10 @@ fn route(method: &str, path: &str) -> Option<Uuid> {
         (
             "GET",
             "/v1/live" | "/v1/live/login" | "/v1/live/callback" | ORGANIZATION | AUDIT | AUDIT_LIVE
-        ) | ("POST", "/v1/live" | "/v1/live/logout" | ORGANIZATION)
+        ) | (
+            "POST",
+            "/v1/live" | "/v1/live/logout" | "/v1/live/signout" | ORGANIZATION
+        )
     ) {
         return Some(Uuid::nil());
     }
@@ -566,9 +569,8 @@ fn http_outcome(req: &Request) -> fn(u16) {
     let path = req.uri().path();
     match (req.method().as_str(), path) {
         ("POST", "/v1/live") => outcome!("live.room.create"),
-        ("GET", "/v1/live/login" | "/v1/live/callback") | ("POST", "/v1/live/logout") => {
-            auth::outcome_for(path)
-        }
+        ("GET", "/v1/live/login" | "/v1/live/callback")
+        | ("POST", "/v1/live/logout" | "/v1/live/signout") => auth::outcome_for(path),
         ("POST", _) if path.starts_with("/v1/live/") => policy::outcome_for(path),
         _ => |_| {},
     }
@@ -704,7 +706,7 @@ impl RoomRegistry {
         };
         if post
             && !recovery
-            && path != "/v1/live/logout"
+            && !matches!(path, "/v1/live/logout" | "/v1/live/signout")
             && head.single_header("content-type").ok().flatten() != Some("application/json")
         {
             return Err(INVALID);
@@ -726,10 +728,9 @@ impl RoomRegistry {
                 if post {
                     store.create(account.actor, &data)
                 } else {
-                    Ok(json_reply(
-                        200,
-                        json!({"subject":account.subject,"originalUploadFormats":[]}),
-                    ))
+                    let session = store.session_name(&head)?.ok_or(LOGIN)?;
+                    let known = json!({"subject":account.subject,"originalUploadFormats":[]});
+                    header(json_reply(200, known), auth::SESSION, &session)
                 }
             })
             .await
@@ -1231,6 +1232,7 @@ mod tests {
             ("GET", "/login", "live.oidc.login", 302),
             ("GET", "/callback?code=canary", "live.oidc.callback", 403),
             ("POST", "/logout", "live.oidc.logout", 204),
+            ("POST", "/signout", "live.oidc.logout", 412),
             ("GET", "/room", "live.ws.upgrade", 101),
             ("GET", "/room", "live.ws.upgrade", 400),
         ];
@@ -1258,6 +1260,7 @@ mod tests {
                     .uri(format!("/v1/live{doc}{leaf}"))
                     .method(method)
                     .header("cookie", "session=canary")
+                    .header("live-session", "canary")
                     .header("sec-websocket-key", "canary");
                 if leaf == "/room" {
                     req = req.header("upgrade", "websocket");

@@ -18,6 +18,11 @@ export const validateUpgrade = (headers:Headers,origin:string,protocols:string[]
     protocols.includes(protocol) ? protocol : null;
 };
 
+/** Names a session, in an answer and in the request that ends it. Nobody gets in with it: it is
+    made from the digest that the database keeps, and neither that nor the cookie can be had from it. */
+export const SESSION="live-session";
+export const nameOf=(digest:string)=>identify("maktab.live.signout.v1\n"+digest);
+
 export async function identify(value:string) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   return Array.from(new Uint8Array(digest), b=>b.toString(16).padStart(2,"0")).join("");
