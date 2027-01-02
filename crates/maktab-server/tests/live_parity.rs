@@ -2146,6 +2146,47 @@ fn cells_written_at_once(addr: &Server, owner: &mut Client) {
         }
     }
 
+    // What they deliberately write again is newer than a request that is still on its way, also if
+    // the cell reads like that already. Each of them may arrive twice.
+    for (key, op, clear) in [("c:14:0", 110, false), ("c:15:0", 120, true)] {
+        let theirs = one.write(cell(key, "=5"));
+        let other = two.write(cell(key, "=6"));
+        one.send(&theirs);
+        two.send(&other);
+        let clash = open(EDITOR)[0].take();
+        assert_eq!(clash["cell"], key);
+        let body = settle(op, &clash, &clash["kept"], true);
+        ask(addr, EDITOR, &settling, body, 200);
+        let made = ask(addr, EDITOR, &settling, undo(op + 1, op, key), 200);
+        let mut head = made["rev"].as_u64().unwrap();
+        let write = |number: u128, over: &[u128], value: &Value| {
+            let over: Vec<Uuid> = over.iter().copied().map(operation).collect();
+            let mut body = recover(number, &over, key).unwrap();
+            body["value"] = value.clone();
+            Some(body)
+        };
+        let (mut over, mut want) = (vec![op + 1], clash["kept"].clone());
+        if clear {
+            want = Value::Null;
+            let done = ask(addr, EDITOR, &settling, write(op + 2, &over, &want), 200);
+            head += 1;
+            assert_eq!(done, json!({"rev":head}));
+            over.push(op + 2);
+        }
+        assert_eq!(held(key), want);
+        let late = write(op + 3, &over, &json!("=7"));
+        over.push(op + 3);
+        let newest = write(op + 4, &over, &want);
+        head += 1;
+        for _ in 0..2 {
+            let done = ask(addr, EDITOR, &settling, newest.clone(), 200);
+            assert_eq!(done, json!({"rev":head}));
+            let refused = ask(addr, EDITOR, &settling, late.clone(), 409);
+            assert_eq!(refused, json!({"error":"changed","rev":head}));
+            assert_eq!(held(key), want);
+        }
+    }
+
     // It ends with the grant. Another one is not the one that it was written under.
     let (key, body) = last.unwrap();
     for role in ["viewer", "editor"] {

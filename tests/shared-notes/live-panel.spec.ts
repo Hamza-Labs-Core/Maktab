@@ -5152,7 +5152,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(page,bob);
   });
 
-  for(const lang of ["en","ar"]) await t.test("what the room does not put over an undoing is never lost without a word, in "+lang,{timeout:900000},async t=>{
+  for(const lang of ["en","ar"]) await t.test("what the room does not put over an undoing is never lost without a word, in "+lang,{timeout:1200000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
     const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store,sockets,room}=server.rooms.get(id);
     await first.close();
@@ -5241,8 +5241,10 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     // The other way round: the second tab asks for the older value, and that gets to the room only after
     // something newer was written in the first one. It has been put back by then, or the first tab is
     // gone before that, or the older request never gets there at all. The newer one stays every time.
-    for(const [row,how,text] of [[10,"late",null],[11,"late","=8+8"],[12,"away",null],[13,"away","=8+8"],[14,"lost",null]] as [number,string,string|null][]) {
-      const {at,won,rev,arrive}=await undone(row), newest=text??"";
+    for(const [row,how,text] of [[10,"late",null],[11,"late","=8+8"],[12,"away",null],[13,"away","=8+8"],[14,"lost",null],
+      // The same formula that the undoing has put back is a choice like any other.
+      [16,"late","same"],[17,"away","same"],[18,"lost","same"]] as [number,string,string|null][]) {
+      const {at,won,rev,arrive}=await undone(row), newest=text==="same"?won:text??"";
       await put(page,at,"=7+9");
       await t.waitFor(()=>assert.equal(store.row.rev,rev+1),{timeout:20000});
       const second=await page.context().newPage(), asked=Promise.withResolvers<void>(), gate=Promise.withResolvers<void>();
@@ -5259,7 +5261,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       });
       await second.goto(server.origin+"/"+lang+"/jadawel#live/"+id);
       await asked.promise;
-      await put(page,at,text);
+      await put(page,at,text===null?null:newest);
       await t.waitFor(()=>assert.equal(store.row.rev,rev+2),{timeout:20000});
       await reads(bob,at,won);
       if(how==="late") {
@@ -5284,6 +5286,65 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       await saved(second);
       assert.deepEqual([await box.count(),await refusal(second,ar).box.count()],[0,0]);
       await second.close();
+    }
+
+    // Dave sees his undoing already, and writes once more what it has put back. That shows nothing new, but
+    // it is newer than what the room was asked for before, and that gets there only now.
+    {
+      const {at,won,rev,arrive}=await undone(19), asked=Promise.withResolvers<void>(), gate=Promise.withResolvers<void>();
+      await put(page,at,"=7+9");
+      await t.waitFor(()=>assert.equal(store.row.rev,rev+1),{timeout:20000});
+      let first=true;
+      await page.route("**/settle",async route=>{
+        if(!first) return route.continue();
+        first=false;
+        asked.resolve();
+        await gate.promise;
+        await route.continue();
+      });
+      arrive();
+      await asked.promise;
+      await has(page,at,won);
+      await put(page,at,won);
+      await t.waitFor(()=>assert.equal(store.row.rev,rev+2),{timeout:20000});
+      gate.resolve();
+      await settled(at,won,rev+2);
+      await page.unroute("**/settle");
+      assert.equal(await box.count(),0);
+    }
+
+    // The first tab is gone before it hears that the room has its newest value. The second one goes on with
+    // that, there is no room for it, and Dave dismisses it. Then there is room, and nobody asks any more.
+    for(const [row,text] of [[20,"=8+8"],[21,null]] as [number,string|null][]) {
+      const {at,won,rev}=await undone(row), second=await page.context().newPage(), other=refusal(second,ar);
+      await put(page,at,"=7+9");
+      await t.waitFor(()=>assert.equal(store.row.rev,rev+1),{timeout:20000});
+      second.setDefaultTimeout(15000);
+      let full=false;
+      const asked=Promise.withResolvers<void>();
+      await second.route("**/settle",route=>{ asked.resolve(); return route.fulfill(full?{status:413,json:{error:"limit",rev:store.row.rev}}:{status:503,json:{}}); });
+      await second.goto(server.origin+"/"+lang+"/jadawel#live/"+id);
+      await asked.promise;
+      await put(page,at,text);
+      await t.waitFor(()=>assert.equal(store.row.rev,rev+2),{timeout:20000});
+      await t.waitFor(async()=>assert.equal((await kept(page)).length,2),{timeout:20000});
+      await page.goto("about:blank");
+      full=true;
+      await other.says("I"+(row+1),text===null?"clear":"text");
+      if(text!==null) assert.ok(await other.box.getByText(text,{exact:true}).isVisible());
+      await other.dismiss.click();
+      await saved(second);
+      await t.waitFor(async()=>assert.deepEqual(await kept(second),[]),{timeout:20000});
+      await second.close();
+
+      let settles=0;
+      await page.route("**/settle",route=>{ settles++; return route.continue(); });
+      await visit();
+      await saved(page);
+      await page.waitForTimeout(1000);
+      assert.deepEqual([settles,store.row.rev,await kept(page),await box.count()],[0,rev+2,[],0]);
+      for(const p of [page,bob]) await has(p,at,won);
+      await page.unroute("**/settle");
     }
 
     // Bob has written there what Dave wanted to have. Nothing is wrong then.

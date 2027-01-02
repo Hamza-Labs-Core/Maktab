@@ -59,10 +59,12 @@ export function conflicts({panel,ctx,run}) {
   function edited(ops) {
     const {session}=ctx, newer=new Set();
     if(watched.size || session.refused.size) for(const op of ops) {
-      const all=JSON.parse(new TextDecoder().decode(op.intent));
-      for(const {kind,id,key:cell,value} of all.intents??[all]) {
-        if(kind==="set_attr") for(const old of session.refused.values()) if(old.target===id && old.cell===cell) newer.add(old.again);
-        for(const mine of watched) if(mine.session===ctx.session && !(mine.done && !mine.typed) && kind==="set_attr" && id===mine.item.target && cell===mine.item.cell) {
+      const all=JSON.parse(new TextDecoder().decode(op.intent)), last=new Map();
+      // To write once more what is there empties the cell first. What counts is the last of it.
+      for(const {kind,id,key,value} of all.intents??[all]) if(kind==="set_attr") last.set(JSON.stringify([id,key]),{id,cell:key,value});
+      for(const {id,cell,value} of last.values()) {
+        for(const old of session.refused.values()) if(old.target===id && old.cell===cell) newer.add(old.again);
+        for(const mine of watched) if(mine.session===ctx.session && !(mine.done && !mine.typed) && id===mine.item.target && cell===mine.item.cell) {
           mine.wrote=true;
           if(!mine.asked) continue;
           // To try the undoing again is not offered any more: this is newer.
@@ -325,6 +327,9 @@ export function conflicts({panel,ctx,run}) {
     draw();
   }
   return {draw,refresh,arrived,edited,adopt,
+    /** Whether `value`, written in this cell, has to outlast another one that this person wrote there
+        before and that may still go on top of what it reads now. */
+    outlasts:(target,cell,value)=>[...watched].some(({session,item,typed})=>session===ctx.session && typed && item.target===target && item.cell===cell && typed.value!==value),
     /** Whether something is still to be undone, or it is not known yet whether what was written since is
         still there after it. */
     waiting:()=>[...watched].some(({wanted,typed})=>wanted || !!typed),

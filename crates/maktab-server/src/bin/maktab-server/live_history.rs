@@ -801,8 +801,11 @@ impl Room {
     /// what lost to it only by the clock. `over` names the changes that it may go on top of: the
     /// undoing, and what went on top of it in this way. The cell has to have its value from one of
     /// them, which this person asked for. What else `over` names counts for nothing. Anybody's later
-    /// write keeps it, also one of the same words: it is another change. `grant` is the recovery
-    /// generation that it was written under.
+    /// write keeps it, also one of the same words: it is another change. So if the cell reads like
+    /// that already and has it from one of these, it is written all the same: an older request of
+    /// this person that is still on its way would go on top of it otherwise. If it has it from
+    /// anybody else, there is nothing to do. `grant` is the recovery generation that it was
+    /// written under.
     ///
     /// All requests and edits go one after the other. The access of the room is read before the
     /// grant, and the log takes the change only while that is still the same: whoever ends a grant
@@ -842,14 +845,19 @@ impl Room {
         let session = who.session(&self.actor, uuid()?, PeerId(2))?;
         let doc = self.actor.project()?;
         let head = self.actor.room().head_lsn;
-        // It reads like that already, whoever wrote it. Then there is nothing to do.
-        if cell(&doc, target, key) == value {
-            return Ok(json_reply(200, json!({ "rev": head })));
-        }
         let refused =
             |Failure(status, why)| Ok(json_reply(status, json!({"error":why,"rev":head})));
+        // Nothing goes over what another change put there. If it reads like that already, all is
+        // well.
+        let kept = || {
+            if cell(&doc, target, key) == value {
+                Ok(json_reply(200, json!({ "rev": head })))
+            } else {
+                refused(CHANGED)
+            }
+        };
         let Some(writer) = self.actor.attribute_writer(target, key)? else {
-            return refused(CHANGED);
+            return kept();
         };
         // Somebody's connection is the writer of all that they sent over it, so to have the same
         // writer says little. An undoing has one of its own, and the record says which. The number
@@ -865,7 +873,7 @@ impl Room {
             }
         }
         if !mine || !doc.nodes.contains_key(&target) {
-            return refused(CHANGED);
+            return kept();
         }
         let peer = mint_random_peer_id().map_err(|_| BUSY)?;
         store.undoing(id, op, peer)?;

@@ -258,8 +258,13 @@ function sheet(ctx,busy) {
   const commit=()=>{
     if(!typing) return;
     typing=false;
-    if(value.value!==at(row,col)) ctx.write(model=>model.set(id,{["c:"+row+":"+col]:value.value===""?null:value.value}));
+    put(value.value===""?null:value.value);
   };
+  /** What is there already is written only if something older of this person would still replace it. */
+  function put(next) {
+    const key="c:"+row+":"+col, same=(next??"")===at(row,col);
+    if(!same || ctx.outlasts?.(id,key,next)) ctx.write(model=>model.set(id,{[key]:next},same));
+  }
   value.addEventListener("input",()=>{ typing=true; });
   value.addEventListener("change",commit);
   value.addEventListener("keydown",event=>{
@@ -282,7 +287,7 @@ function sheet(ctx,busy) {
     const step={ArrowUp:[-1,0],ArrowDown:[1,0],ArrowLeft:[0,-rtl],ArrowRight:[0,rtl],PageUp:[-ROWS,0],PageDown:[ROWS,0],Enter:[0,0]}[event.key];
     if(step){ event.preventDefault(); if(event.key==="Enter") value.focus(); else { commit(); go(row+step[0],col+step[1]); } return; }
     if(!ctx.edits() || event.ctrlKey || event.metaKey || event.altKey) return;
-    if(event.key==="Delete" || event.key==="Backspace"){ event.preventDefault(); if(at(row,col)) ctx.write(model=>model.set(id,{["c:"+row+":"+col]:null})); }
+    if(event.key==="Delete" || event.key==="Backspace"){ event.preventDefault(); put(null); }
     // Typing starts the cell over, in the field above.
     else if([...event.key].length===1){ event.preventDefault(); value.value=event.key; typing=true; value.focus(); }
   });
