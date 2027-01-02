@@ -219,11 +219,18 @@ export class Net {
   }
   offline(session:any){ this.down.add(session.who); session.socketEnd?.close(1006); }
   online(session:any){ this.down.delete(session.who); }
+  /** What never comes fails here by name, and does not hold up the tests that follow. */
+  async within<T>(work:Promise<T>,what:string,ms=8000) {
+    let late:any;
+    try { return await Promise.race([work,new Promise<never>((_,fail)=>{ late=setTimeout(()=>fail(Error("not settled: "+what)),ms); })]); }
+    finally { clearTimeout(late); }
+  }
   /** Until nothing is on its way any more. */
   async settle(until:()=>any=()=>this.sessions.every(s=>["saved","revoked","conflict"].includes(s.status))) {
     const start=Date.now();
     for(let quiet=0;Date.now()-start<8000;) {
-      await Promise.allSettled([...this.busy,...this.sessions.flatMap(s=>[s.chain,s.writing])]);
+      await this.within(Promise.allSettled([...this.busy,...this.sessions.flatMap(s=>[s.chain,s.writing])]),
+        "still busy, "+this.sessions.map(s=>s.who+" "+s.status+" "+s.rev).join(", "),Math.max(1,8000-(Date.now()-start)));
       await new Promise(resolve=>setTimeout(resolve,0));
       quiet=!this.busy.size && until()?quiet+1:0;
       if(quiet===3) return;
