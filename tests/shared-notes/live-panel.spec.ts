@@ -3015,6 +3015,106 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(alice,bob,vera);
   });
 
+  for(const lang of ["en","ar"]) await t.test("a decision that is answered late belongs to the document it was made in, in "+lang,{timeout:180000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store}=server.rooms.get(id);
+    await first.close();
+    server.grant(id,"bob","editor");
+    const [page,bob]=[await person("alice",lang,"jadawel","#live/"+id),await person("bob",lang,"jadawel","#live/"+id)];
+    await saved(page); await saved(bob);
+    const cell=(p:Page,at:string)=>p.locator('[data-cell="'+at+'"]');
+    const put=async(p:Page,at:string,text:string)=>{ await cell(p,at).click(); await p.keyboard.type(text); await p.keyboard.press("Enter"); };
+    const contested=(p:Page,at:string)=>cell(p,at).and(p.locator(".sheet-cell-conflict"));
+    const card=page.getByRole("region",{name:ar?/^تغيّرت الخلية/:/^Cell .* changed$/}), restore=card.getByRole("button",{name:ar?"استعادة الصيغة الأخرى":"Restore other formula",exact:true});
+    const undo=page.locator(".juice-toast").getByRole("button",{name:ar?"تراجع":"Undo",exact:true});
+    /** Two formulas for one cell. Gives the one that lost. */
+    const clash=async(at:string,his:string,hers:string)=>{
+      server.offline("bob");
+      await bob.locator('output[data-state="offline"]').waitFor();
+      await put(bob,at,his);
+      await page.waitForTimeout(5);
+      await put(page,at,hers);
+      await saved(page);
+      server.online("bob");
+      await bob.evaluate(()=>window.dispatchEvent(new Event("online")));
+      await saved(bob);
+      await contested(page,at).waitFor();
+      return await cell(page,at).textContent()===his?hers:his;
+    };
+    /** The next decision is answered when the test says so: by the room, or with this refusal. */
+    const hold=(status:number)=>page.evaluate(status=>{
+      const real=globalThis.fetch, state=globalThis as any;
+      state.answer=null;
+      globalThis.fetch=async(...request)=>{
+        if(!String(request[0]).endsWith("/settle")) return real(...request);
+        globalThis.fetch=real;
+        const answer=status?Response.json({error:"changed"},{status}):await real(...request);
+        await new Promise<void>(go=>{ state.answer=go; });
+        return answer;
+      };
+    },status);
+    const visit=async()=>{ await page.goto(server.origin+"/"+lang+"/jadawel#live/"+id); await page.reload(); await saved(page); };
+
+    const before=await clash("3,8","=3+3","=4+4");
+    for(const [status,at,his,hers] of [[0,"2,8","=1+1","=2+2"],[409,"5,8","=5+5","=6+6"]] as [number,string,string,string][]) {
+      const other=await clash(at,his,hers);
+      if(!status) {
+        // The way back for an earlier one is still offered when the document is closed.
+        await cell(page,"3,8").click();
+        await restore.click();
+        await undo.waitFor();
+        await cell(bob,"3,8").getByText(before,{exact:true}).waitFor();
+      }
+      await saved(page);
+      await cell(page,at).click();
+      await hold(status);
+      await restore.click();
+      await answerHeld(page);
+      const {rev}=store.row;
+      await button(page,ar?"تسجيل الخروج":"Sign out").click();
+      await button(page,ar?"بدء مستند فارغ":"Start an empty one").waitFor();
+      assert.equal(await page.locator(".juice-toast").count(),0);
+
+      // The same file again is another document, with the same cells.
+      await page.context().addCookies([{name:"who",value:"alice",url:server.origin}]);
+      await page.locator('dialog input[type="file"]').setInputFiles(fixture("sales-en-light.xlsx"));
+      await page.waitForFunction(old=>location.hash.startsWith("#live/") && !location.hash.endsWith(old),id);
+      await saved(page);
+      const next=server.rooms.get(/#live\/(.*)/.exec(page.url())![1]).store;
+      await put(page,at,other);
+      await saved(page);
+      const now=JSON.stringify([next.row.rev,next.entries.length]), words=await page.locator(".live-message").textContent();
+      await page.evaluate(()=>{
+        const toasts:string[]=(globalThis as any).toasts=[];
+        new MutationObserver(all=>{ for(const {addedNodes} of all) for(const node of addedNodes)
+          if(node instanceof Element && node.classList.contains("juice-toast")) toasts.push(node.textContent!); }).observe(document.body,{childList:true,subtree:true});
+      });
+      await giveAnswer(page);
+      await page.evaluate(()=>new Promise<void>(done=>setTimeout(done,300)));
+      assert.deepEqual(await page.evaluate(()=>(globalThis as any).toasts),[]);
+      assert.equal(await page.locator(".live-message").textContent(),words);
+      assert.equal(await cell(page,at).textContent(),other);
+      await saved(page);
+      assert.equal(JSON.stringify([next.row.rev,next.entries.length]),now);
+
+      // What the room has saved is there, and what it refused can still be decided.
+      assert.equal(store.row.rev,rev);
+      await visit();
+      if(status) {
+        await contested(page,at).waitFor();
+        await cell(page,at).click();
+        await restore.click();
+        await undo.waitFor();
+      }
+      for(const p of [page,bob]) {
+        await cell(p,at).getByText(other,{exact:true}).waitFor();
+        await p.waitForFunction(()=>!document.querySelector(".sheet-cell-conflict"));
+      }
+      assert.equal(store.entries.at(-1).subject,"alice");
+    }
+    await well(page,bob);
+  });
+
   for(const lang of ["en","ar"]) await t.test("versions and conflicts are decided by the account that is here, in "+lang,{timeout:120000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
     const {page:alice,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store}=server.rooms.get(id);

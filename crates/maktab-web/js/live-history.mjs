@@ -32,10 +32,13 @@ export function openHistory({panel,ctx,run,edits}) {
   note.setAttribute("role","status");
   name.maxLength=120;
   let next=null, turn=0;
+  // What was saved for a document that was closed meanwhile is there when it is opened again.
+  const stays=()=>session===ctx.session && !session.over;
   preview.hidden=older.hidden=true;
   const save=run(async()=>{
     if(!name.value.trim()) return name.focus();
     await session.nameVersion(name.value.trim());
+    if(!stays()) return;
     name.value="";
     toast(panel,tr("Version saved","حُفظ الإصدار"));
     await load();
@@ -102,6 +105,7 @@ export function openHistory({panel,ctx,run,edits}) {
         throw Error("newer");
       }
       console.debug("live.version.restored");
+      if(!stays()) return;
       view.close();
       toast(panel,tr("Version restored","استُعيد الإصدار"));
     })));
