@@ -80,6 +80,7 @@ const WRONG={
   stopLocks:["This browser cannot check your other tabs for unsent work, so sharing goes on. Update the browser or use another one, then stop sharing.",
     "لا يستطيع هذا المتصفح التحقق من وجود عمل لم يُرسل في علامات التبويب الأخرى، لذا تستمر المشاركة. حدّث المتصفح أو استخدم متصفحًا آخر ثم أوقف المشاركة."],
   stopping:["Sharing of this document is being ended in another tab. Nothing can be changed here until that is done.","يجري إيقاف مشاركة هذا المستند في علامة تبويب أخرى. لا يمكن تغيير شيء هنا حتى ينتهي ذلك."],
+  stopRefused:["A change of yours was not applied. It is above the document: copy it if you need it and dismiss it, then stop sharing.","لم يُطبَّق أحد تغييراتك. ستجده أعلى المستند: انسخه إن احتجت إليه ثم تجاهله، وبعدها أوقف المشاركة."],
   opening:["A document is still opening. Wait until it is open, then sign out.","ما زال مستند قيد الفتح. انتظر حتى يُفتح ثم سجّل الخروج."],
   leaving:["Another tab is signing out. Try again in a moment.","تسجيل الخروج جارٍ في علامة تبويب أخرى. أعد المحاولة بعد لحظات."],
   locks:["This browser cannot check your other tabs for unsent work, so signing out here is not safe. You are still signed in. Update the browser, then sign out.",
@@ -1632,7 +1633,7 @@ export function mount({loro,wasm,recovery},launch) {
     if(session?.id!==id) return false;
     if(session.over) return left();
     if(shown?.pending()) return "entry";
-    return !!(session.unsaved || session.outbox.length || session.withheld.length || replies.size || cells.waiting() ||
+    return !!(session.unsaved || session.outbox.length || session.withheld.length || replies.size || cells.waiting() || cells.refused() ||
       drafts().some(field=>comments.contains(field)));
   }
   /** Another tab wants to end the sharing. It may ask again while the one before is not settled here.
@@ -1891,6 +1892,8 @@ export function mount({loro,wasm,recovery},launch) {
     if(stuck(writer).length) return "stopCopy";
     if(shown?.pending()) return "stopEntry";
     if(cells.waiting()) return "409";
+    // Stopping ends what this device still has.
+    if(cells.refused()) return "stopRefused";
     if(replies.size || drafts().some(field=>comments.contains(field))) return "stopDraft";
     if(holds().some(hold=>hold!==writer && hold.room===session.id && stuck(hold).length)) return "stopOther";
   }

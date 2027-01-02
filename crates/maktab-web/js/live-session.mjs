@@ -30,7 +30,7 @@ export class Session {
       that refuses anybody else. `actor` is the older one that what was kept here goes by. */
   constructor({id,journal,refresh,load,request,open,emit,lapsed,later=setTimeout}) {
     Object.assign(this,{id,journal,refresh,load,request,open,emit,lapsed,later,path:"/v1/live/"+id+"/",status:"pending",reason:null,
-      role:null,waiting:false,app:null,actor:null,rev:-1,head:0,model:null,outline:null,notes:[],outbox:[],withheld:[],owed:[],claims:new Map(),bound:undefined,unsaved:0,
+      role:null,waiting:false,app:null,actor:null,rev:-1,head:0,model:null,outline:null,notes:[],outbox:[],withheld:[],owed:[],claims:new Map(),refused:new Map(),bound:undefined,unsaved:0,
       others:new Map(),socket:null,own:null,peer:null,synced:false,lost:false,frozen:false,over:false,attempt:0,turn:0,at:null,
       chain:Promise.resolve(),writing:Promise.resolve(),marks:new WeakMap(),line:null,lines:new WeakMap(),link:null,links:new WeakMap(),waited:new WeakSet(),shed:false,parting:false,unsent:false,gate:null,holds:new Set(),told:new Set(),named:null,beside:[],gathering:0});
   }
@@ -118,7 +118,12 @@ export class Session {
         this.owed=this.owed.filter(own);
         // The last one counts: this person wrote it after the others. An answer can get lost, or the
         // journal may not have noted it, so what the room has confirmed says nothing about the order.
-        for(const {over} of (this.began??[]).filter(own)) for(const claim of over??[]) this.claims.set(claim.id,claim);
+        for(const {over} of (this.began??[]).filter(own)) for(const claim of over??[]) {
+          claim.again??=crypto.randomUUID();
+          if(claim.refused) this.refused.set(claim.again,claim); else this.claims.set(claim.id,claim);
+        }
+        // Another tab may have gone on from there.
+        for(const [again,{id}] of this.refused) if([...this.claims.values(),...this.refused.values()].some(one=>one.id===id && one.over?.includes(again))) this.refused.delete(again);
         this.began=null;
         Object.assign(this,{actor:info.actor,bound:info.bound||undefined,account:info.account??info.role!=="viewer"});
       }
@@ -167,12 +172,12 @@ export class Session {
       if(!current()) return;
       if(waiting) {
         console.debug("live.outbox.pause",{queued:this.outbox.length});
-      } else if(this.shed || this.owed.length || this.claims.size || [...this.outbox,...this.withheld].some(item=>item.op || info.role==="viewer")) {
+      } else if(this.shed || this.owed.length || this.claims.size || this.refused.size || [...this.outbox,...this.withheld].some(item=>item.op || info.role==="viewer")) {
         // What the room has and is not settled ends here too. Another grant does not bring it back.
-        unsent=this.outbox.filter(item=>item.op).length;
+        unsent=this.outbox.filter(item=>item.op).length+this.refused.size;
         notes=[...this.outbox,...this.withheld].filter(item=>item.note);
         console.debug("live.outbox.discard",{reason:"downgrade",queued:this.outbox.length+this.withheld.length});
-        Object.assign(this,{outbox:[],withheld:[],owed:[],claims:new Map(),shed:false});
+        Object.assign(this,{outbox:[],withheld:[],owed:[],claims:new Map(),refused:new Map(),shed:false});
         // Not waited for before the notes are handed over below: a turn that comes meanwhile finds
         // empty queues, and this one would not go on. The journal first lets go of what the page has.
         cleared=this.journal.clear({activeOnly:!this.journal.generation}).catch(()=>{});
@@ -182,7 +187,7 @@ export class Session {
       this.journal=this.refresh(info,this.journal);
     }
     this.emit({kind:"role"});
-    if(this.claims.size) this.emit({kind:"claims"});
+    if(this.claims.size || this.refused.size) this.emit({kind:"claims"});
     if(unsent || notes.length) this.emit({kind:"unsent",count:unsent,...notes.length && {notes}});
     if(cleared) {
       await cleared;
@@ -253,7 +258,7 @@ export class Session {
     this.unsent=this.unsaved>0 || [...outbox,...this.branch?.entries??[]].some(({op})=>op);
     if(!this.lapsed) console.debug("live.outbox.discard",{reason:"revoked",queued:outbox.length});
     this.dispose();
-    Object.assign(this,{status:"revoked",model:null,outline:null,notes:[],beside:[],outbox:[],withheld:[],owed:[],claims:new Map(),branch:null});
+    Object.assign(this,{status:"revoked",model:null,outline:null,notes:[],beside:[],outbox:[],withheld:[],owed:[],claims:new Map(),refused:new Map(),branch:null});
     if(!this.lapsed) journal.clear().catch(()=>{});
     this.emit({kind:"status",value:"revoked"});
     if(this.lapsed) void this.retire(journal,outbox);
@@ -351,7 +356,7 @@ export class Session {
   }
   tell() {
     if(this.frozen) return;
-    const status=!this.synced?(this.lost?"offline":"pending"):this.unsaved?"pending":this.outbox.length || this.claims.size?"local":"saved";
+    const status=!this.synced?(this.lost?"offline":"pending"):this.unsaved?"pending":this.outbox.length || this.claims.size || this.refused.size?"local":"saved";
     if(status===this.status) return;
     this.status=status;
     this.emit({kind:"status",value:status});
@@ -655,8 +660,8 @@ export class Session {
       // A refusal from before says nothing about who is here, but it still says that nothing was done.
       const late=moved();
       if(!late && body && name && [401,412].includes(res.status) && !this.over) this.revoke();
-      const reason=(await res.json().catch(()=>null))?.error, refusal=res.status===409?reason:undefined;
-      throw Object.assign(Error(late?"409":String(res.status)),late?{refusal}:{reason,refusal});
+      const {error:reason,rev}=await res.json().catch(()=>null)??{}, refusal=res.status===409?reason:undefined;
+      throw Object.assign(Error(late?"409":String(res.status)),late?{refusal}:{reason,rev,refusal});
     }
     const answer=await res.json();
     if(moved() && !(name && name===this.bound)) throw Error("409");
@@ -845,7 +850,7 @@ export class Session {
       like the others and for the same grant, until that is settled: also when the room has it, and
       also if the page is loaded again or waits for a place among those who edit. `claims` has each
       undoing with the last of these values, and `owed` the edits that the room has. Until then the
-      document is not "saved". This one is settled: the room has put it on top, or has refused to. */
+      document is not "saved". This one is settled: the room has put it on top. */
   async settleClaim(id) {
     const claim=this.claims.get(id);
     if(!claim) return;
@@ -855,11 +860,65 @@ export class Session {
     if(this.frozen || this.claims.get(id)!==claim) return;
     this.claims.delete(id);
     this.tell();
-    const gone=this.owed.filter(item=>!this.owes(item));
-    this.owed=this.owed.filter(item=>!gone.includes(item));
-    for(const {key} of gone) await this.journal.remove(key).catch(()=>{});
+    await this.sweep(one=>one.id===id && !this.refused.has(one.again)).catch(()=>{});
   }
-  owes({over}){ return !!over?.some(({id})=>this.claims.has(id)); }
+  /** The room has refused for good to put it on top. Nothing goes over what stands there, and what
+      this person wrote is not lost either: it stays in the journal, for them and this grant alone,
+      until they have decided about it. `refused` has these by their own number, and `why` is for the
+      words. Meanwhile the document is not "saved". Another tab may have settled it, or this person
+      wrote something newer there that says so: then there is nothing to decide. */
+  async refuse(id,why) {
+    const claim=this.claims.get(id);
+    if(!claim) return;
+    await this.writing;
+    const rows=await this.journal.list().catch(()=>null);
+    if(this.frozen || this.claims.get(id)!==claim) return;
+    const has=test=>rows.some(({value:{over}})=>over?.some(test));
+    if(rows && (!has(one=>one.again===claim.again) || has(one=>one.id===id && one.over?.includes(claim.again)))) return this.settleClaim(id);
+    claim.refused=why;
+    this.claims.delete(id);
+    this.refused.set(claim.again,claim);
+    this.tell();
+    // If the device cannot note it, the room is asked again after a reload, and refuses again.
+    await this.sweep(one=>one.id===id && !(one!==claim && this.refused.has(one.again)),one=>one===claim || one.again===claim.again).catch(()=>{});
+  }
+  /** The room is asked once more, under the same number. It looks again itself what it may go over. */
+  async askAgain(again) {
+    const claim=this.refused.get(again);
+    if(!claim || this.frozen) return;
+    this.refused.delete(again);
+    delete claim.refused;
+    this.claims.set(claim.id,claim);
+    this.tell();
+    this.emit({kind:"claims"});
+    await this.sweep(one=>one.again===again,()=>true).catch(()=>{});
+  }
+  /** This person has decided, or has written there anew. What it went on top of goes as well. */
+  async dismiss(again) {
+    const claim=this.refused.get(again);
+    if(!claim) return;
+    await this.sweep(one=>one.again===again || one.id===claim.id && !this.claims.has(one.id) && !this.refused.has(one.again));
+    this.refused.delete(again);
+    this.tell();
+  }
+  /** Takes the claims `about` which something is decided out of the journal, but for those to `keep`.
+      An edit of several cells stays there for the others. */
+  async sweep(about,keep=()=>false) {
+    let failed;
+    for(const item of this.owed.filter(({over})=>over?.some(about))) {
+      const over=item.over.filter(one=>!about(one) || keep(one));
+      try {
+        if(over.length) await this.noteArrived(Object.assign(item,{over}));
+        else {
+          await this.journal.remove(item.key);
+          this.owed=this.owed.filter(other=>other!==item);
+        }
+      } catch(error) { failed=error; }
+    }
+    if(failed) throw failed;
+  }
+  noteArrived({key,fresh,sent,...value}){ return this.journal.change(key,{...value,actor:this.actor,arrived:true}); }
+  owes({over}){ return !!over?.some(({id,again})=>this.claims.has(id) || this.refused.has(again)); }
   async confirm(id) {
     if(this.frozen) return;
     const is=({op,note})=>(op?.op_id??note.id)===id, list=[this.outbox,this.withheld].find(items=>items.some(is));
@@ -868,9 +927,8 @@ export class Session {
     if(list===this.withheld) this.emit({kind:"withheld",count:list.length});
     // If this fails it is sent once more after a reload, and the room knows it by its id.
     if(this.owes(item)) {
-      const {key,fresh,sent,...value}=item;
       this.owed.push(item);
-      await this.journal.change(key,{...value,actor:this.actor,arrived:true}).catch(()=>{});
+      await this.noteArrived(item).catch(()=>{});
     } else await this.journal.remove(item.key).catch(()=>{});
     this.flush();
     this.tell();

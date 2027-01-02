@@ -568,6 +568,10 @@ dialog.juice.share-dialog { inline-size: min(440px, calc(100vw - 32px)); margin:
 .juice :is(.btn-keep, .btn-other):hover { text-decoration: underline; }
 .juice .btn-dismiss:hover { color: var(--j-body); }
 
+.refused-changes { display: flex; flex-direction: column; gap: 10px; max-block-size: 14rem; overflow: auto; position: relative; z-index: 11; margin-block-end: 10px; background: var(--j-page); border: 1px solid var(--j-line); border-radius: 10px; padding: 12px 14px; }
+.refused-change { display: flex; flex-direction: column; gap: 8px; }
+.juice.refused-changes .conflict-actions .btn-dismiss { margin-inline-start: 0; }
+
 dialog.juice.org-card { inline-size: min(760px, calc(100vw - 32px)); margin: auto; border-radius: 16px; padding: 20px 22px; box-shadow: var(--j-shadow-panel); gap: 18px; }
 .org-card .juice-head { padding-block-end: 14px; border-block-end: 1px solid var(--j-line); }
 .live-panel .org-card .juice-title { font-size: 15px; }
