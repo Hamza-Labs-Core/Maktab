@@ -435,6 +435,13 @@ export function mount({loro,wasm,recovery},launch) {
     vacate();
     say(tr(...WRONG[reason]??["Your last changes could not be merged.","تعذّر دمج تغييراتك الأخيرة."]));
   }
+  /** The document is left and waits for somebody to open it again. What was said about it is over: a word
+      that it is saved would be about the connection from before. */
+  function closed() {
+    status.textContent=tr("Closed","مغلق");
+    delete status.dataset.state;
+    launch.textContent=label()+" · "+status.textContent;
+  }
   /** The button that throws work away, after a question. */
   function discarding(region,busy,fn) {
     const discard=action(tr("Discard","تجاهل"),()=>{
@@ -1561,7 +1568,7 @@ export function mount({loro,wasm,recovery},launch) {
         conceal();
         kept=true;
         paused=room.id;
-        status.textContent=tr("Closed","مغلق");
+        closed();
         shelve();
       } finally {
         handing=false;
@@ -1761,6 +1768,7 @@ export function mount({loro,wasm,recovery},launch) {
       room.dispose();
       freeze();
       kept=true;
+      closed();
     }
     await vacate();
     let end;

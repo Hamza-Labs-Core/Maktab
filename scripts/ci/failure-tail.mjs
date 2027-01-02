@@ -20,6 +20,25 @@ const engines = ["chromium", "firefox", "webkit"];
 const number = value => Number.isSafeInteger(value) && value >= 0 ? value : "?";
 const limit = 32;
 
+// Where in the suite itself it stopped, innermost first: numbers from the frames of this very file, and
+// one of three words. Messages, selectors, values and paths are read for nothing else.
+function site(error, file) {
+  const at = [];
+  let kind = "error";
+  for (let depth = 0; file && depth < 4 && error && typeof error === "object"; depth++, error = error.cause) {
+    if (error.code === "ERR_ASSERTION") kind = "assert";
+    else if (kind === "error" && (error.name === "TimeoutError" || error.failureType === "testTimeoutFailure")) kind = "timeout";
+    if (typeof error.stack !== "string") continue;
+    for (const line of error.stack.slice(-8000).split("\n")) {
+      const frame = /^\s*at .*?([\w.-]+):(\d{1,6}):(\d{1,6})\)?$/.exec(line);
+      if (frame?.[1] !== file) continue;
+      const place = Number(frame[2]) + ":" + Number(frame[3]);
+      if (at.length < 4 && !at.includes(place)) at.push(place);
+    }
+  }
+  return at.length ? ` ${kind} at ${at.join(" ")}` : "";
+}
+
 export default async function* failureTail(events) {
   const rows = [];
   let browser, counts;
@@ -44,7 +63,8 @@ export default async function* failureTail(events) {
     // The ordinal distinguishes parameterized cases declared on the same line.
     const location = file ? `${file}:${number(data.line)}:${number(data.column)}` : "unknown";
     const kind = data.details?.error?.failureType === "subtestsFailed" ? "group" : "case";
-    rows.push(`FAIL ${engine ? engine + " " : ""}${kind} #${number(data.testNumber)} ${location}\n`);
+    const where = kind === "case" ? site(data.details?.error, file) : "";
+    rows.push(`FAIL ${engine ? engine + " " : ""}${kind} #${number(data.testNumber)} ${location}${where}\n`);
   }
   if (counts) {
     const fields = ["tests", "passed", "failed", "cancelled", "skipped", "todo"];
