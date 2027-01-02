@@ -232,7 +232,7 @@ impl Store {
         data: &[u8],
     ) -> Result<Response> {
         if self.account(head)?.is_none() {
-            return Err(Failure(401, "login"));
+            return Err(LOGIN);
         }
         let who = self.visitor(id, head)?;
         let account = who.account.as_ref().ok_or(DENIED)?;

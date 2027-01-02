@@ -50,6 +50,7 @@ export async function host(out:string) {
       .map(([name,value])=>[name,name==="cookie"?String(value).replaceAll("live_","__Host-live_"):String(value)] as [string,string])});
   // As with the real ones, the end of a session also ends what was opened with it: a room that
   // asks the database again finds that its digest is no longer signed in.
+  let older=false, comment:null|(()=>Promise<string>)=null;
   const turns=new Map<string,number>(), ended=new Set<string>();
   const digest=(sub:string)=>"d-"+sub+"-"+(turns.get(sub)??0);
   const account=async(req:Request)=>{ const sub=/(?:^|; )who=([a-z]+)/.exec(req.headers.get("cookie")??"")?.[1]; return sub && !ended.has(sub)?{sub,digest:digest(sub),expires:Date.now()+3600000}:null; };
@@ -72,6 +73,12 @@ export async function host(out:string) {
       const path=url.pathname.startsWith("/assets/") || url.pathname==="/manifest.json"?url.pathname:"/index.html";
       if(!pages.has(path)) pages.set(path,readFileSync(join(out,path)));
       return void res.writeHead(200,{"Content-Type":TYPES[path.split(".").at(-1)!]??"application/octet-stream","Content-Security-Policy":STRICT_CSP,"X-Content-Type-Options":"nosniff"}).end(pages.get(path));
+    }
+    if(older) delete req.headers["live-actor"];
+    if(comment && req.method==="POST" && url.pathname.endsWith("/comments")) {
+      const turn=comment;
+      comment=null;
+      req.headers.cookie="who="+await turn();
     }
     const chunks:Buffer[]=[];
     for await(const chunk of req) chunks.push(chunk);
@@ -111,6 +118,10 @@ export async function host(out:string) {
     else {
       const found=rooms.get(roomOf(url.pathname)??"");
       reply=found?await found.room.fetch(request):Response.json({},{status:404});
+      if(older) {
+        reply.headers.delete("live-actor");
+        if(reply.ok && url.pathname.endsWith("/room")) { const {bound,...info}=await reply.json(); reply=respond(info); }
+      }
     }
     const headers=Object.fromEntries(reply.headers);
     if(headers["set-cookie"]) headers["set-cookie"]=headers["set-cookie"].replace("__Host-","").replace(" Secure;","");
@@ -141,6 +152,10 @@ export async function host(out:string) {
     signIn(name:string){ ended.delete(name); },
     /** Out and in again elsewhere in the same browser: what was opened before belongs to the old session. */
     renew(name:string){ endSession(name); },
+    /** A server from before requests could say whom they are meant for. */
+    older(now:boolean){ older=now; },
+    /** Right before the next comment is taken, the browser belongs to somebody else. */
+    beforeComment(turn:()=>Promise<string>){ comment=turn; },
     /** The document as the database has it: the first version and every change after it. */
     stored(id:string) {
       const {store}=rooms.get(id), model=new Model(loro,{id,peer:7,bytes:store.blobs.get(0)});

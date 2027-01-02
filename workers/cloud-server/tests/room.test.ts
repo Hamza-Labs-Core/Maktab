@@ -849,6 +849,68 @@ test("sharing stops only for the version that was saved",async t=>{
   assert.equal((await net.http("alice","/v1/live/"+net.id+"/room")).status,403);
 });
 
+test("an answer names its account, and a request for another one does nothing",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("carl","commenter"); net.grant("cora","commenter"); net.grant("bob","editor");
+  const path="/v1/live/"+net.id+"/", name=async(who:string)=>(await sha256(new TextEncoder().encode(net.id+who))).slice(0,6).reduce((s:string,b:number)=>s+b.toString(16).padStart(2,"0"),"");
+  const carl=await name("carl"), cora=await name("cora"), target=(await clean(net)).nodes[1].id;
+  const told=async(who:string,leaf:string,actor?:string,body?:any)=>{ const res=await net.http(who,path+leaf,body,actor); return [res.status,res.headers.get("live-actor")]; };
+  const info=await (await net.http("carl",path+"room")).json();
+  assert.deepEqual([info.actor,info.bound],[carl,true]);
+  assert.deepEqual(await told("carl","room"),[200,carl]);
+  assert.deepEqual(await told("carl","room",carl),[200,carl]);
+  assert.deepEqual(await told("mallory","room"),[403,await name("mallory")]);
+  // Nobody is signed in: refused like somebody without access, but in nobody's name.
+  assert.deepEqual(await told("","room"),[403,null]);
+  assert.deepEqual(await told("","room",carl),[401,null]);
+  const note=()=>({id:crypto.randomUUID(),kind:"comment",text:"for one writer",anchor:{target,start:0,end:3,rev:0}});
+  assert.deepEqual(await told("cora","comments",carl,note()),[412,cora]);
+  assert.deepEqual(await told("","comments",carl,note()),[401,null]);
+  assert.equal(net.store.entries.length,0);
+  assert.deepEqual(await told("carl","comments",carl,note()),[200,carl]);
+  // A socket cannot have the header.
+  const line=net.open("cora",path+"room?actor="+carl,"maktab.live.v1");
+  await net.settle(()=>line.readyState===3);
+  assert.equal(line.server,undefined);
+  net.grant("carl",null);
+  assert.deepEqual(await told("carl","room",carl),[403,carl]);
+});
+
+test("a queued comment stays with its writer when the account changes or the server cannot tell",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("carl","commenter"); net.grant("cora","commenter");
+  const target=(await clean(net)).nodes[1].id, queued=async(text:string)=>{
+    const journal=new MemoryJournal();
+    await journal.add({note:{id:crypto.randomUUID(),kind:"comment",text,anchor:{target,start:0,end:3,rev:0}}});
+    return journal;
+  };
+  // Between the room's answer and the comment somebody else signs in.
+  const journal=await queued("not in another name");
+  const moved=net.join("carl",{journal,lapsed:async()=>"other",
+    request:(path:string,body?:any,_signal?:any,actor?:string)=>net.http(body?"cora":"carl",path,body,actor)});
+  await net.settle(()=>moved.events.some((e:any)=>e.kind==="ended"));
+  assert.equal(net.store.entries.length,0);
+  assert.equal(journal.entries.size,1);
+
+  // A server that does not know of it. Nothing goes out without somebody's word.
+  const older=await queued("somebody looked at it");
+  const c=net.join("carl",{journal:older,request:async(path:string,body?:any)=>{
+    const res=await net.http("carl",path,body);
+    if(!path.endsWith("/room")) return res;
+    const {bound,...info}=await res.json();
+    return Response.json(info);
+  }});
+  await net.settle(()=>c.status==="saved" && c.withheld.length===1);
+  assert.equal(net.store.entries.length,0);
+  assert.equal(older.entries.size,1);
+  c.release();
+  await net.settle(()=>c.status==="saved" && net.store.entries.length===1);
+  assert.equal(older.entries.size,0);
+  assert.equal(c.withheld.length,0);
+});
+
 test("private recovery checkpoints are scoped to a writer and grant, outside the room history",async t=>{
   const net=await open("nosos");
   t.after(()=>net.close());
