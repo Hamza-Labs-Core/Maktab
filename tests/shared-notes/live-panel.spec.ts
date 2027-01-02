@@ -5480,7 +5480,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
 
   /** Leaves on the device what the room has and did not put over an undoing, as an earlier visit of this
       account would have. With `refused` it said so for good, and without it nobody knows yet. */
-  const plant=(page:Page,id:string,target:string,items:{cell:string,value:string|null,refused?:string}[],how:{one?:boolean,synced?:boolean,note?:string}={})=>page.evaluate(async({id,target,items,how})=>{
+  const plant=(page:Page,id:string,target:string,items:{cell:string,value:string|null,refused?:string,id?:string,again?:string,over?:string[]}[],how:{one?:boolean,synced?:boolean,note?:string}={})=>page.evaluate(async({id,target,items,how})=>{
     const path=performance.getEntriesByType("resource").find(e=>e.name.includes("/live-journal."))!.name;
     const {provision}=await import(path), info=await (await fetch("/v1/live/"+id+"/room")).json(), store=await provision(id,info);
     const over=items.map(item=>{
@@ -5722,15 +5722,21 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       assert.deepEqual([await box.count(),await kept(page)],[0,[]]);
     }
 
-    // The server has a copy of it, and takes no newer one.
-    await plant(page,id,target,[{cell:"c:6:8",value:"=7+9",refused:"changed"}],{synced:true});
+    // The server has a copy of it, and of an older one that it goes on top of, and takes no newer copy.
+    const number=crypto.randomUUID(), older=crypto.randomUUID(), standing=server.stored(id).get(target).attrs["c:6:8"], before=store.row.rev;
+    await plant(page,id,target,[{cell:"c:6:8",value:"=5+9",id:number,again:older,over:[number]},
+      {cell:"c:6:8",value:"=7+9",refused:"changed",id:number,over:[number,older]}],{synced:true});
     await visit();
     await box.waitFor();
+    assert.equal(await dismiss.count(),1);
     const refuse=(route:Route)=>["PUT","DELETE"].includes(route.request().method())?route.fulfill({status:503,json:{}}):route.fallback();
     await page.route("**/recovery/*",refuse);
     await dismiss.click();
     await saved(page);
     assert.equal(await copies(),1);
+    // What is left on the device says without the key that it waits for nothing.
+    const left=await kept(page);
+    assert.ok(left.length>0 && left.every(row=>row.includes('"idle":true')));
     for(let turn=0;turn<2;turn++) {
       await visit();
       await saved(page);
@@ -5742,7 +5748,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await t.waitFor(async()=>assert.deepEqual([await kept(page),await copies()],[[],0]),{timeout:20000});
     await visit();
     await saved(page);
-    assert.equal(await box.count(),0);
+    assert.deepEqual([await box.count(),settles,store.row.rev,server.stored(id).get(target).attrs["c:6:8"]],[0,0,before,standing]);
 
     // The device has lost its rows, and the server's copy cannot be read at first. What is written meanwhile
     // does not go over it.

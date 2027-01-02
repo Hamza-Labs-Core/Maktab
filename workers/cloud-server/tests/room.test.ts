@@ -824,6 +824,23 @@ async function adopted(t:any,{sent,cells=["c:5:0"],after=false,open:still=false}
   };
   return {net,journal,first,second,target,id,older,newest,reopen};
 }
+/** A tab that gets everything of the room, and of which the room hears nothing after its HELLO. */
+function unheard(net:any,journal:any) {
+  return net.join("bob",{journal,open:(path:string,protocol:string)=>{
+    const end=net.open("bob",path,protocol), send=end.send.bind(end);
+    let greeted=false;
+    end.send=(data:Uint8Array)=>{ if(!greeted) send(data); greeted=true; };
+    return end;
+  }});
+}
+/** What the room itself has in these cells, and not only one of the tabs. */
+const stands=async(net:any,target:string,...cells:string[])=>{
+  const reader=net.join("alice");
+  await net.settle(()=>reader.synced && reader.rev===net.store.row.rev);
+  const {attrs}=reader.view.get(target);
+  reader.stop();
+  return cells.map(cell=>attrs[cell]);
+};
 const nothing=(b:any)=>assert.deepEqual([b.status,b.claims.size,b.refused.size,b.owed.length,b.outbox.length,b.journal.entries.size],["saved",0,0,0,0,0]);
 
 for(const sent of [true,false]) test("what was dismissed does not come back from a tab that was closed before it heard, "+(sent?"after":"before")+" the room had it",async t=>{
@@ -892,7 +909,13 @@ test("an edit of other cells still goes out after one of them was dismissed",asy
   await second.dismiss(newest.again);
   const b=await reopen();
   nothing(b);
-  assert.deepEqual([net.store.row.rev,b.view.get(target).attrs["c:7:0"]],[2,"=2"]);
+  // The edit, and what puts back what was dismissed.
+  assert.equal(net.store.row.rev,3);
+  assert.deepEqual(await stands(net,target,"c:5:0","c:7:0"),["=1","=2"]);
+  // Nothing of it is left to do with the next visit.
+  const again=await reopen();
+  nothing(again);
+  assert.equal(net.store.row.rev,3);
 });
 
 test("what was written after a dismissed edit, and builds on it, is not lost",async t=>{
@@ -900,14 +923,72 @@ test("what was written after a dismissed edit, and builds on it, is not lost",as
   await second.dismiss(newest.again);
   const b=await reopen();
   nothing(b);
-  assert.deepEqual([net.store.row.rev,b.view.get(target).attrs["c:6:0"]],[3,"after"]);
+  assert.equal(net.store.row.rev,4);
+  assert.deepEqual(await stands(net,target,"c:5:0","c:6:0"),["=1","after"]);
 });
 
-test("a tab that is still waiting does not bring back what was dismissed in another one",async t=>{
-  const {net,first,second,id,newest,journal}=await adopted(t,{sent:false,open:true});
+test("what a third tab wrote with a queued edit in its copy is not lost when that edit is dismissed",async t=>{
+  const {net,journal,second,target,newest,reopen}=await adopted(t,{sent:false}), third=unheard(net,journal);
+  await net.settle(()=>third.synced && third.outbox.length===1 && third.outbox[0].fresh);
+  third.edit((m:any)=>m.set(target,{"c:9:0":"aside"}));
+  await third.writing;
+  third.stop();
+  const [dismissed,aside]=[...journal.entries.values()].slice(-2).map(({op})=>op.peer);
+  assert.notEqual(dismissed,aside);
   await second.dismiss(newest.again);
+  const b=await reopen();
+  nothing(b);
+  assert.notEqual(b.status,"conflict");
+  assert.deepEqual(await stands(net,target,"c:5:0","c:9:0"),["=1","aside"]);
+});
+
+for(const wrote of [false,true]) test("what was dismissed stays so after a visit that could send nothing"+(wrote?", and what somebody else wrote there meanwhile stays too":""),async t=>{
+  const {net,journal,second,target,newest}=await adopted(t,{sent:false,cells:["c:5:0","c:7:0"],after:true});
+  await second.dismiss(newest.again);
+  second.stop();
+  const cells=["c:5:0","c:6:0","c:7:0"], {rev}=net.store.row;
+  // The journal has what puts it right before anything goes out.
+  const b=unheard(net,journal);
+  await net.settle(()=>b.synced && [...journal.entries.values()].some(({mends})=>mends));
+  assert.deepEqual(cells.map(cell=>b.view.get(target).attrs[cell]),["=1","after","=2"]);
+  b.stop();
+  const rows=journal.entries.size;
+  assert.deepEqual([net.store.row.rev,await stands(net,target,...cells)],[rev,["=1",undefined,undefined]]);
+  if(wrote) {
+    const alice=net.join("alice");
+    await net.settle(()=>alice.synced);
+    alice.edit((m:any)=>m.set(target,{"c:5:0":"=9"}));
+    await net.settle(()=>alice.status==="saved" && net.store.row.rev===rev+1);
+    alice.stop();
+  }
+  const c=net.join("bob",{journal});
+  await net.settle(()=>c.synced && !c.outbox.length && !c.unsaved && !journal.entries.size);
+  nothing(c);
+  if(!wrote) assert.equal(net.store.row.rev,rev+rows);
+  assert.deepEqual(await stands(net,target,...cells),[wrote?"=9":"=1","after","=2"]);
+});
+
+test("a dismissal counts only once the device can keep what puts it right",async t=>{
+  const {net,journal,second,target,newest}=await adopted(t,{sent:false,cells:["c:5:0","c:7:0"]}), {rev}=net.store.row;
+  await second.dismiss(newest.again);
+  second.stop();
+  journal.add=async()=>{ throw Error("full"); };
+  const b=net.join("bob",{journal});
+  await net.settle(()=>b.status==="conflict");
+  // Nothing went out, and the copy has all of it.
+  assert.deepEqual([b.reason,net.store.row.rev,b.branch.entries.length],["journal",rev,2]);
+  assert.deepEqual(await stands(net,target,"c:5:0","c:7:0"),["=1",undefined]);
+});
+
+for(const late of [false,true]) test("a tab that is still waiting does not bring back what was dismissed in another one"+(late?" while it was on its way":""),async t=>{
+  const {net,first,second,target,id,newest,journal}=await adopted(t,{sent:false,open:true}), list=journal.list.bind(journal), before=await list();
+  await second.dismiss(newest.again);
+  // That tab goes by what the journal said before.
+  if(late) journal.list=async()=>before;
   first.socketEnd.close(1006);
-  await net.settle(()=>first.synced && !first.outbox.length && net.store.row.rev===2);
+  await net.settle(()=>first.synced && !first.outbox.length && !first.unsaved && net.store.row.rev===3);
+  journal.list=list;
+  assert.deepEqual(await stands(net,target,"c:5:0"),["=1"]);
   assert.equal(journal.entries.size,0);
   assert.equal(first.claims.size,1);
   assert.equal(await first.newer(id),undefined);
