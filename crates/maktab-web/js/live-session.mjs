@@ -32,7 +32,15 @@ export class Session {
     Object.assign(this,{id,journal,refresh,load,request,open,emit,lapsed,later,path:"/v1/live/"+id+"/",status:"pending",reason:null,
       role:null,waiting:false,app:null,actor:null,rev:-1,head:0,model:null,outline:null,notes:[],outbox:[],withheld:[],owed:[],claims:new Map(),bound:undefined,unsaved:0,
       others:new Map(),socket:null,own:null,peer:null,synced:false,lost:false,frozen:false,over:false,attempt:0,turn:0,at:null,
-      chain:Promise.resolve(),writing:Promise.resolve(),marks:new WeakMap(),line:null,lines:new WeakMap(),link:null,links:new WeakMap(),waited:new WeakSet(),shed:false,parting:false,gate:null,holds:new Set(),told:new Set(),named:null,beside:[],gathering:0});
+      chain:Promise.resolve(),writing:Promise.resolve(),marks:new WeakMap(),line:null,lines:new WeakMap(),link:null,links:new WeakMap(),waited:new WeakSet(),shed:false,parting:false,unsent:false,gate:null,holds:new Set(),told:new Set(),named:null,beside:[],gathering:0});
+  }
+  /** Gives an edit what the room knows it by. It is the same each time, so an edit that had to be kept
+      without it is no other one later. */
+  async complete(item) {
+    const {op}=item;
+    if(!op || op.op_id) return;
+    const op_id=await opId(this.id,op.peer,op.counter), hash=await sha256(op.update);
+    item.op={op_id,...op,sha256:hash};
   }
   /** What the others call this person. */
   get name(){ return this.bound??this.actor; }
@@ -100,6 +108,7 @@ export class Session {
         }
       }
       if(edits(info.role)) this.loro??=await this.load();
+      for(const item of this.outbox) await this.complete(item);
     } catch(error) {
       if(!current()) return;
       if(["401","403","404"].includes(error.message)) return this.revoke();
@@ -236,6 +245,8 @@ export class Session {
     // A late answer to somebody who has left already says nothing about their rights.
     if(this.lapsed && (this.status==="revoked" || this.over && this.status!=="conflict")) return;
     const {journal}=this, outbox=[...this.outbox,...this.withheld];
+    // The page goes on showing it, and only its writer may see it there.
+    this.unsent=this.unsaved>0 || [...outbox,...this.branch?.entries??[]].some(({op})=>op);
     if(!this.lapsed) console.debug("live.outbox.discard",{reason:"revoked",queued:outbox.length});
     this.dispose();
     Object.assign(this,{status:"revoked",model:null,outline:null,notes:[],beside:[],outbox:[],withheld:[],owed:[],claims:new Map(),branch:null});
@@ -608,21 +619,14 @@ export class Session {
     if(!ops.length) return ops;
     const {peer}=this.model;
     for(const {changes} of ops) this.emit({kind:"patch",local:true,...changes});
-    this.keep(async()=>{
-      const items=[];
-      for(const {base,intent,update,counter,over} of ops) {
-        for(const claim of over??[]) this.claims.set(claim.id,claim);
-        items.push({op:{op_id:await opId(this.id,peer,counter),peer,counter,base,intent,update,sha256:await sha256(update)},...over && {over}});
-      }
-      return items;
-    });
+    this.keep(ops.map(({base,intent,update,counter,over})=>({op:{peer,counter,base,intent,update},...over && {over}})));
     return ops;
   }
   /** Say something about the document: a comment, a reply, or that a thread is settled. */
   async note({anchor,...note}) {
     if(this.frozen || !this.view || this.role==="viewer") throw Error("denied");
     const place=anchor && (this.model?{...this.model.pin(anchor),start:anchor.start,end:anchor.end}:{target:anchor.target,start:anchor.start,end:anchor.end,rev:this.rev});
-    return this.keep(async()=>[{note:{id:crypto.randomUUID(),...note,...place && {anchor:place}}}]);
+    return this.keep([{note:{id:crypto.randomUUID(),...note,...place && {anchor:place}}}]);
   }
   /** What the room keeps beside the document, for this person. A refusal has its number, and in
       `reason` the word that the room gives for it. It is asked for the account of this session, and
@@ -742,8 +746,9 @@ export class Session {
     this.edit(model=>model.edit(anchor.target,text.join("")));
     return this.note({kind:"resolve",thread:id,resolved:true,accepted:true});
   }
-  /** First on this device, then to the room. What cannot be kept is never sent. */
-  keep(make) {
+  /** First on this device, then to the room. What cannot be kept is never sent. It still is in the
+      queue as it was written, whatever fails, so that it can be saved or left to its writer. */
+  keep(written) {
     if(this.frozen) throw Error("denied");
     // Whom it is meant for is known when it is written, not when the journal has it.
     const {model,bound}=this, {line,link}=this.synced?this:{};
@@ -751,12 +756,16 @@ export class Session {
     this.tell();
     return this.writing=this.writing.then(async()=>{
       if(this.dropped) return;
-      for(const made of await make()) {
+      for(const made of written) {
         if(this.dropped) return;
         // Until it is confirmed nobody knows in whose name it goes out. The journal knows that too.
         const item=made.note && !bound?{...made,unsure:true}:made;
+        for(const claim of item.over??[]) this.claims.set(claim.id,claim);
         let key;
-        try { key=await this.journal.add({...item,actor:this.actor}); }
+        try {
+          await this.complete(item);
+          key=await this.journal.add({...item,actor:this.actor});
+        }
         catch {
           if(this.dropped) return;
           this.reason="journal";

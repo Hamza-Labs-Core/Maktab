@@ -91,6 +91,10 @@ const WRONG={
   unproven:["It cannot be confirmed that the account that is signed in now wrote this. It stays in this tab, and its words are not shown.","لا يمكن التأكد من أن الحساب المسجّل دخوله الآن هو الذي كتب هذا. سيبقى في علامة التبويب هذه، ولن تُعرض كلماته."],
   identity:["Could not check who is signed in, so nothing was shown, saved or deleted. Try again when you are online.",
     "تعذّر التحقق من الحساب المسجّل دخوله، لذا لم يُعرض شيء ولم يُحفظ ولم يُحذف. أعد المحاولة عند الاتصال بالإنترنت."],
+  unchecked:["Could not check who is signed in, so nobody was signed out. Try again when you are online.",
+    "تعذّر التحقق من الحساب المسجّل دخوله، لذا لم يُسجّل خروج أحد. أعد المحاولة عند الاتصال بالإنترنت."],
+  outdated:["Signing out here is not available yet: this server cannot make sure that only your own sign-in ends. You are still signed in. Try again later, or ask whoever runs it to update it.",
+    "تسجيل الخروج من هنا غير متاح بعد: لا يستطيع هذا الخادم ضمان إنهاء تسجيل دخولك أنت وحده. ما زلت مسجّل الدخول. أعد المحاولة لاحقًا أو اطلب تحديثه ممن يديره."],
   signout:["Could not confirm the sign-out. You may still be signed in. Try again.","تعذّر التأكد من تسجيل الخروج. ربما لا تزال مسجّل الدخول. أعد المحاولة."],
   nothing:["No document is open.","لا يوجد مستند مفتوح."],
   partial:["Not all of your latest edits could be read. Save the document and choose the file.","تعذّرت قراءة كل تعديلاتك الأخيرة. احفظ المستند ثم اختر الملف."]};
@@ -370,11 +374,13 @@ export function mount({loro,wasm,recovery},launch) {
   const companyTool=picture("btn-ghost",tr("Organization","المؤسسة"),ICONS.audit,()=>openCompany({...panelTools,api,company}));
   const accessTool=press("btn-share",null,()=>openAccess(panelTools));
   accessTool.append(icon(ICONS.share),el("span",tr("Manage access","إدارة الوصول")));
-  const signOutTool=picture("btn-ghost live-signout",tr("Sign out","تسجيل الخروج"),ICONS.signout,()=>leaving || signOut());
+  const signOutTool=picture("btn-ghost live-signout",tr("Sign out","تسجيل الخروج"),ICONS.signout,()=>locked() || signOut());
   // `paused` is the document that waits for the end of a sign-out nobody could confirm.
   // `pausing` is the last time that another tab wanted to end the sharing here, until it is known
   // what came of it. It is only about the document that was open then.
-  let signedIn=null, leaving=false, stopping=false, pausing=null, retiring=null, opening=0, paused=null, companyRow=null;
+  // `retiring` is the document that somebody leaves behind, until the device or this page has all of it.
+  // `taking` while the document still takes in what was typed before that.
+  let signedIn=null, leaving=false, stopping=false, pausing=null, retiring=null, taking=false, opening=0, paused=null, companyRow=null;
   /** What the server said last about this browser. Only one of the two ways is offered. */
   function signed(now) {
     signedIn=now;
@@ -382,19 +388,20 @@ export function mount({loro,wasm,recovery},launch) {
     if(companyRow) companyRow.hidden=now;
     equip();
   }
-  /** While somebody signs out or ends the sharing, nothing else may begin. The button for signing out
-      keeps the focus meanwhile. A document that is covered cannot be used either, nor what shows it. */
+  /** While somebody signs out or ends the sharing, or while what they leave behind is still being put
+      away, nothing else may begin. The button for signing out keeps the focus meanwhile. A document that
+      is covered cannot be used either, nor what shows it. */
   const quiet=()=>!!pausing && pausing.room===session && !session.over;
-  const locked=()=>leaving || stopping || quiet();
+  const locked=()=>leaving || stopping || quiet() || !!retiring && !taking;
   function hush() {
-    const covered=!!shrouded;
+    const covered=!!shrouded, out=leaving || !!retiring;
     content.inert=side.inert=locked() || covered;
-    heldBox.inert=locked();
+    heldBox.inert=curtain.inert=locked();
     // One that is modal is not held back by what it stands in.
     for(const dialog of panel.querySelectorAll("dialog")) dialog.inert=locked();
     for(const note of panel.querySelectorAll(".juice-toast")) note.inert=locked() || covered;
-    for(const tool of headTools.children) tool.inert=stopping || quiet() || (leaving || covered) && tool!==signOutTool;
-    signOutTool.setAttribute("aria-disabled",String(leaving));
+    for(const tool of headTools.children) tool.inert=stopping || quiet() || (out || covered) && tool!==signOutTool;
+    signOutTool.setAttribute("aria-disabled",String(out));
   }
   const usable=node=>!!node?.isConnected && node!==document.body && node!==panel && activeScope().contains(node) && !node.matches(":disabled") &&
     !node.closest("[inert],[hidden]") && node.getClientRects().length>0 && !["hidden","collapse"].includes(getComputedStyle(node).visibility);
@@ -440,6 +447,7 @@ export function mount({loro,wasm,recovery},launch) {
   function freeze() {
     lapse();
     kept=false;
+    takeOut();
     // Detach the reusable conflict card before disabling the outgoing view's buttons.
     cells.clear();
     shown?.freeze();
@@ -520,11 +528,11 @@ export function mount({loro,wasm,recovery},launch) {
     region.setAttribute("aria-label",name);
     result.setAttribute("role","status");
     let busy=false;
-    /** Throws if another session or account is here than now. An answer that comes later is about
-        somebody who may have left. */
+    /** Throws if another session or account is here than now, or if the panel was closed since. An
+        answer that comes later is about somebody who may have left. */
     const staying=()=>{
-      const room=session, page=writer, link=room?.link, over=room?.over, mine=hold===page && !hold.bound;
-      return ()=>{ if(room!==session || page!==writer || over!==room?.over || mine && link!==room?.link) throw Error("409"); };
+      const room=session, page=writer, link=room?.link, over=room?.over, mine=hold===page && !hold.bound, {visit}=turn;
+      return ()=>{ if(visit.over || room!==session || page!==writer || over!==room?.over || mine && link!==room?.link) throw Error("409"); };
     };
     const attempt=fn=>async()=>{
       if(busy) return;
@@ -565,11 +573,11 @@ export function mount({loro,wasm,recovery},launch) {
     }));
     save.className="btn btn-primary";
     const sendNow=action(tr("Send now","إرسال الآن"),attempt(async()=>{
-      const room=session;
+      const room=session, {visit}=turn;
       if(hold!==writer || !room || room.over) throw Error("409");
       // It is about what waits now. The answer to the question below may come much later.
       const word=room.offer(), {role}=await owned(hold,false);
-      if(hold!==writer || room!==session) throw Error("409");
+      if(hold!==writer || room!==session || visit.over) throw Error("409");
       if(role==="viewer") throw Error("403");
       await room.release(word);
       shelve();
@@ -758,10 +766,10 @@ export function mount({loro,wasm,recovery},launch) {
   const curtain=el("div",null,"live-curtain");
   curtain.hidden=true;
   curtain.append(el("p",tr("What was being written here is hidden, because nobody could confirm that its writer is still signed in.","أُخفي ما كان يُكتب هنا لأنه تعذّر التأكد من أن كاتبه لا يزال مسجّل الدخول.")),
-    action(tr("Show what was being written","إظهار ما كان يُكتب"),()=>{ say(); void lift(); }));
+    action(tr("Show what was being written","إظهار ما كان يُكتب"),()=>{ if(session?.status!=="revoked") say(); void lift(); }));
   const typed=()=>!!fresh.value.trim() || suggest.checked && !covered && suggesting() || replies.size>0 || [...entries.values()].some(entry=>answerOf(entry).value.trim());
   /** Whether the document shows something that only this page or this device has. */
-  const unsentHere=()=>!!shown && !!session && (!!shown.pending() || !session.over && (session.unsaved>0 || session.outbox.some(({op})=>op)));
+  const unsentHere=()=>!!shown && !!session && (!!shown.pending() || (session.over?session.unsent:session.unsaved>0 || session.outbox.some(({op})=>op)));
   function drape() {
     const on=!!masked, all=!!shrouded;
     // First it cannot be used. A field that only loses the focus would enter what is in it.
@@ -802,19 +810,23 @@ export function mount({loro,wasm,recovery},launch) {
     shrouded=null;
     drape();
   }
-  /** Shows it again if its writer is here. `quiet` if nobody asked for it. */
-  async function lift(quiet=false) {
+  /** Shows it again if its writer is here. `silent` if nobody asked for it. */
+  async function lift(silent=false) {
+    if(locked()) return;
     const mine=masked, all=shrouded, room=session, page=writer, link=room?.link, {visit}=turn;
     if(!mine && !all || !room) return;
     let why=await doubt(room);
     // Another check may have shown it already.
     if(room!==session || visit.over || mine && !masked || all && !shrouded) return;
-    if(!why && (masked!==mine || shrouded!==all || page!==writer || link!==room.link || leaving)) why="409";
+    if(!why && (masked!==mine || shrouded!==all || page!==writer || link!==room.link || locked())) why="409";
     if(!why) {
       const inside=curtain.contains(document.activeElement);
       unmask();
-      if(inside || !quiet) (all && shown?.pending() || fresh).focus();
-    } else if(!quiet && !leaving) say(wrong(why),...foreign(why) && !room.over?[behind(room)]:[]);
+      if(inside || !silent) (all && shown?.pending() || fresh).focus();
+    } else if(!silent && !locked()) {
+      // The way back to a document that has ended stays.
+      if(room.status==="revoked") again(room.id,wrong(why)); else say(wrong(why),...foreign(why) && !room.over?[behind(room)]:[]);
+    }
   }
   function forget() {
     covered=null;
@@ -844,10 +856,10 @@ export function mount({loro,wasm,recovery},launch) {
     let why=await doubt(room);
     if(covered!==mine) return;
     covered=null;
-    if(!why && (room!==session || room.over || page!==writer || link!==room.link || visit.over || leaving)) why="409";
+    if(!why && (room!==session || room.over || page!==writer || link!==room.link || visit.over || locked())) why="409";
     if(why) suggest.checked=false; else sight={room,writer,visit,looks,failures};
     change.hidden=veiled();
-    if(why && room===session && !room.over && !visit.over && !leaving) say(wrong(why),...foreign(why)?[behind(room)]:[]);
+    if(why && room===session && !room.over && !visit.over && !locked()) say(wrong(why),...foreign(why)?[behind(room)]:[]);
   }
   const send=run(async()=>{
     const raw=fresh.value, text=raw.trim(), suggestion=suggest.checked?change.value:undefined;
@@ -1144,7 +1156,7 @@ export function mount({loro,wasm,recovery},launch) {
       await settled();
       const end=act(async()=>{
         // It was confirmed twice. The first one goes on, and its end is the end of both.
-        if(stopping) return;
+        if(stopping || retiring) return;
         const active=document.activeElement, at=panel.contains(active)?active:null;
         // A word that is being written is finished first. It counts as an edit like any other.
         at?.blur();
@@ -1275,6 +1287,7 @@ export function mount({loro,wasm,recovery},launch) {
   // ---- The session ----
   const heard={
     view() {
+      if(takeOut()) shelve();
       shown=null;
       const made=view(ctx);
       shown=made;
@@ -1485,6 +1498,8 @@ export function mount({loro,wasm,recovery},launch) {
     mine.free?.();
     await mine.done;
   }
+  /** Gives the lock up if nothing here needs it. */
+  function rest(){ if(!opening && !retiring && (!session || session.over && kept)) void vacate(); }
   /** Opening a document, with all that is asked before it. It waits for a sign-out in another tab,
       and a sign-out waits for it. */
   async function inside(fn) {
@@ -1498,7 +1513,8 @@ export function mount({loro,wasm,recovery},launch) {
       return await fn();
     } finally {
       clearTimeout(slow);
-      if(!--opening && (!session || session.over && kept && retiring!==session)) void vacate();
+      opening--;
+      rest();
     }
   }
   // Every tab that has a document open shares a lock for it, from before it can write there. Whoever
@@ -1532,12 +1548,12 @@ export function mount({loro,wasm,recovery},launch) {
     claims.delete(id);
     mine?.ready.then(()=>mine.free?.(),()=>{});
   }
-  /** Whether the document that was closed here still has something that was not sent, or may have: it is
-      still being put away, or stands in the fields. */
-  const left=()=>!kept || retiring===session || replies.size>0 || drafts().length>0;
-  /** Lets go of every document that this tab neither has open nor opens, and has no work for. */
+  /** Whether the document that was closed here still has something that was not sent, or may have. */
+  const left=()=>!kept || replies.size>0 || drafts().length>0;
+  /** Lets go of every document that this tab neither has open nor opens, and has no work for. What is
+      still being put away is in neither place yet, whatever is open here by now. */
   function tidy() {
-    for(const id of [...claims.keys()]) if(!joining.has(id) && !(session?.id===id && (!session.over || left())) &&
+    for(const id of [...claims.keys()]) if(!joining.has(id) && retiring?.id!==id && !(session?.id===id && (!session.over || left())) &&
       !holds().some(hold=>hold.room===id && stuck(hold).length)) release(id);
   }
   /** The same for a document that is open: nothing can be written in it until this tab has the lock.
@@ -1612,7 +1628,7 @@ export function mount({loro,wasm,recovery},launch) {
   /** Whether this tab would lose something if the sharing of that document ended now. "entry" if it
       was typed and is not in the document yet. */
   function loses(id) {
-    if(holds().some(hold=>hold.room===id && stuck(hold).length)) return true;
+    if(retiring?.id===id || holds().some(hold=>hold.room===id && stuck(hold).length)) return true;
     if(session?.id!==id) return false;
     if(session.over) return left();
     if(shown?.pending()) return "entry";
@@ -1666,12 +1682,21 @@ export function mount({loro,wasm,recovery},launch) {
     // Only who waits for the lock, or for what came of it, has a use for it.
     if(kept && claims.get(id)?.free && !quiet() && !stopping) conclude(id,nonce); else attempt(id,nonce,kept);
   });
-  const reach=(path,method)=>fetch(path,{method,credentials:"same-origin",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(10000)});
+  const reach=(path,method,headers)=>fetch(path,{method,headers,credentials:"same-origin",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(10000)});
   /** The account of this browser, null if there is none, and undefined if nobody can tell. */
   const whoami=async()=>{
     try {
       const response=await reach("/v1/live","GET");
       return response.status===401?null:response.ok?(await response.json()).subject:undefined;
+    } catch { return undefined; }
+  };
+  /** The name of the session that this browser has here, null if there is none, and undefined if nobody
+      can tell. Each sign-in has its own, also if two accounts have one subject. An older server has no
+      names for them: then it is empty. */
+  const sitting=async()=>{
+    try {
+      const response=await reach("/v1/live","GET");
+      return response.status===401?null:response.ok?response.headers.get("live-session")??"":undefined;
     } catch { return undefined; }
   };
   const join=async(id,...known)=>{
@@ -1749,7 +1774,7 @@ export function mount({loro,wasm,recovery},launch) {
   function again(id,...words) {
     let busy=false;
     say(...words,signin,action(tr("Open the document again","فتح المستند من جديد"),async()=>{
-      if(busy || leaving) return;
+      if(busy || locked()) return;
       busy=true;
       try {
         await inside(async()=>{
@@ -1772,6 +1797,7 @@ export function mount({loro,wasm,recovery},launch) {
   /** Why signing out has to wait, or nothing. An edit that was not sent would be left behind. */
   function blocked() {
     if(opening) return "opening";
+    if(retiring) return "409";
     if(!kept) return "copy";
     if(!session || session.over) return;
     // What nobody here can decide about stays in the tab, behind its count.
@@ -1793,8 +1819,9 @@ export function mount({loro,wasm,recovery},launch) {
       if(why) return refuse(why,asked);
     } else {
       // Until the device or this page has all of it, the tab is not closed without a word and keeps its
-      // hold of the document.
+      // hold of the document. Nor does anybody sign out from here in another way.
       retiring=room;
+      hush();
       try {
         // Also what was typed and not entered goes to its writer.
         takeIn();
@@ -1809,7 +1836,12 @@ export function mount({loro,wasm,recovery},launch) {
         paused=room.id;
         status.textContent=tr("Closed","مغلق");
         shelve();
-      } finally { retiring=null; }
+      } finally {
+        retiring=null;
+        hush();
+        // Another document is open by now. What was left for the writer of this one still has its card.
+        if(room!==session){ shelve(); rest(); }
+      }
       await vacate();
       // All of that took a while. Nobody is signed out on the word of somebody who is gone: not
       // after the panel was closed, and not if the writer is here again.
@@ -1830,10 +1862,20 @@ export function mount({loro,wasm,recovery},launch) {
     const field=shown?.pending(), text=field?.value, name=field?.getAttribute("aria-label");
     if(!field) return;
     unwritten=!ctx.edits();
+    taking=true;
     content.inert=false;
     try { shown.enter(); }
-    finally { hush(); }
+    finally { taking=false; hush(); }
     if(unwritten && writer) writer.drafts.push({kind:"entry",name,text});
+  }
+  /** The same for a page that ends by itself, as when its session does: nothing can be entered any more.
+      True if there was something. */
+  function takeOut() {
+    const field=!shown?.spent && shown?.pending();
+    if(!field || !writer) return false;
+    shown.spent=true;
+    writer.drafts.push({kind:"entry",name:field.getAttribute("aria-label"),text:field.value,...session?.at && {anchor:session.at}});
+    return true;
   }
   /** Why it is not certain that the one who is here wrote what the open document has, or nothing. */
   const doubt=room=>owned(workOf(room)).then(()=>"",({message})=>message);
@@ -1842,6 +1884,7 @@ export function mount({loro,wasm,recovery},launch) {
   /** What would be lost with the access to the open document, or nothing. */
   function unfinished() {
     if(quiet()) return "stopping";
+    if(retiring) return "409";
     if(stuck(writer).length) return "stopCopy";
     if(shown?.pending()) return "stopEntry";
     if(cells.waiting()) return "409";
@@ -1940,37 +1983,43 @@ export function mount({loro,wasm,recovery},launch) {
     say(wrong(why),...more);
     if(entry && panel.open) entry.focus();
   }
-  /** Asks the server to end the session. "in" if it refused, and "unsure" if a request may still be
-      on its way: it can take effect long after this browser stopped waiting for the answer.
-      Right before each request it is asked who is here. If that is another account than at first, or
-      `guard` gives a reason, the request is not sent: "409" or that reason, and "unsure" after the
-      first one. What was asked before the window got the focus or the panel closed is asked again. */
-  async function logout(guard) {
-    const {visit}=turn, seen=looks;
-    let who;
-    for(let sent=0;;sent++) {
-      let now, look, at;
+  /** Asks the server to end the session of `mine`. "in" if it refused, and "unsure" if a request may
+      still be on its way: it can take effect long after this browser stopped waiting for the answer.
+      Each request names the session that was here at first, and the server ends that one or none. So
+      whoever signs in later stays, however late it arrives. `mine` keeps the name for another try.
+      Right before each request it is asked which session is here. If that is another one, if nobody
+      can tell, or if `guard` gives a reason, the request is not sent: "409", "unchecked" or that
+      reason, and "unsure" after the first one. What was asked before the window got the focus or the
+      panel closed is asked again. "others" if it has ended and somebody has signed in since. */
+  async function logout(guard,mine) {
+    for(let sent=mine.name?1:0;;sent++) {
+      let look, at;
       do {
         look=looks;
         at=turn.visit;
-        now=await whoami();
+        const now=await sitting();
         if(now===null) return sent?"out":"already";
-        if(now!==undefined && now!==(who??=now)) return sent?"unsure":"409";
+        if(now==="") return sent?"unsure":"outdated";
+        if(now===undefined) return sent?"unsure":"unchecked";
+        if(now!==(mine.name??=now)) return sent?"unsure":"409";
       } while(look!==looks || at!==turn.visit);
-      // Nobody can tell, and it may be somebody else by now.
-      const why=now===undefined && (visit!==turn.visit || seen!==looks)?"409":await guard?.();
+      const why=await guard?.();
       if(why) return sent?"unsure":why;
-      const answer=await reach("/v1/live/logout","POST").then(({status})=>status,()=>0);
-      // An answer that got lost may have been a yes.
-      if(answer===204 || await whoami()===null) return "out";
+      const answer=await reach("/v1/live/signout","POST",{"live-session":mine.name}).then(({status})=>status,()=>0);
+      // An answer that got lost may have been a yes. And after one that came, somebody else may be here.
+      const now=await sitting();
+      if(now===null) return "out";
+      if(answer===204 && now!==mine.name) return now===undefined?"out":"others";
       if(sent) return "unsure";
+      // Another session was here when it arrived, and nothing was done.
+      if(answer===412) return "409";
       if(answer>=400 && answer<500) return "in";
       await new Promise(resolve=>setTimeout(resolve,1000));
     }
   }
   /** Ends the session of this browser at this host, and nothing else: no sharing, and not what the
       identity provider knows. Gives what is left to do once the panel may be used again. */
-  async function leave(guard) {
+  async function leave(guard,name) {
     const room=session, asked=turn, why=blocked();
     if(why) return ()=>refuse(why,asked);
     // Look before leaving the room. Nothing is left to chance by it: the lock below decides.
@@ -1992,18 +2041,20 @@ export function mount({loro,wasm,recovery},launch) {
       kept=true;
     }
     await vacate();
+    const mine={name};
     let end;
-    try { end=await navigator.locks.request(ROOM,{ifAvailable:true},lock=>lock?logout(guard):"tabs"); }
+    try { end=await navigator.locks.request(ROOM,{ifAvailable:true},lock=>lock?logout(guard,mine):"tabs"); }
     catch { end="locks"; }
     if(end==="unsure" && back) {
       paused=back;
-      return ()=>again(back,wrong("unsure"),action(tr("Try to sign out again","إعادة محاولة تسجيل الخروج"),()=>leaving || signOut()));
+      return ()=>again(back,wrong("unsure"),action(tr("Try to sign out again","إعادة محاولة تسجيل الخروج"),()=>locked() || signOut(undefined,mine.name)));
     }
-    if(end!=="out" && end!=="already") {
+    if(!["out","already","others"].includes(end)) {
       const words=wrong(end==="in" || end==="unsure"?"signout":end);
-      // For another account the document is not opened by itself.
-      if(live && end==="409") paused=back;
-      if(!live || end==="409") return ()=>paused?again(paused,words):say(words);
+      // For another account, or if nobody can tell, the document is not opened by itself.
+      const wait=["409","unchecked","identity","outdated"].includes(end);
+      if(live && wait) paused=back;
+      if(!live || wait) return ()=>paused?again(paused,words):say(words);
       return async()=>{
         say(words);
         try { await join(back); } catch { /* Said below, with the way back. */ }
@@ -2023,18 +2074,21 @@ export function mount({loro,wasm,recovery},launch) {
     delete side.dataset.app;
     launch.textContent=label();
     side.replaceChildren(downloads);
-    signed(false);
+    signed(end==="others");
     begin();
     say(end==="already"?tr("You were already signed out.","كنت قد سجّلت الخروج من قبل."):
+      end==="others"?tr("You are signed out. Somebody has signed in again in this browser since then, and stays signed in.",
+        "سُجّل خروجك. سجّل أحدهم الدخول من جديد في هذا المتصفح بعد ذلك، وسيبقى مسجّل الدخول."):
       tr("You are signed out of Maktab in this browser. You may still be signed in with your identity provider.",
         "سُجّل خروجك من مكتب في هذا المتصفح. قد تظل مسجّل الدخول لدى مزوّد الهوية."));
-    return ()=>signin.focus();
+    return ()=>(signedIn?signOutTool:signin).focus();
   }
-  const signOut=guard=>run(async()=>{
+  const signOut=(guard,name)=>run(async()=>{
+    if(locked()) return;
     let next;
     leaving=true;
     hush();
-    try { next=await leave(guard); }
+    try { next=await leave(guard,name); }
     catch(error) {
       // The document was left already, and the way back has to stay.
       if(!paused || session && !session.over) throw error;

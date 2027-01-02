@@ -469,6 +469,21 @@ fn handle(id: Uuid, actor: u8) -> String {
     hash[..6].iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// Asks to end the session that `name` names, with the cookie of `actor`.
+fn sign_out(addr: &Server, actor: Option<u8>, name: Option<&str>) -> (u16, String) {
+    let cookie = actor.map_or_else(String::new, |actor| {
+        let token = base64url_encode(&[actor; 32]);
+        format!("Cookie: __Host-maktab_session={token}\r\n")
+    });
+    let name = name.map_or_else(String::new, |name| format!("live-session: {name}\r\n"));
+    let mut io = addr.connect();
+    write!(io.get_mut(), "POST /v1/live/signout HTTP/1.1\r\nHost: {HOST}\r\nOrigin: https://{HOST}\r\n{cookie}{name}Connection: close\r\nContent-Length: 0\r\n\r\n").unwrap();
+    let mut answer = String::new();
+    io.read_to_string(&mut answer).unwrap();
+    let status = answer.split_whitespace().nth(1).unwrap().parse().unwrap();
+    (status, answer.to_ascii_lowercase())
+}
+
 /// Two accounts that their providers call the same are two people: in their names, their
 /// comments and their drafts. The older name of one is worth something only while nobody shares it.
 fn namesakes_are_separate(addr: &Server, owner: &mut Client, keys: &RegionalKeyring) {
@@ -719,6 +734,47 @@ fn namesakes_are_separate(addr: &Server, owner: &mut Client, keys: &RegionalKeyr
     );
     assert_eq!((status, answer), (200, json!({"rev":rev+1})));
     assert_eq!(page().2["nodes"][0]["text"], "canary");
+    // Each session has a name of its own. The one that is named ends, and no other, although both
+    // accounts have the same subject.
+    let session = |actor: u8| {
+        let (status, head, mut io) = talk(addr, actor, "/v1/live", None, "");
+        let name = head
+            .lines()
+            .find_map(|line| line.strip_prefix("live-session: "))
+            .map(str::to_owned);
+        let mut bytes = Vec::new();
+        io.read_to_end(&mut bytes).unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        (status, name, body["subject"].clone())
+    };
+    let (one, two) = (session(COMMENTER), session(NAMESAKE));
+    assert_eq!((one.0, two.0), (200, 200));
+    assert_eq!(one.2, two.2);
+    let (stays, goes) = (one.1.unwrap(), two.1.unwrap());
+    assert_ne!(stays, goes);
+    // Nobody gets in with it, and nothing that the database keeps can be read from it.
+    assert_ne!(goes, base64url_encode(&[NAMESAKE; 32]));
+    assert_ne!(goes, base64url_encode(mac.as_bytes()));
+    for (cookie, name, refused) in [
+        (Some(NAMESAKE), None, 400),
+        (Some(NAMESAKE), Some("x"), 400),
+        (None, Some(goes.as_str()), 401),
+        (Some(COMMENTER), Some(goes.as_str()), 412),
+        (Some(NAMESAKE), Some(stays.as_str()), 412),
+    ] {
+        let (status, answer) = sign_out(addr, cookie, name);
+        assert_eq!(status, refused);
+        assert!(!answer.contains("set-cookie"));
+    }
+    assert_eq!((session(COMMENTER).0, session(NAMESAKE).0), (200, 200));
+    // Once or twice: the browser may not have heard the first answer. Its cookie is not touched,
+    // because a newer one may be there when this arrives.
+    for _ in 0..2 {
+        let (status, answer) = sign_out(addr, Some(NAMESAKE), Some(&goes));
+        assert_eq!(status, 204);
+        assert!(!answer.contains("set-cookie"));
+        assert_eq!((session(COMMENTER).0, session(NAMESAKE).0), (200, 401));
+    }
 
     // Who has access, and the end of sharing: for the owner that was meant, or not at all.
     let employee = format!("user{EMPLOYEE}");
@@ -1926,8 +1982,12 @@ fn cells_written_at_once(addr: &Server, owner: &mut Client) {
         if let Some(newer) = newer {
             // Somebody who has all of it writes, and then perhaps what was there again.
             let mut seen = Writer::join(addr, OWNER, id, PeerId(53 + at as u64));
+            // The checkpoint that they begin with is older. Without the changes after it theirs would
+            // lose to the undoing by the clock as well, and then that is still what the cell has.
+            seen.follow(head);
             let change = seen.write(cell(key, "=9"));
             head = seen.send(&change);
+            assert_eq!(held(key), "=9");
             if newer == "same" {
                 let back = seen.write(cell(key, clash["kept"].as_str().unwrap()));
                 head = seen.send(&back);
@@ -1945,6 +2005,10 @@ fn cells_written_at_once(addr: &Server, owner: &mut Client) {
             ("grant", json!(operation(9)), 409),
             ("grant", owners.clone(), 409),
             ("over", json!([operation(op + 9)]), 409),
+            // No undoing: what was put back, an edit of their own and one of somebody else.
+            ("over", json!([operation(op)]), 409),
+            ("over", json!([late.op_id.0]), 409),
+            ("over", json!([theirs.op_id.0]), 409),
             ("cell", json!("c:30:0"), 409),
             ("over", json!([]), 400),
             ("cell", json!("name"), 400),
@@ -1958,10 +2022,13 @@ fn cells_written_at_once(addr: &Server, owner: &mut Client) {
         }
         let mut body = whole.clone();
         body["grant"] = owners.clone();
-        http(addr, OWNER, &settling, Some(body), 403);
+        let refused = ask(addr, OWNER, &settling, Some(body), 409);
+        assert_eq!(refused, json!({"error":"changed"}));
         http(addr, VIEWER, &settling, Some(whole.clone()), 403);
         assert_eq!(held(key), clash["kept"]);
-        // Once, also if the answer gets lost.
+        // Once, also if the answer gets lost. What is somebody else's in the list changes nothing.
+        let mut whole = whole;
+        whole["over"] = json!([theirs.op_id.0, operation(op + 1)]);
         for _ in 0..2 {
             let done = ask(addr, EDITOR, &settling, Some(whole.clone()), 200);
             assert_eq!(done, json!({"rev":head + 1}));
@@ -1975,6 +2042,84 @@ fn cells_written_at_once(addr: &Server, owner: &mut Client) {
         assert_eq!(done, json!({"rev":head + 2}));
         assert_eq!(held(key), Value::Null);
         last = Some((key.to_owned(), recover(op + 4, &[op + 3], json!("=8"))));
+    }
+
+    // A value goes over the undoing itself, and over no other change of its number or its writer.
+    let page = || ask(addr, VIEWER, &path("projection"), None, 200);
+    let recover = |number: u128, over: &[Uuid], key: &str| {
+        Some(
+            json!({"id":operation(number),"over":over,"target":target,"cell":key,
+            "value":"=7","grant":mine}),
+        )
+    };
+    let refused = |over: &[Uuid], key: &str| {
+        let before = page();
+        let answer = ask(addr, EDITOR, &settling, recover(99, over, key), 409);
+        assert_eq!(answer, json!({"error":"changed"}));
+        assert_eq!(page(), before);
+    };
+    // Over one connection somebody writes one cell after the other, and one of them away and back.
+    let sent = [
+        ("c:10:0", "=1"),
+        ("c:11:0", "=1"),
+        ("c:11:0", "=2"),
+        ("c:11:0", "=1"),
+    ]
+    .map(|(key, value)| {
+        let edit = two.write(cell(key, value));
+        two.send(&edit);
+        edit.op_id.0
+    });
+    for made in sent {
+        refused(&[made], "c:11:0");
+    }
+    refused(&sent, "c:11:0");
+    // The undoing could not be written, and its number is used once more. Nobody writes to another
+    // document in the meantime.
+    for (key, op, reused) in [("c:12:0", 90, true), ("c:13:0", 94, false)] {
+        let theirs = one.write(cell(key, "=5"));
+        let other = two.write(cell(key, "=6"));
+        one.send(&theirs);
+        let head = two.send(&other);
+        let clash = open(EDITOR)[0].take();
+        assert_eq!(clash["cell"], key);
+        let body = settle(op, &clash, &clash["kept"], true);
+        let made = ask(addr, EDITOR, &settling, body, 200);
+        assert_eq!(made["rev"], json!(head + 1));
+        owner
+            .batch_execute(&format!(
+                "CREATE FUNCTION parity_undo() RETURNS trigger LANGUAGE plpgsql AS $$
+                 BEGIN RAISE EXCEPTION 'stopped'; END $$;
+                 CREATE TRIGGER parity_undo BEFORE INSERT ON collab_changes FOR EACH ROW
+                 WHEN (NEW.lsn={}) EXECUTE FUNCTION parity_undo()",
+                head + 2
+            ))
+            .unwrap();
+        http(addr, EDITOR, &settling, undo(op + 1, op, key), 503);
+        owner
+            .batch_execute(
+                "DROP TRIGGER parity_undo ON collab_changes; DROP FUNCTION parity_undo()",
+            )
+            .unwrap();
+        let undone = [operation(op + 1)];
+        assert_eq!(held(key), clash["lost"]);
+        refused(&undone, key);
+        if reused {
+            // A version that is brought back gets it, and writes this cell.
+            let body = json!({"id":undone[0],"rev":head - 2,"expected":head + 1});
+            let made = ask(addr, EDITOR, &path("restore"), Some(body), 200);
+            assert_eq!(made, json!({"rev":head + 2}));
+            assert_eq!(held(key), Value::Null);
+            refused(&undone, key);
+        } else {
+            // Asked again it is the undoing, as it would have been at first.
+            ask(addr, EDITOR, &settling, undo(op + 1, op, key), 200);
+            assert_eq!(held(key), clash["kept"]);
+            let body = recover(op + 2, &undone, key);
+            let made = ask(addr, EDITOR, &settling, body, 200);
+            assert_eq!(made, json!({"rev":head + 3}));
+            assert_eq!(held(key), "=7");
+        }
     }
 
     // It ends with the grant. Another one is not the one that it was written under.

@@ -6,7 +6,7 @@ const paper=()=>Net.create("nosos",[{ref:"a",kind:"paragraph",text:"First"},{ref
 const grid=()=>Net.create("jadawel",[{ref:"s",kind:"sheet",attrs:{name:"S","c:0:0":"1"}}]);
 const at=(s:any,ref:string)=>s.view.list().find((n:any)=>n.attrs.ref===ref).id;
 const texts=(nodes:any[])=>nodes.map(n=>n.text);
-const ask=async(net:Net,who:string,leaf:string,body?:any)=>{ const res=await net.http(who,"/v1/live/"+net.id+"/"+leaf,body); return {status:res.status,...await res.json() as any}; };
+const ask=async(net:Net,who:string,leaf:string,body?:any,way:"http"|"arrives"="http")=>{ const res=await net[way](who,"/v1/live/"+net.id+"/"+leaf,body); return {status:res.status,...await res.json() as any}; };
 const restore=(net:Net,who:string,rev:number,expected=net.store.row.rev,id=crypto.randomUUID())=>ask(net,who,"restore",{id,rev,expected});
 
 test("the history shows the first version, named ones and automatic ones, newest first",async t=>{
@@ -348,16 +348,18 @@ for(const same of [false,true]) test("a write that did not know of the formula k
   assert.equal((await ask(net,"alice","settle",{id:crypto.randomUUID(),undo,target,cell})).status,409);
   assert.deepEqual([a,b].map(s=>s.view.get(target).attrs[cell]),[now,now]);
 });
-/** Alice undoes what she put back. Before that is here she writes `mine` in the cell, and it loses by the clock. */
+/** Alice undoes what she put back. Before that is here she writes `mine` in the cell, and it loses by
+    the clock. Her request arrives. What comes over her socket, and what she writes, is late. */
 async function lostToUndoing(t:any,mine:string|null="=7+7") {
-  const made=await putBack(t), {net,a,b,target,cell,kept,undo,value,put}=made, over=crypto.randomUUID();
+  const made=await putBack(t), {net,a,b,target,cell,kept,value,put}=made, over=crypto.randomUUID();
   const {generation:grant}=await ask(net,"alice","recovery/key",{});
   net.offline(a);
   await net.settle(()=>a.status==="offline");
   a.edit((m:any)=>m.set(target,{[cell]:mine}));
   for(const text of ["1","2","3"]) put(b,text,"c:0:1");
   await net.settle(()=>b.rev===6 && b.status==="saved");
-  assert.equal((await undo("alice",{id:over})).status,200);
+  assert.equal((await ask(net,"alice","settle",{id:over,undo:made.made.undo,target,cell},"arrives")).status,200);
+  assert.deepEqual([net.store.row.rev,a.status,value(a)],[7,"offline",mine??undefined]);
   net.online(a);
   await net.settle(()=>[a,b].every(s=>s.status==="saved" && s.rev===8));
   assert.deepEqual([a,b].map(value),[kept,kept]);
@@ -371,8 +373,13 @@ test("what lost to an undoing by the clock goes on top of it, once and only for 
     ["alice",{target:crypto.randomUUID()},409],["alice",{over:[]},400],["alice",{over},400],["alice",{over:Array(17).fill(over)},400],["alice",{cell:"name"},400],["alice",{value:7},400],
     ["alice",{value:undefined},400],["alice",{grant:undefined},400],["alice",{lost:"x"},400]] as [string,any,number][])
     assert.equal((await recover(who,more)).status,status,JSON.stringify([who,more]));
+  // Nor does it go on top of anything but an undoing: an edit of hers or of Bob, or what she put back.
+  const number=(rev:number)=>net.store.entries[rev-1].id, bobs=number(4);
+  assert.deepEqual([1,2,3,4,8].map(rev=>net.store.entries[rev-1].subject).sort(),["alice","alice","alice","bob","bob"]);
+  for(const rev of [1,2,3,4,8]) assert.deepEqual(await recover("alice",{over:[number(rev)]}),{status:409,error:"changed"});
   assert.equal(net.store.row.rev,8);
-  const done=await recover("alice",{id});
+  // What is somebody else's in the list changes nothing.
+  const done=await recover("alice",{id,over:[bobs,over]});
   assert.deepEqual(done,{status:200,rev:9});
   // The answer got lost, and the room has been away. It is the same one.
   net.wake();
@@ -398,6 +405,44 @@ for(const same of [false,true]) test("what lost to an undoing never goes on top 
   assert.deepEqual(await recover(),{status:409,error:"changed"});
   await net.settle(()=>[a,b].every(s=>s.rev===rev && s.status==="saved"));
   assert.deepEqual([net.store.row.rev,value(a),value(b)],[rev,now,now]);
+});
+test("a value is recovered over the undoing itself, and over no other change of its number or its writer",async t=>{
+  for(const reused of [true,false]) {
+    const {net,a,b,target,cell,lost,kept,made,value}=await putBack(t), id=crypto.randomUUID();
+    const {generation:grant}=await ask(net,"alice","recovery/key",{});
+    const undo=()=>ask(net,"alice","settle",{id,undo:made.undo,target,cell});
+    const recover=(over:string[],at=cell)=>ask(net,"alice","settle",{id:crypto.randomUUID(),over,target,cell:at,value:"=7+7",grant});
+    const refused=async(over:string[],at=cell)=>{
+      const before=[net.store.row.rev,a.view.get(target).attrs[at]];
+      assert.deepEqual(await recover(over,at),{status:409,error:"changed"});
+      assert.deepEqual([net.store.row.rev,a.view.get(target).attrs[at]],before);
+    };
+    // The undoing cannot be written. Nothing has its number then.
+    net.store.fail="commit";
+    assert.ok((await undo()).status>=500);
+    assert.equal(net.store.row.rev,3);
+    await refused([id]);
+    if(reused) {
+      // A version that is brought back gets it, and writes this cell.
+      assert.deepEqual(await restore(net,"alice",0,3,id),{status:200,rev:4});
+      await net.settle(()=>[a,b].every(s=>s.rev===4 && s.status==="saved"));
+      assert.notEqual(value(a),lost);
+      await refused([id]);
+      // Alice writes one cell after the other, and one of them away and back, over one connection.
+      for(const [at,text] of [["c:5:0","=1"],["c:6:0","=1"],["c:6:0","=2"],["c:6:0","=1"]]) a.edit((m:any)=>m.set(target,{[at]:text}));
+      await net.settle(()=>[a,b].every(s=>s.rev===8 && s.status==="saved"));
+      const [other,first,,last]=net.store.entries.slice(4).map((e:any)=>e.id);
+      for(const over of [[other],[first],[last],[other,first,last,id]]) await refused(over,"c:6:0");
+    } else {
+      // Asked again it is the undoing, as it would have been at first.
+      assert.equal((await undo()).status,200);
+      await net.settle(()=>[a,b].every(s=>s.rev===4 && s.status==="saved"));
+      assert.equal(value(a),kept);
+      assert.deepEqual(await recover([id]),{status:200,rev:5});
+      await net.settle(()=>[a,b].every(s=>s.rev===5 && s.status==="saved"));
+      assert.deepEqual([a,b].map(value),["=7+7","=7+7"]);
+    }
+  }
 });
 test("what lost to an undoing ends with the grant, also if that is replaced right before the room writes",async t=>{
   const {net,b,kept,value,recover}=await lostToUndoing(t), next=crypto.randomUUID();

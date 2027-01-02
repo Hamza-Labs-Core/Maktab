@@ -4,7 +4,9 @@
 //! An organization may sign in with a provider of its own. Then a session of ours is nobody's
 //! but an operator's, and an account is one of that provider.
 use super::*;
-use maktab_crypto::{base64url_encode, pkce_s256_challenge, KeyPurpose, SealedBox};
+use maktab_crypto::{
+    base64url_decode, base64url_encode, pkce_s256_challenge, KeyPurpose, Mac32, SealedBox,
+};
 use maktab_protocol::{
     audit::{AuditEventCode, AuditOutcome},
     auth::{Issuer, LoginError},
@@ -31,6 +33,10 @@ const ISSUE_SESSION: &str = "INSERT INTO web_sessions(handle_mac,session_id,tena
                 SELECT $1,$2,b.tenant_id,i.id,i.iss,$3,$4,$5,to_timestamp($6),b.binding_ver,now()+interval '30 minutes',now()+interval '1 hour'
                 FROM identities i JOIN org_members m ON i.id=m.actor_id JOIN org_identity_bindings b USING(tenant_id)
                 WHERE i.sub=$7 AND i.iss=$8 AND m.status='active' AND b.enabled AND b.binding_ver=$9 AND b.region=$10 AND b.environment=$11 AND b.identity_mode='default_hamza_sso' RETURNING actor_id";
+
+/// Names a session, in an answer and in the request that ends it. Nobody gets in with it: it is
+/// made with a key of its own from what the database keeps, and neither can be had from it.
+pub(super) const SESSION: &str = "live-session";
 
 #[derive(Clone)]
 pub(super) struct Account {
@@ -73,7 +79,7 @@ pub(super) fn outcome_for(path: &str) -> fn(u16) {
     match path {
         "/v1/live/login" => outcome!("live.oidc.login"),
         "/v1/live/callback" => outcome!("live.oidc.callback"),
-        "/v1/live/logout" => outcome!("live.oidc.logout"),
+        "/v1/live/logout" | "/v1/live/signout" => outcome!("live.oidc.logout"),
         _ => |_| {},
     }
 }
@@ -133,6 +139,17 @@ impl Store {
                 .keys
                 .mac(KeyPurpose::SessionHandle, &[secret.expose()]),
         ))
+    }
+
+    fn named(&self, handle: &Mac32) -> Mac32 {
+        let keys = &self.cfg.keys;
+        keys.mac(KeyPurpose::LiveSignOut, &[handle.as_bytes()])
+    }
+
+    /// The name of the session that this request came with, for `SESSION`.
+    pub(super) fn session_name(&self, head: &RequestHead) -> Result<Option<String>> {
+        let handle = self.handle(head)?;
+        Ok(handle.map(|mac| base64url_encode(self.named(&mac).as_bytes())))
     }
 
     pub fn account(&self, head: &RequestHead) -> Result<Option<Account>> {
@@ -286,6 +303,7 @@ impl Store {
     pub fn oidc(&self, head: &RequestHead) -> Result<Response> {
         match head.path() {
             "/v1/live/logout" => self.sign_out(head),
+            "/v1/live/signout" => self.sign_out_of(head),
             "/v1/live/login" => self.sign_in(head),
             _ => self.come_back(head).or_else(|refused| {
                 let expired = expired_host_cookie(FLOW);
@@ -296,19 +314,39 @@ impl Store {
 
     fn sign_out(&self, head: &RequestHead) -> Result<Response> {
         if let Some(mac) = self.handle(head)? {
-            self.app(|tx| {
-                tx.query(
-                    "SELECT session_id FROM auth_revoke_session($1,$2)",
-                    &[&mac.as_bytes().as_slice(), &uuid()?],
-                )?;
-                Ok(())
-            })?;
+            self.revoke(&mac)?;
         }
         header(
             reply(204, "application/json", vec![]),
             "set-cookie",
             &expired_host_cookie(SESSION_COOKIE),
         )
+    }
+
+    /// Ends the session that the browser names in `SESSION`, or none. The browser may belong to
+    /// somebody else since it asked for that name, and may again before this answer arrives. So
+    /// another session is left alone, and the cookie is not touched: that of an ended session is
+    /// worth nothing, and a newer one is not ours to take.
+    fn sign_out_of(&self, head: &RequestHead) -> Result<Response> {
+        let meant = head.single_header(SESSION).map_err(|_| INVALID)?;
+        let meant = base64url_decode(meant.ok_or(INVALID)?).map_err(|_| INVALID)?;
+        let meant = Mac32::from_bytes(meant.try_into().map_err(|_| INVALID)?);
+        let mac = self.handle(head)?.ok_or(LOGIN)?;
+        if self.named(&mac) != meant {
+            return Err(Failure(412, "session"));
+        }
+        self.revoke(&mac)?;
+        Ok(reply(204, "application/json", vec![]))
+    }
+
+    fn revoke(&self, mac: &Mac32) -> Result<()> {
+        self.app(|tx| {
+            tx.query(
+                "SELECT session_id FROM auth_revoke_session($1,$2)",
+                &[&mac.as_bytes().as_slice(), &uuid()?],
+            )?;
+            Ok(())
+        })
     }
 
     fn mac(&self, purpose: KeyPurpose, value: &str) -> maktab_crypto::Mac32 {
