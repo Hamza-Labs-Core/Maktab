@@ -1722,7 +1722,7 @@ fn an_answer_that_waits_ends_with_the_save_that_needed_none() {
     assert_eq!(k.show("", None), std::slice::from_ref(done));
 
     // The same workbook as the one they were asked about, and only the view was not there yet.
-    // The save in front asks once more, and the answer behind it is the answer to that.
+    // The save in front does not ask once more: the answer behind it is the answer to that.
     let mut k = Keyboard::at(0, 0, false);
     k.stale(true, true);
     k.workbook = (3, true, true);
@@ -1733,6 +1733,161 @@ fn an_answer_that_waits_ends_with_the_save_that_needed_none() {
     assert_eq!(k.show("", None), std::slice::from_ref(done));
     assert_eq!(k.grid.asks_about_stale(), None);
     assert_eq!(agree(&mut k), []);
+}
+
+/// Fill Right in the first column does nothing. That is only known once it has run, and then the
+/// answer behind it would make the same file once more.
+#[test]
+fn a_key_that_edits_nothing_does_not_make_an_answer_save_the_same_again() {
+    use SheetEffect::{ExportCsv, Held, Save};
+    let (xlsx, here, there) = (LocalFormat::Xlsx, SheetId(1), SheetId(2));
+    let save = (SheetInput::Save(xlsx), Save(xlsx));
+    let ods = (SheetInput::Save(LocalFormat::Ods), Save(LocalFormat::Ods));
+    let export = (SheetInput::ExportCsv(here), ExportCsv(here));
+    let sheet = (SheetInput::ExportCsv(there), ExportCsv(there));
+    let agree = |k: &mut Keyboard| k.grid.agree_to_leave_out(&mut k.formula, k.date);
+    // Asked, then an edit the worker has not made yet, a save, a key in A2, and the answer.
+    let waiting = |input: &SheetInput, next: &SheetInput, name: &str| {
+        let mut k = Keyboard::at(0, 0, false);
+        k.stale(true, true);
+        assert_eq!(k.send(input.clone()), [Held]);
+        k.enter("6");
+        assert_eq!(k.send(next.clone()), [Held]);
+        assert_eq!(k.press(SheetKey::ctrl(name)), [Held]);
+        assert_eq!(agree(&mut k), [Held]);
+        k
+    };
+    for (input, done) in [&save, &export] {
+        let mut k = waiting(input, input, "r");
+        k.edited(4, false);
+        assert_eq!(k.show("", None), std::slice::from_ref(done));
+        assert_eq!(k.grid.asks_about_stale(), None);
+        assert_eq!(k.grid.not_saved(), None);
+        assert!(!k.grid.is_waiting());
+        assert_eq!(agree(&mut k), []);
+        assert_eq!(k.send(input.clone()), std::slice::from_ref(done));
+
+        // A save that was asked for after the answer is one of its own.
+        let mut k = waiting(input, input, "r");
+        assert_eq!(k.send(input.clone()), [Held]);
+        k.edited(4, false);
+        assert_eq!(k.show("", None), [done.clone(), done.clone()]);
+
+        // Fill Down in A2 does edit. So the answer is about another workbook.
+        let mut k = waiting(input, input, "d");
+        k.edited(4, false);
+        let fill = k.fill((1, 0, 1, 0));
+        assert_eq!(k.show("", None), [done.clone(), fill]);
+        k.edited(5, false);
+        assert_eq!(k.show("", None), std::slice::from_ref(done));
+    }
+
+    // Another format or another sheet is another file.
+    for ((input, done), (other, other_done)) in [
+        (&save, &ods),
+        (&save, &export),
+        (&export, &save),
+        (&export, &sheet),
+    ] {
+        let mut k = waiting(input, other, "r");
+        k.edited(4, false);
+        assert_eq!(k.show("", None), [other_done.clone(), done.clone()]);
+    }
+}
+
+/// A move between the repeated save and the answer keeps the answer waiting for one more view.
+#[test]
+fn a_question_does_not_come_back_while_its_answer_waits() {
+    use SheetEffect::{ExportCsv, Held, Save, Sync};
+    let (xlsx, here) = (LocalFormat::Xlsx, SheetId(1));
+    let agree = |k: &mut Keyboard| k.grid.agree_to_leave_out(&mut k.formula, k.date);
+    for (input, done) in [
+        (SheetInput::Save(xlsx), Save(xlsx)),
+        (SheetInput::ExportCsv(here), ExportCsv(here)),
+    ] {
+        let asked = || {
+            let mut k = Keyboard::at(0, 0, false);
+            k.stale(true, true);
+            k.workbook = (3, true, true);
+            assert_eq!(k.send(input.clone()), [Held]);
+            k
+        };
+        let mut k = asked();
+        let before = k.grid.questions_asked();
+        assert_eq!(k.press(key("ArrowDown")), [Sync]);
+        assert_eq!(k.send(input.clone()), [Held]);
+        assert_eq!(k.press(key("ArrowDown")), [Held]);
+        assert_eq!(agree(&mut k), [Held]);
+        assert_eq!(k.show("", None), [Sync]);
+        assert_eq!(k.grid.asks_about_stale(), None);
+        assert_eq!(k.grid.questions_asked(), before);
+        // There is nothing to confirm a second time.
+        assert_eq!(agree(&mut k), []);
+        assert_eq!(k.show("", None), std::slice::from_ref(&done));
+        assert!(!k.grid.is_waiting());
+        // The next save is asked about again.
+        assert_eq!(k.send(input.clone()), [Held]);
+        assert_eq!(k.grid.questions_asked(), before + 1);
+
+        // The edit in front left other old results. They are asked about once, by the answer.
+        let after_an_edit = || {
+            let mut k = asked();
+            k.enter("6");
+            assert_eq!(k.send(input.clone()), [Held]);
+            assert_eq!(k.press(key("ArrowDown")), [Held]);
+            assert_eq!(agree(&mut k), [Held]);
+            k
+        };
+        for is_yes in [true, false] {
+            let mut k = after_an_edit();
+            let before = k.grid.questions_asked();
+            k.edited(4, true);
+            assert_eq!(k.show("", None), [Sync]);
+            assert_eq!(k.grid.asks_about_stale(), None);
+            assert_eq!(k.show("", None), []);
+            assert!(k.grid.asks_about_stale().is_some());
+            assert_eq!(k.grid.questions_asked(), before + 1);
+            if is_yes {
+                assert_eq!(agree(&mut k), std::slice::from_ref(&done));
+            } else {
+                k.grid.do_not_save();
+            }
+            assert!(!k.grid.is_waiting());
+            assert_eq!(k.show("", None), []);
+        }
+
+        // The edit in front was refused: nothing is saved without it, and that is said.
+        let mut k = after_an_edit();
+        let refused = GridEdit::SetInput {
+            at: CellRef::new(1, 0, 0),
+            raw: "6".into(),
+            date: k.date,
+        };
+        assert!(k.grid.on_refused(vec![refused]).save);
+        assert!(k.grid.not_saved().is_some());
+        assert!(!k.acked().contains(&done));
+        assert!(!k.show("", None).contains(&done));
+        assert_eq!(k.grid.asks_about_stale(), None);
+
+        // A stalled sheet asks at once, also while an answer waits. What the user says then is
+        // what counts, and the earlier answer does not save behind it.
+        for is_yes in [true, false] {
+            let mut k = asked();
+            assert_eq!(k.press(key("ArrowDown")), [Sync]);
+            assert_eq!(agree(&mut k), [Held]);
+            k.grid.set_edit_state(&mut k.formula, false, true);
+            assert_eq!(k.send(input.clone()), []);
+            assert!(k.grid.asks_about_stale().is_some());
+            if is_yes {
+                assert_eq!(agree(&mut k), std::slice::from_ref(&done));
+            } else {
+                k.grid.do_not_save();
+            }
+            k.grid.set_edit_state(&mut k.formula, false, false);
+            assert_eq!(k.show("", None), []);
+            assert!(!k.grid.is_waiting());
+        }
+    }
 }
 
 /// An untouched file is given back past the queue.
