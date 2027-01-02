@@ -749,7 +749,7 @@ test("a tab that is closed by a refusal ("+(why||"revoked")+") tells a deletion 
 });
 
 /** Bob is offline, and has a comment and an edit that were not sent. The comment is about words that the room has. */
-async function unsent(t:any) {
+async function offlineWithUnsentWork(t:any) {
   const own=await attended(t,true,"nosos"), {net,tab,target}=own;
   net.offline(tab);
   own.end.close(1006);
@@ -764,7 +764,7 @@ const endings=(tab:any)=>tab.events.filter(({kind}:any)=>["ended","unsent"].incl
 
 for(const copy of ["the device has the copy","the device could not take the copy"]) for(const why of ["reduced","","other"])
 test("a comment that was set aside in a recovery copy goes once to who may still comment if the device does not delete it, "+(why||"revoked")+", and "+copy,async t=>{
-  const own=await unsent(t), {store,net,tab}=own, {bound}=tab, sealed=copy==="the device has the copy";
+  const own=await offlineWithUnsentWork(t), {store,net,tab}=own, {bound}=tab, sealed=copy==="the device has the copy";
   const there=()=>[own.rows(),store.tables.get("branches").all().length];
   store.full=!sealed;
   await tab.sealConflict("aside");
@@ -806,7 +806,7 @@ test("a comment that was set aside in a recovery copy goes once to who may still
 
 for(const left of ["an edit and a comment","nothing"]) for(const ends of ["live","reduced",""])
 test("a device that does not say whether it has anything left is not said to have it, nor to have deleted it, "+(ends||"revoked")+" with "+left,async t=>{
-  const some=left!=="nothing", own=await (some?unsent(t):attended(t,true,"nosos")), {store,net,tab}=own, {bound,journal}=tab, rows=own.rows();
+  const some=left!=="nothing", own=await (some?offlineWithUnsentWork(t):attended(t,true,"nosos")), {store,net,tab}=own, {bound,journal}=tab, rows=own.rows();
   const broken=async()=>{ throw new DOMException("broken","UnknownError"); };
   Object.assign(journal,{observe:broken,hasPending:broken});
   net.grant("bob",ends?"commenter":null);
@@ -832,7 +832,7 @@ test("a device that does not say whether it has anything left is not said to hav
 });
 
 test("a check that failed says that nobody knows what the device has",async t=>{
-  const own=await unsent(t), {net,tab}=own;
+  const own=await offlineWithUnsentWork(t), {net,tab}=own;
   tab.journal.hasPending=async()=>{ throw new DOMException("broken","UnknownError"); };
   tab.lapsed=async()=>"unknown";
   tab.revoke();
