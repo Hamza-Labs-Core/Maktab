@@ -285,7 +285,7 @@ test("what was dismissed on its way is still only for its writer when the right 
   tab.request=async(path:string,...rest:any[])=>{ if(path.endsWith("projection")) { asked.resolve(); await gate.promise; } return request(path,...rest); };
   net.grant("bob","viewer");
   end.close(1006);
-  await asked.promise;
+  await net.within(asked.promise,"nobody asked for the projection");
   assert.deepEqual([tab.role,tab.outbox.length,tab.outdated],["viewer",0,true]);
   // Nobody misses what they have dismissed.
   assert.deepEqual(tab.events.filter((e:any)=>e.kind==="unsent").map(({count}:any)=>count),more?[1]:[]);
