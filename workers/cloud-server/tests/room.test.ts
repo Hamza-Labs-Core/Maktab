@@ -547,13 +547,20 @@ for(const how of ["an answer got lost","the journal could not note the answer"])
   net.grant("bob","editor");
   const journal=new MemoryJournal(), first=net.join("bob",{journal}), older=claimed(null), newer={...claimed("=1+1",older.id),undo:older.undo};
   await net.settle();
-  const change=journal.change.bind(journal);
-  if(how.startsWith("the journal")) journal.change=async(key,value)=>{ if(key===1) throw Error("full"); return change(key,value); };
+  const exchange=journal.exchange.bind(journal);
+  let lost=0;
+  // It is noted in one step with all that follows from it. So none of that is written either.
+  if(how.startsWith("the journal")) journal.exchange=turn=>exchange(async(rows,notes)=>{
+    const changes=await turn(rows,notes);
+    if(changes.some(({key,value})=>key===1 && value?.arrived)) { lost++; throw Error("full"); }
+    return changes;
+  });
   for(const [text,claim] of [["Emptied",older],["Written again",newer]] as [string,any][])
     for(const op of first.edit((m:any)=>m.edit(at(first,"p1").id,text))) op.over=[claim];
   await net.settle(()=>first.status==="local" && !first.outbox.length && net.store.row.rev===2);
-  journal.change=change;
+  journal.exchange=exchange;
   first.stop();
+  assert.equal(lost,how.startsWith("the journal")?1:0);
   if(how.startsWith("an answer")) { const {arrived:_,...row}=journal.entries.get(1); journal.entries.set(1,row); }
   assert.deepEqual([...journal.entries].map(([key,{arrived}])=>[key,!!arrived]),[[1,false],[2,true]]);
 

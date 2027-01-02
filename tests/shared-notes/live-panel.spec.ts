@@ -3207,6 +3207,191 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(alice,page,next);
   });
 
+  for(const lang of ["en","ar"]) await t.test("no export gives unsent edits to anybody but their writer, in "+lang,{timeout:180000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("jadawel",fixture("sales-ar-light.xlsx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,"editor");
+    const page=await person("dave",lang,"jadawel"), room="**/v1/live/"+id+"/room";
+    // The panel fixture has no compiled engines. The native format is offered, and needs none to be refused.
+    await page.waitForFunction(()=>(globalThis as any).maktabManifest);
+    await page.evaluate(id=>{
+      const g=globalThis as any, manifest=JSON.parse(g.maktabManifest.json);
+      manifest.workers.jadawel="/unused.js";
+      g.maktabManifest={json:JSON.stringify(manifest)};
+      location.hash="live/"+id;
+    },id);
+    await page.locator("#liveShare").click();
+    await saved(page);
+    const at=(place:string)=>page.locator('td[data-cell="'+place+'"]'), cell=at("42,7"), comment=page.getByPlaceholder(ar?"علّق على التحديد":"Comment on the selection");
+    const show=button(page,ar?"إظهار ما كان يُكتب":"Show what was being written");
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const said=(en:string,arabic:string)=>page.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const owner=()=>said("Sign in with the account that wrote this","سجّل الدخول بالحساب الذي كتب هذا");
+    const primary=(format:string)=>button(page,(ar?"تصدير ":"Export ")+format), clean=button(page,ar?"حفظ نسخة بدون سجلّ":"Save a copy without history");
+    const local=()=>page.locator('output[data-state="local"]').waitFor();
+    const close=()=>page.evaluate(()=>{ document.querySelector(".live-content")!.closest("dialog")!.close(); });
+    const has=(text:string)=>text.includes('"c:42:7":"6"');
+    let files=0;
+    page.on("download",()=>{ files++; });
+    /** Dave is here again, and nothing of what he wrote is gone. */
+    const back=async()=>{
+      await beCalled("dave");
+      await page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+      await cell.waitFor();
+      await show.waitFor({state:"hidden"});
+      await local();
+      assert.deepEqual([await cell.textContent(),await comment.inputValue(),(await kept(page)).length,await warns(page)],["6","draft words",1,true]);
+    };
+    /** The document is covered, and what was not sent still waits. */
+    const refused=async()=>{
+      await owner();
+      await show.waitFor();
+      assert.deepEqual([await cell.isVisible(),await comment.inputValue(),(await kept(page)).length],[false,"draft words",1]);
+    };
+
+    // A copy of what the room has needs no answer about who is here.
+    await radio(page,"JSON").click();
+    await page.evaluate(()=>{
+      const state=globalThis as any;
+      Object.assign(state,{written:0,closed:0,aborted:0,text:""});
+      state.showSaveFilePicker=()=>new Promise(done=>{ state.choose=()=>{
+        let bytes=new Uint8Array();
+        done({
+          createWritable:async()=>({
+            write:async(data:Uint8Array)=>{ bytes=data.slice(); state.written++; await state.writing?.(); },
+            close:async()=>{ state.text=new TextDecoder().decode(bytes); state.closed++; },
+            abort:async()=>{ state.aborted++; },
+          }),
+          getFile:async()=>({arrayBuffer:async()=>bytes.buffer}),
+        });
+      }; });
+    });
+    const open=async()=>{ await primary("JSON").click(); await page.waitForFunction(()=>(globalThis as any).choose); };
+    const choose=()=>page.evaluate(()=>{ const state=globalThis as any, {choose}=state; state.choose=null; choose(); });
+    const counts=()=>page.evaluate(()=>{ const {written,closed,aborted}=globalThis as any; return [written,closed,aborted]; });
+    const until=(name:string,count:number)=>page.waitForFunction(([name,count])=>(globalThis as any)[name as string]===count,[name,count] as const);
+    await page.route(room,route=>route.fulfill({status:503,json:{}}));
+    await open();
+    await choose();
+    await until("closed",1);
+    await page.unroute(room);
+    assert.equal(has(await page.evaluate(()=>(globalThis as any).text)),false);
+
+    // The edit is written while the window for the file is open, and then the account changes.
+    await comment.fill("draft words");
+    await open();
+    // Nothing reaches the room from here on. Without its pings the page would take the connection for dead.
+    await page.evaluate(()=>{ WebSocket.prototype.send=()=>{}; WebSocket.prototype.close=()=>{}; });
+    await cell.click();
+    await page.keyboard.press("6");
+    await page.keyboard.press("Enter");
+    await local();
+    await beCalled("erin");
+    await choose();
+    await refused();
+    assert.deepEqual(await counts(),[1,1,1]);
+
+    // Its writer gets it, and it goes on waiting for the room.
+    await back();
+    await open();
+    await choose();
+    await until("closed",2);
+    assert.ok(has(await page.evaluate(()=>(globalThis as any).text)));
+    await back();
+
+    // The account changes while the window is open, and while the file is being written.
+    await open();
+    await beCalled("erin");
+    await choose();
+    await refused();
+    assert.deepEqual(await counts(),[2,2,2]);
+    await back();
+    await page.evaluate(()=>{ const state=globalThis as any; state.writing=()=>new Promise<void>(done=>{ state.go=done; }); });
+    await open();
+    await choose();
+    await until("written",3);
+    await beCalled("erin");
+    await page.evaluate(()=>{ const state=globalThis as any; state.writing=null; state.go(); });
+    await refused();
+    assert.deepEqual(await counts(),[3,2,3]);
+    await back();
+
+    // An export ends with the panel, also if its writer opens that again.
+    await open();
+    await close();
+    await page.locator("#liveShare").click();
+    await back();
+    await choose();
+    await until("aborted",4);
+    assert.deepEqual(await counts(),[3,2,4]);
+
+    // The same for downloads, in every format. First for the writer.
+    await allowDownloads(page);
+    for(const out of [primary("JSON"),clean]) {
+      const [download]=await Promise.all([page.waitForEvent("download"),out.click()]);
+      assert.ok(has(readFileSync(await download.path(),"utf8")));
+    }
+    await radio(page,"ODS").click();
+    const [sheet]=await Promise.all([page.waitForEvent("download"),primary("ODS").click()]);
+    assert.equal(readFileSync(await sheet.path()).subarray(0,2).toString(),"PK");
+    assert.equal(files,3);
+    await back();
+    let sources=0;
+    page.on("request",request=>{ if(request.url().endsWith("/source")) sources++; });
+    for(const [format,out] of [["JSON",primary("JSON")],["JSON",clean],["ODS",primary("ODS")],["XLSX",primary("XLSX")],["XLSX",clean]] as const) {
+      await radio(page,format).click();
+      await beCalled("erin");
+      await out.click();
+      await refused();
+      await back();
+    }
+    // Nobody can tell who is here.
+    await radio(page,"JSON").click();
+    await page.route(room,route=>route.fulfill({status:503,json:{}}),{times:1});
+    await primary("JSON").click();
+    await said("Could not check who is signed in","تعذّر التحقق من الحساب المسجّل دخوله");
+    await show.waitFor();
+    await back();
+
+    /** What happens after the server has given this answer, and before the page has it. */
+    const during=async(nth:number,turn:()=>Promise<unknown>)=>{
+      let seen=0;
+      await page.route(room,async route=>{
+        if(++seen!==nth) return route.continue();
+        const response=await route.fetch();
+        await turn();
+        await route.fulfill({response});
+      });
+    };
+    // The first yes was for Dave. Right before the file it is asked again.
+    await during(1,()=>beCalled("erin"));
+    await primary("JSON").click();
+    await refused();
+    await page.unroute(room);
+    await back();
+    // That last yes is worth nothing once the panel was closed.
+    let closed=()=>{};
+    const gone=new Promise<void>(resolve=>{ closed=resolve; });
+    await during(2,async()=>{ await close(); closed(); });
+    await primary("JSON").click();
+    await gone;
+    await page.waitForTimeout(500);
+    await page.unroute(room);
+    await page.locator("#liveShare").click();
+    await back();
+    assert.deepEqual([files,sources],[3,0]);
+
+    // All of it is still there for its writer, and reaches the room.
+    assert.equal(server.stored(id).list()[0].attrs["c:42:7"],undefined);
+    const next=await page.context().newPage();
+    next.setDefaultTimeout(15000);
+    await page.close();
+    await next.goto(server.origin+"/"+lang+"/jadawel#live/"+id);
+    await saved(next);
+    await t.waitFor(()=>assert.equal(server.stored(id).list()[0].attrs["c:42:7"],"6"),{timeout:10000});
+    await well(alice,next);
+  });
+
   for(const lang of ["en","ar"]) await t.test("a draft is covered when the panel closes, and shown again only to its writer, in "+lang,{timeout:120000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
     const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));

@@ -42,7 +42,8 @@ async function underway(t:any,others=[B]) {
     dismiss:()=>second.dismiss(newest.again),
     /** That tab ends, and what it has sent is still on its way. */
     shut(){ end.close=()=>{}; first.stop(); },
-    deliver(){ for(const data of held.splice(0)) send(data); }};
+    /** From here on the network holds nothing of it any more. */
+    deliver(){ end.send=send; for(const data of held.splice(0)) send(data); }};
 }
 /** A tab that gets everything of the room, and of which the room hears nothing after its HELLO. */
 const unheard=(net:any,journal:any)=>net.join("bob",{journal,open:(path:string,protocol:string)=>{
@@ -158,13 +159,16 @@ test("a device that cannot note that the room has an edit does not stop the docu
   deliver();
   await net.settle(()=>calm(first) && net.store.row.rev===2);
   assert.deepEqual([first.frozen,first.branch??null],[false,null]);
-  first.edit((m:any)=>m.set(target,{"c:9:0":"on"}));
+  const unnoted=async(tab:any)=>(await tab.journal.list()).filter(({value}:any)=>!value.arrived).length;
+  assert.equal(await unnoted(first),1);
   store.full=false;
+  first.edit((m:any)=>m.set(target,{"c:9:0":"on"}));
   await net.settle(()=>calm(first) && net.store.row.rev===3);
+  assert.equal(await unnoted(first),1);
   first.stop();
   const next=net.join("bob",{journal:await visit(net)});
   await net.settle(()=>calm(next));
-  assert.deepEqual([net.store.row.rev,(await next.journal.list()).filter(({value}:any)=>!value.arrived).length],[3,0]);
+  assert.deepEqual([net.store.row.rev,await unnoted(next)],[3,0]);
   assert.deepEqual(await stands(net,target,A,B,"c:9:0"),["=2","=2","on"]);
 });
 
