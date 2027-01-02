@@ -82,8 +82,9 @@ function words(ctx,id,label) {
   };
   return {root,area,update,range,select(start,end){ area.focus(); area.setSelectionRange(units(area.value,start),units(area.value,end)); }};
 }
-/** Other words in the same place. A click that has begun on a text is lost in Safari when the text is replaced. */
-export const reword=(node,words)=>{ if(node.firstChild) node.firstChild.data=words; else if(words) node.append(words); };
+/** Other words in the same place. A click that has begun on a text is lost in Safari when the text is replaced.
+    `nodeValue` is only ever text, where `data` is an address on some elements. */
+export const reword=(node,words)=>{ if(node.firstChild) node.firstChild.nodeValue=words; else if(words) node.append(words); };
 /** Give `box` exactly these children. An element that is moved loses the focus and a click that has
     begun, so what is gone goes first, and the others are put around the one with the focus. */
 export function arrange(box,children) {
