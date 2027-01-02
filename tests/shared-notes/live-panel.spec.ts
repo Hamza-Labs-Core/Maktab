@@ -1563,4 +1563,164 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     for(const page of [alice,guest]) await page.locator('output[data-state="revoked"]').waitFor();
     await well(alice,guest);
   });
+
+  await t.test("keyboard events stay out of the host when modal focus falls outside the panel",{timeout:60000},async t=>{
+    const {server,person,well}=await setup(t,browser);
+    const page=await person("alice","en","nosos");
+    // Register a host shortcut listener before the panel mounts, matching the real shell.
+    await page.evaluate(()=>{
+      const hostKeys:Array<{key:string,ctrl:boolean,meta:boolean,shift:boolean}>=(globalThis as any).hostKeys=[];
+      window.addEventListener("keydown",event=>{
+        if((event.ctrlKey || event.metaKey) && event.key.toLowerCase()==="s") event.preventDefault();
+        hostKeys.push({key:event.key,ctrl:event.ctrlKey,meta:event.metaKey,shift:event.shiftKey});
+      });
+      const hostField=document.createElement("textarea");
+      hostField.id="host-field";
+      hostField.value="host";
+      document.getElementById("main-workspace")!.append(hostField);
+    });
+    const hostKeys=()=>page.evaluate(()=>(globalThis as any).hostKeys as Array<{key:string,ctrl:boolean,meta:boolean,shift:boolean}>);
+    const active=()=>page.evaluate(()=>({
+      tag:document.activeElement?.tagName,
+      inPanel:!!document.querySelector(".live-panel")?.contains(document.activeElement),
+      open:!!(document.querySelector(".live-panel") as HTMLDialogElement|null)?.open,
+    }));
+
+    await page.locator("#liveShare").click();
+    await page.locator('dialog input[type="file"]').setInputFiles(fixture("Loom Yard.docx"));
+    await saved(page);
+    const id=/#live\/(.*)/.exec(page.url())![1];
+
+    // Normal typing and IME inside the panel keep working with zero host leaks.
+    const first=fields(page).first(), original=await first.inputValue();
+    await first.evaluate((area:HTMLTextAreaElement)=>{ area.focus(); area.setSelectionRange(area.value.length,area.value.length); });
+    await page.keyboard.type(" ok");
+    await saved(page);
+    await first.evaluate((area:HTMLTextAreaElement)=>{
+      area.focus();
+      area.setSelectionRange(area.value.length,area.value.length);
+      area.dispatchEvent(new CompositionEvent("compositionstart",{bubbles:true}));
+      area.setRangeText("に",area.value.length,area.value.length,"end");
+      area.dispatchEvent(new InputEvent("input",{bubbles:true,isComposing:true}));
+      area.setRangeText("日本",area.value.length-1,area.value.length,"end");
+      area.dispatchEvent(new CompositionEvent("compositionend",{bubbles:true,data:"日本"}));
+    });
+    const edited=original+" ok日本";
+    assert.equal((await same(server,id,[page]))[0],edited);
+    assert.deepEqual(await hostKeys(),[]);
+
+    // 1) Focus falls to body after blur (as when a control becomes inert): native focus stays on
+    //    body, and real typing + shortcuts (including undo/redo) never reach the host or mutate fields.
+    await page.evaluate(()=>(document.activeElement as HTMLElement|null)?.blur());
+    assert.deepEqual(await active(),{tag:"BODY",inPanel:false,open:true});
+    await page.keyboard.type("lost");
+    await page.keyboard.type("lost");
+    for(const shortcut of ["Control+s","Control+k","Control+z","Meta+z","Control+y","Control+Shift+z","Meta+Shift+z"]) {
+      await page.keyboard.press(shortcut);
+    }
+    assert.equal(await page.evaluate(()=>!document.getElementById("host-field")!.dispatchEvent(
+      new InputEvent("beforeinput",{inputType:"historyUndo",bubbles:true,cancelable:true}))),true);
+    assert.deepEqual(await active(),{tag:"BODY",inPanel:false,open:true});
+    assert.equal(await first.inputValue(),edited);
+    assert.deepEqual(await hostKeys(),[]);
+
+    // 2) Focus falls to body when a focused control inside the panel is removed (revoking a link).
+    await tab(page,"Invite").click();
+    await button(page,"Create view link").click();
+    const revokeLink=button(page,"Revoke link");
+    await revokeLink.waitFor();
+    await revokeLink.focus();
+    assert.equal(await revokeLink.evaluate(el=>el===document.activeElement),true);
+    await page.keyboard.press("Enter");
+    await revokeLink.waitFor({state:"detached"});
+    await page.waitForFunction(()=>document.activeElement===document.body);
+    await page.keyboard.type("lost");
+    for(const shortcut of ["Control+s","Control+z","Control+y","Control+Shift+z","Meta+z","Meta+Shift+z"]) {
+      await page.keyboard.press(shortcut);
+    }
+    assert.deepEqual(await active(),{tag:"BODY",inPanel:false,open:true});
+    assert.deepEqual(await hostKeys(),[]);
+
+    // Browser Tab navigation still brings focus back into the modal without leaking.
+    await page.keyboard.press("Tab");
+    const afterTab=await active();
+    assert.deepEqual([afterTab.inPanel,afterTab.open],[true,true]);
+    assert.deepEqual(await hostKeys(),[]);
+
+    // Nested dialogs inside the panel keep working (typing, body-focus containment, Tab, Escape).
+    await button(page,"Manage access").click();
+    const access=page.getByRole("dialog",{name:"Share this document",exact:true});
+    await access.waitFor();
+    const account=access.getByLabel("Account ID");
+    await account.focus();
+    await page.keyboard.type("bob");
+    assert.equal(await account.inputValue(),"bob");
+    await account.blur();
+    assert.deepEqual(await active(),{tag:"BODY",inPanel:false,open:true});
+    await page.keyboard.type("nested");
+    await page.keyboard.press("Control+z");
+    await page.keyboard.press("Tab");
+    assert.equal(await access.evaluate(box=>box.contains(document.activeElement)),true);
+    await page.keyboard.press("Escape");
+    await access.waitFor({state:"detached"});
+    assert.equal((await active()).open,true);
+    assert.deepEqual(await hostKeys(),[]);
+    // Verify the shell's own uncleared leak log stayed empty throughout the open modal.
+    await well(page);
+
+    // Another legitimate modal outside the panel is not interfered with, and containment resumes after it closes.
+    await page.evaluate(()=>{
+      const box=document.createElement("dialog");
+      box.id="other-modal";
+      const field=document.createElement("input");
+      field.setAttribute("aria-label","Other modal input");
+      box.append(field);
+      (globalThis as any).otherKeys=[];
+      box.addEventListener("keydown",e=>(globalThis as any).otherKeys.push(e.key));
+      document.body.append(box);
+      box.showModal();
+      field.focus();
+    });
+    await page.keyboard.type("hi");
+    assert.equal(await page.locator("#other-modal input").inputValue(),"hi");
+    await page.keyboard.press("Control+z");
+    assert.equal(await page.evaluate(()=>((globalThis as any).otherKeys as string[]).some(k=>k==="h")),true);
+    assert.equal(await page.evaluate(()=>((globalThis as any).otherKeys as string[]).some(k=>k==="i")),true);
+    assert.equal(await page.evaluate(()=>((globalThis as any).otherKeys as string[]).some(k=>k.toLowerCase()==="z")),true);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(()=>!(document.getElementById("other-modal") as HTMLDialogElement).open);
+    await page.evaluate(()=>document.getElementById("other-modal")!.remove());
+    assert.equal((await active()).open,true);
+    await page.evaluate(()=>(document.activeElement as HTMLElement|null)?.blur());
+    const afterOther=(await hostKeys()).length;
+    await page.keyboard.type("contained");
+    await page.keyboard.press("Control+z");
+    assert.equal((await hostKeys()).length,afterOther);
+
+    // Closing the panel with Escape restores host shortcuts; reopening re-arms containment and Close cleans it up.
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(()=>!(document.querySelector(".live-panel") as HTMLDialogElement).open);
+    const afterClose=(await hostKeys()).length;
+    await page.keyboard.press("Control+s");
+    await page.keyboard.press("Control+z");
+    await page.keyboard.press("k");
+    const resumed=(await hostKeys()).slice(afterClose);
+    assert.ok(resumed.some(k=>k.ctrl && k.key.toLowerCase()==="s"),"host Ctrl+S resumes after close");
+    assert.ok(resumed.some(k=>k.ctrl && k.key.toLowerCase()==="z"),"host Ctrl+Z resumes after close");
+    assert.ok(resumed.some(k=>!k.ctrl && !k.meta && k.key==="k"),"host plain key resumes after close");
+
+    await page.locator("#liveShare").click();
+    await page.waitForFunction(()=>(document.querySelector(".live-panel") as HTMLDialogElement).open);
+    await page.evaluate(()=>(document.activeElement as HTMLElement|null)?.blur());
+    const afterReopen=(await hostKeys()).length;
+    await page.keyboard.type("reopened");
+    await page.keyboard.press("Control+z");
+    assert.equal((await hostKeys()).length,afterReopen);
+    await button(page,"Close").click();
+    await page.waitForFunction(()=>!(document.querySelector(".live-panel") as HTMLDialogElement).open);
+    const afterSecondClose=(await hostKeys()).length;
+    await page.keyboard.press("Control+s");
+    assert.ok((await hostKeys()).slice(afterSecondClose).some(k=>k.ctrl && k.key.toLowerCase()==="s"),"host shortcuts resume after second close");
+    await well();
+  });
 });
