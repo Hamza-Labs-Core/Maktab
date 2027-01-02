@@ -673,12 +673,31 @@ async function checkpoints(store,path,generation,name,actor,bound) {
   };
   // `restored` once everything of the server's copy is here as well. Until then nothing goes over it: it may
   // have something that this device has lost. `dealt` are the edits that this tab took out meanwhile.
-  let uploaded=false, restored=false;
+  let uploaded=false, restored=false, reading=0;
   const dealt=new Set();
   async function ensure() {
     if(restored) return;
     await restore();
     restored=true;
+  }
+  /** Reads the server's copy once more, however often that was done: a tab that is closed by now may have left
+      something there that this device has lost since. `known` tells of a row whether the room has it and nothing
+      of it is open. A tab that has just heard that does not have its copy changed at once, so what only the
+      server has gets a moment. What is still there then is on the device afterwards. Fails if the copy, or any
+      of it that is of this device, cannot be read. */
+  async function reconcile(known) {
+    reading++;
+    try {
+      for(let tries=1;;tries++) {
+        const all=await lock(()=>{
+          if(stopped) throw Error("stopped");
+          return restore(known,tries<4);
+        });
+        if(all) break;
+        await new Promise(next=>setTimeout(next,400));
+      }
+      restored=true;
+    } finally { reading--; }
   }
   async function syncQueue(retiring) {
     if(stopped) return;
@@ -704,16 +723,20 @@ async function checkpoints(store,path,generation,name,actor,bound) {
   function schedule() {
     if(!timer && !stopped) timer=setTimeout(()=>{
       timer=null;
+      // Nothing goes over that copy while it is not known what is in it.
+      if(reading) return schedule();
       lock(()=>syncQueue()).catch(()=>{ /* The local queue survives an outage. */ });
     },350);
   }
 
   // Nothing of it may come back while it goes. If it stays, its copy on the server does as well.
   const halt=()=>{ stopped=true; clearTimeout(timer); timer=null; }, goOn=()=>{ stopped=false; schedule(); };
-  async function restore() {
+  /** False if only the server has something, and it is `early` to take that over. */
+  async function restore(known=()=>false,early=false) {
     const branches=await store.listBranches();
     const localIds=new Set(branches.map(b=>b.branchId));
-    const {branches:ids}=await (await remote("GET")).json();
+    const {branches:ids}=await (await remote("GET")).json()??{};
+    if(!Array.isArray(ids) || !ids.every(id=>typeof id==="string")) throw Error("unread");
     uploaded=ids.includes(queue);
     const past=new Set(ids), gone=await store.buried();
     for(const id of ids) {
@@ -734,10 +757,15 @@ async function checkpoints(store,path,generation,name,actor,bound) {
     }
     if(uploaded) {
       const back=new Map();
-      for(const value of await read(queue)??[]) {
-        past.add(identity(value));
-        if(value.actor===actor && !seen.has(identity(value)) && !dealt.has(identity(value)) && !finished(value)) back.set(identity(value),value);
+      // It has the name of this device. If it is anything else than its rows, nobody knows what was in it.
+      const there=await read(queue);
+      if(!Array.isArray(there) || !there.every(value=>value && identity(value))) throw Error("unread");
+      for(const value of there) {
+        const id=identity(value);
+        past.add(id);
+        if(value.actor===actor && !seen.has(id) && !dealt.has(id) && !gone.has(id) && !finished(value) && !known(value)) back.set(id,value);
       }
+      if(early && back.size) return false;
       await store.revive([...back.values()]);
       schedule();
     }
@@ -749,6 +777,7 @@ async function checkpoints(store,path,generation,name,actor,bound) {
     if(old.length) await store.forget(old);
     for(const branch of branches) if(!ids.includes(branch.branchId))
       await upload(branch.branchId,await store.encrypt(branch,"branch",branch.branchId));
+    return true;
   }
   try { await lock(ensure); }
   catch(error) {
@@ -757,8 +786,9 @@ async function checkpoints(store,path,generation,name,actor,bound) {
   }
   return {
     ...store,generation,schedule,name,actor,
-    /** Until everything of the server's copy is here as well. What is pending is not known before that. */
-    reconcile:()=>lock(ensure),
+    /** Until everything of the server's copy is here as well. What is pending on this device is not known before
+        that. What another device keeps there has a key of its own, and is passed over. */
+    reconcile,
     async add(value){ const id=await store.add(value); schedule(); return id; },
     async remove(id,value) {
       await store.remove(id,value?.over || value?.gone?[decided(value)]:[]);

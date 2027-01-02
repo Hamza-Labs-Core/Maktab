@@ -816,6 +816,8 @@ export class Session {
   }
   /** Whether the room is known to have an edit. Its copy of the document can have it before any answer. */
   there({peer,counter}){ return within(this.had,[peer,counter]); }
+  /** Whether nothing of a row of the journal is left to do: the room has the edit, and nothing of it is open. */
+  done({op,over,gone}){ return !!op && !over?.length && !gone?.length && this.there(op); }
   /** Whether what the document has under the number of this edit is this edit. Another device could have taken the
       same one for something else: see `renumber`. */
   proven(op) {

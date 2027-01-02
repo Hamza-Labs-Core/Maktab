@@ -7794,6 +7794,18 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     return path;
   };
 
+  /** The device loses its rows, and keeps its key. */
+  const loseRows=(page:Page)=>page.evaluate(()=>new Promise<void>((ok,fail)=>{
+    const opening=indexedDB.open("maktab-live");
+    opening.onerror=()=>fail(opening.error);
+    opening.onsuccess=()=>{
+      const db=opening.result, tx=db.transaction("edits","readwrite");
+      tx.objectStore("edits").clear();
+      tx.oncomplete=()=>{ db.close(); ok(); };
+      tx.onabort=()=>fail(tx.error);
+    };
+  }));
+
   for(const lang of ["en","ar"]) for(const what of ["open","unsent"]) await t.test("sharing does not end while work that is "+what+" is only in a copy that cannot be read, in "+lang,{timeout:120000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
     const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store}=server.rooms.get(id);
@@ -7814,16 +7826,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       },{id,path});
     }
     // The device loses its rows, and keeps its key.
-    await page.evaluate(()=>new Promise<void>((ok,fail)=>{
-      const opening=indexedDB.open("maktab-live");
-      opening.onerror=()=>fail(opening.error);
-      opening.onsuccess=()=>{
-        const db=opening.result, tx=db.transaction("edits","readwrite");
-        tx.objectStore("edits").clear();
-        tx.oncomplete=()=>{ db.close(); ok(); };
-        tx.onabort=()=>fail(tx.error);
-      };
-    }));
+    await loseRows(page);
     assert.deepEqual([(await kept(page)).length,await copies()],[0,1]);
     const unread=(route:any)=>route.fulfill({status:503,json:{}});
     await page.route("**/recovery",unread);
@@ -7833,7 +7836,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     const press=async()=>{ await tab(page,ar?"الغرفة":"Room").click(); await button(page,ar?"حفظ وإيقاف المشاركة":"Save and stop sharing").click(); };
     const sure=button(page,ar?"لديّ الملف. أوقف المشاركة":"I have the file. Stop sharing"), said=(text:string)=>page.locator(".live-message").filter({hasText:text}).waitFor();
     await press();
-    await said(ar?"لا يمكن التأكد مما إذا كان الخادم لا يزال يحتفظ بتعديلات لك":"It cannot be checked whether the server still keeps edits of yours");
+    await said(ar?"لا يمكن التأكد مما إذا كان الخادم لا يزال يحتفظ بتعديلات من هذا الجهاز":"It cannot be checked whether the server still keeps edits from this device");
     assert.deepEqual([await sure.count(),!!store.row.policy.stopped],[0,false]);
     await page.unroute("**/recovery",unread);
     assert.equal(await copies(),1);
@@ -7847,6 +7850,81 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     if(what==="unsent") await t.waitFor(()=>assert.equal(server.stored(id).get(target).attrs["c:6:8"],"only on the server"),{timeout:20000});
     await t.waitFor(async()=>assert.deepEqual([(await kept(page)).length,await copies()],[0,0]),{timeout:20000});
     await allowDownloads(page);
+    await press();
+    await sure.click();
+    await page.locator('output[data-state="revoked"]').waitFor();
+    assert.equal(store.row.policy.stopped,true);
+    await well(page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("sharing does not end over work that got to the server after the document was opened here, in "+lang,{timeout:180000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store}=server.rooms.get(id);
+    await first.close();
+    const page=await person("alice",lang,"jadawel","#live/"+id), {box,dismiss}=refusal(page,ar), target=server.stored(id).list().find((n:any)=>n.kind==="sheet").id;
+    await saved(page);
+    await allowDownloads(page);
+    const {sure,save,press,said}=stopping(page,ar);
+    const copies=()=>page.evaluate(async id=>(await (await fetch("/v1/live/"+id+"/recovery")).json()).branches.length,id);
+    const state=async()=>[await sure.count(),!!store.row.policy.stopped,(await kept(page)).length];
+    // This tab has read the server's copy by now, and there was nothing. Another one leaves something there, and is
+    // closed. Then the device loses its rows.
+    const leave=async(cell:string)=>{
+      const other=await page.context().newPage();
+      other.setDefaultTimeout(15000);
+      await other.goto(server.origin+"/"+lang+"/jadawel#live/"+id);
+      await saved(other);
+      await plant(other,id,target,[{cell,value:"=7+9",refused:"changed"}],{synced:true});
+      await other.close();
+      await loseRows(page);
+      assert.deepEqual([(await kept(page)).length,await copies()],[0,1]);
+      await page.bringToFront();
+    };
+    const settle=async()=>{
+      await page.reload();
+      await box.waitFor();
+      await dismiss.click();
+      await saved(page);
+      await t.waitFor(async()=>assert.deepEqual([(await kept(page)).length,await copies()],[0,0]),{timeout:20000});
+      await allowDownloads(page);
+    };
+    const waits=()=>said("Another tab of this browser has edits","في علامة تبويب أخرى من هذا المتصفح تعديلات");
+    const unread=()=>said("It cannot be checked whether the server still keeps edits from this device","لا يمكن التأكد مما إذا كان الخادم لا يزال يحتفظ بتعديلات من هذا الجهاز");
+
+    // Before the question. What is there cannot be read at first.
+    await leave("c:6:8");
+    const garbled=(route:any)=>route.request().method()==="GET"?route.fulfill({status:200,contentType:"application/octet-stream",body:Buffer.alloc(120,1)}):route.fallback();
+    await page.route("**/recovery/*",garbled);
+    await save();
+    await unread();
+    assert.deepEqual([...await state(),await copies()],[0,false,0,1]);
+    await page.unroute("**/recovery/*",garbled);
+    await save();
+    await waits();
+    assert.deepEqual(await state(),[0,false,1]);
+    await settle();
+
+    // Between the question and the end, it cannot be read, or the answer makes no sense.
+    for(const answer of [{status:503,json:{}},{status:200,json:{}},{status:200,json:{branches:[7]}}]) {
+      await press();
+      let asked=0;
+      const broken=(route:any)=>{ asked++; return route.fulfill(answer); };
+      await page.route("**/recovery",broken);
+      await sure.click();
+      await unread();
+      await unlocked(page);
+      assert.deepEqual([asked>0,...(await state()).slice(1)],[true,false,0]);
+      await page.unroute("**/recovery",broken);
+    }
+
+    // Or there is something by then that nobody has decided about.
+    await press();
+    await leave("c:7:8");
+    await sure.click();
+    await waits();
+    await unlocked(page);
+    assert.deepEqual((await state()).slice(1),[false,1]);
+    await settle();
     await press();
     await sure.click();
     await page.locator('output[data-state="revoked"]').waitFor();
