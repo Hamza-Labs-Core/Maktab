@@ -276,6 +276,51 @@ for(const act of ["name","restore","keep","other"] as const) test("to "+act+" is
     assert.equal((await b.cellConflicts()).length,1);
   });
 });
+for(const older of [false,true]) for(const code of [200,401,412]) for(const act of ["name","keep"] as const)
+  test("to "+act+", answered with "+code+" only after the connection is back, on "+(older?"an older":"a current")+" server",async t=>{
+  const net=await grid(), asked=Promise.withResolvers<void>(), gate=Promise.withResolvers<void>();
+  let armed=false, posts=0;
+  const {a,here,stored,acts}=await contested(t,async(path,body,actor,who)=>{
+    if(body) posts++;
+    const real=async()=>{
+      const res=await net.http(who,path,body,older?undefined:actor);
+      if(!older || !path.endsWith("/room")) return res;
+      const {bound,sole,...info}=await res.json() as any;
+      return Response.json(info);
+    };
+    // An older server is asked who is here first, and answers with somebody else's name.
+    if(!armed || !(older?path.endsWith("/room"):body)) return real();
+    armed=false;
+    const answer=code===200?await real():older && code===412?Response.json({role:"editor",actor:"0".repeat(12)}):Response.json({},{status:code});
+    asked.resolve();
+    await gate.promise;
+    return answer;
+  },net);
+  assert.equal(!!a.bound,!older);
+  const done=code===200 && !older;
+  const before=stored();
+  armed=true;
+  const change=acts[act]().then(()=>"done",(e:any)=>e.message);
+  await asked.promise;
+  const sent=posts;
+  net.offline(a);
+  await net.settle(()=>!a.synced);
+  net.online(a);
+  await net.settle(()=>a.synced && a.status==="saved");
+  gate.resolve();
+  // What was done for the account that is still here is no failure.
+  assert.equal(await change,done?"done":"409");
+  await net.settle();
+  assert.deepEqual([a.status,posts,a.events.some((e:any)=>e.kind==="ended")],["saved",sent,false]);
+  assert.equal(stored()===before,!done);
+  // The session still works, and a refusal on the connection of now still ends it.
+  if(!done) await acts[act]();
+  here.who="bob";
+  const now=stored();
+  await assert.rejects(acts.name(),(e:any)=>e.message==="412");
+  await net.settle(()=>a.events.some((e:any)=>e.kind==="ended"));
+  assert.deepEqual([a.status,stored()],["revoked",now]);
+});
 test("what is only read for somebody else is refused, and the session goes on",async t=>{
   const net=await grid();
   const {a,here}=await contested(t,(path,body,actor,who)=>net.http(who,path,body,actor),net);
