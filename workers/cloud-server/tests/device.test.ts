@@ -45,6 +45,8 @@ async function underway(t:any,others=[B],values=["=2"]) {
     dismiss:()=>second.dismiss(newest.again),
     /** That tab ends, and what it has sent is still on its way. */
     shut(){ end.close=()=>{}; first.stop(); },
+    /** The network goes on with what it holds, also once that tab has closed its connection. */
+    linger(){ end.close=()=>{}; },
     /** From here on the network holds nothing of it any more, or only what comes after so many edits. */
     deliver(edits=Infinity){ end.send=send; for(const data of held.splice(0,2*edits)) send(data); }};
 }
@@ -194,6 +196,53 @@ test("a tab that is open when the recovery copy is made puts right what arrives,
   assert.deepEqual([branch.branchId,branch.entries.length],[tab.branch.branchId,2]);
   await tab.clearBranch(branch.branchId);
   await t.waitFor(()=>assert.equal(store.notes.filter(({late})=>late).length,0));
+});
+
+for(const copy of ["the device has the copy","only the server has the copy"])
+test("a tab that has not heard what others dismissed and took out says so in its recovery copy, and "+copy,async t=>{
+  const {net,store,first,second,target,dismiss,linger,deliver}=await underway(t,[],["=2","=3"]), gone=[JSON.stringify([target,A])];
+  await dismiss();
+  second.stop();
+  const third=net.join("bob",{journal:await visit(net)});
+  await net.settle(()=>calm(third) && net.store.row.rev===1);
+  third.stop();
+  // Both rows are gone. Only the notes say what was dismissed, and the first tab has not read them.
+  const own=new Set(first.outbox.map(({key}:any)=>key));
+  assert.equal((await first.journal.list()).filter(({key}:any)=>own.has(key)).length,0);
+  assert.deepEqual(first.outbox.map(({gone}:any)=>gone),[undefined,undefined]);
+  const open=()=>store.notes.filter(({open})=>open).map(({late,sealed})=>[!!late?.bytes,!!sealed]);
+  assert.deepEqual(open(),[[true,false],[true,false]]);
+  linger();
+  await first.sealConflict("aside");
+  let tab=first;
+  const {branchId}=first.branch, told=()=>{
+    assert.deepEqual([!!tab.branch.unsealed,tab.branch.entries.map(({gone}:any)=>gone),tab.branch.preview],[false,[gone,gone],undefined]);
+  };
+  told();
+  if(copy==="only the server has the copy") {
+    tab.stop();
+    for(const name of ["branches","meta"]) store.tables.get(name)!.rows.clear();
+    tab=net.join("bob",{journal:await visit(net)});
+    await net.settle(()=>!!tab.branch);
+    assert.equal(tab.branch.branchId,branchId);
+    told();
+  }
+  assert.deepEqual(open(),[[true,false],[true,false]]);
+  await tab.clearBranch(branchId);
+  tab.stop();
+  store.age(40);
+  assert.deepEqual(open(),[[true,false],[true,false]]);
+  deliver();
+  await net.settle(()=>net.store.row.rev===3);
+  const last=net.join("bob",{journal:await visit(net)});
+  await net.settle(()=>calm(last) && net.store.row.rev===4);
+  assert.deepEqual([await stands(net,target,A),await listed(net)],[["=1"],[]]);
+  await t.waitFor(()=>assert.equal(store.notes.filter(({late})=>late).length,0));
+  last.stop();
+  // That is settled, and nothing brings it back.
+  const next=net.join("bob",{journal:await visit(net)});
+  await net.settle(()=>calm(next));
+  assert.equal(net.store.row.rev,4);
 });
 
 test("what puts a dismissed value right is done by one tab only, and is not lost if that tab is closed right then",async t=>{

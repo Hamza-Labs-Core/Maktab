@@ -461,7 +461,12 @@ export class Session {
       branch.preview=this.preview();
       if(this.model) branch.snapshotBytes=this.model.snapshot();
       else if(this.outline) branch.projection={revision:this.outline.revision,patch:this.outline.whole(),threads:this.notes};
-      await this.journal.sealBranch(branch,(rows,notes)=>this.owing(branch.entries,rows,notes,true));
+      await this.journal.sealBranch(branch,async(rows,notes)=>{
+        const late=await this.leftover(branch.entries,rows,notes,true);
+        // By now it is known what of it was dismissed in another tab.
+        branch.preview=this.preview();
+        return late;
+      });
       if(this.over) return;
       this.outbox=[];
     } catch {
@@ -473,23 +478,28 @@ export class Session {
   /** What it takes to put right what was dismissed of these `entries`, which do not go out any more: see `late` in
       the journal. One that was sent before can still get to the room, whatever becomes of the copy that has it
       now. And what was to put a cell right is not sent either. So what that was about is noted as it was
-      before: the room has that already. Nothing else that is in the copy is ever written by this. */
-  async owing(entries,rows,notes,sealed=false) {
+      before: the room has that already. Nothing else that is in the copy is ever written by this. Another tab can have
+      taken the row out already, and this one has not heard of it. Then the note says what was dismissed, and
+      what became of the rest stays as it is there. */
+  async leftover(entries,rows,notes,sealed=false) {
     const found=new Map(), said=id=>found.get(id)??notes.get(id);
     for(const item of entries) {
       const {op}=item, row=op && rows.find(({key})=>key===item.key)?.value, mine=!!row?.op && numbered(row)===numbered(item);
       if(mine && row.gone) item.gone=[...new Set([...item.gone??[],...row.gone])];
+      const old=op?.op_id && said(op.op_id), known=old?.late?.gone??[];
+      if(known.length) item.gone=[...new Set([...item.gone??[],...known])];
       // Without a number it was never sent. What the room has is put right in the step that notes that.
       if(!op?.op_id || !item.gone?.length || mine && row.arrived) continue;
-      const old=said(op.op_id);
       if(old?.from && !old.late) continue;
+      // What another tab has decided stays decided. If the room has the edit, only what the note still names is open.
+      const decided=!!old?.from && !old.sealed && !item.mends;
       this.loro??=await this.load();
       const former=this.former(mine?row:item,notes);
       let own;
       // The room cannot read it either.
       try { own=item.mends?.[0]??this.span(op); } catch { continue; }
-      const open=!!item.mends || !!item.tried || !!item.sent || mine && !!row.tried || !!old?.open, gone=[...new Set([...old?.late?.gone??[],...item.gone])];
-      found.set(op.op_id,{from:own,into:null,...item.mends && {there:true},...open && {open},...sealed && {sealed},
+      const open=!!item.mends || !!item.tried || !!item.sent || mine && !!row.tried || !!old?.open, gone=decided && old.there?known:item.gone;
+      found.set(op.op_id,{from:own,into:decided?old.into??null:null,...(item.mends || decided && old.there) && {there:true},...open && {open},...sealed && !decided && {sealed},
         late:{base:op.base.vector,gone,mends:apart(...old?.late?.mends??[],...item.mends?.slice(1)??[],...former)}});
       for(const [id,{late,from}] of notes) if(late && former.includes(from)) {
         const {late:now,...one}=said(id);
@@ -539,7 +549,7 @@ export class Session {
   async clearBranch(branchId) {
     if(!this.branch || this.branch.branchId!==branchId) throw Error("changed");
     const {unsealed,entries}=this.branch;
-    await this.journal.deleteBranch(branchId,unsealed?entries:[],unsealed?(rows,notes)=>this.owing(entries,rows,notes):undefined);
+    await this.journal.deleteBranch(branchId,unsealed?entries:[],unsealed?(rows,notes)=>this.leftover(entries,rows,notes):undefined);
     this.branch=null;
   }
   tell() {
