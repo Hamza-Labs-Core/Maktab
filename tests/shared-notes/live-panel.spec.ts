@@ -869,6 +869,9 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await said("The server has not confirmed the sign-out. Editing is paused here","لم يؤكد الخادم تسجيل الخروج. التحرير متوقف هنا");
     assert.equal(asked,2);
     assert.equal(await fields(alice).first().getAttribute("readonly"),"");
+    // What is paused is not called saved any more. So the next time that it is, it is open again.
+    const status=alice.locator("dialog output").first();
+    assert.deepEqual([await status.textContent(),await status.getAttribute("data-state")],[ar?"مغلق":"Closed",null]);
     await button(alice,ar?"إعادة محاولة تسجيل الخروج":"Try to sign out again").waitFor();
     await button(alice,ar?"فتح المستند من جديد":"Open the document again").click();
     await saved(alice);
@@ -2209,7 +2212,10 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await card.waitFor();
 
     const shown=async()=>{
+      // The words may be there already. What comes next has to wait for this answer all the same.
+      const proof=page.waitForResponse(res=>new URL(res.url()).pathname==="/v1/live/"+id+"/room");
       await focus();
+      await proof;
       await words.waitFor();
       if(await open.count()) await open.click();
       await save.waitFor();
