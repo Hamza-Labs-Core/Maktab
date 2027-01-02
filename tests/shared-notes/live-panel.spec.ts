@@ -1053,6 +1053,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       assert.deepEqual([await named(),await beside.count(),await out.count(),await original.count()],[[],0,0,0]);
       await page.locator('dialog a[href="/v1/live/login"]').waitFor();
       // Nor do they come back with her.
+      server.signIn("alice");
       await become("alice");
       await focus();
       await out.waitFor();
