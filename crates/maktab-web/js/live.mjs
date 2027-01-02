@@ -817,7 +817,7 @@ export function mount({loro,wasm,recovery},launch) {
       that it has refused or not settled. `outdated` if they were deleted with the right to edit, and the page
       still shows the document that has them. `apart` if what was refused does not count, which has a cover of
       its own: see `vouch`. */
-  const unconfirmed=(room,apart=false)=>room.over?room.unsent:room.unsaved>0 || room.outdated || room.claims.size>0 || !apart && room.refused.size>0 || room.outbox.some(({op})=>op);
+  const unconfirmed=(room,apart=false)=>room.over?room.unsent:room.unsaved>0 || room.outdated || room.claims.size>0 || !apart && room.refused.size>0 || room.displayed;
   /** Whether the document shows something that only this page or this device has. */
   const unsentHere=apart=>!!shown && !!session && (!!shown.pending() || !!shown.spent || unconfirmed(session,apart));
   function drape() {

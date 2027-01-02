@@ -18,6 +18,9 @@ export const edits=role=>role==="owner" || role==="editor";
     account. Without `bound` it proves nothing: see `proves` in the panel for who gets kept work. */
 export const isOf=({actor,bound,sole},one)=>one.bound?bound===one.bound:actor===one.actor && (!bound || sole===true);
 const numbered=({op,note})=>op?op.peer+":"+op.counter:note.id;
+/** The same with all that it had been before a tab replaced it: see `replan`. Two tabs can have the same edit, each
+    from another moment. What puts a cell right is an edit of its own, and has nothing of the one that it is about. */
+const lineage=item=>[numbered(item),...item.was??[]];
 /** How many edits end with the right to edit: each of them once, whatever it is waiting for, and also
     if it is about several cells. `items` were not sent, and the room has those that are `owed`. Of
     these only what is still open counts: in `claims`, or refused. `open` if there is something the
@@ -188,6 +191,9 @@ export class Session {
       alone, somebody else may have come back with the connection. */
   get known(){ return !!this.bound || !!this.journal.generation && !this.journal.page?.doubt; }
   get view(){ return this.model?.outline??this.outline; }
+  /** Whether the document here can show an edit that the room has not confirmed, whatever became of it: one that was
+      dismissed stays in the copy until `cleanModel`. This is about who may see it, and `missed` about what is lost. */
+  get displayed(){ return this.tainted || [...this.outbox,...this.withheld].some(({op})=>op); }
   /** A regional server keeps the threads `beside` the document, and not in it. */
   get threads(){ return this.model?[...this.model.threads(),...this.beside]:this.notes; }
   /** A queued edit is fresh only in the model that already contains it. */
@@ -297,9 +303,10 @@ export class Session {
       catch { if(current()) return this.sealConflict("journal"); return; }
       if(!current()) return;
       // Another tab can have set a copy aside meanwhile. A document that is open here goes on, unless the copy has
-      // something that still waits in this tab: that must not go out as well.
-      const waits=new Set([...this.outbox,...this.withheld].map(numbered));
-      const branch=branches.find(b=>b.actor===this.actor && (!this.model || b.entries.some(item=>waits.has(numbered(item)))) && (collab || !b.snapshotBytes && !b.entries.some(item=>item.op)));
+      // something that still waits in this tab: that must not go out as well. Either of the two can be what
+      // another tab has made of the other since.
+      const waits=new Set([...this.outbox,...this.withheld].flatMap(lineage));
+      const branch=branches.find(b=>b.actor===this.actor && (!this.model || b.entries.some(item=>lineage(item).some(one=>waits.has(one)))) && (collab || !b.snapshotBytes && !b.entries.some(item=>item.op)));
       if(branch) {
         this.stopTransport();
         this.emit({kind:"role"});
@@ -315,6 +322,8 @@ export class Session {
     } else {
       // Watch the projection only. Finish saving edits made just before the role changed.
       const hadModel=!!this.model;
+      // The page goes on showing all that is in the copy from before, until the room's own document is here.
+      this.outdated||=this.displayed;
       if(hadModel) this.replaceModel(null);
       // If another turn takes over while this one waits, it has to know.
       if(!waiting) this.shed||=hadModel;
@@ -334,8 +343,9 @@ export class Session {
         // What the room has and is not settled ends here too. Another grant does not bring it back.
         const mine={items:[...this.outbox,...this.withheld],owed:this.owed,claims:[...this.claims.values(),...this.refused.values()]};
         console.debug("live.outbox.discard",{reason:"downgrade",queued:this.outbox.length+this.withheld.length});
-        // The page goes on showing these edits until the room's own document is here.
-        this.outdated||=mine.owed.length>0 || mine.claims.length>0 || mine.items.some(missed);
+        // The page goes on showing these edits until the room's own document is here. Also those that were
+        // dismissed: nobody misses them, so they are not counted, and still they are only for their writer.
+        this.outdated||=mine.owed.length>0 || mine.claims.length>0 || mine.items.some(({op})=>op);
         Object.assign(this,{outbox:[],withheld:[],owed:[],claims:new Map(),refused:new Map(),shed:false});
         // Another tab that is closed by now may have left something here as well. It is counted and handed
         // over like the rest. A turn that comes meanwhile finds empty queues, so this one says it in any
@@ -422,7 +432,7 @@ export class Session {
     if(this.lapsed && (this.status==="revoked" || this.over && this.status!=="conflict")) return;
     const {journal,owed}=this, outbox=[...this.outbox,...this.withheld], sealed=this.branch?.entries??[], claims=[...this.claims.values(),...this.refused.values()];
     // The page goes on showing it, and only its writer may see it there.
-    this.unsent=this.unsaved>0 || this.outdated || claims.length>0 || [...outbox,...sealed].some(missed);
+    this.unsent=this.unsaved>0 || this.outdated || claims.length>0 || this.displayed || sealed.some(({op})=>op);
     if(!this.lapsed) console.debug("live.outbox.discard",{reason:"revoked",queued:outbox.length});
     this.dispose();
     Object.assign(this,{status:"revoked",model:null,outline:null,notes:[],beside:[],outbox:[],withheld:[],owed:[],claims:new Map(),refused:new Map(),branch:null});
@@ -562,7 +572,7 @@ export class Session {
     this.branch=branch;
     this.reason=branch?.reason??this.reason;
     // A copy has its own card. Without one, this is what the page still shows of its writer alone.
-    if(!branch) this.unsent=this.outdated || this.claims.size>0 || this.refused.size>0;
+    if(!branch) this.unsent=this.outdated || this.displayed || this.claims.size>0 || this.refused.size>0;
     this.emit({kind:"status",value:this.status,reason:this.reason,branch});
   }
   /** The recovery view is read-only. Never feed its updates back to the live room. */
