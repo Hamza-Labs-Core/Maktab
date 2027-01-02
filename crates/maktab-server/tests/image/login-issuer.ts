@@ -54,7 +54,7 @@ function authorize(query: URLSearchParams, res: ServerResponse) {
   const value = (name: string) => query.get(name) ?? "";
   const ok = exactly(query, ["client_id", "state", "nonce", "redirect_uri", "scope", "response_type", "code_challenge", "code_challenge_method", "max_age"])
     && value("client_id") === CLIENT && value("redirect_uri") === REDIRECT && value("scope") === "openid"
-    && value("response_type") === "code" && value("code_challenge_method") === "S256"
+    && value("response_type") === "code" && value("code_challenge_method") === "S256" && value("max_age") === "3600"
     && ["state", "nonce", "code_challenge"].every(name => /^[\w-]{43}$/.test(value(name)));
   if (!ok) return answer(res, 400, "text/plain", "invalid request");
   const id = randomBytes(16).toString("hex");
