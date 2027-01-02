@@ -568,7 +568,8 @@ export function mount({loro,wasm,recovery},launch) {
       const suggestedName="unsent-"+info.app+".json";
       const fileHandle=await window.showSaveFilePicker?.({suggestedName});
       // The window for it may have been open for long.
-      if(await deliver(fileHandle,suggestedName,text,prove)) return drop(hold,items);
+      // Reading it back takes a while as well. The work stays if nobody can say any more whose it is.
+      if(await deliver(fileHandle,suggestedName,text,prove)) { await prove(); return drop(hold,items); }
       result.dataset.state="warning";
       result.textContent=tr("Download offered","التنزيل متاح");
       confirmCopy?.remove();
@@ -694,7 +695,7 @@ export function mount({loro,wasm,recovery},launch) {
         status.textContent=tr("Copy saved","تم حفظ النسخة");
       }
       owner.dispose();
-      await join(owner.id).catch(error=>again(owner.id,wrong(error.message)));
+      await join(owner.id).catch(error=>{ if(error.name!=="AbortError") again(owner.id,wrong(error.message)); });
     }
     const confirmCopy=action(tr("I have the copy","لديّ النسخة"),attempt(mine=>finish(true,mine)));
     const save=action(tr("Save a separate copy","حفظ نسخة مستقلة"),attempt(async mine=>{
@@ -767,12 +768,14 @@ export function mount({loro,wasm,recovery},launch) {
   // it is not known who that is. `sight` is when it was shown last.
   let offeredWords="", spot=null, covered=null, sight={}, choiceless=false;
   const suggesting=()=>change.value!==offeredWords && (suggest.checked || !!change.value);
-  const veiled=()=>!!masked || prompt?.field!==change && (!!covered || !suggest.checked);
+  const veiled=()=>!!masked || (prompt?.field===change?!!prompt.unsure:!!covered || !suggest.checked);
   // `masked` while the fields are hidden with what is in them, because a check failed when it was on
   // the screen. `doubted` from a failed check until one that succeeds: what comes back is hidden too.
   // `shrouded` while the whole document is covered: what was typed there and not entered or not sent is
   // also in its cells, in quotes of them and in every copy of it.
-  let masked=null, shrouded=null, doubted=false;
+  // `left` is where somebody was when it was covered, and `late` is set if the window got the focus while the
+  // panel was `locked`.
+  let masked=null, shrouded=null, doubted=false, left=null, late=false;
   const curtain=el("div",null,"live-curtain");
   curtain.hidden=true;
   curtain.append(el("p",tr("What was being written here is hidden, because nobody could confirm that its writer is still signed in.","أُخفي ما كان يُكتب هنا لأنه تعذّر التأكد من أن كاتبه لا يزال مسجّل الدخول.")),
@@ -808,7 +811,17 @@ export function mount({loro,wasm,recovery},launch) {
       for(const box of panel.querySelectorAll("dialog.juice")) box.close();
     }
     drape();
-    if(inside) curtain.lastChild.focus();
+    if(!inside) return;
+    if(!curtain.contains(at)) left=at;
+    curtain.lastChild.focus();
+  }
+  /** Somebody else may be looking. What only its writer may see is covered, and so is what comes back before
+      there is a proof. True if something is on its way. */
+  function screen() {
+    const waits=!!session && !session.over && !!(session.unsaved || session.outbox.length || session.withheld.length);
+    if(waits) doubted=true;
+    mask();
+    return waits;
   }
   /** Only after a proof that its writer is here. */
   function unmask() {
@@ -823,20 +836,25 @@ export function mount({loro,wasm,recovery},launch) {
     shrouded=null;
     drape();
   }
-  /** Shows it again if its writer is here. `quiet` if nobody asked for it. */
-  async function lift(quiet=false) {
+  /** Shows it again if its writer is here. `quiet` if nobody asked for it. `asked` is the answer that it goes
+      by, if that is on its way already. Without a word, a connection that has changed meanwhile is asked about again. */
+  async function lift(quiet=false,asked,tries=2) {
     if(locked()) return;
     const mine=masked, all=shrouded, room=session, page=writer, link=room?.link, {visit}=turn;
-    if(!mine && !all || !room) return;
-    let why=await doubt(room);
+    if(!mine && !all && !asked || !room) return;
+    let why=await (asked??doubt(room));
     // Another check may have shown it already.
     if(room!==session || visit.over || mine && !masked || all && !shrouded) return;
     if(!why && (masked!==mine || shrouded!==all || page!==writer || link!==room.link || locked())) why="409";
     if(!why) {
       const inside=curtain.contains(document.activeElement);
+      const back=left?.isConnected && !left.disabled?left:null;
       unmask();
-      if(inside || !quiet) (all && shown?.pending() || fresh).focus();
-    } else if(!quiet && !locked()) {
+      left=null;
+      if(inside || !quiet) (all && shown?.pending() || (back?.getClientRects().length?back:fresh)).focus();
+    } else if(quiet) {
+      if(why==="409" && tries && !locked()) return lift(true,doubt(room),tries-1);
+    } else if(!locked()) {
       // The way back to a document that has ended stays.
       if(room.status==="revoked") again(room.id,wrong(why)); else say(wrong(why),...foreign(why) && !room.over?[behind(room)]:[]);
     }
@@ -1424,10 +1442,20 @@ export function mount({loro,wasm,recovery},launch) {
     // First of all, and also if nothing is on the screen yet: what is still being asked was about before.
     looks++;
     if(!panel.open) return;
+    // It is covered before anybody has answered, also if nobody was refused or asked about it.
+    const waits=screen();
+    if(prompt) {
+      prompt.unsure=true;
+      change.hidden=veiled();
+    }
     void identify();
     void veil?.look();
-    void recheck();
-    void lift(true);
+    if(locked()) return void (late=true);
+    // That look is the proof for all that a recovery copy shows.
+    if(session?.branch) return void recheck();
+    const covers=!!masked || !!shrouded || waits, asked=session && (covers || prompt)?doubt(session):undefined;
+    void recheck(asked);
+    void lift(true,covers?asked:undefined);
   });
   /** Whoever opens the panel again may be somebody else. What is not sent is only shown to its writer,
       and that has to be proven then, also if nobody was refused before. */
@@ -1436,8 +1464,7 @@ export function mount({loro,wasm,recovery},launch) {
     unname();
     veil?.hide();
     // What is on its way may come back.
-    if(session && !session.over && (session.unsaved || session.outbox.length || session.withheld.length)) doubted=true;
-    mask();
+    screen();
   };
   // It may be open again by then, and `open` has done this already.
   panel.addEventListener("close",()=>{ if(!panel.open) cover(); });
@@ -1480,9 +1507,33 @@ export function mount({loro,wasm,recovery},launch) {
   }
   /** Gives the lock up if nothing here needs it. */
   function rest(){ if(!opening && !handing && (!session || session.over && kept)) void vacate(); }
+  // Each opening has its number from the moment that somebody asked for it. `opened` is that of the document
+  // that is there, and `going` has those that are not through.
+  let begun=0, opened=0;
+  const going=new Set(), superseded=()=>new DOMException("","AbortError");
+  function begins() {
+    const goal={n:++begun};
+    goal.done=new Promise(go=>{ goal.end=go; });
+    going.add(goal);
+    return goal;
+  }
+  const after=goal=>[...going].find(({n})=>n>goal.n);
+  /** Resolves when nothing that was asked for later is still on its way, and is true if it had to wait for that.
+      If one of those is there, this one is not opened any more. */
+  async function turnOf(goal) {
+    for(let waited=false;;waited=true) {
+      if(opened>goal.n) throw superseded();
+      const next=after(goal);
+      if(!next) return waited;
+      await next.done;
+    }
+  }
   /** Opening a document, with all that is asked before it. It waits for a sign-out in another tab,
-      and a sign-out waits for it. */
-  async function inside(fn) {
+      and a sign-out waits for it. `goal` if it is a part of one that has begun. One that comes too late says
+      nothing where another document is by now. */
+  async function inside(fn,goal) {
+    const whole=!goal;
+    goal??=begins();
     opening++;
     let told=false;
     const slow=setTimeout(()=>{ told=true; say(tr("Another tab is signing out. Waiting for it…","تسجيل الخروج جارٍ في علامة تبويب أخرى. في الانتظار…")); },500);
@@ -1490,10 +1541,16 @@ export function mount({loro,wasm,recovery},launch) {
       await occupy();
       clearTimeout(slow);
       if(told) say();
-      return await fn();
+      return await fn(goal);
+    } catch(error) {
+      throw opened>goal.n?superseded():error;
     } finally {
       clearTimeout(slow);
       opening--;
+      if(whole) {
+        going.delete(goal);
+        goal.end();
+      }
       rest();
     }
   }
@@ -1516,17 +1573,26 @@ export function mount({loro,wasm,recovery},launch) {
       return response.status===401?null:response.ok?response.headers.get("live-session")??"":undefined;
     } catch { return undefined; }
   };
-  const join=(id,info,before)=>inside(async()=>{
-    // Only for what is said and shown when somebody else signs in later.
-    before??=whoami();
-    info??=await roomInfo(id);
+  const join=(id,info,before,part)=>inside(async goal=>{
     let store;
     const refresh=(info,current)=>edits(info.role) || info.waiting?provision(id,info,current):projectionJournal(id,info,current);
-    try { store=await refresh(info); }
-    catch(error) {
-      if(["401","403"].includes(error.message)) throw error;
-      throw Error("journal");
+    for(;;) {
+      // What was known before another one came to nothing is old.
+      if(await turnOf(goal)) info=before=undefined;
+      // Only for what is said and shown when somebody else signs in later.
+      before??=whoami();
+      info??=await roomInfo(id);
+      try { store=await refresh(info); }
+      catch(error) {
+        if(["401","403"].includes(error.message)) throw error;
+        throw Error("journal");
+      }
+      // Nothing is waited for from here until this document has taken the place of the one before.
+      if(opened<goal.n && !after(goal)) break;
+      store.close?.();
+      info=before=undefined;
     }
+    opened=goal.n;
     handOver(store.page);
     // That was a proof as well.
     unmask();
@@ -1542,7 +1608,8 @@ export function mount({loro,wasm,recovery},launch) {
     content.replaceChildren(el("p",tr("Opening…","جارٍ الفتح…")));
     state("pending");
     await session.start(info);
-  });
+    if(mine!==session) throw superseded();
+  },part);
   /** What a refusal meant. A connection may be older than the sign-in that this browser has now, and
       a server refuses people who are not signed in with the same number. So it is a revocation only
       if the answer of this moment names the account that it refuses, and it is the one of here. */
@@ -1579,11 +1646,12 @@ export function mount({loro,wasm,recovery},launch) {
       if(busy || leaving) return;
       busy=true;
       try {
-        await inside(async()=>{
+        await inside(async goal=>{
           if(await whoami()===null) throw Error("401");
-          await join(id);
+          await join(id,undefined,undefined,goal);
         });
       } catch(error) {
+        if(error.name==="AbortError") return;
         if(error.message==="401") signed(false);
         again(id,wrong(error.message));
       } finally { busy=false; }
@@ -1591,7 +1659,11 @@ export function mount({loro,wasm,recovery},launch) {
   }
   /** What was typed for the discussion and not sent. The words that a suggestion starts with are not. */
   const drafts=()=>[fresh,...[...entries.values()].map(answerOf)].filter(field=>field.value.trim()).concat(suggesting()?[change]:[]);
-  window.addEventListener("online",()=>session?.wake());
+  window.addEventListener("online",()=>{
+    session?.wake();
+    // Nobody could tell before who is here.
+    if(panel.open && !session?.branch) void lift(true);
+  });
   // Edits wait on this device and come back. What only this page has does not.
   window.addEventListener("beforeunload",event=>{ if(handing || !kept || session && !session.over && (session.unsaved || shown?.pending()) || holding() || drafts().length || replies.size){ event.preventDefault(); event.returnValue=true; } });
 
@@ -1685,8 +1757,12 @@ export function mount({loro,wasm,recovery},launch) {
   /** Whether that was an answer. Without one nobody can tell, and it has to be asked again. */
   const foreign=whose=>whose==="owner" || whose==="unproven";
   /** A question about a draft is still there, and somebody may have signed in elsewhere meanwhile. */
-  async function recheck() {
-    const mine=prompt, room=session, whose=mine && await doubt(room);
+  async function recheck(asked) {
+    const mine=prompt, room=session, whose=mine && await (asked??doubt(room));
+    if(mine && !whose && mine===prompt) {
+      mine.unsure=false;
+      change.hidden=veiled();
+    }
     // Without a proof the question is gone. Why is said where nothing else is.
     if(whose && room===session && !room.over && !mine.turn.visit.over && !leaving && !message.firstChild) say(wrong(whose),...foreign(whose)?[behind(room)]:[]);
   }
@@ -1856,7 +1932,8 @@ export function mount({loro,wasm,recovery},launch) {
       if(!live || wait) return ()=>paused?again(paused,words):say(words);
       return async()=>{
         say(words);
-        try { await join(back); } catch { /* Said below, with the way back. */ }
+        try { await join(back); }
+        catch(error) { if(error.name==="AbortError") return; /* Otherwise it is said below, with the way back. */ }
         if(session===room) again(back,words); else say(words);
       };
     }
@@ -1892,7 +1969,15 @@ export function mount({loro,wasm,recovery},launch) {
       // The document was left already, and the way back has to stay.
       if(!paused || session && !session.over) throw error;
       next=()=>again(paused,wrong(error.message));
-    } finally { leaving=false; hush(); }
+    } finally {
+      leaving=false;
+      hush();
+      if(late) {
+        late=false;
+        void recheck();
+        void lift(true);
+      }
+    }
     await next();
   })();
 
@@ -1908,13 +1993,18 @@ export function mount({loro,wasm,recovery},launch) {
   }
   // Older hosts only return the account. Never infer upload support from the page or a room.
   const nativeExtensions=Object.values(nativeFormats);
-  const originalUploads=async()=>offered(await api("/v1/live"));
+  const originalUploads=async()=>{
+    const response=await request("/v1/live");
+    if(!response.ok) throw Error(String(response.status));
+    return offered({...await response.json(),sitting:response.headers.get("live-session")??""});
+  };
+  /** Two accounts can have one subject, so an offer is also about the sign-in that it was made to: see `signedAs`. */
   function offered(account) {
-    const {subject,originalUploadFormats:allowed}=account??{};
+    const {subject,sitting="",originalUploadFormats:allowed}=account??{};
     if(typeof subject!=="string" || !subject.trim() || !Array.isArray(allowed) || !allowed.length ||
       allowed.length>nativeExtensions.length || new Set(allowed).size!==allowed.length ||
       !allowed.every(ext=>nativeExtensions.includes(ext))) return null;
-    return {subject,allowed};
+    return {subject,sitting,allowed};
   }
   async function prepareOriginal({bytes,ending},offer) {
     if(!bytes || !nativeExtensions.includes(ending)) throw Error("unsupported");
@@ -1924,13 +2014,13 @@ export function mount({loro,wasm,recovery},launch) {
       throw error;
     });
   }
-  async function shareVisible(found) {
+  async function shareVisible(found,goal) {
     let made;
     if(found.nodes) made=found;
     else try { made=await read(found.bytes,found.ending); }
     catch(error){ throw Error(error.message==="budget_exceeded"?"413":"unsupported"); }
     const {threads,...visible}=made;
-    await join((await api("/v1/live",visible)).id);
+    await join((await api("/v1/live",visible)).id,undefined,undefined,goal);
   }
   function localDownloads(app) {
     downloads.replaceChildren();
@@ -1971,33 +2061,44 @@ export function mount({loro,wasm,recovery},launch) {
       if(!start.isConnected) return window.removeEventListener("focus",discover);
       if(loading || leaving || !panel.open) return;
       loading=true;
-      const who=signedAs();
-      met={look:looks,who};
-      const account=await who, out=account.subject===null;
+      let account, look;
+      do {
+        look=looks;
+        const who=signedAs();
+        met={look,who};
+        account=await who;
+      // The window got the focus meanwhile, and somebody else may be here with it.
+      } while(look!==looks && start.isConnected && panel.open && !leaving);
+      const out=account.subject===null;
       loading=false;
       if(!start.isConnected || !panel.open || leaving) return;
-      // Consent stays with the account that gave it, also when this asks again.
-      if(!offer || out || "sitting" in account && account.subject!==offer.subject) showOffer(offered(account));
+      // Consent stays with the account and the sign-in that gave it, also when this asks again.
+      if(!offer || out || "sitting" in account && (account.subject!==offer.subject || account.sitting!==offer.sitting)) showOffer(offered(account));
       if(!out && !account.subject) return;
       // What was said about the account before is no longer true.
       if(signedIn===out) say();
       signed(!out);
     }
     const sharing=fn=>run(()=>inside(fn),look=>met?.look===look?met.who:null);
-    const share=source=>sharing(async()=>{
+    const share=source=>sharing(async goal=>{
       const requested=original.checked, expected=offer;
       const found=await source();
       if(!found) return;
-      if(!requested) return shareVisible(found);
+      if(!requested) return shareVisible(found,goal);
       const upload=await prepareOriginal(found,expected);
       // Recheck consent and the complete offer after reading the file. Only passive discovery
       // swallows request errors. A failed upload check must still prompt sign-in or retry.
-      const fresh=await originalUploads().catch(error=>{
-        if(error.message==="401" && expected===offer) showOffer(null);
-        throw error;
-      });
+      let fresh, look;
+      do {
+        look=looks;
+        fresh=await originalUploads().catch(error=>{
+          if(error.message==="401" && expected===offer) showOffer(null);
+          throw error;
+        });
+      // The answer was about whoever was here before the window got the focus.
+      } while(look!==looks);
       if(!panel.open || !start.isConnected || !original.checked || expected!==offer) throw Error("noOriginal");
-      if(!fresh || fresh.subject!==expected.subject || fresh.allowed.length!==expected.allowed.length ||
+      if(!fresh || fresh.subject!==expected.subject || fresh.sitting!==expected.sitting || fresh.allowed.length!==expected.allowed.length ||
         !expected.allowed.every(ext=>fresh.allowed.includes(ext))) {
         showOffer(fresh);
         throw Error(fresh?"offerChanged":"noOriginal");
@@ -2005,7 +2106,7 @@ export function mount({loro,wasm,recovery},launch) {
       const res=await fetch("/v1/live",{...upload,credentials:"same-origin",cache:"no-store",redirect:"error"});
       if(res.status===401) showOffer(null);
       if(!res.ok) throw Error(String(res.status));
-      await join((await res.json()).id);
+      await join((await res.json()).id,undefined,undefined,goal);
     });
     title.textContent=label();
     localDownloads(app);
@@ -2023,7 +2124,7 @@ export function mount({loro,wasm,recovery},launch) {
         "تتم مشاركة نصوص المستند كله وخلاياه وأشكاله وملاحظاته. يمكن لكل من يحق له التعديل عرض سجله أيضًا.")),
       notice,
       ...globalThis.maktabLocalCopy?[action(tr("Share the open document","مشاركة المستند المفتوح"),share(current))]:[],
-      pick,...["nosos","jadawel","shara2e7","rosoom"].includes(app)?[action(tr("Start an empty one","بدء مستند فارغ"),sharing(()=>shareVisible(blank(app))))]:[],signin,companyRow=companyLogin());
+      pick,...["nosos","jadawel","shara2e7","rosoom"].includes(app)?[action(tr("Start an empty one","بدء مستند فارغ"),sharing(goal=>shareVisible(blank(app),goal)))]:[],signin,companyRow=companyLogin());
     companyRow.hidden=!!signedIn;
     discover();
     window.addEventListener("focus",discover);
@@ -2085,10 +2186,10 @@ export function mount({loro,wasm,recovery},launch) {
     show();
     title.textContent=label();
     const pass=input(tr("Passcode, if you were given one","رمز المرور إن أُعطيت واحدًا"),"password");
-    content.append(pass,action(tr("Open the shared document","فتح المستند المشترك"),run(()=>inside(async()=>{
+    content.append(pass,action(tr("Open the shared document","فتح المستند المشترك"),run(()=>inside(async goal=>{
       const {id,offered:more}=await api("/s/"+link[1],{password:pass.value});
       pass.value="";
-      await join(id);
+      await join(id,undefined,undefined,goal);
       if(more) say(more==="editor"?tr("To edit, sign in and open the link again.","للتعديل، سجّل الدخول ثم افتح الرابط من جديد."):
         tr("To comment, sign in and open the link again.","للتعليق، سجّل الدخول ثم افتح الرابط من جديد."),signin);
     }))));
@@ -2096,14 +2197,17 @@ export function mount({loro,wasm,recovery},launch) {
     show();
     title.textContent=label();
     let asker;
-    const enter=run(()=>inside(async()=>{
+    const enter=run(()=>inside(async goal=>{
       const id=invited[1], before=asker.then(({subject})=>subject);
       let store, pending=false;
       try {
         store=await previous(id);
         pending=await store?.hasPending();
       } catch { /* Unavailable storage must not hide the room's access response. */ }
-      const recoverLogin=()=>say(tr("Sign in to recover your edits","سجّل الدخول لاسترداد تعديلاتك"),signin);
+      const recoverLogin=()=>{
+        if(opened>goal.n) throw superseded();
+        say(tr("Sign in to recover your edits","سجّل الدخول لاسترداد تعديلاتك"),signin);
+      };
       // The room also returns 403 for anonymous requests. Check for an expired cookie first.
       let info;
       try {
@@ -2122,7 +2226,7 @@ export function mount({loro,wasm,recovery},launch) {
         throw error;
       }
       finally { store?.close(); }
-      await join(id,info,before);
+      await join(id,info,before,goal);
     }),()=>asker=signedAs());
     content.append(action(tr("Try again","إعادة المحاولة"),enter));
     enter();
