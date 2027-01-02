@@ -25,7 +25,7 @@ use maktab_protocol::web::scene::{
 };
 use maktab_protocol::web::sheet::{
     CellDetail, CellRef, ColId, GridEdge, GridHit, GridNavDirection, GridPatch, GridViewport,
-    RowId, SheetId, SheetReply, SheetRequest, WorkbookSummary,
+    RowId, SheetId, SheetRange, SheetReply, SheetRequest, WorkbookSummary,
 };
 use maktab_protocol::web::studio::{StudioAsk, StudioView};
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
@@ -139,6 +139,10 @@ pub trait EngineSession {
         _x_px: i32,
         _y_px: i32,
     ) -> Result<GridHit, WebErrorCode> {
+        Err(WebErrorCode::Unsupported)
+    }
+
+    fn sheet_clipboard(&mut self, _source: SheetRange, _cut: bool) -> Result<String, WebErrorCode> {
         Err(WebErrorCode::Unsupported)
     }
 
@@ -1023,6 +1027,14 @@ impl<E: EngineSession> Dispatcher<E> {
                 .document
                 .sheet_hit_test(&viewport, x_px, y_px)
                 .map(|hit| (Reply::Sheet(SheetReply::Hit(hit)), Payload::None)),
+            SheetRequest::Clipboard { source, cut } => {
+                if head.rev != self.rev {
+                    return Err(WebErrorCode::Conflict);
+                }
+                self.document
+                    .sheet_clipboard(source, cut)
+                    .map(|text| (Reply::Sheet(SheetReply::Clipboard(text)), Payload::None))
+            }
             SheetRequest::CellDetail { at } => self
                 .document
                 .sheet_cell_detail(at)

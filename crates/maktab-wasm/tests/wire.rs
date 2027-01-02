@@ -1004,6 +1004,41 @@ fn every_truncation_and_any_trailing_byte_is_rejected() {
     }
 }
 
+// One-based wire order, independent of the codec so reordering breaks the test.
+const FAILURE_CODES: &[WebErrorCode] = &[
+    WebErrorCode::BadVersion,
+    WebErrorCode::BadFrame,
+    WebErrorCode::CorruptPack,
+    WebErrorCode::MissingFont,
+    WebErrorCode::Unsupported,
+    WebErrorCode::Limit,
+    WebErrorCode::Permission,
+    WebErrorCode::Conflict,
+    WebErrorCode::UnsafeExport,
+    WebErrorCode::Trap,
+    WebErrorCode::TimedOut,
+    WebErrorCode::Cancelled,
+    WebErrorCode::MergeSize,
+    WebErrorCode::Unchanged,
+    WebErrorCode::InputSpill,
+    WebErrorCode::MoveResults,
+    WebErrorCode::ResultsUnclear,
+    WebErrorCode::MoveHeader,
+];
+
+#[test]
+fn failure_codes_keep_their_wire_tags() {
+    for (index, &code) in FAILURE_CODES.iter().enumerate() {
+        let tag = u8::try_from(index + 1).unwrap();
+        for retryable in [false, true] {
+            let bytes = golden(&[0x0A, tag, u8::from(retryable)]);
+            let reply = envelope(Reply::Failed { code, retryable });
+            assert_eq!(reply.encode().unwrap(), bytes, "{code:?}");
+            assert_eq!(Envelope::<Reply>::decode(&bytes).unwrap(), reply);
+        }
+    }
+}
+
 #[test]
 fn invalid_versions_tags_enums_and_lengths_are_rejected() {
     let close = envelope(Request::Close).encode().unwrap();
@@ -1042,10 +1077,14 @@ fn invalid_versions_tags_enums_and_lengths_are_rejected() {
     let mut pack = envelope(Reply::NeedPack(PackId::Base)).encode().unwrap();
     pack[ENVELOPE_LEN + 1] = 7;
     assert!(Envelope::<Reply>::decode(&pack).is_err());
-    let mut code = golden(&[0x0A, 15, 0]);
-    assert!(Envelope::<Reply>::decode(&code).is_err());
-    code[ENVELOPE_LEN + 1] = 0;
-    assert!(Envelope::<Reply>::decode(&code).is_err());
+    let first_unknown = u8::try_from(FAILURE_CODES.len() + 1).unwrap();
+    for tag in std::iter::once(0).chain(first_unknown..=u8::MAX) {
+        assert_eq!(
+            Envelope::<Reply>::decode(&golden(&[0x0A, tag, 0])),
+            Err(WebErrorCode::BadFrame),
+            "failure code {tag}"
+        );
+    }
 
     // A declared text length beyond the buffer, and one beyond the inline limit.
     let mut apply = envelope(Request::Apply(text_op(1, 0, 0, "abc")))

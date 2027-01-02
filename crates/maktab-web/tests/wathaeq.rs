@@ -237,6 +237,7 @@ impl PdfRig {
                     | HostAction::SheetGrid(_)
                     | HostAction::SheetHit { .. }
                     | HostAction::SheetCell(_)
+                    | HostAction::SheetClipboard(..)
                     | HostAction::SheetEdge(_)
                     | HostAction::SheetNavFailed { .. }
                     | HostAction::SheetConflict

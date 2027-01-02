@@ -246,18 +246,37 @@ export function alikeOrder(wasm) {
   return order;
 }
 
-/** The module with functions that look alike side by side, if that makes it smaller. */
-export function sortFunctions(wasm, warn = console.warn) {
-  if (!bodiesOf(wasm).length) return wasm;
-  const order = alikeOrder(wasm);
+function checkedOrder(wasm, order) {
   const out = reorder(wasm, order);
   const back = [];
   order.forEach((old, index) => (back[old] = index));
   if (!reorder(out, back).equals(wasm)) throw Error("The old order does not give the old module");
+  return out;
+}
+
+/** Keep wasm-opt's short indices for frequent calls, grouping the rest by similarity. */
+export function shortCallOrder(wasm, order) {
+  const imports = WebAssembly.Module.imports(new WebAssembly.Module(wasm));
+  const slots = 128 - imports.filter(entry => entry.kind === "function").length;
+  if (slots <= 0 || slots >= order.length) return null;
+  const prefix = Array.from({ length: slots }, (_, index) => index);
+  return prefix.concat(order.filter(old => old >= slots));
+}
+
+/** The module with functions that look alike side by side, if that makes it smaller. */
+export function sortFunctions(wasm, warn = console.warn, keepShortCalls = false) {
+  if (!bodiesOf(wasm).length) return wasm;
   const packed = bytes => gzipSync(bytes, { level: 9 }).length;
-  if (packed(out) < packed(wasm)) return out;
-  warn("Warning: function sorting gave no gain in gzip size. Keeping the original launcher.");
-  return wasm;
+  const order = alikeOrder(wasm);
+  const sorted = checkedOrder(wasm, order);
+  let best = packed(sorted) < packed(wasm) ? sorted : wasm;
+  const short = keepShortCalls && shortCallOrder(wasm, order);
+  if (short) {
+    const candidate = checkedOrder(wasm, short);
+    if (packed(candidate) < packed(best)) best = candidate;
+  }
+  if (best === wasm) warn("Warning: function sorting gave no gain in gzip size. Keeping the original module.");
+  return best;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

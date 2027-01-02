@@ -1687,17 +1687,74 @@ fn a_refused_fill_names_the_merged_cells_in_both_languages() {
     let en = LocaleStrings::load(Locale::En);
     let ar = LocaleStrings::load(Locale::Ar);
     for (strings, words) in [(&en, "merged cells"), (&ar, "الخلايا المدمجة")] {
-        let shown = sheet_edit_refusal(strings, WebErrorCode::MergeSize);
+        let shown = sheet_edit_refusal(strings, WebErrorCode::MergeSize, None);
         assert!(shown.contains(words), "{shown}");
         assert_ne!(shown, strings.save_failed);
         assert_eq!(
-            sheet_edit_refusal(strings, WebErrorCode::Permission),
+            sheet_edit_refusal(strings, WebErrorCode::Permission, None),
             strings.sheet_protected_edit_refused
         );
         assert_eq!(
-            sheet_edit_refusal(strings, WebErrorCode::Trap),
+            sheet_edit_refusal(strings, WebErrorCode::Trap, None),
             strings.save_failed
         );
+    }
+}
+
+#[test]
+fn specific_refusals_take_priority_over_generic_clipboard_messages() {
+    use maktab_protocol::web::sheet::SheetRange;
+    let at = CellRef::new(1, 1, 2);
+    let date = CivilDate::new(2026, 6, 15).unwrap();
+    let moving = GridEdit::MoveRange {
+        source: SheetRange {
+            sheet: SheetId(1),
+            range: GridRange::spanning((0, 0), (0, 0)),
+        },
+        at,
+        before: [3; 32],
+        date,
+    };
+    let paste = GridEdit::Paste {
+        at,
+        text: "50".into(),
+        date,
+    };
+    for (locale, change, select, unchanged) in [
+        (
+            Locale::En,
+            "Change that formula",
+            "all of its results",
+            "Nothing was changed",
+        ),
+        (Locale::Ar, "غيّر تلك الصيغة", "وكل نتائجها", "لم يتغيّر شيء"),
+    ] {
+        let s = LocaleStrings::load(locale);
+        let message = |code, edit| sheet_edit_refusal(&s, code, Some(edit));
+        let (merge, headers) = match locale {
+            Locale::En => ("split a merged cell", "filter headers"),
+            Locale::Ar => ("تقسيم خلية مدمجة", "عناوين الجدول أو التصفية"),
+        };
+        assert!(message(WebErrorCode::MergeSize, &moving).contains(merge));
+        assert!(message(WebErrorCode::MoveHeader, &moving).contains(headers));
+        assert_eq!(
+            message(WebErrorCode::MergeSize, &paste),
+            s.sheet_paste_refused
+        );
+        assert_eq!(
+            message(WebErrorCode::Permission, &moving),
+            s.sheet_clipboard_failed
+        );
+        assert!(message(WebErrorCode::MoveResults, &moving).contains(select));
+        for edit in [&moving, &paste] {
+            assert!(message(WebErrorCode::InputSpill, edit).contains(change));
+            assert!(message(WebErrorCode::ResultsUnclear, edit).contains(unchanged));
+        }
+        assert_eq!(
+            message(WebErrorCode::Limit, &moving),
+            s.sheet_clipboard_failed
+        );
+        assert_eq!(message(WebErrorCode::Limit, &paste), s.sheet_paste_refused);
     }
 }
 
@@ -2678,4 +2735,86 @@ fn jadawel_surface_geometry_clamps_dpr_and_scales_uniformly_under_surface_cap() 
     let aspect_css = 3000.0 / 2000.0;
     let aspect_px = f64::from(w2) / f64::from(h2);
     assert!((aspect_css - aspect_px).abs() < 0.01);
+}
+
+#[test]
+fn clipboard_reads_wait_for_edits_and_navigation_and_cancel_on_refusal() {
+    use SheetEffect::{Copy, Held, Sync};
+    let mut k = Keyboard::at(0, 0, false);
+    k.send(SheetInput::Paste("a\tb".into()));
+    assert_eq!(k.send(SheetInput::Copy(1)), [Held]);
+    assert_eq!(k.acked(), [Sync]);
+    assert_eq!(k.show("a", None), [Copy(1)]);
+    let source = k.grid.clipboard_source().unwrap();
+    assert_eq!(source.range, GridRange::spanning((0, 0), (0, 1)));
+
+    let ask = k.ask(SheetKey::ctrl("ArrowDown"));
+    assert_eq!(k.send(SheetInput::Copy(2)), [Held]);
+    assert!(k.grid.clipboard_source().is_none());
+    assert!(k.answer(ask, 7, 0).is_empty());
+    assert_eq!(k.show("", None), [Copy(2)]);
+    assert_eq!(k.grid.clipboard_source().unwrap().range.start_row, 7);
+
+    assert!(k.grid.move_cut(source, [0; 32], k.date).is_empty());
+    let out = k.grid.move_cut(source, [3; 32], k.date);
+    let [SheetEffect::Apply(edit @ GridEdit::MoveRange { .. }), Sync] = out.as_slice() else {
+        panic!("expected a single move")
+    };
+    assert!(k.grid.move_cut(source, [3; 32], k.date).is_empty());
+    assert_eq!(k.send(SheetInput::Copy(3)), [Held]);
+    k.grid.on_refused(vec![edit.clone()]);
+    assert_eq!(k.acked(), [Sync]);
+    assert!(k.show("", None).is_empty());
+    assert!(!k.grid.is_waiting());
+}
+
+#[test]
+fn a_stopped_worker_discards_the_undo_queued_behind_a_lost_move() {
+    use maktab_web::supervisor::EngineStatus;
+    let mut k = Keyboard::at(0, 0, false);
+    k.send(SheetInput::Paste("prior\tb".into()));
+    k.acked();
+    k.show("prior", None);
+    let source = k.grid.clipboard_source().unwrap();
+    k.grid.select_cell(5, 0, false);
+    k.show("", None);
+    let effects = k.grid.move_cut(source, [3; 32], k.date);
+    assert!(matches!(
+        effects.first(),
+        Some(SheetEffect::Apply(GridEdit::MoveRange { .. }))
+    ));
+    assert_eq!(k.press(SheetKey::ctrl("z")), [SheetEffect::Held]);
+
+    // Follow the host's ordering: status notification, empty edit queue, then Retry.
+    let stopped = EngineStatus::Stopped(WebErrorCode::Trap);
+    if stopped.invalidates_sheet() {
+        k.grid.on_worker_restarted();
+    }
+    k.grid.set_edit_state(&mut k.formula, false, true);
+    assert!(!k.grid.moving());
+    assert!(!k.grid.is_waiting());
+    k.grid.on_worker_restarted();
+    k.grid.set_edit_state(&mut k.formula, false, false);
+    assert!(k.show("", None).is_empty());
+    // Only a fresh Undo may reach the earlier acknowledged edit.
+    assert!(k
+        .press(SheetKey::ctrl("z"))
+        .contains(&SheetEffect::Apply(GridEdit::Undo)));
+}
+
+#[test]
+fn a_later_selection_or_expired_clipboard_gesture_cancels_a_waiting_read() {
+    for expired in [false, true] {
+        let mut k = Keyboard::at(0, 0, false);
+        let ask = k.ask(SheetKey::ctrl("ArrowDown"));
+        assert_eq!(k.send(SheetInput::Copy(4)), [SheetEffect::Held]);
+        if expired {
+            k.grid.cancel_copy(4);
+        } else {
+            k.press(SheetKey::new("ArrowDown"));
+        }
+        let mut out = k.answer(ask, 7, 0);
+        out.extend(k.show("", None));
+        assert!(!out.contains(&SheetEffect::Copy(4)));
+    }
 }

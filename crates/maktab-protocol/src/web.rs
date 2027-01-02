@@ -284,6 +284,14 @@ pub enum WebErrorCode {
     MergeSize,
     /// The edit would leave the document as it is, so it was not made.
     Unchanged,
+    /// A formula could reclaim the destination on recalculation.
+    InputSpill,
+    /// A cut must include the formula and all its results.
+    MoveResults,
+    /// The engine cannot safely distinguish formula results from other cells.
+    ResultsUnclear,
+    /// A move would disturb a table or filter header, totals row or whole table.
+    MoveHeader,
 }
 
 impl WebErrorCode {
@@ -303,6 +311,10 @@ impl WebErrorCode {
             Self::Cancelled => "cancelled",
             Self::MergeSize => "merge_size",
             Self::Unchanged => "unchanged",
+            Self::InputSpill => "input_spill",
+            Self::MoveResults => "move_results",
+            Self::ResultsUnclear => "results_unclear",
+            Self::MoveHeader => "move_header",
         }
     }
 }

@@ -530,6 +530,65 @@ pub fn paste_range(at: CellRef, text: &str) -> Result<GridRange, WebErrorCode> {
     Ok(range)
 }
 
+/// A bounded, inclusive source for a clipboard read or a workbook move.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SheetRange {
+    pub sheet: SheetId,
+    pub range: GridRange,
+}
+
+impl SheetRange {
+    pub fn is_valid(self) -> bool {
+        let r = self.range;
+        (1..=MAX_SHEETS_SUMMARY as u32).contains(&self.sheet.0)
+            && r.start_row <= r.end_row
+            && r.end_row < MAX_GRID_ROWS
+            && r.start_col <= r.end_col
+            && r.end_col < MAX_GRID_COLS
+            && u64::from(r.end_row - r.start_row + 1) * u64::from(r.end_col - r.start_col + 1)
+                <= MAX_PASTED_CELLS as u64
+    }
+
+    pub fn destination(self, at: CellRef) -> Option<Self> {
+        if !self.is_valid() {
+            return None;
+        }
+        let range = GridRange {
+            start_row: at.row.0,
+            start_col: at.col.0,
+            end_row: at
+                .row
+                .0
+                .checked_add(self.range.end_row - self.range.start_row)?,
+            end_col: at
+                .col
+                .0
+                .checked_add(self.range.end_col - self.range.start_col)?,
+        };
+        let dest = Self {
+            sheet: at.sheet,
+            range,
+        };
+        dest.is_valid().then_some(dest)
+    }
+
+    fn write(self, w: &mut Writer) {
+        w.u32(self.sheet.0);
+        self.range.write(w);
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, WebErrorCode> {
+        let source = Self {
+            sheet: SheetId(r.u32()?),
+            range: GridRange::read(r)?,
+        };
+        source
+            .is_valid()
+            .then_some(source)
+            .ok_or(WebErrorCode::Limit)
+    }
+}
+
 /// Journaled spreadsheet mutations carried in [`super::frame::Command::Grid`] (wire tag `7`).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum GridEdit {
@@ -543,6 +602,13 @@ pub enum GridEdit {
     Paste {
         at: CellRef,
         text: String,
+        date: CivilDate,
+    },
+    /// Move the original cells, never reconstructed clipboard values.
+    MoveRange {
+        source: SheetRange,
+        at: CellRef,
+        before: [u8; 32],
         date: CivilDate,
     },
     /// Explicitly recalculate all formulas in the workbook on the carried civil date.
@@ -581,6 +647,9 @@ impl GridEdit {
                 raw.len() <= MAX_FORMULA_INPUT_BYTES && date.is_valid()
             }
             Self::Paste { at, text, date } => date.is_valid() && paste_range(*at, text).is_ok(),
+            Self::MoveRange {
+                source, at, date, ..
+            } => date.is_valid() && source.destination(*at).is_some(),
             Self::Recalculate { date } => date.is_valid(),
             Self::Undo => true,
             Self::Redo { date } => date.is_none_or(CivilDate::is_valid),
@@ -600,6 +669,18 @@ impl GridEdit {
                 w.u8(7);
                 at.write(w);
                 w.str(text);
+                date.write(w);
+            }
+            Self::MoveRange {
+                source,
+                at,
+                before,
+                date,
+            } => {
+                w.u8(8);
+                source.write(w);
+                at.write(w);
+                w.raw(before);
                 date.write(w);
             }
             Self::Recalculate { date } => {
@@ -664,6 +745,17 @@ impl GridEdit {
                 let date = CivilDate::read(r)?;
                 paste_range(at, &text)?;
                 Self::Paste { at, text, date }
+            }
+            8 => {
+                let source = SheetRange::read(r)?;
+                let at = CellRef::read(r)?;
+                source.destination(at).ok_or(WebErrorCode::Limit)?;
+                Self::MoveRange {
+                    source,
+                    at,
+                    before: r.array()?,
+                    date: CivilDate::read(r)?,
+                }
             }
             2 => Self::Recalculate {
                 date: CivilDate::read(r)?,
@@ -795,6 +887,8 @@ pub enum SheetRequest {
     },
     /// Query raw input, display text, merge span and protection status for one cell.
     CellDetail { at: CellRef },
+    /// Complete formatted values only, in logical order. Never a truncated viewport.
+    Clipboard { source: SheetRange, cut: bool },
     /// Explicitly export a single sheet as delimited text (CSV/TSV) with formula neutralization.
     ExportDelimited { sheet: SheetId, delimiter: u8 },
     /// Find the Excel data-region edge over the entire sheet (`Ctrl+Arrow` / `End+Arrow` /
@@ -843,6 +937,11 @@ impl SheetRequest {
             Self::CellDetail { at } => {
                 w.u8(4);
                 at.write(w);
+            }
+            Self::Clipboard { source, cut } => {
+                w.u8(8);
+                source.write(w);
+                w.bool(*cut);
             }
             Self::ExportDelimited { sheet, delimiter } => {
                 w.u8(5);
@@ -910,6 +1009,10 @@ impl SheetRequest {
                 }
                 Self::ExportDelimited { sheet, delimiter }
             }
+            8 => Self::Clipboard {
+                source: SheetRange::read(r)?,
+                cut: r.bool()?,
+            },
             6 => Self::FindEdge {
                 sheet: SheetId(r.u32()?),
                 from_row: RowId(r.u32()?),
@@ -1491,6 +1594,7 @@ pub enum SheetReply {
     Hit(GridHit),
     Cell(CellDetail),
     Edge(GridEdge),
+    Clipboard(String),
 }
 
 impl SheetReply {
@@ -1512,6 +1616,10 @@ impl SheetReply {
                 w.u8(4);
                 cell.write(w);
             }
+            Self::Clipboard(text) => {
+                w.u8(6);
+                w.str(text);
+            }
             Self::Edge(edge) => {
                 w.u8(5);
                 edge.write(w);
@@ -1526,6 +1634,7 @@ impl SheetReply {
             3 => Self::Hit(GridHit::read(r)?),
             4 => Self::Cell(CellDetail::read(r)?),
             5 => Self::Edge(GridEdge::read(r)?),
+            6 => Self::Clipboard(r.string(MAX_COMMAND_TEXT_BYTES)?),
             _ => return Err(WebErrorCode::BadFrame),
         })
     }
@@ -1561,6 +1670,74 @@ mod paste_tests {
             paste_range(CellRef::new(1, 3, 5), "a\t\nb").unwrap(),
             GridRange::spanning((3, 5), (4, 6))
         );
+    }
+
+    #[test]
+    fn clipboard_bounds_apply_to_reads_replies_and_move_replay() {
+        let source = SheetRange {
+            sheet: SheetId(1),
+            range: GridRange::spanning((0, 0), (99, 999)),
+        };
+        let at = CellRef::new(1, 10, 10);
+        let mut large = source;
+        large.range.end_col += 1;
+        let mut inverted = source;
+        inverted.range.start_row = 100;
+        for (area, valid) in [
+            (source, true),
+            (large, false),
+            (inverted, false),
+            (
+                SheetRange {
+                    sheet: SheetId(0),
+                    ..source
+                },
+                false,
+            ),
+        ] {
+            let request = SheetRequest::Clipboard {
+                source: area,
+                cut: true,
+            };
+            let mut bytes = Writer::new();
+            request.write(&mut bytes);
+            let decoded = SheetRequest::read(&mut Reader::new(&bytes.0));
+            assert_eq!(decoded.is_ok(), valid);
+            if valid {
+                assert_eq!(decoded.unwrap(), request);
+            }
+        }
+        for (source, at, valid) in [
+            (source, at, true),
+            (large, at, false),
+            (source, CellRef::new(1, u32::MAX, 0), false),
+            (source, CellRef::new(1, 0, MAX_GRID_COLS - 1), false),
+        ] {
+            let edit = GridEdit::MoveRange {
+                source,
+                at,
+                before: [42; 32],
+                date: CivilDate::new(2026, 6, 15).unwrap(),
+            };
+            assert_eq!(edit.is_within_limits(), valid);
+            let op = Op {
+                id: [9; 16],
+                command: Command::Grid(edit),
+            };
+            let decoded = Op::from_bytes(&op.to_bytes());
+            assert_eq!(decoded.is_ok(), valid);
+            if valid {
+                assert_eq!(decoded.unwrap(), op);
+            }
+        }
+        for size in [MAX_COMMAND_TEXT_BYTES, MAX_COMMAND_TEXT_BYTES + 1] {
+            let mut bytes = Writer::new();
+            SheetReply::Clipboard("x".repeat(size)).write(&mut bytes);
+            assert_eq!(
+                SheetReply::read(&mut Reader::new(&bytes.0)).is_ok(),
+                size == MAX_COMMAND_TEXT_BYTES
+            );
+        }
     }
 
     #[test]

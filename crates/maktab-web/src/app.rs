@@ -88,7 +88,6 @@ use maktab_protocol::web::pdf::UnlockInput;
 use maktab_protocol::web::scene::{
     AudienceEvent, SceneFallbackReason, SceneOp, ScenePoint, SceneTarget,
 };
-use maktab_protocol::web::sheet::GridEdit;
 use maktab_protocol::web::studio::{GridArea, StudioAsk};
 use maktab_protocol::web::{
     LocalFormat, WebEngine, WebErrorCode, DEFAULT_SESSION_MEMORY_ALLOWANCE,
@@ -973,12 +972,20 @@ pub fn AppShell() -> impl IntoView {
     // The user is in another field, a dialog or a button, and stays there.
     let focus_is_elsewhere =
         move || !is_element_focused("jadawelGrid") && focused_sheet_field().is_none();
+    let clipboard = keep(crate::jadawel::clipboard::GridClipboard::new(
+        engine_host,
+        sheet_grid,
+        sheet_formula,
+        strings,
+        say_as,
+    ));
     let run_sheet_effects = keep(move |effects: Vec<SheetEffect>| {
         let mut sync = false;
         let mut queue: std::collections::VecDeque<SheetEffect> = effects.into();
         while let Some(effect) = queue.pop_front() {
             match effect {
                 SheetEffect::Held => {}
+                SheetEffect::Copy(id) => clipboard.read(id),
                 SheetEffect::Sync => sync = true,
                 SheetEffect::Ask(ask) => {
                     if !engine_host.get_value().sheet_navigate(ask) {
@@ -995,7 +1002,8 @@ pub fn AppShell() -> impl IntoView {
                 }
                 SheetEffect::Apply(edit) => {
                     if let Err(code) = engine_host.get_value().sheet_edit(edit.clone()) {
-                        let paste = matches!(edit, GridEdit::Paste { .. });
+                        let reason =
+                            strings.with_untracked(|s| sheet_edit_refusal(s, code, Some(&edit)));
                         let (pending, stalled) = engine_host.get_value().sheet_edit_state();
                         let room = engine_host.get_value().sheet_edit_room();
                         // Subtract Apply effects still sitting in this local queue so
@@ -1024,11 +1032,7 @@ pub fn AppShell() -> impl IntoView {
                         announce_error(strings.with_untracked(|s| {
                             format!(
                                 "{} {}",
-                                if paste {
-                                    s.sheet_paste_refused.clone()
-                                } else {
-                                    sheet_edit_refusal(s, code)
-                                },
+                                reason,
                                 sheet_dropped(s, locale.get_untracked(), dropped)
                             )
                             .trim_end()
@@ -1203,6 +1207,7 @@ pub fn AppShell() -> impl IntoView {
         show_sheet_draft(true);
     };
     let sheet_view_actions = SheetViewActions {
+        clipboard,
         input: StoredValue::new_local(Box::new(sheet_input)),
         sync_viewport: StoredValue::new_local(Box::new(sync_sheet_viewport)),
         settle: StoredValue::new_local(Box::new(settle_sheet)),
@@ -1261,6 +1266,7 @@ pub fn AppShell() -> impl IntoView {
                 sheet_grid.update(|g| g.on_click_answer(id, cell));
                 settle_sheet();
             }
+            SheetHostEvent::Clipboard(id, text) => clipboard.answer(id, text),
             SheetHostEvent::Cell(detail) => {
                 sheet_grid.with_untracked(|g| {
                     if g.active_cell() == detail.at {
@@ -1294,18 +1300,15 @@ pub fn AppShell() -> impl IntoView {
             }
             SheetHostEvent::EditRejected(code) => {
                 let refused = engine_host.get_value().take_refused_sheet_edits();
-                let paste = matches!(refused.first(), Some(GridEdit::Paste { .. }));
+                let reason =
+                    strings.with_untracked(|s| sheet_edit_refusal(s, code, refused.first()));
                 let dropped = sheet_grid
                     .try_update(|g| g.on_refused(refused))
                     .unwrap_or_default();
                 announce_error(strings.with_untracked(|s| {
                     format!(
                         "{} {}",
-                        if paste {
-                            s.sheet_paste_refused.clone()
-                        } else {
-                            sheet_edit_refusal(s, code)
-                        },
+                        reason,
                         sheet_dropped(s, locale.get_untracked(), dropped)
                     )
                     .trim_end()
@@ -1338,10 +1341,12 @@ pub fn AppShell() -> impl IntoView {
                 announce_error(strings.with_untracked(|s| sheet_save_refusal(s, code)));
             }
             SheetHostEvent::Conflict => {
+                clipboard.reset();
                 sheet_grid.update(|g| g.recovery_conflict = true);
                 say(|s| &s.sheet_conflict_banner);
             }
             SheetHostEvent::WorkerRestarted => {
+                clipboard.reset();
                 // An open draft stays open: it was never sent, so nothing is replayed.
                 sheet_grid.update(JadawelGridState::on_worker_restarted);
             }
@@ -2541,6 +2546,7 @@ pub fn AppShell() -> impl IntoView {
                     pdf_page_input.set(String::new());
                     pdf_page_live.set(String::new());
                     scrub_pdf_unlock_value();
+                    clipboard.reset();
                     sheet_grid.update(JadawelGridState::reset);
                     sheet_formula.update(FormulaBarState::reset);
                     sheet_name_input.set(String::from("A1"));
@@ -2638,6 +2644,7 @@ pub fn AppShell() -> impl IntoView {
                     pdf_search.update(WathaeqSearchState::clear);
                     pdf_semantics.update(PdfSemanticsStore::clear);
                     scrub_pdf_unlock_value();
+                    clipboard.reset();
                     sheet_grid.update(JadawelGridState::reset);
                     sheet_formula.update(FormulaBarState::reset);
                     rosoom_state.update(RosoomEditorState::reset);

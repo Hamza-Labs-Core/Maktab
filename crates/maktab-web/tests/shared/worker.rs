@@ -335,6 +335,7 @@ impl Rig {
                 | HostAction::SheetGrid(_)
                 | HostAction::SheetHit { .. }
                 | HostAction::SheetCell(_)
+                | HostAction::SheetClipboard(..)
                 | HostAction::SheetEdge(_)
                 | HostAction::SheetConflict
                 | HostAction::SceneDiagram(_)

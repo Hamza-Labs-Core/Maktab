@@ -1201,6 +1201,67 @@ fn op(id: u8, text: &str) -> maktab_protocol::web::frame::Op {
 }
 
 #[test]
+fn only_acknowledged_moves_survive_a_worker_restart() {
+    use maktab_protocol::web::sheet::{
+        CellRef, CivilDate, GridEdit, GridRange, SheetId, SheetRange,
+    };
+    let command = Command::Grid(GridEdit::MoveRange {
+        source: SheetRange {
+            sheet: SheetId(1),
+            range: GridRange::spanning((0, 0), (1, 1)),
+        },
+        at: CellRef::new(1, 5, 0),
+        before: [9; 32],
+        date: CivilDate::new(2026, 6, 15).unwrap(),
+    });
+    for acknowledged in [true, false] {
+        let mut rig = Rig::new(WebEngine::Jadawel);
+        let actions = rig.sup.start(DocSource::Blank { rtl: true });
+        rig.run(actions);
+        rig.hold = !acknowledged;
+        rig.edit(command.clone());
+        rig.hold = false;
+        rig.held.clear();
+        rig.fault(Fault::WorkerError);
+        assert_eq!(rig.sup.stage(), Stage::Ready);
+        assert_eq!(rig.sup.rev(), u32::from(acknowledged));
+        assert_eq!(rig.dispatcher().rev(), rig.sup.rev());
+        assert!(rig.sup.drafts().is_empty());
+        assert_eq!(rig.sup.journal().len(), usize::from(acknowledged));
+    }
+
+    // Use up automatic recovery, then lose the move acknowledgement. Retry must
+    // replay just the earlier edit, with no move left for a later draft retry.
+    let mut rig = Rig::new(WebEngine::Jadawel);
+    let actions = rig.sup.start(DocSource::Blank { rtl: true });
+    rig.run(actions);
+    let prior = Command::Grid(GridEdit::SetInput {
+        at: CellRef::new(1, 0, 0),
+        raw: "prior".into(),
+        date: CivilDate::new(2026, 6, 15).unwrap(),
+    });
+    rig.edit(prior.clone());
+    let fingerprint = rig.sup.fingerprint();
+    rig.fault(Fault::WorkerError);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    rig.drop_replies = true;
+    rig.edit(command);
+    assert_eq!(rig.dispatcher().rev(), 2);
+    rig.drop_replies = false;
+    rig.fault(Fault::WorkerError);
+    assert_eq!(rig.sup.status(), EngineStatus::Stopped(WebErrorCode::Trap));
+    assert!(rig.statuses.last().unwrap().invalidates_sheet());
+    assert!(rig.sup.drafts().is_empty());
+    let actions = rig.sup.retry();
+    rig.run(actions);
+    assert_eq!(rig.sup.stage(), Stage::Ready);
+    assert_eq!(rig.sup.fingerprint(), fingerprint);
+    assert_eq!(rig.dispatcher().rev(), 1);
+    assert_eq!(rig.sup.journal().len(), 1);
+    assert_eq!(rig.sup.journal().entries()[0].op.command, prior);
+}
+
+#[test]
 fn one_paste_is_reserved_retried_and_replayed_as_one_operation() {
     use maktab_protocol::web::sheet::{CellRef, CivilDate, GridEdit};
     use maktab_web::supervisor::CALC_WATCHDOG_MS;

@@ -14,7 +14,8 @@ use super::grid::{GridKeyOutcome, JadawelGridState};
 use maktab_protocol::web::frame::MAX_COMMAND_TEXT_BYTES;
 pub use maktab_protocol::web::sheet::MAX_PASTED_CELLS;
 use maktab_protocol::web::sheet::{
-    paste_cells, paste_range, CellRef, CivilDate, GridEdit, GridNavDirection, GridViewport, SheetId,
+    paste_cells, paste_range, CellRef, CivilDate, GridEdit, GridNavDirection, GridViewport,
+    SheetId, SheetRange,
 };
 use maktab_protocol::web::LocalFormat;
 use std::collections::{BTreeSet, VecDeque};
@@ -141,6 +142,8 @@ pub enum SheetInput {
     /// Text with tabs or lines, pasted on the grid: it fills a block from the active cell,
     /// one cell for each tab-separated field, as in Excel.
     Paste(String),
+    /// Place a read after all prior navigation, entries and worker acknowledgements.
+    Copy(u32),
     Save(LocalFormat),
     ExportCsv(SheetId),
     /// The save or export that was asked about, after the user agreed to leave out the
@@ -204,6 +207,7 @@ pub enum SheetEffect {
     Ask(NavRequest),
     AskClick(ClickRequest),
     Apply(GridEdit),
+    Copy(u32),
     /// Give the open cell editor the focus.
     FocusEditor,
     FocusGrid,
@@ -343,6 +347,8 @@ pub struct SheetQueue {
     clicks: u32,
     /// An edit was sent and the sheet after it is not known yet.
     edits_pending: bool,
+    /// A confirmed move has no retry draft. Suppress duplicate paste until its answer.
+    moving: bool,
     /// The edit can add or remove merged cells.
     layout_pending: bool,
     /// Edits cannot be sent: the user has to decide about earlier ones first.
@@ -451,6 +457,7 @@ impl JadawelGridState {
                 }
                 SheetInput::Sheet(_) | SheetInput::Click { .. } => true,
                 SheetInput::Paste(_) => self.can_step() && self.may_send(),
+                SheetInput::Copy(_) => self.is_known(),
                 SheetInput::Save(_) | SheetInput::ExportCsv(_) | SheetInput::Agreed(_) => {
                     self.is_known() && !self.queue.stalled
                 }
@@ -550,6 +557,12 @@ impl JadawelGridState {
                 self.run_input(input, date, &mut out);
                 return out;
             }
+        }
+        // A delayed read cannot silently switch to a newer destination.
+        if !matches!(input, SheetInput::Copy(_)) {
+            self.queue
+                .steps
+                .retain(|s| !matches!(s, Step::Input(SheetInput::Copy(_))));
         }
         if let SheetInput::Paste(text) = &input {
             if !self.may_type() || text.len() > MAX_COMMAND_TEXT_BYTES {
@@ -862,7 +875,10 @@ impl JadawelGridState {
         self.queue.edits_pending = true;
         self.queue.layout_pending |= matches!(
             edit,
-            GridEdit::FillRange { .. } | GridEdit::Undo | GridEdit::Redo { .. }
+            GridEdit::MoveRange { .. }
+                | GridEdit::FillRange { .. }
+                | GridEdit::Undo
+                | GridEdit::Redo { .. }
         );
         // Views asked for before this edit no longer describe the sheet.
         self.bump_nav_seq();
@@ -935,6 +951,7 @@ impl JadawelGridState {
                 }
             }
             SheetInput::Paste(text) => self.paste(text, date, out),
+            SheetInput::Copy(id) => out.push(SheetEffect::Copy(id)),
             SheetInput::Save(_) | SheetInput::ExportCsv(_) => {
                 if self.left_out(&input).is_empty() {
                     save_now(&input, out);
@@ -952,6 +969,74 @@ impl JadawelGridState {
             // A click is queued as its own step.
             SheetInput::Click { .. } => {}
         }
+    }
+
+    pub fn moving(&self) -> bool {
+        self.queue.moving
+    }
+
+    pub(super) fn forget_move(&mut self) {
+        if self.queue.moving {
+            self.queue.moving = false;
+            self.drop_dependent(None);
+        }
+    }
+
+    pub fn cancel_copy(&mut self, id: u32) {
+        self.queue
+            .steps
+            .retain(|s| !matches!(s, Step::Input(SheetInput::Copy(n)) if *n == id));
+    }
+
+    /// A copy may only observe a current selection with no newer input in line.
+    pub fn clipboard_source(&self) -> Option<SheetRange> {
+        if !self.is_current() || self.is_waiting() || self.recovery_conflict || self.is_truncated()
+        {
+            return None;
+        }
+        let source = SheetRange {
+            sheet: self.active_sheet,
+            range: self.patch.as_ref()?.selection,
+        };
+        source.is_valid().then_some(source)
+    }
+
+    /// A confirmed cut never waits in the input queue or becomes a delayed clear.
+    pub fn move_cut(
+        &mut self,
+        source: SheetRange,
+        before: [u8; 32],
+        date: CivilDate,
+    ) -> Vec<SheetEffect> {
+        let at = self.active_cell();
+        let Some(dest) = source.destination(at) else {
+            return Vec::new();
+        };
+        if self.clipboard_source().is_none()
+            || !self.is_editable()
+            || !self.may_send()
+            || self.patch.as_ref().is_none_or(|p| p.fingerprint != before)
+            || source == dest
+            || dest.range.end_row >= self.max_rows()
+            || dest.range.end_col >= self.max_cols()
+        {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        self.queue.moving = true;
+        self.send(
+            GridEdit::MoveRange {
+                source,
+                at,
+                before,
+                date,
+            },
+            &mut out,
+        );
+        self.select_cell(at.row.0, at.col.0, false);
+        self.select_cell(dest.range.end_row, dest.range.end_col, true);
+        out.push(SheetEffect::Sync);
+        out
     }
 
     /// Resolve the destination only after preceding jumps and edits. One paste
@@ -1069,6 +1154,7 @@ impl JadawelGridState {
             return false;
         }
         self.queue.edits_pending = false;
+        self.queue.moving = false;
         self.bump_nav_seq();
         true
     }
@@ -1108,6 +1194,7 @@ impl JadawelGridState {
         self.queue.steps.retain(|step| {
             let kind = match step {
                 Step::Input(SheetInput::Key(k) | SheetInput::Command(k)) => k.history_or_fill(),
+                Step::Input(SheetInput::Copy(_)) => return false,
                 Step::Input(input) => {
                     if let Some(format) = input.saves() {
                         // A CSV copy on the side does not make up for the file itself.
