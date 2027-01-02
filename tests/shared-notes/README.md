@@ -15,7 +15,7 @@ the room. Use disposable content only.
 ## Reproduce
 
 Use a Rust toolchain with the wasm32-unknown-unknown target, the wasm-bindgen CLI
-matching Cargo's resolution, Node 22, Playwright 1.56.1 with Chromium, Firefox
+matching Cargo's resolution, Node 22, Playwright 1.66.0 with Chromium, Firefox
 and WebKit, ws 8 and pngjs 7. From the repository root run the build commands
 through the usual build wrapper.
 
