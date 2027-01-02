@@ -324,7 +324,9 @@ function sheet(ctx) {
     name,more,drop);
   name.addEventListener("change",()=>{ if(name.value.trim()) ctx.write(model=>model.set(id,{name:name.value.trim()})); draw(); });
   draw();
-  return {root,editing:[name,more,drop],patch:draw,all:draw,
+  return {root,editing:[name,more,drop],patch:draw,all:draw,own:[where,value],
+    // The first character starts a cell over without an event, and no browser reports it as a change.
+    typed:()=>typing && value.value!==at(row,col),
     show({target,start}){ if(ctx.node(target)){ id=target; go(...cellPlace(start)); grid.focus(); } },
     boxes:(target,start)=>target===id?[grid.querySelector('[data-cell="'+cellPlace(start).join(",")+'"]')].filter(Boolean):[]};
 }
@@ -551,8 +553,18 @@ function stage(ctx) {
 
 /** The view of an application. */
 export function view(ctx) {
-  const {editing,all,...out}=({nosos:text,jadawel:sheet}[ctx.view().app]??stage)(ctx);
-  return {...out,freeze:()=>freeze(out.root),
+  const {editing,all,own=[],typed,...out}=({nosos:text,jadawel:sheet}[ctx.view().app]??stage)(ctx), {root}=out;
+  // A field of one line counts when it is left, and a word that is composed when it is complete.
+  // The fields in `own` are looked after by their view.
+  let draft=null;
+  const single=field=>field.localName==="input" && !own.includes(field);
+  root.addEventListener("compositionstart",({target})=>{ draft=target; });
+  root.addEventListener("compositionend",({target})=>{ if(!single(target)) draft=null; });
+  root.addEventListener("input",({target})=>{ if(single(target)) draft=target; });
+  for(const event of ["change","focusout"]) root.addEventListener(event,()=>{ draft=null; });
+  return {...out,freeze:()=>freeze(root),
+    /** Whether something was typed here that is not in the document yet. */
+    pending:()=>!!draft?.isConnected || !!typed?.(),
     /** What this person may do has changed. */
     role(){ for(const part of editing) part.hidden=!ctx.edits(); all(); }};
 }
