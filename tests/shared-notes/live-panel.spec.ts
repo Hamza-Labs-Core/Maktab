@@ -5321,11 +5321,12 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     }
 
     // The document is full. It is not asked for ever, and not before Dave wants it: once there is room it
-    // is put there, and not if Bob has written there since.
+    // is put there, and not if Bob has written there since. A refusal that came before the room looked
+    // names no revision, and is the same to Dave.
     for(const [row,newer] of [[8,false],[9,true]] as [number,boolean][]) {
       const {at,won,rev,arrive}=await undone(row);
       let asked=0;
-      await page.route("**/settle",route=>{ asked++; return route.fulfill({status:413,json:{error:"limit",rev:store.row.rev}}); });
+      await page.route("**/settle",route=>{ asked++; return route.fulfill({status:413,json:{error:"limit",...!newer && {rev:store.row.rev}}}); });
       await put(page,at,"=7+9");
       await t.waitFor(()=>assert.equal(store.row.rev,rev+1),{timeout:20000});
       arrive();
