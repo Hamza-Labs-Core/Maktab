@@ -6585,6 +6585,47 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(writer);
   });
 
+  for(const [lang,locks] of [["en",true],["ar",false]] as const) await t.test("what is written in an open tab while a late answer takes its right away stays if the right is back, "+(locks?"with":"without")+" locks, in "+lang,{timeout:90000},async t=>{
+    const {server,person,share,well}=await setup(t,browser);
+    const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {sockets}=server.rooms.get(id);
+    await first.close();
+    server.grant(id,"dave","editor");
+    const page=await person("dave",lang,"jadawel","#live/"+id), target=server.stored(id).list().find((n:any)=>n.kind==="sheet").id;
+    await saved(page);
+    if(!locks) await page.context().addInitScript(()=>{ Object.defineProperty(Navigator.prototype,"locks",{configurable:true,value:undefined}); });
+    await page.addInitScript(()=>{ AbortSignal.timeout=()=>new AbortController().signal; });
+    await page.reload();
+    await saved(page);
+    assert.equal(await page.evaluate(()=>!!navigator.locks),locks);
+    const sure=Promise.withResolvers<void>(), gate=Promise.withResolvers<void>();
+    await page.route("**/room",async route=>{
+      const answer=await route.fetch();
+      assert.equal((await answer.json()).role,"commenter");
+      sure.resolve();
+      await gate.promise;
+      await route.fulfill({response:answer});
+    },{times:1});
+    server.grant(id,"dave","commenter");
+    for(const end of [...sockets].filter((end:any)=>end.who==="dave")) end.ws.close(4001);
+    await sure.promise;
+    server.grant(id,"dave","editor");
+    // Nothing of this page gets to the room, so only the device has it.
+    await page.evaluate(()=>{ WebSocket.prototype.send=()=>{}; });
+    await page.locator('[data-cell="1,1"]').click();
+    await page.keyboard.type("later");
+    await page.keyboard.press("Enter");
+    await t.waitFor(async()=>assert.equal((await kept(page)).length,1),{timeout:20000});
+    gate.resolve();
+    await page.waitForTimeout(600);
+    assert.equal((await kept(page)).length,1);
+    assert.equal(server.stored(id).get(target).attrs["c:1:1"]==="later",false);
+    await page.reload();
+    await t.waitFor(()=>assert.equal(server.stored(id).get(target).attrs["c:1:1"],"later"),{timeout:20000});
+    await saved(page);
+    await t.waitFor(async()=>assert.deepEqual(await kept(page),[]),{timeout:20000});
+    await well(page);
+  });
+
   for(const lang of ["en","ar"]) await t.test("what a closed tab has left is counted when the right ends, and its comment is not lost, in "+lang,{timeout:60000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
     const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {sockets}=server.rooms.get(id);

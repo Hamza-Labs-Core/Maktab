@@ -92,7 +92,7 @@ function remains(rows,{items,owed,claims}) {
 /** What the journal is before the room is asked about a right, where it can tell. */
 const observe=journal=>journal.observe?.().catch(()=>({rows:new Set()}));
 /** Takes everything out of a journal, and gives it. What cannot be read is not known. Nothing if it stays:
-    another tab has opened the document or written since `seen`, see `observe`. */
+    another tab has opened the document, or something was written since `seen`, see `observe`. */
 async function emptied(journal,actor,options) {
   let rows;
   if(journal.drain) {
@@ -213,7 +213,8 @@ export class Session {
     } catch { return this.sealConflict("journal"); }
     return this.connect(info);
   }
-  async connect(info) {
+  /** `again` if the room has already said that the right to edit is gone, and is asked once more. */
+  async connect(info,again=false) {
     if(this.frozen) return;
     const turn=++this.turn, current=()=>!this.frozen && turn===this.turn;
     let seen;
@@ -305,6 +306,14 @@ export class Session {
       if(waiting) {
         console.debug("live.outbox.pause",{queued:this.outbox.length});
       } else if(this.journal.generation!==undefined || this.shed || this.owed.length || this.claims.size || this.refused.size || [...this.outbox,...this.withheld].some(item=>item.op || info.role==="viewer")) {
+        if(seen && !again) {
+          // That answer may have been on its way for long. This tab could be edited all the time, and the same
+          // right can hold again. Nothing can be written here any more, so the room is asked about what there
+          // is now. Nothing of it goes before that. If the right does hold, all of it goes out.
+          console.debug("live.outbox.recheck",{queued:this.outbox.length+this.withheld.length});
+          this.emit({kind:"role"});
+          return this.connect(undefined,true);
+        }
         // What the room has and is not settled ends here too. Another grant does not bring it back.
         const mine={items:[...this.outbox,...this.withheld],owed:this.owed,claims:[...this.claims.values(),...this.refused.values()]};
         console.debug("live.outbox.discard",{reason:"downgrade",queued:this.outbox.length+this.withheld.length});
