@@ -18,6 +18,8 @@
 //! Neither writes an identity table directly: every change goes through a restricted
 //! function.
 
+mod regional;
+
 use super::ledger::{
     reconcile_region, startup, IdentityLedgerEntry, IdentityLedgerSink, IdentityReconcile,
     IdentityRecorder, IdentityRestore, IdentityRevocation, RegionalBindingScope, Startup,
@@ -433,7 +435,7 @@ impl PgIdentityRevocations {
     /// the ledger is down; anything else is refused until the ledger takes it.
     pub fn revoke(&self, revocation: IdentityRevocation, now: UnixTime) -> Result<(), StoreError> {
         // A failed SQL call would still leave a durable instruction for startup.
-        // Never let the application writer append a restore-only removal.
+        // Never let the application writer append a regional removal.
         if matches!(revocation, IdentityRevocation::RegionalBinding(_)) {
             return Err(StoreError::Unavailable);
         }

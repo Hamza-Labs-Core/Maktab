@@ -291,6 +291,7 @@ fn ksa_and_ae_cannot_construct_r2_grant_issuer_or_authorizer() {
             "0906_regional_auth_bindings",
             "0907_regional_binding_restore",
             "0908_identity_restore_scope",
+            "0909_regional_removal_lock",
         ]
     );
     assert!(DRIVE_BLOB_GRANTS_MIGRATION_SQL.contains("FORCE ROW LEVEL SECURITY"));

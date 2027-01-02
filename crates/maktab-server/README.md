@@ -190,6 +190,16 @@ Before the first enrollment, verify both migration prerequisites in every region
 1. Carry the complete organization `Binding` history from every existing organization ledger into the regional ledger. Preserve entry IDs, tenant and region, timestamps, versions and enabled flags. Account for writes during cutover and verify gap-free replay from the oldest supported backup through the final write. Startup and reconciliation share one checkpoint across entry kinds. A new ledger containing only regional removals could silently skip older organization changes.
 2. Retire every server and recovery build that lacks ledger completeness and enrollment conflict checks. Once enrollments exist, exclude those builds from normal operation, failover, restore and rollback. Verify that the replacement refuses incomplete history before allowing it to serve or lift a fence.
 
+#### Exact removal for a single organization (inactive)
+
+Migration `0909_regional_removal_lock` installs a private preflight. No runtime role, including identity restore, receives execute permission. Only synthetic tests opt in. The application writer continues to refuse regional entries before append. The server has no enrollment, lookup or removal endpoint.
+
+`PgIdentityRestore::remove_regional_binding` requires the deployment tenant, the authorized original enrollment and actor IDs, and a current verified exchange for the same registered regional client. A fresh authorization can change the OIDC subject even for the same Auth user. A different subject fails closed. There is no email fallback or automatic rebinding. The operation neither changes membership nor signs out sessions.
+
+The preflight locks the restore state without advancing the checkpoint, takes a key-share lock on the identity before locking the bindings, and checks the 0908 scope. PostgreSQL needs an update privilege for key-share locking. Only the private definer receives it on `identities.created_at` and a restrictive policy rejects every update. Keep all writers, including identity provisioning and recovery, stopped throughout this offline operation. It takes table locks and scans both histories while holding them.
+
+The library requires matching single-tenant full replay and an applied marker for every existing receipt. It records the exact removal through the restore handle's ledger, then reads both histories again to confirm the one new receipt before using 0907 replay. If commit fails after append, verify the inventory and run startup replay before retrying. Only an absent enrollment with an exact applied receipt counts as a successful repeat. A new enrollment has its own ID. Keep the preflight ungranted until the prerequisites above and below are satisfied and a separate authorization workflow is reviewed.
+
 #### File history for a single organization (inactive)
 
 The Unix library `auth::ledger_files::SingleTenantBindingLedger` combines the existing `identity-revocations` files with a separate `regional-binding-removals` directory under one absolute, physical root. Only the combination provides regional replay. The binary still uses `FileIdentityLedger` and refuses regional removals. There is no enrollment or live removal path.
