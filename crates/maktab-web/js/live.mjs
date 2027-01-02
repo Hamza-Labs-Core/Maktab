@@ -163,7 +163,7 @@ export function mount({loro,wasm,recovery},launch) {
   const signin=el("a",tr("Sign in","تسجيل الدخول"));
   // In a tab of its own: this one may hold a document that is not saved.
   Object.assign(signin,{href:"/v1/live/login",target:"_blank",rel:"noopener"});
-  let session, shown, last, kept=true, marked=[], waiting, card;
+  let session, shown, last, kept=true, marked=[], waiting, card, veil=null;
 
   const say=(words,...more)=>message.replaceChildren(...words?[words]:[],...more.flatMap(part=>[" ",part]));
   const wrong=code=>tr(...WRONG[code]??["That did not work. Try again.","تعذّر إكمال الطلب. أعد المحاولة."]);
@@ -422,13 +422,41 @@ export function mount({loro,wasm,recovery},launch) {
   }
   function recover(branch) {
     const owner=session, work=workOf(owner), {branchId,entries,reason}=branch;
-    /** Nothing of it is shown, saved or deleted for anybody but its writer, each time anew. */
+    /** Nothing of it is shown, saved or deleted for anybody but its writer, each time anew. Its words
+        are there from one proof until the next that fails, or until the panel closes. `turn` is
+        another one after each of these: an answer to what was asked before it comes too late. */
+    let turn=0, blind=false;
+    const here=()=>session===owner && owner.branch===branch;
     const prove=async()=>{
-      const same=()=>{ if(session!==owner || owner.branch!==branch) throw Error("409"); };
+      const asked=turn, same=()=>{ if(!here() || asked!==turn) throw Error("409"); };
       same();
-      await owned(work);
+      try { await owned(work); }
+      catch(error){ hide(); throw error; }
       same();
+      if(branch.preview) preview.textContent=branch.preview;
     };
+    const count=tr("Unsent changes: ","تغييرات لم تُرسل: ")+entries.length;
+    const hide=()=>{
+      turn++;
+      if(!here()) return;
+      blind=true;
+      preview.textContent=count;
+      // The document shows these edits as well. It opens again with the copy.
+      if(shown) {
+        shown=null;
+        content.replaceChildren();
+      }
+      const focused=document.activeElement===save;
+      confirmCopy.remove();
+      if(save.isConnected) save.replaceWith(open);
+      if(focused) open.focus();
+    };
+    veil={hide,look:()=>prove().then(()=>{
+      if(blind) advise();
+      blind=false;
+    },({message:code})=>{
+      if(here() && code!=="409") report("error",wrong(code));
+    })};
     const region=card=el("section",null,"recovery-prompt");
     region.setAttribute("role","region");
     region.setAttribute("aria-labelledby","recovery-heading");
@@ -449,8 +477,7 @@ export function mount({loro,wasm,recovery},launch) {
     const diff=el("div",null,"recovery-diff"), preview=el("span"), marker=el("span","+","diff-marker");
     marker.setAttribute("aria-hidden","true");
     preview.dir="auto";
-    preview.textContent=tr("Unsent changes: ","تغييرات لم تُرسل: ")+entries.length;
-    if(branch.preview) prove().then(()=>{ preview.textContent=branch.preview; },()=>{});
+    preview.textContent=count;
     diff.append(marker,preview);
     const actions=el("div",null,"recovery-actions"), buttons=el("div",null,"recovery-btns");
     const meta=el("span",new Date(branch.createdAt).toLocaleString(document.documentElement.lang),"recovery-meta");
@@ -458,12 +485,15 @@ export function mount({loro,wasm,recovery},launch) {
     result.setAttribute("role","status");
     result.setAttribute("aria-live","polite");
     const report=(state,words)=>{ result.dataset.state=state; result.textContent=words; };
-    if(aside && branch.unsealed) report("warning",tr("These edits are only in this tab. Save a separate copy before closing it.","هذه التعديلات موجودة في علامة التبويب هذه فقط. احفظ نسخة مستقلة قبل إغلاقها."));
-    else if(branch.unsealed || reason==="journal") report("error",tr(...WRONG.journal));
-    else if(branch.localOnly) report("warning",tr("Kept on this device only. Save a separate copy.","حُفظت على هذا الجهاز فقط. احفظ نسخة مستقلة."));
-    else if(reason==="budget_exceeded") report("warning",tr(...WRONG.budget_exceeded));
-    else report("warning",branch.due?tr("This copy is over 30 days old. Save it now.","مرّ أكثر من ٣٠ يومًا على هذه النسخة. احفظها الآن."):
-      tr("Sign in with the same account on this device to reopen this copy.","سجّل الدخول بالحساب نفسه على هذا الجهاز لإعادة فتح هذه النسخة."));
+    const advise=()=>{
+      if(aside && branch.unsealed) report("warning",tr("These edits are only in this tab. Save a separate copy before closing it.","هذه التعديلات موجودة في علامة التبويب هذه فقط. احفظ نسخة مستقلة قبل إغلاقها."));
+      else if(branch.unsealed || reason==="journal") report("error",tr(...WRONG.journal));
+      else if(branch.localOnly) report("warning",tr("Kept on this device only. Save a separate copy.","حُفظت على هذا الجهاز فقط. احفظ نسخة مستقلة."));
+      else if(reason==="budget_exceeded") report("warning",tr(...WRONG.budget_exceeded));
+      else report("warning",branch.due?tr("This copy is over 30 days old. Save it now.","مرّ أكثر من ٣٠ يومًا على هذه النسخة. احفظها الآن."):
+        tr("Sign in with the same account on this device to reopen this copy.","سجّل الدخول بالحساب نفسه على هذا الجهاز لإعادة فتح هذه النسخة."));
+    };
+    advise();
     const offered=tr("Download offered","التنزيل متاح");
     let busy=false;
     const attempt=fn=>async()=>{
@@ -513,6 +543,7 @@ export function mount({loro,wasm,recovery},launch) {
     content.before(region);
     say();
     (shown?save:open).focus();
+    prove().catch(()=>{});
   }
   function describeRoom() {
     if(!session.role || session.frozen) return;
@@ -1043,6 +1074,9 @@ export function mount({loro,wasm,recovery},launch) {
     return info;
   }
   const workOf=({id,actor,bound,journal})=>({room:id,actor,bound,generation:journal.generation,doubt:journal.page?.doubt});
+  // Somebody may have signed in elsewhere while this window was in the background or the panel closed.
+  window.addEventListener("focus",()=>{ if(panel.open) void veil?.look(); });
+  panel.addEventListener("close",()=>veil?.hide());
   window.addEventListener("focus",async()=>{
     const room=session;
     if(room?.status!=="revoked" || !room.subject) return;
@@ -1195,9 +1229,10 @@ export function mount({loro,wasm,recovery},launch) {
   /** The way on for somebody who cannot show that the work of the open document is theirs. */
   const behind=room=>action(tr("Leave them unsent and sign out","اتركها دون إرسال وسجّل الخروج"),run(async()=>{
     if(room!==session || leaving) return;
-    const other=await foreign(room);
+    const whose=await doubt(room);
     if(room!==session || leaving) return;
-    if(!other) {
+    if(whose==="identity") return say(wrong(whose),behind(room));
+    if(!whose) {
       const why=blocked();
       if(why) return refuse(why);
     } else {
@@ -1216,13 +1251,20 @@ export function mount({loro,wasm,recovery},launch) {
     }
     await signOut();
   }));
-  const foreign=room=>owned(workOf(room)).then(()=>false,({message})=>["owner","unproven"].includes(message));
+  /** Why it is not certain that the one who is here wrote what the open document has, or nothing. */
+  const doubt=room=>owned(workOf(room)).then(()=>"",({message})=>{
+    if(room===session && room.branch) veil?.hide();
+    return message;
+  });
   /** Says so, and offers the way on. */
   async function refuse(why) {
     const room=session, more=[];
-    if(why==="copy" && room?.branch && await foreign(room)) {
+    if(why==="copy" || why==="draft") {
+      const whose=room?await doubt(room):"";
       if(room!==session) return;
-      more.push(behind(room));
+      // None of it is for this account to see, send or discard, and it can go without that.
+      if(whose==="owner") return say(wrong(whose),behind(room));
+      if(whose==="unproven") more.push(behind(room));
     }
     if(why==="unsent") {
       const ready=()=>{
@@ -1245,6 +1287,7 @@ export function mount({loro,wasm,recovery},launch) {
     }
     if(why==="draft") {
       const field=drafts().find(field=>comments.contains(field));
+      if(!field) return;
       selectTab(tabs.firstChild);
       // It has to be seen to be judged. Whether it goes with the comment stays as it was.
       if(field===change){ about(); choice.hidden=change.hidden=false; }
@@ -1483,7 +1526,14 @@ export function mount({loro,wasm,recovery},launch) {
       start.append(row);
     }).catch(()=>{});
   }
-  function open(){ if(!panel.open) panel.showModal(); if(!session && !leaving) begin(); }
+  function open() {
+    if(!panel.open) {
+      veil?.hide();
+      panel.showModal();
+      void veil?.look();
+    }
+    if(!session && !leaving) begin();
+  }
   launch.onclick=open;
   /** For who signs in with their organization: its name decides where they are sent. */
   function companyLogin() {
