@@ -5125,7 +5125,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
         return answer;
       };
     },status);
-    const visit=async()=>{ await page.goto(server.origin+"/"+lang+"/jadawel#live/"+id); await page.reload(); await saved(page); };
+    const visit=async()=>{ await anew(page,server.origin+"/"+lang+"/jadawel#live/"+id); await saved(page); };
 
     const before=await clash("3,8","=3+3","=4+4");
     for(const [status,at,his,hers] of [[0,"2,8","=1+1","=2+2"],[409,"5,8","=5+5","=6+6"]] as [number,string,string,string][]) {
@@ -5238,7 +5238,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await fields(page).first().fill("Alice wrote this");
     await same(server,id,[page]);
     const history=page.getByRole("dialog",{name:ar?"سجل الإصدارات":"Version history",exact:true});
-    const visit=async()=>{ await page.goto(server.origin+"/"+lang+"/nosos#live/"+id); await page.reload(); await saved(page); };
+    const visit=async()=>{ await anew(page,server.origin+"/"+lang+"/nosos#live/"+id); await saved(page); };
     for(const act of ["name","restore"]) {
       if(act==="restore") await visit();
       await button(page,ar?"سجل الإصدارات":"Version history").click();
