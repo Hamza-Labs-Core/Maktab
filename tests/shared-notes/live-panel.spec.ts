@@ -268,7 +268,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     const out=button(page,ar?"تسجيل الخروج":"Sign out"), retry=button(page,ar?"إعادة محاولة تسجيل الخروج":"Try to sign out again");
     let logouts=0;
     page.on("request",req=>{ if(req.url().endsWith("/v1/live/signout")) logouts++; });
-    await page.locator("#liveShare").click();
+    await begin(page);
     await button(page,ar?"بدء مستند فارغ":"Start an empty one").click();
     await saved(page);
 
@@ -489,6 +489,130 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await input.setInputFiles(file);
     await saved(page);
     assert.deepEqual(owners(),["alice","bella","carol"]);
+    await well(page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("the options follow the newest answer while an upload asks again who is here, in "+lang,{timeout:120000},async t=>{
+    const {server,person,well}=await setup(t,browser), ar=lang==="ar";
+    // Two people with one subject, each from another provider.
+    server.call("bella","alice");
+    const page=await person("alice",lang), file=fixture("Loom Yard.docx"), input=page.locator('dialog input[type="file"]');
+    const original=page.getByRole("checkbox",{name:ar?/الملف الأصلي/:/original file/i}), out=button(page,ar?"تسجيل الخروج":"Sign out"), posts:string[]=[];
+    page.on("request",req=>{ if(req.url()===server.origin+"/v1/live" && req.method()==="POST") posts.push(req.headers()["content-type"]); });
+    const said=(en:string,arabic:string)=>page.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const review=()=>said("Review the options and try again.","راجع الخيارات وأعد المحاولة.");
+    const become=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const focus=()=>page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+    const owners=()=>[...server.rooms.values()].map(({store})=>store.row.policy.owner);
+    /** From now on every answer about who is here waits in the page, in the order of the questions. */
+    const hold=()=>page.evaluate(()=>{
+      const real=globalThis.fetch, state=globalThis as any, held:any[]=state.held=[];
+      state.open=()=>{ globalThis.fetch=real; };
+      globalThis.fetch=async(...request)=>{
+        if(String(request[0])!=="/v1/live" || (request[1]?.method??"GET")!=="GET") return real(...request);
+        const turn:any={}, go=new Promise<void>(resolve=>{ turn.go=resolve; });
+        held.push(turn);
+        const {ok,status,headers,...rest}=await real(...request).then(async answer=>({ok:answer.ok,status:answer.status,headers:answer.headers,body:await answer.json()}));
+        turn.ready=true;
+        await go;
+        // Nothing is left to read, so the page is done with it before the next task.
+        return {ok,status,headers,json:async()=>({...rest.body,...turn.formats && {originalUploadFormats:turn.formats}})} as Response;
+      };
+    });
+    /** So many were asked, and the server has answered the last one. */
+    const asked=(count:number)=>page.waitForFunction(count=>{ const {held}=globalThis as any; return held.length===count && held[count-1].ready; },count);
+    const give=(index:number,formats?:string[])=>page.evaluate(async([index,formats])=>{
+      const turn=(globalThis as any).held[index as number];
+      turn.formats=formats;
+      turn.go();
+      await new Promise(done=>setTimeout(done));
+    },[index,formats] as const);
+    const open=()=>page.evaluate(()=>{ (globalThis as any).open(); });
+    const ready=async()=>{
+      await become("alice");
+      await page.goto(server.origin+"/"+lang+"/nosos?again="+Math.random());
+      await begin(page);
+      await original.check();
+      await hold();
+    };
+
+    // The upload asks, the window gets the focus, and the panel hears that all is as before. Then the
+    // upload asks again, and that answer is the newest: somebody else is here, or less is offered.
+    for(const change of ["account","formats"]) {
+      await ready();
+      const before=owners().length, sent=posts.length;
+      await input.setInputFiles(file);
+      await asked(1);
+      await focus();
+      await asked(2);
+      await give(1);
+      assert.equal(await original.isChecked(),true);
+      if(change==="account") await become("bella");
+      await give(0);
+      await asked(3);
+      await give(2,change==="formats"?["docx"]:undefined);
+      await review();
+      assert.equal(await original.isChecked(),false);
+      assert.match(await original.locator("xpath=..").innerText(),change==="formats"?/\(DOCX\)/:/[^)]$/);
+      assert.deepEqual([posts.length,owners().length],[sent,before]);
+      // The panel knows whose it will be now, without another refusal.
+      await open();
+      await input.setInputFiles(file);
+      await saved(page);
+      assert.deepEqual([posts.slice(sent),owners().slice(before)],[["application/json"],[change==="account"?"bella":"alice"]]);
+    }
+
+    // The panel itself hears that less is offered. What was agreed to was something else.
+    await ready();
+    await focus();
+    await asked(1);
+    await give(0,["docx"]);
+    assert.equal(await original.isChecked(),false);
+    assert.match(await original.locator("xpath=..").innerText(),/\(DOCX\)/);
+
+    /** The upload has asked for the last time, and after that the panel has as well. */
+    const crossed=async(first:()=>Promise<unknown>,second:string)=>{
+      await ready();
+      await focus();
+      await asked(1);
+      await input.setInputFiles(file);
+      await asked(2);
+      await focus();
+      await first();
+      await give(1);
+      await asked(3);
+      await become(second);
+      await give(0);
+      await asked(4);
+      await give(3);
+    };
+
+    // The answer about Alice is the older one. Bella is here, and what she agreed to since stays hers.
+    {
+      const before=owners().length, sent=posts.length;
+      await crossed(async()=>{},"bella");
+      await said("What you share from here on belongs to it.","ما تشاركه من الآن سيكون تابعًا له.");
+      assert.equal(await original.isChecked(),false);
+      await original.check();
+      await give(2);
+      await review();
+      assert.equal(await original.isChecked(),true);
+      assert.deepEqual([posts.length,owners().length],[sent,before]);
+      await open();
+      await input.setInputFiles(file);
+      await saved(page);
+      assert.deepEqual([posts.slice(sent),owners().slice(before)],[["application/octet-stream"],["bella"]]);
+    }
+
+    // Nobody was signed in when the upload asked, and Alice was when the panel did after it.
+    {
+      const before=owners().length, sent=posts.length;
+      await crossed(()=>page.context().clearCookies(),"alice");
+      assert.equal(await original.isChecked(),true);
+      await give(2);
+      await said("Your account was still being checked. Nothing was shared.","كان حسابك لا يزال قيد التحقق. لم تتم مشاركة أي شيء.");
+      assert.deepEqual([await original.isChecked(),await out.count(),posts.length,owners().length],[false,1,sent,before]);
+    }
     await well(page);
   });
 
@@ -5081,7 +5205,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     // Register host listeners before the panel mounts, matching the real shell.
     await attachHost(page);
 
-    await page.locator("#liveShare").click();
+    await begin(page);
     await page.locator('dialog input[type="file"]').setInputFiles(fixture("Loom Yard.docx"));
     await saved(page);
     const id=/#live\/(.*)/.exec(page.url())![1];
