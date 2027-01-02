@@ -1302,7 +1302,9 @@ for(const was of [undefined,"10"]) test("a version that is brought back stays wh
   assert.deepEqual([first.view.get(target).attrs["c:5:0"],await stands(net,target,"c:5:0")],[was,[was]]);
 });
 
-for(const later of [null,"=7"]) for(const closed of [false,true]) test("two devices of one account that take the same number put both cells right, "+(closed?"also if one of them was closed meanwhile":"while both are there")+(later?", and what was written on top goes on top of its own":""),async t=>{
+/** Two devices of one account each have to put a cell right, and take the same number for it. The `second` one has made
+    its correction, `held`, and the network holds that. The first one comes with the first of the `journals`. */
+async function colliding(t:any) {
   const net=await open("jadawel"), cells=["c:5:0","c:6:0"];
   t.after(()=>net.close());
   net.grant("bob","editor");
@@ -1328,12 +1330,28 @@ for(const later of [null,"=7"]) for(const closed of [false,true]) test("two devi
   await net.settle(()=>second.synced && second.outbox[0]?.sent);
   const held=second.outbox[0].op;
   assert.deepEqual([held.peer,net.store.row.rev,second.view.get(target).attrs[cells[1]]],[5,4,"=1"]);
-  if(later) {
+  return {net,cells,target,journals,second,held};
+}
+/** As a version has left it that did not note yet what an edit is on top of, nor in a correction what it is about. */
+function aged(journal:any) {
+  for(const [key,{on:_,...row}] of [...journal.entries] as any) {
+    const {mends,...intent}=JSON.parse(new TextDecoder().decode(row.op.intent));
+    journal.entries.set(key,mends?{...row,op:{...row.op,intent:new TextEncoder().encode(JSON.stringify(intent))}}:row);
+  }
+}
+
+for(const [later,closed,older] of [[null,false],[null,true],["=7",false],["=7",true],["=7",true,true]] as [string|null,boolean,boolean?][]) test("two devices of one account that take the same number put both cells right, "+(closed?"also if one of them was closed meanwhile":"while both are there")+(later?", and what was written on top goes on top of its own":"")+(older?", also if an older version has left it":""),async t=>{
+  const {net,cells,target,journals,second,held}=await colliding(t);
+
     second.edit((m:any)=>m.set(target,{[cells[1]]:later}));
     await net.settle(()=>!second.unsaved && second.outbox.length===2);
   }
   const revs=later?7:6;
   if(closed) second.stop();
+  if(older) {
+    assert.deepEqual([...journals[1].entries.values()].map(({on}:any)=>on),[undefined,["5:"+held.counter]]);
+    aged(journals[1]);
+  }
   second.open=(path:string,protocol:string)=>second.socketEnd=net.open("bob",path,protocol);
   const first=net.join("bob",{journal:journals[0]});
   await net.settle(()=>first.synced && !first.outbox.length && net.store.row.rev>=5);
@@ -1362,6 +1380,50 @@ for(const later of [null,"=7"]) for(const closed of [false,true]) test("two devi
   await net.settle(()=>next.status==="saved" && next.rev===revs);
   nothing(next);
   assert.equal(net.store.row.rev,revs);
+});
+
+test("an edit of an older version that was written after the correction of the other device stays on top of that one",async t=>{
+  const {net,cells,target,journals,second}=await colliding(t), writer=2**41+9;
+  second.stop();
+  const first=net.join("bob",{journal:journals[0]});
+  await net.settle(()=>first.status==="saved" && net.store.row.rev===5);
+  // Another tab of the second device had read the document by then. Both wait in one journal.
+  const tab:any=new Model(loro,{id:net.id,peer:writer,bytes:net.store.blobs.get(0)});
+  for(const {update} of net.store.entries) tab.take(new Uint8Array(update));
+  const [{counter,base,intent,update}]=tab.set(target,{[cells[1]]:"=7"});
+  await journals[1].add({op:{peer:writer,counter,base,intent,update}});
+  aged(journals[1]);
+  const last=net.join("bob",{journal:journals[1]});
+  await net.settle(()=>net.store.row.rev===7 && [first,last].every(tab=>tab.status==="saved" && tab.rev===7));
+  nothing(last);
+  const sent=net.store.entries.find((one:any)=>one.peer===writer);
+  assert.deepEqual(new Uint8Array(sent.update),update);
+  assert.ok(last.vectorOf(decodeFrame(sent.offer).body.base.vector).has("5"));
+  assert.deepEqual(await stands(net,target,...cells),["=1","=7"]);
+});
+
+test("an edit of an older version stays as a copy if nothing shows whose correction it was written on top of",async t=>{
+  const {net,cells,target,journals,second,held}=await colliding(t), alice=net.join("alice");
+  await net.settle(()=>alice.synced);
+  // That is next to either correction, and the edit is then on top of both it and the number 5.
+  alice.edit((m:any)=>m.set(target,{"c:8:0":"other"}));
+  await net.settle(()=>alice.status==="saved" && net.store.row.rev===5 && second.rev===5);
+  alice.stop();
+  second.edit((m:any)=>m.set(target,{[cells[1]]:"=7"}));
+  await net.settle(()=>!second.unsaved && second.outbox.length===2);
+  const mine=second.outbox[1].op.update;
+  second.stop();
+  aged(journals[1]);
+  const first=net.join("bob",{journal:journals[0]});
+  await net.settle(()=>first.status==="saved" && net.store.row.rev===6);
+  const {peer,counter}=net.store.entries[5];
+  assert.deepEqual([peer,counter],[5,held.counter]);
+  const last=net.join("bob",{journal:journals[1]});
+  await net.settle(()=>last.status==="conflict");
+  // Nothing of it went out, and the copy has the edit as it was written.
+  assert.deepEqual([last.reason,net.store.row.rev],["dismissed",6]);
+  assert.ok(last.branch.entries.some(({op}:any)=>op && Buffer.from(op.update).equals(Buffer.from(mine))));
+  assert.deepEqual(await stands(net,target,...cells),["=1","=2"]);
 });
 
 test("only what says that it was written on top of our own correction leaves what another device has under its number",async t=>{

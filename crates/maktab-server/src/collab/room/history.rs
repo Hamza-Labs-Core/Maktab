@@ -399,6 +399,12 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
 
     /// Whether the change that a writer began with the operation `from` is by `actor`, and has
     /// `counter` in it. Its receipt says so, which stays when the log is cut short.
+    ///
+    /// Only the web editor makes corrections, and only of its own changes. It names each change by
+    /// the operation that it begins with. The native engine names one by the operation after the
+    /// last one, which is where the next change of a web writer begins: to look there too would take
+    /// the receipt of another change for this one. So a native change is not found, and a correction
+    /// that names it is not taken.
     fn made(&self, actor: ActorId, peer: PeerId, from: i32, counter: i32) -> bool {
         let Ok(first) = u64::try_from(from) else {
             return false;

@@ -58,6 +58,8 @@ const within=(version,[peer,counter])=>(version.get(String(peer))??0)>counter;
 /** Each of these operations once. */
 const apart=(...spans)=>[...new Map(spans.map(one=>[numbers(one),one])).values()];
 const numbers=([peer,counter])=>peer+":"+counter;
+/** Whether a version has anything by a writer with a small number: see `modest`. */
+const modestIn=version=>[...version.keys()].some(peer=>Number(peer)>GENESIS_PEER && Number(peer)<MODEST);
 /** What puts a cell right says so: `mends` has whose writes it is about. The room takes it only while the cell
     has its value from one of these, and looks at that when it writes. */
 const mending=(op,mends)=>({...op,intent:encoder.encode(JSON.stringify({...JSON.parse(decoder.decode(op.intent)),mends}))});
@@ -922,6 +924,31 @@ export class Session {
       return mine===theirs;
     } catch { return false; }
   }
+  /** An older version has not noted whose edit an edit here was written on top of, if another device took the same
+      number `from`. But the edit says what the last edits of its document were. So that document is made again, once
+      with what the room has under that number and once with `own`, the edit of this device. True if only the own one
+      can have been there, false if only the other one, and null if that cannot be told. `waits` are the edits
+      of the queue, for it can be on top of those as well. */
+  whose(op,from,own,waits) {
+    const {doc}=this.model, base=this.vectorOf(op.base.vector), [peer]=from.map(String), all=doc.oplogVersion().toJSON();
+    const heads=list=>list.map(({peer,counter})=>numbers([peer,counter])).sort().join(), size=[...base].filter(([,end])=>end>0).length;
+    const fits=mine=>{
+      const version=new Map([...base].map(([by,end])=>[by,mine && by===peer?0:Math.min(end,all.get(by)??0)]).filter(([,end])=>end>0));
+      const made=doc.forkAt(doc.vvToFrontiers(new this.loro.VersionVector(version)));
+      // Something else in there is on top of what the room has.
+      if(mine && within(made.oplogVersion().toJSON(),from)) return false;
+      if(mine) made.import(mine);
+      for(const one of waits) if(within(base,this.span(one))) made.import(one.update);
+      const now=made.oplogVersion().toJSON();
+      return now.size===size && [...now].every(([by,end])=>base.get(by)===end) && heads(made.oplogFrontiers())===then;
+    };
+    let then;
+    try {
+      then=heads(this.loro.decodeFrontiers(op.base.frontier));
+      const other=fits(null), ours=own?fits(own.update):null;
+      return other===ours?null:other?ours===null?null:false:true;
+    } catch { return null; }
+  }
   meet(session,anchor) {
     if(session===this.session) return;
     if(!anchor) this.others.delete(session);
@@ -942,11 +969,12 @@ export class Session {
     if(!ops.length) return ops;
     const {peer}=this.model;
     for(const {changes} of ops) this.emit({kind:"patch",local:true,...changes});
-    // Another device can take the number of a correction that waits here. `on` says that this is on top of ours.
+    // Another device can take the number of a correction that waits here. `on` says that this is on top of ours, and
+    // is there but empty if it is on top of corrections that came from the room. Rows from before do not say it.
     const ours=this.outbox.filter(({op,mends,fresh})=>op && mends && fresh).map(({op})=>op);
     this.keep(()=>ops.map(({base,intent,update,counter,over})=>{
-      const seen=ours.length?this.vectorOf(base.vector):null, on=ours.filter(({peer,counter})=>within(seen,[peer,counter])).map(({peer,counter})=>numbers([peer,counter]));
-      return {op:{peer,counter,base,intent,update},...over && {over},...on.length && {on}};
+      const seen=this.vectorOf(base.vector), on=ours.filter(({peer,counter})=>within(seen,[peer,counter])).map(({peer,counter})=>numbers([peer,counter]));
+      return {op:{peer,counter,base,intent,update},...over && {over},...(on.length || modestIn(seen)) && {on}};
     }));
     return ops;
   }
@@ -1161,7 +1189,9 @@ export class Session {
   unclear() {
     if(!this.model) return false;
     const waits=this.outbox.filter(({op,sent})=>op && !sent);
-    if(waits.some(({over,gone,on})=>over || gone || on)) return true;
+    if(waits.some(({over,gone,on})=>over || gone || on?.length)) return true;
+    // Another device can have the number of what it is on top of. Only the journal may still know that.
+    if(waits.some(({op,on,mends,fresh})=>!fresh && !on && !mends && modestIn(this.vectorOf(op.base.vector)))) return true;
     const fresh=waits.filter(item=>!item.fresh);
     if(!this.tainted && !fresh.length) return false;
     const seen=this.model.doc.oplogVersion().toJSON(), lost=[...this.voided.values()].filter(({from:[peer,counter]})=>!this.there({peer,counter}));
@@ -1280,6 +1310,7 @@ export class Session {
     // What the room does not have: nobody else sees it.
     const aside=[...waits.filter(({item})=>!twins.has(item)).flatMap(({item,next})=>[this.span(item.op),this.span(next.op)]),...[...lost.values()].filter(out).map(({from})=>from)];
     // What the room has under the number of a twin is not ours, but what was written here on top of ours still is.
+    const tops=[], own=new Map([...twins].map(({op})=>[numbers(this.span(op)),op]));
     const under=(base,on,one)=>within(base,one.from) && (out(one) || one.twin && on.has(numbers(one.from)));
     let doc, tried=this.outbox.some(item=>item.tried && !item.sent && !twins.has(item)) || waits.some(({next})=>next.tried);
     for(const {item,next,row} of waits) {
@@ -1292,6 +1323,18 @@ export class Session {
         const [write]=all, now=model.without({target:write.id,cell:write.key},next.mends,aside);
         if(!now) left=[];
         else if(now.value!==write.value || twins.has(item)) { left=[{...write,value:now.value}]; anew=true; }
+      }
+      // Two edits under one number are never in one document. So what is on top of an edit here is on top of the same
+      // one. Where nothing shows which one that is, all of it is kept as a copy, and nothing goes out.
+      let noted=!!next.on;
+      if(!next.mends) for(const {from,twin} of lost.values()) if(twin && from[0]<MODEST && within(base,from)) {
+        const name=numbers(from), known=tops.find(one=>one.name===name && one.spans.some(span=>within(base,span)));
+        const others=[...lost.values()].some(one=>one.twin && one.from!==from && !on.has(numbers(one.from)) && within(base,one.from));
+        const ours=next.on?on.has(name):known?known.ours:others?null:this.whose(op,from,own.get(name),waits.filter(one=>!twins.has(one.item) && one.item!==item).map(({item})=>item.op));
+        if(ours===null) { console.debug("live.dismissed.unclear"); return stop("dismissed"); }
+        if(ours) on.add(name);
+        noted=true;
+        tops.push({name,ours,spans:[this.span(item.op),this.span(op)]});
       }
       for(let more=true;more;) {
         const found=[...lost.values()].filter(one=>!hits.has(one) && under(base,on,one));
@@ -1355,7 +1398,7 @@ export class Session {
       } catch { return stop("dismissed"); }
       await this.complete(fresh);
       const into=this.span(fresh.op), {tried:_,gone:dismissed,arrived:__,on:___,...rest}=row;
-      const value={...rest,op:fresh.op,...next.mends && {gone:dismissed},...rest.over && {over:rest.over.filter(one=>!gone.includes(spot(one)))},...on.size && {on:[...on]},was:[...row.was??[],key(op)]};
+      const value={...rest,op:fresh.op,...next.mends && {gone:dismissed},...rest.over && {over:rest.over.filter(one=>!gone.includes(spot(one)))},...(noted || on.size) && {on:[...on]},was:[...row.was??[],key(op)]};
       doc.import(fresh.op.update);
       seen.set(String(into[0]),into[2]);
       this.lose(lost,from,into,twins.has(item));

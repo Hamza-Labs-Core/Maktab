@@ -661,6 +661,37 @@ fn a_cell_is_put_right_only_by_who_wrote_there_and_by_the_very_change() {
 }
 
 #[test]
+fn a_change_with_the_number_of_the_native_engine_is_not_put_right_by_guessing() {
+    let mut room = room();
+    let mut bob = Writer::join(&mut room, 11, 101);
+    let mut right = Writer::visit(&mut room, 31, 11, 3);
+    let table = bob.write(node(TABLE, 0, "table"));
+    bob.send(&mut room, &table);
+    let start = clock(bob.engine.as_ref(), 101);
+    let two = bob.write(cell("c:0:0", "=2"));
+    bob.send(&mut room, &two);
+    let end = clock(bob.engine.as_ref(), 101);
+    // The engine goes by where a change ends, and the web editor by where it begins.
+    let id = |counter| mint_op_id(SCOPE.doc_id, PeerId(101), counter);
+    assert_eq!((table.op_id, two.op_id), (id(start), id(end)));
+    for batch in [&table, &two] {
+        right.engine.import(&batch.raw).unwrap();
+    }
+    let correction = right.write(cell("c:0:0", "=1"));
+    let before = room.project().unwrap();
+    // A native change never says that it puts something right.
+    let plain = serde_json::to_value(&correction.intent).unwrap();
+    assert!(plain.get("mends").is_none());
+    // The receipt with the number `end` is of this very change, and `start` of the one before.
+    for span in [[101, start, end], [101, end, end + 1], [101, 0, end]] {
+        let intent = mending(&correction, serde_json::json!([span]));
+        let answers = right.offer_as(&mut room, &correction, intent);
+        assert_outrun(&answers, &correction);
+        assert_eq!(room.project().unwrap().nodes, before.nodes, "{span:?}");
+    }
+}
+
+#[test]
 fn a_correction_that_was_taken_in_its_older_form_is_answered_as_the_same_one() {
     for cut in [false, true] {
         let Dismissed {
