@@ -74,7 +74,7 @@ async function setup(t:any,browser:Browser) {
   /** Share a file as its owner. */
   const share=async(app:string,file:string)=>{
     const page=await person("alice","en",app);
-    await page.locator("#liveShare").click();
+    await begin(page);
     await page.locator('dialog input[type="file"]').setInputFiles(file);
     await saved(page);
     const id=/#live\/(.*)/.exec(page.url())![1];
@@ -101,6 +101,11 @@ const rooms=(page:Page,mode:string,state:"held"|"pending",count:number)=>page.wa
 /** Whether the browser would ask before this page is closed. */
 const warns=(page:Page)=>page.evaluate(()=>!window.dispatchEvent(new Event("beforeunload",{cancelable:true})));
 const button=(page:Page,name:string)=>page.locator("dialog").getByRole("button",{name,exact:true});
+/** The first page of the panel, once it knows who is signed in. Before that nothing is shared. */
+async function begin(page:Page) {
+  await page.locator("#liveShare").click();
+  await page.getByRole("checkbox",{name:/original file|الملف الأصلي/i}).waitFor();
+}
 const uploadRequest=(page:Page)=>page.waitForRequest(req=>new URL(req.url()).pathname==="/v1/live" && req.method()==="POST");
 
 const tab=(page:Page,name:string)=>page.locator("aside").getByRole("tab",{name,exact:true});
@@ -231,6 +236,111 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(page);
   });
 
+  for(const lang of ["en","ar"]) await t.test("nothing is shared for an account that was not known when it began, in "+lang,{timeout:120000},async t=>{
+    const {server,person,well}=await setup(t,browser), ar=lang==="ar";
+    server.call("bella","alice");
+    const page=await person("alice",lang), file=fixture("Loom Yard.docx"), input=page.locator('dialog input[type="file"]'), posts:string[]=[];
+    page.on("request",req=>{ if(req.url()===server.origin+"/v1/live" && req.method()==="POST") posts.push(req.headers()["content-type"]); });
+    const original=page.getByRole("checkbox",{name:ar?/الملف الأصلي/:/original file/i}), empty=button(page,ar?"بدء مستند فارغ":"Start an empty one");
+    const said=(en:string,arabic:string)=>page.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const become=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const owners=()=>[...server.rooms.values()].map(({store})=>store.row.policy.owner);
+    const fresh=()=>page.goto(server.origin+"/"+lang+"/nosos?again="+Math.random());
+    const hold=()=>page.evaluate(()=>new Promise<void>(ready=>{
+      void navigator.locks.request("live-room",()=>new Promise<void>(free=>{ (globalThis as any).free=free; ready(); }));
+    }));
+    const free=()=>page.evaluate(()=>(globalThis as any).free());
+    /** What the next questions about the account get, instead of the answer of the server. */
+    const answers=(turn:(route:Route)=>Promise<unknown>)=>page.route("**/v1/live",route=>route.request().method()==="GET"?turn(route):route.fallback());
+    const asked=()=>said("Your account was still being checked. Nothing was shared.","كان حسابك لا يزال قيد التحقق. لم تتم مشاركة أي شيء.");
+    const changed=()=>said("Another account is signed in now. Nothing was shared.","سُجّل الدخول الآن بحساب آخر. لم تتم مشاركة أي شيء.");
+
+    // The browser changes hands while the tab waits for the lock between tabs. Alice has begun it,
+    // whether the panel knew that yet or not, and it is never done for the one after her.
+    for(const how of ["visible","empty"]) for(const known of [false,true]) {
+      const send=()=>how==="empty"?empty.click():input.setInputFiles(file), before=owners().length, sent=posts.length;
+      await become("alice");
+      await fresh();
+      if(known) {
+        await begin(page);
+        await hold();
+        await send();
+      } else {
+        await hold();
+        const gate=Promise.withResolvers<void>();
+        await answers(async route=>{ await gate.promise; await route.continue(); });
+        await page.locator("#liveShare").click();
+        await empty.waitFor();
+        await send();
+        gate.resolve();
+        await asked();
+        await page.unroute("**/v1/live");
+      }
+      await become("bella");
+      await free();
+      if(!known) {
+        // Long enough for an upload that had only waited for the lock.
+        await page.waitForTimeout(700);
+        assert.equal(posts.length,sent);
+        await send();
+      }
+      await changed();
+      assert.equal(owners().length,before);
+      assert.equal(await input.inputValue(),"");
+      await send();
+      await saved(page);
+      assert.deepEqual(owners().slice(before),["bella"]);
+    }
+
+    // Nobody could say who is here, neither before nor when the file was chosen. It can be chosen again.
+    await become("alice");
+    for(const status of [401,503]) {
+      const before=owners().length, sent=posts.length;
+      await fresh();
+      await answers(route=>route.fulfill({status,json:{error:"unavailable"}}));
+      await page.locator("#liveShare").click();
+      await empty.waitFor();
+      await input.setInputFiles(file);
+      await (status===401?said("Sign in, then try again.","سجّل الدخول ثم أعد المحاولة."):said("That did not work. Try again.","تعذّر إكمال الطلب. أعد المحاولة."));
+      assert.equal(await input.inputValue(),"");
+      await page.unroute("**/v1/live");
+      await input.setInputFiles(file);
+      await asked();
+      assert.equal(await input.inputValue(),"");
+      assert.deepEqual([posts.length,owners().length],[sent,before]);
+      await input.setInputFiles(file);
+      await saved(page);
+      assert.deepEqual(owners().slice(before),["alice"]);
+    }
+
+    // A server that names nobody is asked once more. Consent and formats count until after that.
+    server.older(true);
+    await fresh();
+    await begin(page);
+    const sent=posts.length, count=owners().length;
+    for(const formats of [["docx","xlsx"],[]]) {
+      await original.check();
+      const arrived=Promise.withResolvers<Route>();
+      await answers(async route=>arrived.resolve(route));
+      await input.setInputFiles(file);
+      const route=await arrived.promise;
+      if(formats.length) await original.uncheck();
+      await (formats.length?route.continue():route.fulfill({json:{subject:"alice",originalUploadFormats:formats}}));
+      await said("The original file cannot be shared here. Nothing was uploaded.","لا يمكن مشاركة الملف الأصلي هنا. لم يُرفع أي شيء.");
+      assert.equal(await input.inputValue(),"");
+      await page.unroute("**/v1/live");
+    }
+    await page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+    await original.waitFor();
+    assert.equal(await original.isChecked(),false);
+    assert.deepEqual([posts.length,owners().length],[sent,count]);
+    await original.check();
+    await input.setInputFiles(file);
+    await saved(page);
+    assert.deepEqual([posts.slice(sent),owners().slice(count)],[["application/octet-stream"],["alice"]]);
+    await well(page);
+  });
+
   await t.test("unknown, malformed and legacy capabilities leave visible sharing available",async t=>{
     const {person,well}=await setup(t,browser);
     const page=await person("alice");
@@ -311,7 +421,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     const {person,well}=await setup(t,browser);
     const page=await person("alice",lang);
     const ar=lang==="ar", names=ar?["الغرفة","الأشخاص","دعوة"]:["Room","People","Invite"];
-    await page.locator("#liveShare").click();
+    await begin(page);
     await page.locator('dialog input[type="file"]').setInputFiles(fixture("Loom Yard.docx"));
     await saved(page);
     const side=page.locator(".live-panel > aside"), tabs=side.getByRole("tablist");
@@ -391,7 +501,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       ["wathaeq","agreement-en.pdf","XFDF MD JSON"]
     ]) {
       const page=await person("alice","en",app);
-      await page.locator("#liveShare").click();
+      await begin(page);
       await allowDownloads(page);
       // The panel fixture has no compiled engines. An unchanged verified original needs no worker call.
       await page.evaluate(app=>{
@@ -2081,7 +2191,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await alice.keyboard.press("Escape");
 
     await holds(null);
-    await alice.locator("#liveShare").click();
+    await begin(alice);
     await button(alice,"Share the open document").click();
     await says("No document is open.");
     // An edit that cannot be read is not left out silently.
@@ -2413,7 +2523,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     server.companies.set("dave",{about:{...about,mfa:false},log});
     const open=async(who:string,lang="en")=>{
       const page=await person(who,lang);
-      await page.locator("#liveShare").click();
+      await begin(page);
       await button(page,lang==="ar"?"بدء مستند فارغ":"Start an empty one").click();
       await saved(page);
       return page;
@@ -2485,7 +2595,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await olga.waitForFunction(()=>(document.querySelector("#oidc-clientId") as HTMLInputElement)?.value==="old");
 
     const alice=await person("alice","ar");
-    await alice.locator("#liveShare").click();
+    await begin(alice);
     assert.equal(await button(alice,"المؤسسات").count(),0);
     await button(alice,"بدء مستند فارغ").click();
     await saved(alice);

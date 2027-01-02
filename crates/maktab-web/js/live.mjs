@@ -58,6 +58,7 @@ const WRONG={
     "تغيّر حسابك أو تغيّرت خيارات المشاركة. لم يُرفع أي شيء. راجع الخيارات وأعد المحاولة."],
   accountChanged:["Another account is signed in now. Nothing was shared. Check the account, then try again.",
     "سُجّل الدخول الآن بحساب آخر. لم تتم مشاركة أي شيء. تحقق من الحساب ثم أعد المحاولة."],
+  whose:["Your account was still being checked. Nothing was shared. Try again.","كان حسابك لا يزال قيد التحقق. لم تتم مشاركة أي شيء. أعد المحاولة."],
   unsent:["The document is not fully saved yet. Wait until it says “Saved”, then sign out.","لم يكتمل حفظ المستند بعد. انتظر حتى تظهر «تم الحفظ» ثم سجّل الخروج."],
   copy:["Save or discard your unsent edits first, then sign out.","احفظ تعديلاتك التي لم تُرسل أو تجاهلها أولًا، ثم سجّل الخروج."],
   draft:["Send or clear the comment you are writing, then sign out.","أرسل التعليق الذي تكتبه أو امسحه، ثم سجّل الخروج."],
@@ -1263,10 +1264,15 @@ export function mount({loro,wasm,recovery},launch) {
       throw error;
     });
   }
-  /** `who` began this, and it is created for nobody else. */
-  async function create(upload,who) {
+  /** `who` began this, and it is created for nobody else. `confirm` throws if what the server says
+      now, or the page, no longer allows it. Nothing may be waited for between that and the upload. */
+  async function create(upload,who,confirm) {
     // An older server takes no name. Then this is as close as it gets.
-    if(!who.name && !sameAccount(accountOf(await api("/v1/live")),who)) throw Error("accountChanged");
+    if(confirm || !who.name) {
+      const answer=await api("/v1/live");
+      if(confirm) confirm(answer);
+      else if(!sameAccount(accountOf(answer),who)) throw Error("accountChanged");
+    }
     const res=await fetch("/v1/live",{...upload,method:"POST",headers:{...upload.headers,...who.name && {"live-actor":who.name}},
       credentials:"same-origin",cache:"no-store",redirect:"error"});
     if(res.status===412) throw Error("accountChanged");
@@ -1346,13 +1352,21 @@ export function mount({loro,wasm,recovery},launch) {
       if(moved) say(tr("Another account is signed in now. What you share from here on belongs to it.","سُجّل الدخول الآن بحساب آخر. ما تشاركه من الآن سيكون تابعًا له."));
       signed(!out);
     }
-    /** Whoever is here when it begins is whom it is for, however long it takes. */
+    /** Somebody began to share before the panel knew who they are. This finds out, and no more. */
+    async function meet() {
+      const answer=await api("/v1/live"), now=accountOf(answer);
+      if(!now) throw Error("unavailable");
+      if(!start.isConnected || leaving) return;
+      owner=now;
+      showOffer(offered(answer));
+      signed(true);
+      throw Error("whose");
+    }
+    /** Whoever is known here when it begins is whom it is for, however long it takes. If nobody
+        is, the next try is a decision about the account that was found. */
     const sharing=fn=>()=>{
-      const begun=owner;
-      return run(()=>inside(async()=>{
-        const who=begun??accountOf(await api("/v1/live"));
-        if(!who) throw Error("unavailable");
-        owner??=who;
+      const who=owner;
+      return run(who?()=>inside(async()=>{
         try { return await fn(who); }
         catch(error) {
           if(error.message!=="accountChanged") throw error;
@@ -1362,41 +1376,44 @@ export function mount({loro,wasm,recovery},launch) {
           showOffer(offered(answer));
           throw error;
         }
-      }))();
+      }):meet)();
     };
-    const share=source=>sharing(async who=>{
+    const share=source=>given=>{
+      // What was agreed to when this began, and for which offer.
       const requested=original.checked, expected=offer;
-      const found=await source();
-      if(!found) return;
-      if(!requested) return shareVisible(found,who);
-      const upload=await prepareOriginal(found,expected);
-      // Recheck consent and the complete offer after reading the file. Only passive discovery
-      // swallows request errors. A failed upload check must still prompt sign-in or retry.
-      const answer=await api("/v1/live").catch(error=>{
-        if(error.message==="401" && expected===offer) showOffer(null);
-        throw error;
-      }), fresh=offered(answer), now=accountOf(answer);
-      if(!panel.open || !start.isConnected || !original.checked || expected!==offer) throw Error("noOriginal");
-      if(!fresh || !sameAccount(now,who) || fresh.allowed.length!==expected.allowed.length ||
-        !expected.allowed.every(ext=>fresh.allowed.includes(ext))) {
-        owner=now??owner;
-        showOffer(fresh);
-        throw Error(fresh?"offerChanged":"noOriginal");
-      }
-      await create(upload,who).catch(error=>{
-        if(error.message==="401") showOffer(null);
-        throw error;
-      });
-    });
+      return sharing(async who=>{
+        const found=await source(given);
+        if(!found) return;
+        if(!requested) return shareVisible(found,who);
+        const upload=await prepareOriginal(found,expected);
+        // Recheck consent and the complete offer after everything else. Only passive discovery
+        // swallows request errors. A failed upload check must still prompt sign-in or retry.
+        await create(upload,who,answer=>{
+          const fresh=offered(answer), now=accountOf(answer);
+          if(!panel.open || !start.isConnected || !original.checked || expected!==offer) throw Error("noOriginal");
+          if(!fresh || !sameAccount(now,who) || fresh.allowed.length!==expected.allowed.length ||
+            !expected.allowed.every(ext=>fresh.allowed.includes(ext))) {
+            owner=now??owner;
+            showOffer(fresh);
+            throw Error(fresh?"offerChanged":"noOriginal");
+          }
+        }).catch(error=>{
+          if(error.message==="401" && expected===offer) showOffer(null);
+          throw error;
+        });
+      })();
+    };
     title.textContent=label();
     localDownloads(app);
     file.type="file";
     file.accept=".docx,.xlsx,.pptx,.vsdx,.pdf,.csv,.tsv,.txt,.md,.odt,.ods,.odp,.odg,.svg,.drawio,.mktb,.json";
-    file.onchange=share(async()=>{
+    const shareFile=share(async chosen=>({bytes:new Uint8Array(await chosen.arrayBuffer()),ending:chosen.name.split(".").at(-1).toLowerCase()}));
+    file.onchange=()=>{
       const [chosen]=file.files;
-      file.value=""; // Selecting the same file after a refusal must fire change again.
-      return chosen && {bytes:new Uint8Array(await chosen.arrayBuffer()),ending:chosen.name.split(".").at(-1).toLowerCase()};
-    });
+      // Before anything can fail: selecting the same file after a refusal must fire change again.
+      file.value="";
+      if(chosen) return shareFile(chosen);
+    };
     pick.append(file);
     content.replaceChildren(start);
     start.append(
