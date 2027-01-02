@@ -1038,11 +1038,12 @@ fn regional_removal(enrollment_id: Uuid) -> IdentityRevocation {
 }
 
 #[test]
-fn regional_removal_has_no_serving_caller() {
+fn regional_operations_have_no_serving_caller() {
     for body in write_guard::rust_functions() {
         assert!(
-            !write_guard::references(&body.code, "remove_regional_binding"),
-            "unexpected regional writer in {}",
+            !write_guard::references(&body.code, "remove_regional_binding")
+                && !write_guard::references(&body.code, "check_regional_membership"),
+            "unexpected regional caller in {}",
             body.at
         );
     }
@@ -1303,6 +1304,302 @@ fn single_tenant_history_cannot_replay_or_lift_outside_its_scope() {
     let done = restore.reconcile(now()).unwrap();
     assert!(done.lifted && done.redone == 2 && done.signed_out == 1);
     assert_eq!(restore.checkpoint().unwrap(), Some(UnixTime(100)));
+}
+
+#[cfg(unix)]
+#[test]
+fn private_membership_checks_one_current_workspace_for_the_registered_account() {
+    use maktab_protocol::{drive::DriveScope, WorkspaceId};
+    use maktab_server::auth::ledger_files::SingleTenantBindingLedger;
+    use maktab_server::clock::{Clock, ManualClock};
+
+    struct Expiring(ManualClock);
+    impl Clock for Expiring {
+        fn now(&self) -> UnixTime {
+            let time = self.0.now();
+            self.0.advance(60);
+            time
+        }
+    }
+
+    for (region, suffix) in [
+        (HomeRegion::Us, "member_us"),
+        (HomeRegion::MeKsa, "member_ksa"),
+        (HomeRegion::Eu, "member_eu"),
+    ] {
+        let Some(db) = IdentityDb::with_fixture(suffix, |_| {}) else {
+            return;
+        };
+        let mut owner = db.superuser();
+        let scope = DriveScope {
+            tenant_id: TenantId(T),
+            workspace_id: WorkspaceId(fresh()),
+            region,
+        };
+        let qa = AuthEnvironment::Qa;
+        owner
+            .execute(
+                "UPDATE org_identity_bindings SET region=$1",
+                &[&region.as_str()],
+            )
+            .unwrap();
+        owner
+            .execute(
+                "UPDATE regional_auth_bindings SET client_id=$1",
+                &[&qa.maktab_web_client_id(region).unwrap()],
+            )
+            .unwrap();
+        owner
+            .execute("INSERT INTO organizations(tenant_id) VALUES ($1)", &[&T])
+            .unwrap();
+        owner
+            .execute(
+                "INSERT INTO workspaces(tenant_id,workspace_id,home_region,quota_bytes)
+                       VALUES ($1,$2,$3,1000)",
+                &[&T, &scope.workspace_id.0, &region.as_str()],
+            )
+            .unwrap();
+        owner
+            .execute(
+                "INSERT INTO workspace_members(tenant_id,workspace_id,principal_id,kind)
+                       VALUES ($1,$2,$3,'member')",
+                &[&T, &scope.workspace_id.0, &A],
+            )
+            .unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for name in ["identity-revocations", "regional-binding-removals"] {
+            std::fs::create_dir(root.join(name)).unwrap();
+        }
+        let ledger = Arc::new(
+            SingleTenantBindingLedger::provision(&root, region, qa, scope.tenant_id, fresh())
+                .unwrap(),
+        );
+        let at = UnixTime(support::START_TIME);
+        let clock = ManualClock::new(at);
+        let evidence = removal_evidence(region, "restore-user", "restore-subject");
+        let connection = Client::connect(&db.restore_url, NoTls).unwrap();
+        let (restore, started) =
+            PgIdentityRestore::open(region, connection, ledger.clone(), at).unwrap();
+        assert_eq!(started, Startup::Ready { redone: 0 });
+        let check = || restore.check_regional_membership(scope, 1, &evidence, &clock);
+        let denied = Err(StoreError::Unavailable);
+        assert_eq!(check(), denied);
+        // Synthetic opt-in on this database only. No table grants.
+        owner
+            .batch_execute(
+                "BEGIN;
+                 GRANT maktab_preauth TO CURRENT_USER WITH INHERIT FALSE, SET TRUE;
+                 SET LOCAL ROLE maktab_preauth;
+                 GRANT EXECUTE ON FUNCTION public.auth_matches_regional_member(
+                    uuid,uuid,text,text,text,text,text,text,bigint,bigint,uuid[])
+                    TO maktab_identity_restore;
+                 RESET ROLE;
+                 REVOKE maktab_preauth FROM CURRENT_USER GRANTED BY CURRENT_USER;
+                 COMMIT;",
+            )
+            .unwrap();
+        assert_eq!(check(), Ok(()));
+        for other in [HomeRegion::Eu, HomeRegion::Us, HomeRegion::MeKsa] {
+            if other != region {
+                // Even an identical account and subject cannot cross web clients.
+                let foreign = removal_evidence(other, "restore-user", "restore-subject");
+                assert_eq!(
+                    restore.check_regional_membership(scope, 1, &foreign, &clock),
+                    denied
+                );
+            }
+        }
+        owner
+            .batch_execute("UPDATE org_identity_bindings SET identity_mode='ksa_local_only'")
+            .unwrap();
+        assert_eq!(check(), denied);
+        if region != HomeRegion::Eu {
+            continue;
+        }
+        db.restore_backup();
+        assert_eq!(check(), Ok(()));
+        let unscoped = db
+            .restore(&Arc::new(ObjectLockedIdentityLedger::new(region)))
+            .0;
+        assert_eq!(
+            unscoped.check_regional_membership(scope, 1, &evidence, &clock),
+            denied
+        );
+        for wrong in [
+            DriveScope {
+                tenant_id: TenantId(fresh()),
+                ..scope
+            },
+            DriveScope {
+                workspace_id: WorkspaceId(fresh()),
+                ..scope
+            },
+            DriveScope {
+                region: HomeRegion::Us,
+                ..scope
+            },
+        ] {
+            assert_eq!(
+                restore.check_regional_membership(wrong, 1, &evidence, &clock),
+                denied
+            );
+        }
+        for other in [
+            removal_evidence(region, "other-user", "restore-subject"),
+            removal_evidence(region, "restore-user", "changed-subject"),
+        ] {
+            assert_eq!(
+                restore.check_regional_membership(scope, 1, &other, &clock),
+                denied
+            );
+        }
+        clock.set(at.plus(60));
+        assert_eq!(check(), denied);
+        clock.set(at);
+        assert_eq!(
+            restore.check_regional_membership(scope, 1, &evidence, &Expiring(ManualClock::new(at))),
+            denied
+        );
+        for change in [
+            "UPDATE org_identity_bindings SET enabled=false",
+            "UPDATE org_identity_bindings SET binding_ver=2",
+            "UPDATE org_identity_bindings SET environment='stage'",
+            "UPDATE org_identity_bindings SET region='us'",
+            "UPDATE regional_auth_bindings SET client_id='other'",
+            "INSERT INTO identities (id,iss,sub) VALUES (gen_random_uuid(), 'https://other.example', 'other')",
+            "INSERT INTO organization_logins (tenant_id,issuer,client_id,enabled,binding_ver)
+             SELECT tenant_id,issuer,client_id,true,1 FROM org_members CROSS JOIN regional_auth_bindings",
+            "UPDATE org_members SET status='removed'",
+            "UPDATE org_members SET status='suspended'",
+            "UPDATE org_members SET role='guest'",
+            "UPDATE org_members SET status='suspended';
+             WITH other AS (INSERT INTO identities (id,iss,sub)
+                SELECT gen_random_uuid(),iss,'other' FROM identities RETURNING id)
+             INSERT INTO org_members (tenant_id,actor_id,role,status)
+                SELECT tenant_id,id,'owner','active' FROM org_identity_bindings CROSS JOIN other",
+            "DELETE FROM org_members",
+            "DELETE FROM regional_auth_bindings",
+        ] {
+            owner.batch_execute(change).unwrap();
+            assert_eq!(check(), denied, "{change}");
+            db.restore_backup();
+        }
+        for change in [
+            "UPDATE workspace_members SET kind='guest'",
+            "UPDATE workspace_members SET active=false",
+            "UPDATE workspace_members SET expires_at=now()",
+            "UPDATE workspace_members SET principal_id=gen_random_uuid()",
+            "UPDATE workspaces SET reconcile_pending=true",
+            "DELETE FROM workspace_members",
+        ] {
+            owner.batch_execute(change).unwrap();
+            assert_eq!(check(), denied, "{change}");
+            owner
+                .batch_execute(
+                    "UPDATE workspaces SET reconcile_pending=false;
+                 DELETE FROM workspace_members;
+                 INSERT INTO workspace_members(tenant_id,workspace_id,principal_id,kind,expires_at)
+                 SELECT tenant_id,workspace_id,id,'member',now()+interval '1 hour'
+                   FROM workspaces CROSS JOIN identities",
+                )
+                .unwrap();
+            assert_eq!(check(), Ok(()));
+        }
+        // The requested workspace exists and has the right member, in another home.
+        let wrong_home = DriveScope {
+            workspace_id: WorkspaceId(fresh()),
+            ..scope
+        };
+        owner
+            .execute(
+                "WITH w AS (
+                INSERT INTO workspaces(tenant_id,workspace_id,home_region,quota_bytes)
+                VALUES ($1,$2,'us',1000) RETURNING tenant_id,workspace_id)
+             INSERT INTO workspace_members(tenant_id,workspace_id,principal_id,kind)
+             SELECT tenant_id,workspace_id,$3,'member' FROM w",
+                &[&T, &wrong_home.workspace_id.0, &A],
+            )
+            .unwrap();
+        assert_eq!(
+            restore.check_regional_membership(wrong_home, 1, &evidence, &clock),
+            denied
+        );
+        assert!(ledger.read_all().unwrap().is_empty());
+        assert_eq!(restore.checkpoint().unwrap(), None);
+        restore.mark_restored().unwrap();
+        assert_eq!(check(), denied);
+        assert!(restore.fenced().unwrap());
+        db.restore_elsewhere();
+        assert_eq!(check(), denied);
+        db.restore_backup();
+        assert_eq!(check(), Ok(()));
+        let enrollment = owner
+            .query_one("SELECT enrollment_id FROM regional_auth_bindings", &[])
+            .unwrap()
+            .get(0);
+        let recorder = IdentityRecorder::new(ledger.clone(), Arc::new(OsRandom));
+        recorder
+            .append(fresh(), regional_removal(enrollment), at)
+            .unwrap();
+        assert_eq!(check(), denied);
+        assert!(flag(
+            &mut owner,
+            "SELECT EXISTS (SELECT FROM regional_auth_bindings)
+             AND NOT EXISTS (SELECT FROM auth_ledger_applied)"
+        ));
+        assert_eq!(
+            restore
+                .apply_missing(&ledger.read_all().unwrap(), at)
+                .unwrap(),
+            Some(1)
+        );
+        assert_eq!(check(), denied);
+        // Even with its receipt applied, a resurrected enrollment is not current.
+        owner
+            .batch_execute(
+                "INSERT INTO regional_auth_bindings SELECT * FROM seed_regional_auth_bindings",
+            )
+            .unwrap();
+        assert_eq!(check(), denied);
+        owner
+            .batch_execute("UPDATE regional_auth_bindings SET enrollment_id=gen_random_uuid()")
+            .unwrap();
+        assert_eq!(check(), Ok(()));
+        // A restore can replay a newer binding version without its settings.
+        recorder
+            .append(
+                fresh(),
+                IdentityRevocation::Binding {
+                    tenant: scope.tenant_id,
+                    binding_ver: 2,
+                    enabled: true,
+                },
+                at,
+            )
+            .unwrap();
+        assert_eq!(check(), denied);
+        assert_eq!(
+            restore
+                .apply_missing(&ledger.read_all().unwrap(), at)
+                .unwrap(),
+            Some(1)
+        );
+        assert_eq!(
+            restore.check_regional_membership(scope, 2, &evidence, &clock),
+            denied
+        );
+        owner.batch_execute(
+            "INSERT INTO organization_logins (tenant_id,issuer,client_id,enabled,binding_ver)
+             SELECT tenant_id,issuer,client_id,false,2 FROM org_members CROSS JOIN regional_auth_bindings",
+        ).unwrap();
+        assert_eq!(
+            restore.check_regional_membership(scope, 2, &evidence, &clock),
+            Ok(())
+        );
+        assert_eq!(check(), denied);
+    }
 }
 
 #[cfg(unix)]
