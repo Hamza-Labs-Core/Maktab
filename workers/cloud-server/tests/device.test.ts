@@ -262,7 +262,7 @@ test("what was dismissed on its way is still only for its writer when the right 
   shut();
   second.stop();
   let end:any;
-  const tab=net.join("bob",{journal:await visit(net),open:(path:string,protocol:string)=>{
+  const tab=net.join("bob",{journal:await visit(net),refresh:refresh(net),open:(path:string,protocol:string)=>{
     end=net.open("bob",path,protocol);
     const send=end.send.bind(end);
     let greeted=false;
@@ -523,12 +523,16 @@ test("a device that cannot note that the room has an edit does not stop the docu
   deliver();
   await net.settle(()=>calm(first) && net.store.row.rev===2);
   assert.deepEqual([first.frozen,first.branch??null],[false,null]);
-  const unnoted=async(tab:any)=>(await tab.journal.list()).filter(({value}:any)=>!value.arrived).length;
+  const open=async(tab:any)=>(await tab.journal.list()).filter(({value}:any)=>!value.arrived), unnoted=async(tab:any)=>(await open(tab)).length;
   assert.equal(await unnoted(first),1);
   store.full=false;
   first.edit((m:any)=>m.set(target,{"c:9:0":"on"}));
   await net.settle(()=>calm(first) && net.store.row.rev===3);
-  assert.equal(await unnoted(first),1);
+  const left=await open(first);
+  // The new edit is done with.
+  assert.equal(left.filter(({value}:any)=>!value.over).length,0);
+  // The one from before is not.
+  assert.equal(left.filter(({value}:any)=>value.over).length,1);
   first.stop();
   const next=net.join("bob",{journal:await visit(net)});
   await net.settle(()=>calm(next));
