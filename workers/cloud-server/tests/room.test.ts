@@ -520,7 +520,7 @@ test("an edit over an undoing stays in the journal until that is settled, also t
   const write2=delayWrite(journal);
   write(b,"On top");
   await write2.started;
-  const released=b.release(claim.id);
+  const released=b.settleClaim(claim.id);
   await new Promise(resolve=>setTimeout(resolve,20));
   assert.equal(journal.entries.size,2);
   write2.finish();
