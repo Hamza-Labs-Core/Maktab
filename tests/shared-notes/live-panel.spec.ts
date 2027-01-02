@@ -7401,6 +7401,107 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(page,second);
   });
 
+  /** Writes in a cell without a connection, and closes the document. */
+  const writeAway=async(server:any,page:Page,who:string,at:string,text:string)=>{
+    server.offline(who);
+    await page.locator('output[data-state="offline"]').waitFor();
+    await page.locator('[data-cell="'+at+'"]').click();
+    await page.keyboard.type(text);
+    await page.keyboard.press("Enter");
+    while((await kept(page)).length!==1) await new Promise(go=>setTimeout(go,50));
+    const path=await page.evaluate(()=>performance.getEntriesByType("resource").find(e=>e.name.includes("/live-journal."))!.name);
+    await page.goto(page.url().replace(/#.*/,"")+"?closed");
+    server.online(who);
+    return path;
+  };
+
+  for(const lang of ["en","ar"]) for(const what of ["open","unsent"]) await t.test("sharing does not end while work that is "+what+" is only in a copy that cannot be read, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store}=server.rooms.get(id);
+    await first.close();
+    const page=await person("alice",lang,"jadawel","#live/"+id), {box,dismiss}=refusal(page,ar), target=server.stored(id).list().find((n:any)=>n.kind==="sheet").id;
+    await saved(page);
+    const copies=()=>page.evaluate(async id=>(await (await fetch("/v1/live/"+id+"/recovery")).json()).branches.length,id);
+    if(what==="open") {
+      await plant(page,id,target,[{cell:"c:6:8",value:"=7+9",refused:"changed"}],{synced:true});
+      await page.goto(server.origin+"/"+lang+"/jadawel?closed");
+    } else {
+      const path=await writeAway(server,page,"alice","6,8","only on the server");
+      await page.evaluate(async({id,path})=>{
+        const {provision}=await import(path), store=await provision(id,await (await fetch("/v1/live/"+id+"/room")).json());
+        store.schedule();
+        while(!(await (await fetch("/v1/live/"+id+"/recovery")).json()).branches.length) await new Promise(go=>setTimeout(go,50));
+        store.close();
+      },{id,path});
+    }
+    // The device loses its rows, and keeps its key.
+    await page.evaluate(()=>new Promise<void>((ok,fail)=>{
+      const opening=indexedDB.open("maktab-live");
+      opening.onerror=()=>fail(opening.error);
+      opening.onsuccess=()=>{
+        const db=opening.result, tx=db.transaction("edits","readwrite");
+        tx.objectStore("edits").clear();
+        tx.oncomplete=()=>{ db.close(); ok(); };
+        tx.onabort=()=>fail(tx.error);
+      };
+    }));
+    assert.deepEqual([(await kept(page)).length,await copies()],[0,1]);
+    const unread=(route:any)=>route.fulfill({status:503,json:{}});
+    await page.route("**/recovery",unread);
+    await page.goto(server.origin+"/"+lang+"/jadawel?again#live/"+id);
+    await saved(page);
+    await allowDownloads(page);
+    const press=async()=>{ await tab(page,ar?"الغرفة":"Room").click(); await button(page,ar?"حفظ وإيقاف المشاركة":"Save and stop sharing").click(); };
+    const sure=button(page,ar?"لديّ الملف. أوقف المشاركة":"I have the file. Stop sharing"), said=(text:string)=>page.locator(".live-message").filter({hasText:text}).waitFor();
+    await press();
+    await said(ar?"لا يمكن التأكد مما إذا كان الخادم لا يزال يحتفظ بتعديلات لك":"It cannot be checked whether the server still keeps edits of yours");
+    assert.deepEqual([await sure.count(),!!store.row.policy.stopped],[0,false]);
+    await page.unroute("**/recovery",unread);
+    assert.equal(await copies(),1);
+    // Now it can be read, and there is something in it.
+    await press();
+    await said(ar?"في علامة تبويب أخرى من هذا المتصفح تعديلات":"Another tab of this browser has edits");
+    assert.deepEqual([await sure.count(),!!store.row.policy.stopped,(await kept(page)).length],[0,false,1]);
+    await page.reload();
+    if(what==="open") { await box.waitFor(); await dismiss.click(); }
+    await saved(page);
+    if(what==="unsent") await t.waitFor(()=>assert.equal(server.stored(id).get(target).attrs["c:6:8"],"only on the server"),{timeout:20000});
+    await t.waitFor(async()=>assert.deepEqual([(await kept(page)).length,await copies()],[0,0]),{timeout:20000});
+    await allowDownloads(page);
+    await press();
+    await sure.click();
+    await page.locator('output[data-state="revoked"]').waitFor();
+    assert.equal(store.row.policy.stopped,true);
+    await well(page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("a correction that the room has does not keep anybody from ending the sharing if the server's copy cannot be changed, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store}=server.rooms.get(id);
+    await first.close();
+    const page=await person("alice",lang,"jadawel","#live/"+id), target=server.stored(id).list().find((n:any)=>n.kind==="sheet").id, was=server.stored(id).get(target).attrs["c:6:8"], {rev}=store.row;
+    await saved(page);
+    const path=await writeAway(server,page,"alice","6,8","put right");
+    // It says of itself that it puts right what somebody has dismissed. So does the one that follows it.
+    await page.evaluate(async({id,target,path})=>{
+      const {provision}=await import(path), store=await provision(id,await (await fetch("/v1/live/"+id+"/room")).json()), [{key}]=await store.list();
+      await store.update(key,(value:any)=>({...value,gone:[JSON.stringify([target,"c:6:8"])],mends:[[77,0,1]]}));
+      store.close();
+    },{id,target,path});
+    await page.route("**/recovery/*",route=>["PUT","DELETE"].includes(route.request().method())?route.fulfill({status:503,json:{}}):route.fallback());
+    await page.goto(server.origin+"/"+lang+"/jadawel?again#live/"+id);
+    await t.waitFor(()=>assert.deepEqual([store.row.rev,server.stored(id).get(target).attrs["c:6:8"]],[rev+2,was]),{timeout:20000});
+    await saved(page);
+    assert.equal((await kept(page)).length,2);
+    await allowDownloads(page);
+    await tab(page,ar?"الغرفة":"Room").click();
+    await button(page,ar?"حفظ وإيقاف المشاركة":"Save and stop sharing").click();
+    await button(page,ar?"لديّ الملف. أوقف المشاركة":"I have the file. Stop sharing").click();
+    await page.locator('output[data-state="revoked"]').waitFor();
+    assert.equal(store.row.policy.stopped,true);
+    await well(page);
+  });
+
   for(const lang of ["en","ar"]) await t.test("nothing is undone while the end of sharing has no answer, in "+lang,{timeout:180000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
     const sure=(page:Page)=>button(page,ar?"لديّ الملف. أوقف المشاركة":"I have the file. Stop sharing");

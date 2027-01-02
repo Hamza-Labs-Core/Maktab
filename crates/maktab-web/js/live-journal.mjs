@@ -631,6 +631,8 @@ async function checkpoints(store,path,generation,name,actor,bound) {
   }
   return {
     ...store,generation,schedule,name,actor,
+    /** Until everything of the server's copy is here as well. What is pending is not known before that. */
+    reconcile:()=>lock(ensure),
     async add(value){ const id=await store.add(value); schedule(); return id; },
     async remove(id,value) {
       await store.remove(id,value?.over || value?.gone?[decided(value)]:[]);

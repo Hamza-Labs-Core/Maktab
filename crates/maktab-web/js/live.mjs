@@ -73,6 +73,8 @@ const WRONG={
     "تحتفظ علامة التبويب هذه بعمل لم يُرسل لحساب آخر في هذا المستند. على ذلك الحساب حفظه أو تجاهله هنا أولًا. ويمكنك أيضًا إيقاف المشاركة من علامة تبويب لا تحتوي عليه."],
   stopTabs:["Another tab of this browser has edits to this document that were not sent. Wait there until it says “Saved”, then stop sharing. If that tab is closed, open the document again to send them.",
     "في علامة تبويب أخرى من هذا المتصفح تعديلات على هذا المستند لم تُرسل. انتظر هناك حتى تظهر «تم الحفظ» ثم أوقف المشاركة. وإن كانت مغلقة فافتح المستند من جديد لإرسالها."],
+  stopUnread:["It cannot be checked whether the server still keeps edits of yours that were not sent. Sharing goes on. Check your connection, then try again.",
+    "لا يمكن التأكد مما إذا كان الخادم لا يزال يحتفظ بتعديلات لك لم تُرسل. تستمر المشاركة. تحقق من اتصالك ثم حاول مرة أخرى."],
   stopEntry:["Something that you typed in this document was not entered yet. Press Enter there to keep it, or Escape to leave the cell as it was, then stop sharing.",
     "كتبت شيئًا في هذا المستند ولم تُدخله بعد. اضغط Enter هناك للاحتفاظ به، أو Escape لتبقى الخلية كما كانت، ثم أوقف المشاركة."],
   stopEntryTabs:["In another tab of this browser, something was typed in this document and not entered yet. Press Enter there to keep it, or Escape to leave the cell as it was, then stop sharing.",
@@ -1180,6 +1182,8 @@ export function mount({loro,wasm,recovery},launch) {
       const settled=async()=>{
         same();
         await room.writing;
+        // The end of sharing also deletes what only the server has of this device's journal. So that is read first.
+        try { await room.journal.reconcile?.(); } catch { throw Error("stopUnread"); }
         // What the room has just taken may still be on its way out of the journal.
         let others=await room.journal.hasPending?.();
         for(let i=0;i<5 && others;i++) { await sleep(100); others=await room.journal.hasPending(); }
