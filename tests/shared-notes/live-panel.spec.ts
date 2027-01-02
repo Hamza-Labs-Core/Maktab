@@ -1301,6 +1301,46 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(alice,bob);
   });
 
+  for(const lang of ["en","ar"]) for(const how of ["live","reduced","ended"]) for(const some of [true,false]) await t.test("a device that cannot be read is not said to have "+(some?"edits":"nothing")+" or to have deleted it, "+how+", in "+lang,{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    server.grant(id,"bob","editor");
+    const bob=await person("bob",lang,"nosos","#live/"+id), {store,sockets}=server.rooms.get(id), before=await same(server,id,[alice,bob]);
+    const line=bob.locator(".live-message"), says=(en:string,arabic:string)=>line.filter({hasText:ar?arabic:en});
+    const gone=says("can no longer be restored.","لم يعد من الممكن استعادته.");
+    if(some) {
+      await bob.evaluate(()=>{ (globalThis as any).send=WebSocket.prototype.send; WebSocket.prototype.send=()=>{}; });
+      await fields(bob).first().fill("canary of bob");
+      await t.waitFor(async()=>assert.equal((await kept(bob)).length,1));
+    }
+    const rows=await kept(bob);
+    await bob.evaluate(()=>{
+      const state=globalThis as any, real=IDBDatabase.prototype.transaction;
+      if(state.send) WebSocket.prototype.send=state.send;
+      // Neither what is there nor whether anything is can be read.
+      IDBDatabase.prototype.transaction=function(names:any,...rest:any[]) {
+        if(Array.isArray(names) && names.includes("edits")) throw new DOMException("broken","UnknownError");
+        return (real as any).call(this,names,...rest);
+      };
+    });
+    if(how==="ended") delete store.row.policy.grants.bob; else server.grant(id,"bob","commenter");
+    [...sockets].find((s:any)=>s.who==="bob").ws.close(how==="live"?4001:4003);
+    await says("It could not be checked whether this device still has edits that were not sent.","تعذّر التحقق مما إذا كانت على هذا الجهاز تعديلات لم تُرسل.").waitFor();
+    assert.deepEqual([await says("They are still there","ما زالت محفوظة عليه").count(),await says("eleted now","المحذوف الآن").count(),await says("are deleted now","وحُذفت الآن").count()],[0,0,0]);
+    assert.deepEqual(await kept(bob),rows);
+
+    // The next visit asks the room again, and this time the device can tell.
+    await bob.reload();
+    if(some) await gone.waitFor();
+    else {
+      if(how==="ended") await says("You have no access to this document.","لا تملك صلاحية الوصول إلى هذا المستند.").waitFor(); else await saved(bob);
+      assert.equal(await gone.count(),0);
+    }
+    await t.waitFor(async()=>assert.deepEqual(await kept(bob),[]));
+    assert.deepEqual(await same(server,id,[alice]),before);
+    await well(alice,bob);
+  });
+
   for(const lang of ["en","ar"]) await t.test("a queued comment is written for its writer or not at all, in "+lang,{timeout:90000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
     const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));

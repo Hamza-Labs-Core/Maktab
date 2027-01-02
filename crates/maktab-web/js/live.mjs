@@ -33,6 +33,9 @@ const STATUS={saved:["Saved","تم الحفظ"],local:["Saved on this device","�
 /** The right has ended, and the device did not delete what was written under it. */
 const UNDELETED=["Your right to edit this document has ended, but edits that were not sent could not be deleted from this device. They are still there, encrypted. When you open the document again in this tab, your access is checked again before they are deleted.",
   "انتهت صلاحيتك لتعديل هذا المستند، لكن تعذّر حذف التعديلات التي لم تُرسل من هذا الجهاز. ما زالت محفوظة عليه ومشفّرة. عندما تفتح المستند من جديد في علامة التبويب هذه، يُتحقق من صلاحيتك مرة أخرى قبل حذفها."];
+/** The same, and the device does not say whether there is anything. */
+const UNREAD=["Your right to edit this document has ended. It could not be checked whether this device still has edits that were not sent. If it does, they are encrypted. When you open the document again in this tab, your access is checked again before they are deleted.",
+  "انتهت صلاحيتك لتعديل هذا المستند. تعذّر التحقق مما إذا كانت على هذا الجهاز تعديلات لم تُرسل. إن وُجدت فهي مشفّرة. عندما تفتح المستند من جديد في علامة التبويب هذه، يُتحقق من صلاحيتك مرة أخرى قبل حذفها."];
 const WRONG={
   journal:["Local storage failed. Save a separate copy before closing this tab.","تعذّر الحفظ على هذا الجهاز. احفظ نسخة مستقلة قبل إغلاق علامة التبويب."],
   loss:["Some changes cannot be preserved. Save a copy without history instead.","يتعذّر الاحتفاظ ببعض التغييرات. احفظ نسخة بدون سجلّ."],
@@ -1534,6 +1537,7 @@ export function mount({loro,wasm,recovery},launch) {
         elsewhere:["Access ended for this tab. Another tab has opened or changed the document meanwhile, so nothing was deleted on this device.",
           "انتهت الصلاحية في علامة التبويب هذه. فتحت علامة تبويب أخرى المستند أو غيّرته في هذه الأثناء، لذا لم يُحذف شيء من هذا الجهاز."],
         failed:UNDELETED,
+        unread:UNREAD,
         out:["You are signed out.","سُجّل خروجك."],
         other:["Another account is signed in now.","سُجّل الدخول الآن بحساب آخر."],
         unproven:["It cannot be confirmed that the account that is signed in now opened this document. Nothing was sent or deleted.",
@@ -1541,6 +1545,8 @@ export function mount({loro,wasm,recovery},launch) {
         unknown:["Your access could not be checked.","تعذّر التحقق من صلاحيتك."]}[why])];
       if(safe && why!=="failed") words.push(tr("Your unsent edits are kept on this device, encrypted. Open the document again with the same account to restore them.",
         "تعديلاتك التي لم تُرسل محفوظة على هذا الجهاز ومشفّرة. افتح المستند من جديد بالحساب نفسه لاستعادتها."));
+      if(safe===null && why!=="unread") words.push(tr("It could not be checked whether this device has edits of yours that were not sent. Open the document again with the same account to look for them.",
+        "تعذّر التحقق مما إذا كانت على هذا الجهاز تعديلات لك لم تُرسل. افتح المستند من جديد بالحساب نفسه للبحث عنها."));
       again(session.id,...words);
     },
     refused({note,status,waited}) {
@@ -1562,11 +1568,12 @@ export function mount({loro,wasm,recovery},launch) {
       equip();
       if(!session.history) past?.close();
     },
-    unsent({count,open,notes=[],failed}) {
+    unsent({count,open,notes=[],failed,unread}) {
       returned(notes,!session.known);
       const words=[];
       if(count) words.push(open?tr("Changes that were not sent or may not have been applied: "+count+". They are deleted, because you can no longer edit this document.","تغييرات لم تُرسل أو ربما لم تُطبَّق: "+count+". حُذفت لأنه لم يعد بإمكانك تعديل هذا المستند."):tr(count+" changes were not sent: you can no longer edit this document.","لم يُرسل "+count+" من التغييرات: لم يعد بإمكانك تعديل هذا المستند."));
       if(failed) words.push(tr(...UNDELETED));
+      if(unread) words.push(tr(...UNREAD));
       if(words.length) say(words.join(" "));
     },
   };

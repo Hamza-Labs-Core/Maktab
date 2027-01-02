@@ -652,7 +652,7 @@ test("if the device cannot note what is left of an edit, the copy has all of it 
 /** A document that Bob may edit, and one tab of his as a page has it. The answers to those of its questions about his
     rights that `hold` has the numbers of wait until the test takes them out of `held`. While it is `mute` the room
     hears nothing of it after the HELLO. */
-async function attended(t:any,locks:boolean) {
+async function attended(t:any,locks:boolean,app="jadawel") {
   if(locks) {
     const lines=new Map<string,Promise<any>>();
     Object.defineProperty(navigator,"locks",{configurable:true,value:{request(name:string,fn:()=>any){
@@ -662,7 +662,7 @@ async function attended(t:any,locks:boolean) {
     }}});
     t.after(()=>{ delete (navigator as any).locks; });
   }
-  const store=fresh(), net:any=await Net.create("jadawel",[{ref:"s1",kind:"sheet",attrs:{name:"Sales"}}]);
+  const store=fresh(), net:any=await Net.create(app,[app==="nosos"?{ref:"p1",kind:"paragraph",text:"First paragraph"}:{ref:"s1",kind:"sheet",attrs:{name:"Sales"}}]);
   t.after(()=>net.close());
   net.grant("bob","editor");
   const own:any={store,net,hold:[],held:[],asked:0,opened:0,mute:false,
@@ -683,7 +683,7 @@ async function attended(t:any,locks:boolean) {
     }});
   await net.settle(()=>calm(own.tab));
   assert.deepEqual([own.asked,own.opened],[1,1]);
-  return Object.assign(own,{target:at(own.tab,"s1").id});
+  return Object.assign(own,{target:at(own.tab,app==="nosos"?"p1":"s1").id});
 }
 const unsent=(tab:any)=>tab.events.filter(({kind}:any)=>kind==="unsent").map(({count}:any)=>count);
 
@@ -746,6 +746,98 @@ test("a tab that is closed by a refusal ("+(why||"revoked")+") tells a deletion 
   const next=net.join("bob",{journal:await visit(net)});
   await net.settle(()=>calm(next) && net.store.row.rev===1);
   assert.deepEqual(await stands(net,target,B),["=5"]);
+});
+
+/** Bob is offline, and has a comment and an edit that were not sent. The comment is about words that the room has. */
+async function unsent(t:any) {
+  const own=await attended(t,true,"nosos"), {net,tab,target}=own;
+  net.offline(tab);
+  own.end.close(1006);
+  await net.settle(()=>tab.status==="offline");
+  await tab.note({kind:"comment",text:"one",anchor:{target,start:0,end:3}});
+  tab.edit((m:any)=>m.edit(target,"Not sent"));
+  await tab.writing;
+  assert.equal(own.rows(),2);
+  return own;
+}
+const endings=(tab:any)=>tab.events.filter(({kind}:any)=>["ended","unsent"].includes(kind));
+
+for(const copy of ["the device has the copy","the device could not take the copy"]) for(const why of ["reduced","","other"])
+test("a comment that was set aside in a recovery copy goes once to who may still comment if the device does not delete it, "+(why||"revoked")+", and "+copy,async t=>{
+  const own=await unsent(t), {store,net,tab}=own, {bound}=tab, sealed=copy==="the device has the copy";
+  const there=()=>[own.rows(),store.tables.get("branches").all().length];
+  store.full=!sealed;
+  await tab.sealConflict("aside");
+  store.full=false;
+  assert.deepEqual([tab.status,tab.outbox.length,tab.branch.entries.length,there()],["conflict",sealed?0:2,2,sealed?[0,1]:[2,0]]);
+  // The refusal arrives while the copy is on the screen.
+  net.grant("bob",why==="reduced"?"commenter":null);
+  store.keeps=sealed?"branches":"edits";
+  tab.lapsed=async()=>why;
+  tab.revoke();
+  await net.settle(()=>endings(tab).length);
+  const [{notes,...told},...more]=endings(tab);
+  assert.deepEqual([told,more],[{kind:"ended",why:why==="other"?why:"failed",kept:true,lost:0},[]]);
+  assert.deepEqual(notes.map(({note}:any)=>note.text),why==="reduced"?["one"]:[]);
+  assert.deepEqual(there(),sealed?[0,1]:[2,0]);
+  if(why!=="reduced") return;
+
+  // As in the panel. The device deletes it with the next visit, and what was handed over goes out all the same.
+  const {page}=tab.journal;
+  for(const {note,actor,unsure} of notes) page.pending.set(note.id,{note,actor,unsure});
+  store.keeps=null;
+  net.online(tab);
+  assert.equal(await clearEnded(net.id,bound,async()=>true),true);
+  assert.deepEqual(there(),[0,0]);
+  let posts=0;
+  const visits=async()=>{
+    const info=await (await net.http("bob","/v1/live/"+net.id+"/room")).json(), journal=refresh(net)(info,undefined);
+    assert.equal(journal.page,page);
+    const next=net.join("bob",{journal,request:(path:string,body?:any,_signal?:any,actor?:string)=>{ if(body && path.endsWith("/comments")) posts++; return net.http("bob",path,body,actor); }});
+    await net.settle(()=>calm(next) && !page.pending.size);
+    next.stop();
+  };
+  await visits();
+  await visits();
+  const reader=net.join("alice");
+  await net.settle(()=>reader.synced);
+  assert.deepEqual([posts,reader.threads.map(({text}:any)=>text),at(reader,"p1").text],[1,["one"],"First paragraph"]);
+});
+
+for(const left of ["an edit and a comment","nothing"]) for(const ends of ["live","reduced",""])
+test("a device that does not say whether it has anything left is not said to have it, nor to have deleted it, "+(ends||"revoked")+" with "+left,async t=>{
+  const some=left!=="nothing", own=await (some?unsent(t):attended(t,true,"nosos")), {store,net,tab}=own, {bound,journal}=tab, rows=own.rows();
+  const broken=async()=>{ throw new DOMException("broken","UnknownError"); };
+  Object.assign(journal,{observe:broken,hasPending:broken});
+  net.grant("bob",ends?"commenter":null);
+  if(ends==="live") {
+    net.online(tab);
+    if(!some) own.end.close(1006);
+    await net.settle(()=>tab.synced && endings(tab).length);
+  } else {
+    tab.lapsed=async()=>ends;
+    tab.revoke();
+    await net.settle(()=>endings(tab).length);
+  }
+  const [{notes=[],...told},...more]=endings(tab);
+  assert.deepEqual([told,more],[ends==="live"?{kind:"unsent",count:0,unread:true}:{kind:"ended",why:"unread",kept:null,lost:0},[]]);
+  assert.deepEqual(notes.map(({note}:any)=>note.text),some && ends?["one"]:[]);
+  assert.deepEqual([own.rows(),rows],[rows,some?2:0]);
+  tab.stop();
+  // It goes only once the room has said anew that the right is over. Then it is known whether there was anything.
+  assert.equal(await clearEnded(net.id,bound,async()=>false),false);
+  assert.equal(own.rows(),rows);
+  assert.equal(await clearEnded(net.id,bound,async()=>true),some);
+  assert.deepEqual([own.rows(),net.store.row.rev],[0,0]);
+});
+
+test("a check that failed says that nobody knows what the device has",async t=>{
+  const own=await unsent(t), {net,tab}=own;
+  tab.journal.hasPending=async()=>{ throw new DOMException("broken","UnknownError"); };
+  tab.lapsed=async()=>"unknown";
+  tab.revoke();
+  await net.settle(()=>endings(tab).length);
+  assert.deepEqual([endings(tab),own.rows()],[[{kind:"ended",why:"unknown",kept:null,lost:0,notes:[]}],2]);
 });
 
 for(const act of ["drain","clear"]) test("a journal that could not "+act+" goes on as before, with its copy on the server",async t=>{
