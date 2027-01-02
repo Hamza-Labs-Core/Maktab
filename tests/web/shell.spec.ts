@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { gzipSync } from "node:zlib";
 import {
   COLD_DOCUMENT_BUDGET_BYTES,
   LAUNCHER_BUDGET_BYTES,
@@ -13,7 +14,7 @@ import {
 import { dropClasses, dropImports } from "../../scripts/web/drop-unused.mjs";
 import { checkRelease, simdIn } from "../../scripts/web/no-simd.mjs";
 import { shorten, sized, toLeb } from "../../scripts/web/shorten-imports.mjs";
-import { alikeOrder, alikeOrders, reorder, shortCallOrder, sortFunctions } from "../../scripts/web/sort-functions.mjs";
+import { alikeOrder, alikeOrders, reorder, shortCallOrder, smallestSorted, sortFunctions } from "../../scripts/web/sort-functions.mjs";
 import { crateOf, functionSizes, sizeList } from "../../scripts/web/wasm-sizes.mjs";
 
 describe("Maktab Web shell golden RTL/LTR, CSP hygiene, and transfer gates", () => {
@@ -499,6 +500,22 @@ it("puts the functions of the launcher in another order, and each is still calle
   const small = sample([]);
   assert.equal(sortFunctions(small, (s: string) => warnings.push(s)), small);
   assert.match(warnings.join(" "), /warning.*no gain/i);
+  // Of a few variants the one that is the smallest after the sort is taken, wherever it is.
+  const longer = sample([], [0, ...Array.from({ length: 20 }, (_, index) => [0x41, index, 0x1a]).flat(), 0x0b]);
+  for (const codes of [[longer, small], [small, longer]]) {
+    const taken = smallestSorted(codes.map((code, index) => ({ name: String(index), code })), () => {});
+    assert.ok(taken.code.equals(small));
+    assert.equal(taken.name, String(codes.indexOf(small)));
+    assert.equal(taken.size, gzipSync(small, { level: 9 }).length);
+  }
+  // A smaller one that takes something else from the script would not fit it.
+  const notes: string[] = [];
+  const fits = smallestSorted([{ name: "first", code: module }, { name: "other", code: small }], () => {}, false,
+    (note: string) => notes.push(note));
+  assert.equal(fits.name, "first");
+  assert.deepEqual(told(fits.code), [9, 7, 9]);
+  assert.match(notes.join("\n"), /^other: left out/m);
+  assert.throws(() => smallestSorted([]), /No module/);
   // What it does not know stops the build.
   assert.throws(() => reorder(module, [0, 1]), /one place/);
   assert.throws(() => reorder(module, [0, 1, 1]), /one place/);

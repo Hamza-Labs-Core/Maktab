@@ -289,6 +289,31 @@ export function sortFunctions(wasm, warn = console.warn, large = false) {
   return best;
 }
 
+/** What a module takes from its script. */
+const takes = wasm => JSON.stringify(WebAssembly.Module.imports(new WebAssembly.Module(wasm))
+  .map(({ module, name, kind }) => [module, name, kind].join(" ")).sort());
+
+/** Of `variants` of one module, the one that is the smallest once its functions are sorted. One that
+    takes something else from the script than the first one does not fit the script, and is left out. */
+export function smallestSorted(variants, warn = console.warn, large = false, log = _text => {}) {
+  const packed = bytes => gzipSync(bytes, { level: 9 }).length;
+  let best = null, fits = null;
+  for (const { name, code } of variants) {
+    const taken = takes(code);
+    fits ??= taken;
+    if (taken !== fits) {
+      log(name + ": left out, for it takes something else from the script");
+      continue;
+    }
+    const sorted = sortFunctions(code, warn, large);
+    const unsorted = packed(code), size = packed(sorted);
+    log(name + ": " + unsorted + " after wasm-opt, " + size + " sorted");
+    if (!best || size < best.size) best = { name, code: sorted, size, unsorted };
+  }
+  if (!best) throw Error("No module to sort");
+  return best;
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const path = process.argv[2];
   const wasm = readFileSync(path);
