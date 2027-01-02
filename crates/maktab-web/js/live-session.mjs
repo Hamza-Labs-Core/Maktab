@@ -30,10 +30,13 @@ export class Session {
     Object.assign(this,{id,journal,refresh,load,request,open,emit,lapsed,later,path:"/v1/live/"+id+"/",status:"pending",reason:null,
       role:null,waiting:false,app:null,actor:null,rev:-1,head:0,model:null,outline:null,notes:[],outbox:[],withheld:[],bound:undefined,unsaved:0,
       others:new Map(),socket:null,own:null,peer:null,synced:false,lost:false,frozen:false,over:false,attempt:0,turn:0,at:null,
-      chain:Promise.resolve(),writing:Promise.resolve(),marks:new WeakMap(),line:null,lines:new WeakMap(),waited:new WeakSet(),shed:false,parting:false,gate:null,holds:new Set(),told:new Set(),named:null,beside:[],gathering:0});
+      chain:Promise.resolve(),writing:Promise.resolve(),marks:new WeakMap(),line:null,lines:new WeakMap(),link:null,links:new WeakMap(),waited:new WeakSet(),shed:false,parting:false,gate:null,holds:new Set(),told:new Set(),named:null,beside:[],gathering:0});
   }
   /** What the others call this person. */
   get name(){ return this.bound??this.actor; }
+  /** Whether the server has shown that whoever is here wrote what was left in this session. By its name
+      alone, somebody else may have come back with the connection. */
+  get known(){ return !!this.bound || !!this.journal.generation && !this.journal.page?.doubt; }
   get view(){ return this.model?.outline??this.outline; }
   /** A regional server keeps the threads `beside` the document, and not in it. */
   get threads(){ return this.model?[...this.model.threads(),...this.beside]:this.notes; }
@@ -326,8 +329,9 @@ export class Session {
   /** Everything up to the room's version is here. Now what is still in the journal goes out. */
   arrive() {
     if(this.synced || !this.view || this.rev<this.head) return;
-    // See `withhold`: what was written or agreed to before this connection is not for it.
-    Object.assign(this,{synced:true,lost:false,attempt:0,line:{}});
+    // `line` is what was written or agreed to for this connection: see `withhold`. A failure ends it.
+    // `link` is the connection itself.
+    Object.assign(this,{synced:true,lost:false,attempt:0,line:{},link:{}});
     if(this.model) this.listen();
     this.withhold();
     this.recognize();
@@ -367,11 +371,22 @@ export class Session {
     const here=new Set(this.threads.flatMap(({id,replies})=>[id,...replies.map(reply=>reply.id)]));
     for(const {note} of [...this.withheld]) if(here.has(note.id)) void this.confirm(note.id);
   }
+  /** What whoever is here may send on their word. Where nobody can tell whose work it is, only what
+      was written on this very connection: with another one somebody else may have come. */
+  sendable(){ return this.withheld.filter(item=>this.known || this.link && this.links.get(item)===this.link); }
+  /** The word of somebody, for what waits at this moment and for this connection. It has to be taken
+      before anything is waited for. */
+  offer() {
+    if(this.frozen || !this.synced || this.waiting) throw Error("409");
+    const items=this.sendable();
+    if(this.withheld.length && !items.length) throw Error("unproven");
+    return {line:this.line,items};
+  }
   /** Somebody has looked at it and wants it sent. That settles in whose name only if the server
       can tell. Otherwise it is for this one attempt, on this connection. Nothing goes out before
       the journal knows that somebody has to be asked again if nobody hears what became of it. */
-  async release() {
-    const {line}=this, ready=()=>{ if(this.frozen || !this.synced || this.line!==line) throw Error("409"); }, asked=[...this.withheld];
+  async release({line,items:asked}=this.offer()) {
+    const ready=()=>{ if(this.frozen || !this.synced || this.waiting || this.line!==line) throw Error("409"); };
     ready();
     for(const item of asked) if(this.marks.has(item) && !await this.marks.get(item)) {
       const again=this.mark(item);
@@ -649,7 +664,7 @@ export class Session {
   keep(make) {
     if(this.frozen) throw Error("denied");
     // Whom it is meant for is known when it is written, not when the journal has it.
-    const {model,bound}=this, line=this.synced?this.line:null;
+    const {model,bound}=this, {line,link}=this.synced?this:{};
     this.unsaved++;
     this.tell();
     return this.writing=this.writing.then(async()=>{
@@ -669,6 +684,7 @@ export class Session {
         if(this.dropped) return key!==undefined?this.journal.remove(key):undefined;
         const queued={...item,key,fresh:!!model && this.model===model};
         if(line) this.lines.set(queued,line);
+        if(link) this.links.set(queued,link);
         this.outbox.push(queued);
       }
       this.unsaved--;
@@ -704,8 +720,14 @@ export class Session {
   }
   async post(item) {
     item.sent=true;
+    const {link}=this;
     let status=0;
     try { status=(await this.request(this.path+"comments",item.note,undefined,this.bound)).status; } catch {}
+    const queued=this.outbox.includes(item) || this.withheld.includes(item);
+    if(status===200 && !queued) return this.emit({kind:"written",id:item.note.id});
+    // A refusal over an earlier connection says nothing about who is here now. That one goes by the
+    // rules for what was queued before it, and the room is asked again who this is.
+    if(status!==200 && (!queued || link!==this.link || !this.synced && !this.frozen)) return;
     // 412: somebody else is signed in by now. Nothing was written, and it is kept for its writer.
     if([401,403,404,412].includes(status)) return this.revoke();
     if(this.frozen) return;

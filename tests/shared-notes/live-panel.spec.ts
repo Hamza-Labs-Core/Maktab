@@ -1401,13 +1401,14 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await card.waitFor({state:"detached"});
     assert.deepEqual(threads().map(({text,actor}:any)=>[text,actor]),[["canary of dave",by("dave")]]);
 
-    // A server that cannot tell gets a queued comment only on somebody's word, and a new one at once.
+    // A server that cannot tell gets a comment that failed only on somebody's word, and a new one at once.
     server.older(true);
     await dave.reload();
     await same(server,id,[alice,dave]);
-    await queue("looked at first");
-    await back();
-    await saved(dave);
+    server.comments("refused");
+    await write("looked at first");
+    await card.getByText(ar?"في انتظار الإرسال: 1.":"Waiting to be sent: 1.").waitFor();
+    server.comments("");
     await card.getByText(ar?"في انتظار الإرسال: 1.":"Waiting to be sent: 1.").waitFor();
     assert.equal(threads().length,1);
     assert.equal(await warns(dave),true);
@@ -1475,17 +1476,12 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     };
 
     // One comment that was sent on somebody's word and may have arrived, and one that is being written.
-    server.offline("dave");
-    await page.locator('output[data-state="offline"]').waitFor();
+    server.comments("refused");
     await fields(page).nth(1).evaluate((area:HTMLTextAreaElement)=>{ area.focus(); area.setSelectionRange(0,4); area.dispatchEvent(new Event("select")); });
     await comment.fill("canary comment");
     await button(page,ar?"تعليق":"Comment").click();
     await t.waitFor(async()=>assert.equal(await comment.inputValue(),""));
-    server.online("dave");
-    await page.evaluate(()=>window.dispatchEvent(new Event("online")));
-    await saved(page);
     await asks();
-    server.comments("refused");
     let posts=server.posts();
     await sendNow.click();
     await t.waitFor(()=>assert.equal(server.posts(),posts+1));
@@ -1727,6 +1723,94 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     assert.equal(await comment.inputValue(),"canary draft");
     await comment.fill("");
     assert.equal(await warns(page),false);
+    await well(alice,page);
+  });
+
+  for(const lang of ["en","ar"]) for(const how of ["word","refusal"]) await t.test("a "+how+" that arrives when somebody else of the same name is here does nothing, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,"commenter");
+    server.namesakes("dave","erin");
+    server.older(true);
+    const page=await person("dave",lang,"nosos","#live/"+id), threads=()=>server.stored(id).threads();
+    await same(server,id,[alice,page]);
+    const comment=page.getByPlaceholder(ar?"علّق على التحديد":"Comment on the selection",{exact:true}), card=page.getByRole("region",{name:ar?"عمل لم يُرسل في علامة التبويب هذه":"Unsent work in this tab"});
+    const sendNow=card.getByRole("button",{name:ar?"إرسال الآن":"Send now"});
+    const write=async(text:string)=>{
+      await fields(page).nth(1).evaluate((area:HTMLTextAreaElement)=>{ area.focus(); area.setSelectionRange(0,4); area.dispatchEvent(new Event("select")); });
+      await comment.fill(text);
+      await button(page,ar?"تعليق":"Comment").click();
+      await t.waitFor(async()=>assert.equal(await comment.inputValue(),""));
+    };
+    const asks=(count:number)=>card.getByText(ar?"في انتظار الإرسال: "+count+".":"Waiting to be sent: "+count+".").waitFor();
+    const waits=(count:number)=>card.getByText(ar?"لم تُرسل: "+count+".":"were not sent: "+count+".").waitFor();
+    const turn=async(from:string,to:string)=>{
+      await page.context().addCookies([{name:"who",value:to,url:server.origin}]);
+      [...server.rooms.get(id).sockets].find((s:any)=>s.who===from).ws.close(4001);
+      await t.waitFor(()=>assert.ok([...server.rooms.get(id).sockets].some((s:any)=>s.who===to && !s.old)));
+      for(const end of server.rooms.get(id).sockets) end.old=true;
+      await saved(page);
+    };
+    /** The next answer to this is there, and the page gets it when the test says so. */
+    const hold=(leaf:string,status=0)=>page.evaluate(({leaf,status})=>{
+      const real=globalThis.fetch, state=globalThis as any;
+      state.answer=null;
+      globalThis.fetch=async(...request)=>{
+        if(!String(request[0]).endsWith(leaf) || status && request[1]?.method!=="POST") return real(...request);
+        globalThis.fetch=real;
+        const answer=status?Response.json({error:"changed"},{status}):await real(...request);
+        await new Promise<void>(go=>{ state.answer=go; });
+        return answer;
+      };
+    },{leaf,status});
+    const held=()=>page.waitForFunction(()=>(globalThis as any).answer);
+    const answered=()=>page.evaluate(()=>{ (globalThis as any).answer(); return new Promise<void>(done=>setTimeout(done,300)); });
+    const hidden=async()=>assert.doesNotMatch(await page.locator("dialog.live-panel").evaluate(el=>el.textContent+[...el.querySelectorAll("input,textarea")].map(field=>(field as HTMLInputElement).value).join()),/canary/);
+    for(const end of server.rooms.get(id).sockets) end.old=true;
+
+    if(how==="word") {
+      // Dave wants his comment sent. Before the server has said who he is, Erin is here instead.
+      server.comments("refused");
+      await write("canary of dave");
+      await asks(1);
+      await hold("/room");
+      await sendNow.click();
+      await held();
+      await turn("dave","erin");
+      await waits(1);
+      await write("of erin");
+      await asks(2);
+      server.comments("");
+      const posts=server.posts();
+      await answered();
+      await card.locator('output[data-state="error"]').filter({hasText:ar?"تغيّر المستند في هذه الأثناء.":"The document changed meanwhile."}).waitFor();
+      assert.deepEqual([server.posts(),threads().length],[posts,0]);
+      // She can send what she wrote herself, and no more than that.
+      await sendNow.click();
+      await t.waitFor(()=>assert.equal(threads().length,1));
+      await waits(1);
+      assert.equal(await sendNow.count(),0);
+      assert.deepEqual([threads()[0].text,server.posts()],["of erin",posts+1]);
+    } else {
+      // The comment of Dave is on its way when he loses his role. It is refused when Erin is here.
+      await hold("/comments",409);
+      await write("canary of dave");
+      await held();
+      server.grant(id,"dave","viewer");
+      await turn("dave","dave");
+      await waits(1);
+      await turn("dave","erin");
+      await comment.waitFor();
+      await answered();
+      assert.equal(await comment.inputValue(),"");
+      assert.equal(await page.locator(".live-message").filter({hasText:ar?"تغيّر النص في هذه الأثناء.":"The text changed meanwhile."}).count(),0);
+      await waits(1);
+      assert.equal(threads().length,0);
+    }
+    await hidden();
+    await card.getByRole("button",{name:ar?"حفظ نسخة مستقلة":"Save a separate copy"}).click();
+    await card.locator('output[data-state="error"]').filter({hasText:ar?"لا يمكن التأكد من أن الحساب المسجّل دخوله الآن هو الذي كتب هذا":"It cannot be confirmed that the account that is signed in now wrote this"}).waitFor();
+    assert.equal(await warns(page),true);
     await well(alice,page);
   });
 
