@@ -131,7 +131,66 @@ export function mount({loro,wasm,recovery},launch) {
   panel.append(head,message,content,side);
   document.body.append(panel);
   // The application under the panel has shortcuts of its own. Here they mean nothing.
-  for(const event of ["keydown","keyup","keypress","beforeinput","input","copy","cut","paste"]) panel.addEventListener(event,e=>e.stopPropagation());
+  const isolated=["keydown","keyup","keypress","beforeinput","input","copy","cut","paste"];
+  for(const event of isolated) panel.addEventListener(event,e=>e.stopPropagation());
+  // When focus falls outside the open modal (for example, a focused control is removed or made
+  // inert), events target the page behind it and never pass through `panel`. Contain them at
+  // `window` only while `panel` is the active modal, leaving `panel` and modals above it untouched.
+  let guard=null;
+  const under=new Set(), watchUnder=new MutationObserver(records=>{ for(const {target} of records) under.delete(target); });
+  const inPanel=event=>event.composedPath?.().includes(panel) || (event.target instanceof Node && panel.contains(event.target));
+  const otherModal=()=>{
+    if(under.size) for(const {target} of watchUnder.takeRecords()) under.delete(target);
+    return [...document.querySelectorAll("dialog:modal")].some(box=>!panel.contains(box) && !under.has(box));
+  };
+  // Match `commands.rs::step_key`: Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, and Ctrl+Y (not Cmd+Y,
+  // Ctrl+Shift+Y, Alt, both modifiers, or composing).
+  const isUndo=event=>{
+    if(event.isComposing || event.altKey || event.ctrlKey===event.metaKey) return false;
+    const {key,code}=event, letter=typeof key==="string" && /^[a-z0-9]$/i.test(key)?key.toLowerCase():{KeyZ:"z",KeyY:"y"}[code];
+    return letter==="z" || (letter==="y" && event.ctrlKey && !event.shiftKey);
+  };
+  // When focus fell outside the active modal (e.g. a removed control at the end of the panel left
+  // the browser's sequential focus starting point past the last stop), recover focus into the
+  // topmost modal inside `panel` on plain Tab / Shift+Tab without affecting in-panel navigation.
+  const TABBABLE='a[href],area[href],button,input:not([type="hidden"]),select,textarea,summary,[contenteditable]:not([contenteditable="false"]),[tabindex]';
+  const activeScope=()=>[...panel.querySelectorAll("dialog:modal")].at(-1)??panel;
+  function recoverFocus(scope,backward) {
+    const stops=[...scope.querySelectorAll(TABBABLE)].filter(node=>{
+      if(node.tabIndex<0 || node.matches(":disabled") || node.closest("[hidden],[inert]")) return false;
+      if(!node.getClientRects().length) return false;
+      const {visibility}=getComputedStyle(node);
+      return visibility!=="hidden" && visibility!=="collapse";
+    });
+    for(const node of backward?stops.reverse():stops) {
+      node.focus();
+      if(scope.contains(document.activeElement)) return true;
+    }
+    return false;
+  }
+  const contain=event=>{
+    if(!panel.isConnected || !panel.open) return shield(false);
+    if(!panel.matches(":modal") || inPanel(event) || otherModal()) return;
+    if(event.type==="keydown" && event.key==="Tab" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing) {
+      if(recoverFocus(activeScope(),event.shiftKey)) event.preventDefault();
+      return event.stopPropagation();
+    }
+    if(event.type==="beforeinput" || (event.type==="keydown" && isUndo(event))) event.preventDefault();
+    event.stopPropagation();
+  };
+  function shield(on) {
+    if(on===!!guard) return;
+    if(on) {
+      guard=new AbortController();
+      for(const event of isolated) window.addEventListener(event,contain,{capture:true,signal:guard.signal});
+    } else {
+      watchUnder.disconnect();
+      under.clear();
+      guard.abort();
+      guard=null;
+    }
+  }
+  panel.addEventListener("close",event=>{ if(event.target===panel && (!panel.open || !panel.isConnected)) shield(false); });
   // Safari lets waiting work run between this event and the change it announces, and forgets the
   // change when that work touches the field. So what others write waits until the key is through.
   // It has to be the first listener that hears of it: the work begins when one is done.
@@ -867,7 +926,20 @@ export function mount({loro,wasm,recovery},launch) {
       start.append(row);
     }).catch(()=>{});
   }
-  function open(){ if(!panel.open) panel.showModal(); if(!session) begin(); }
+  function show() {
+    if(!panel.open) {
+      watchUnder.disconnect();
+      under.clear();
+      const below=[...document.querySelectorAll("dialog:modal")].filter(box=>!panel.contains(box));
+      panel.showModal();
+      for(const box of below) {
+        under.add(box);
+        watchUnder.observe(box,{attributes:true,attributeFilter:["open"]});
+      }
+    }
+    shield(true);
+  }
+  function open(){ show(); if(!session) begin(); }
   launch.onclick=open;
   /** For who signs in with their organization: its name decides where they are sent. */
   function companyLogin() {
@@ -888,7 +960,7 @@ export function mount({loro,wasm,recovery},launch) {
   if(link) {
     // The secret must not stay in the address or in the history.
     history.replaceState(null,"","/");
-    panel.showModal();
+    show();
     title.textContent=label();
     const pass=input(tr("Passcode, if you were given one","رمز المرور إن أُعطيت واحدًا"),"password");
     content.append(pass,action(tr("Open the shared document","فتح المستند المشترك"),run(async()=>{
@@ -899,7 +971,7 @@ export function mount({loro,wasm,recovery},launch) {
         tr("To comment, sign in and open the link again.","للتعليق، سجّل الدخول ثم افتح الرابط من جديد."),signin);
     })));
   } else if(invited) {
-    panel.showModal();
+    show();
     title.textContent=label();
     const enter=run(async()=>{
       const id=invited[1];
