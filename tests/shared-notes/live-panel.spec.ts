@@ -1229,10 +1229,36 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await said("Save or discard your unsent edits first","احفظ تعديلاتك التي لم تُرسل");
     await write("written just now");
     await t.waitFor(()=>assert.equal(threads().length,2));
-    await card.getByRole("button",{name:ar?"إرسال الآن":"Send now"}).click();
+    // The word is for one attempt. After a failure nothing goes out again by itself, also if
+    // somebody else has signed in by then, and they cannot send it either.
+    const sendNow=card.getByRole("button",{name:ar?"إرسال الآن":"Send now"});
+    server.comments("refused");
+    let posts=server.posts();
+    await sendNow.click();
+    await t.waitFor(()=>assert.equal(server.posts(),posts+1));
+    await card.getByText(ar?"في انتظار الإرسال: 1.":"Waiting to be sent: 1.").waitFor();
+    server.comments("");
+    await beCalled("carol");
+    await sendNow.click();
+    await card.locator('output[data-state="error"]').waitFor();
+    // Longer than the pause before a retry.
+    await dave.waitForTimeout(2500);
+    assert.equal(server.posts(),posts+1);
+    assert.equal(threads().length,2);
+    await beCalled("dave");
+    await sendNow.click();
     await t.waitFor(()=>assert.equal(threads().length,3));
     await card.waitFor({state:"detached"});
     assert.deepEqual(threads().map(({text}:any)=>text),["canary of dave","written just now","looked at first"]);
+    // The room took this one, and only the answer was lost. It is not asked about or repeated.
+    server.comments("lost");
+    posts=server.posts();
+    await write("heard without an answer");
+    await t.waitFor(()=>assert.equal(threads().length,4));
+    await card.waitFor({state:"detached"});
+    await dave.waitForTimeout(2500);
+    assert.deepEqual([server.posts(),threads().length,await card.count()],[posts+1,4,0]);
+    server.comments("");
     await t.waitFor(async()=>assert.equal(await warns(dave),false));
     await well(alice,dave);
   });

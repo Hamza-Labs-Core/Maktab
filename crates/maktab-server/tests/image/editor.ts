@@ -152,7 +152,7 @@ test("chromium: the editor of a region, its API and its sockets are one origin",
     return { status: res.status, actor: res.headers.get("live-actor"), body: await res.json() };
   }, [`/v1/live/${id}/${leaf}`, actor, body] as const);
   const [hers, his] = [await meant(alice, "room"), await meant(bob, "room")];
-  assert.deepEqual([hers.body.bound, hers.body.actor, his.body.actor], [true, hers.actor, his.actor]);
+  assert.deepEqual([hers.body.bound, hers.body.actor, his.body.bound], [hers.actor, hers.actor, his.actor]);
   assert.notEqual(hers.actor, his.actor);
   const target = (await meant(alice, "projection")).body.nodes[0].id;
   const note = { id: crypto.randomUUID(), kind: "comment", text: "canary note", anchor: { target, start: 0, end: 3 } };

@@ -250,8 +250,10 @@ impl Store {
                 .mac(KeyPurpose::LiveRecovery, &[&parts[0], &parts[1], &parts[2]]);
             return Ok(json_reply(
                 200,
+                // `material` is of this account alone, whoever else has the name. Rows from before
+                // there was any have only the name, so they are its own only if that is `sole`.
                 json!({"generation":generation,"material":hex(material.as_bytes()),
-                    "actor":who.actor}),
+                    "actor":policy::former(id, account),"sole":self.sole(&account.subject)?}),
             ));
         }
         let policy: Value = serde_json::from_str(&who.access.policy).map_err(|_| BUSY)?;

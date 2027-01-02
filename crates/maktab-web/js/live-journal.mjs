@@ -135,8 +135,8 @@ function local(db,room,name,key) {
 const identity=item=>item.op?.op_id??item.note?.id;
 const indexName=room=>"maktab-live-index-"+room;
 const options={credentials:"same-origin",cache:"no-store",redirect:"error"};
-// Which rows this tab wrote last, and as whom: one entry, so that the two cannot come apart. The
-// server gave the name of the account together with the key of these rows.
+// Which rows this tab wrote last, and as whom: one entry, so that the two cannot come apart. A
+// server that cannot tell accounts apart gives no name, and then no refusal purges these rows.
 function indexed(room) {
   const raw=sessionStorage.getItem(indexName(room));
   if(!raw) return null;
@@ -221,19 +221,23 @@ async function migrate(room,actor,store) {
   } finally { old.close(); }
 }
 
-/** What the server gives whoever may edit now. */
-async function envelopeOf(room,actor) {
-  const response=await fetch("/v1/live/"+room+"/recovery/key",{...options,method:"POST",signal:AbortSignal.timeout(20000)});
-  if(!response.ok) throw Error(String(response.status));
+const meant=bound=>bound?{"live-actor":bound}:{};
+/** That somebody else is signed in by now is no more than a refusal here. */
+const refusal=({status})=>Error(String(status===412?403:status));
+/** What the server gives whoever may edit now. `actor` is the name that rows are kept under. Two
+    accounts may share it, but not the key. `bound` is the account itself, where the server tells. */
+async function envelopeOf(room,actor,bound) {
+  const response=await fetch("/v1/live/"+room+"/recovery/key",{...options,method:"POST",headers:meant(bound),signal:AbortSignal.timeout(20000)});
+  if(!response.ok) throw refusal(response);
   const envelope=await response.json();
   if(envelope.actor!==actor) throw Error("403");
   return envelope;
 }
 /** The number of the grant that this account has now. Another one is another right. */
-export const generationOf=async(room,actor)=>(await envelopeOf(room,actor)).generation;
+export const generationOf=async(room,actor,bound)=>(await envelopeOf(room,actor,bound)).generation;
 /** One authenticated account on one device. Neither input alone opens a draft. */
-export async function provision(room,actor,current) {
-  const path="/v1/live/"+room+"/recovery", envelope=await envelopeOf(room,actor);
+export async function provision(room,actor,bound,current) {
+  const path="/v1/live/"+room+"/recovery", envelope=await envelopeOf(room,actor,bound);
   const {generation,material}=envelope;
   if(current?.generation) {
     if(current.generation!==generation) throw Error("403");
@@ -245,9 +249,10 @@ export async function provision(room,actor,current) {
   const key=await crypto.subtle.deriveKey({name:"HKDF",hash:"SHA-256",salt:encoder.encode(material),info},
     root.key,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
   const name=await digest(info), store=local(db,room,name,key);
-  await migrate(room,actor,store);
-  try { if(indexed(room)?.name!==name) sessionStorage.setItem(indexName(room),JSON.stringify({name,actor})); } catch { /* Optional sign-in hint only. */ }
-  return together(await checkpoints(store,path,generation,name,actor),held(room,actor));
+  // Those rows know their writer only by a name. If others have it too they stay where they are.
+  if(envelope.sole!==false) await migrate(room,actor,store);
+  try { const last=indexed(room); if(last?.name!==name || last.actor!==bound) sessionStorage.setItem(indexName(room),JSON.stringify({name,actor:bound})); } catch { /* Optional sign-in hint only. */ }
+  return together(await checkpoints(store,path,generation,name,actor,bound),held(room,bound??actor));
 }
 
 // Projections have no right to the writer's key. Comments can queue in the
@@ -263,11 +268,11 @@ export function projectionJournal(room,actor) {
   };
 }
 
-async function checkpoints(store,path,generation,name,actor) {
-  const headers={"recovery-generation":generation,"content-type":"application/octet-stream"};
+async function checkpoints(store,path,generation,name,actor,bound) {
+  const headers={...meant(bound),"recovery-generation":generation,"content-type":"application/octet-stream"};
   const remote=async(method,id,body)=>{
     const response=await fetch(path+(id?"/"+id:""),{...options,method,headers,body,signal:AbortSignal.timeout(10000)});
-    if(!response.ok) throw Error(String(response.status));
+    if(!response.ok) throw refusal(response);
     return response;
   };
   // One pending checkpoint per device, even with several tabs. Opaque device
