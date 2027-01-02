@@ -1098,17 +1098,26 @@ export function mount({loro,wasm,recovery},launch) {
       needs proof, and so does deleting. So does sending where there can be one (`copy` is false).
       "identity" if nobody can tell now. Then the work stays as it is.
       Every card and button asks here. When one of them gets no proof, the words of all go from the
-      screen, and an answer to what was asked before that proves nothing any more ("409"). */
-  let failures=0;
+      screen, and an answer to what was asked before that proves nothing any more ("409"). Nor does
+      one from before the window got the focus, a yes or a no: then it is asked again. */
+  let failures=0, looks=0;
   async function owned(work,copy=true) {
-    const asked=failures, info=await proof(work,copy).catch(error=>{
-      failures++;
-      veil?.hide();
-      withdraw();
-      throw error;
-    });
-    if(asked!==failures) throw Error("409");
-    return info;
+    for(let asked=failures;;) {
+      const look=looks;
+      let info, failed;
+      try { info=await proof(work,copy); }
+      catch(error) {
+        failed=error;
+        if(asked===failures) asked++;
+        failures++;
+        veil?.hide();
+        withdraw();
+      }
+      if(asked!==failures) throw failed??Error("409");
+      if(look!==looks) continue;
+      if(failed) throw failed;
+      return info;
+    }
   }
   async function proof(work,copy) {
     const {room,bound,actor,generation}=work;
@@ -1122,6 +1131,8 @@ export function mount({loro,wasm,recovery},launch) {
   const workOf=({id,actor,bound,journal})=>({room:id,actor,bound,generation:journal.generation,doubt:journal.page?.doubt});
   // Somebody may have signed in elsewhere while this window was in the background or the panel closed.
   window.addEventListener("focus",()=>{
+    // First of all, and also if nothing is on the screen yet: what is still being asked was about before.
+    looks++;
     if(!panel.open) return;
     void veil?.look();
     void recheck();
