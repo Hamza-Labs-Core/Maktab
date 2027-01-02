@@ -99,6 +99,25 @@ function local(db,room,name,key) {
       request.onsuccess=()=>{ if(request.result) store.put(row,at); };
       await kept(store.transaction);
     },
+    /** Changes a row by what it says at that moment. `turn` gets that and gives what it says from now on.
+        If another tab was faster, it is asked again about what the row says by then. So two tabs that take
+        something out of one row both do. Gives what the row says now, or nothing if it is gone. */
+    async update(at,turn) {
+      for(;;) {
+        const row=await done(edits("readonly").get(at));
+        if(!row) return;
+        const next=turn(await decrypt(row,"edit")), made=await encrypt(next,"edit");
+        const store=edits("readwrite"), request=store.get(at);
+        let same=false;
+        request.onsuccess=()=>{
+          // Each time that a row is written it gets another number of this kind.
+          same=!!request.result && request.result.iv.every((byte,i)=>byte===row.iv[i]);
+          if(same) store.put(made,at);
+        };
+        await kept(store.transaction);
+        if(same) return next;
+      }
+    },
     async sealBranch(branch,restoring=false) {
       const {branchId,entries,createdAt}=branch, turn=generation;
       const row=await encrypt(branch,"branch",branchId);
@@ -136,9 +155,23 @@ function local(db,room,name,key) {
       }
       await kept(tx);
     },
+    /** The same, and gives what was there, also from other tabs. Nothing can come in between. */
+    async drain({activeOnly=false}={}) {
+      generation++;
+      const scope=activeOnly?["edits"]:stores, tx=db.transaction(scope,"readwrite"), at=store=>tx.objectStore(store).index("name");
+      const found=scope.filter(store=>store!=="meta").map(store=>at(store).getAll(name));
+      for(const store of scope) at(store).openCursor(name).onsuccess=({target:{result:cursor}})=>{ if(cursor){ cursor.delete(); cursor.continue(); } };
+      await kept(tx);
+      const read=(rows,kind)=>Promise.all((rows?.result??[]).map(row=>decrypt(row,kind).catch(()=>null)));
+      const [active,sealed]=[await read(found[0],"edit"),await read(found[1],"branch")];
+      return [...active,...sealed.flatMap(branch=>branch?.entries??[])].filter(Boolean);
+    },
   };
 }
 
+/** Whether a row waits for nothing any more: the room has the edit, and nothing that it is over is open. It
+    only stays until the server's copy of the journal has let go of it. */
+export const finished=({op,arrived,over})=>!!op && !!arrived && !!over && !over.length;
 // An edit that the device could not take may not have its number yet. It is of one place all the same.
 const identity=({op,note})=>op?op.op_id??op.peer+":"+op.counter:note?.id;
 const indexName=room=>"maktab-live-index-"+room;
@@ -153,7 +186,8 @@ function indexed(room) {
 }
 // An editor's entry also has the `generation` that the rows were kept under. Behind it, in `older`, are
 // those of other accounts and grants that this tab wrote for before, until it is known what they are.
-const pointers=index=>index?[index,...index.older??[]].filter(({name,actor,generation})=>name && actor && generation).map(({name,actor,generation})=>({name,actor,generation})):[];
+const entriesOf=index=>index?[index,...index.older??[]].filter(({name,actor})=>name && actor):[];
+const pointers=index=>entriesOf(index).filter(({generation})=>generation).map(({name,actor,generation})=>({name,actor,generation}));
 function point(room,list) {
   const [first,...older]=list, now=first && JSON.stringify({...first,...older.length && {older:older.slice(0,8)}});
   if(!first) sessionStorage.removeItem(indexName(room)); else if(now!==sessionStorage.getItem(indexName(room))) sessionStorage.setItem(indexName(room),now);
@@ -194,6 +228,13 @@ export async function clearEnded(room,bound,ended) {
 }
 /** Whose rows this tab wrote last. Only a refusal that names the same account may purge them. */
 export const writerOf=room=>{ try { return indexed(room)?.actor; } catch { return undefined; } };
+/** The same when the room has refused this very account by its name: then all its grants have ended, also
+    those from before somebody else used this tab. `actor` is who the refusal names. */
+export async function clearRevoked(room,actor) {
+  let old=[];
+  try { old=entriesOf(indexed(room)).filter(one=>!!actor && one.actor===actor); } catch { return false; }
+  return clearAfter(room,old);
+}
 
 // What only this page has, for each writer of each document: comments of people who may not edit,
 // and what the device could not store. It outlives a session, so that the same writer can send it
@@ -251,13 +292,19 @@ async function together(store,hold) {
   return {
     ...store,page:hold,
     async change(key,value){ if(hold.pending.has(key)) hold.pending.set(key,value); else await store.change(key,value); },
+    async update(key,turn) {
+      if(!hold.pending.has(key)) return store.update(key,turn);
+      const next=turn(hold.pending.get(key));
+      hold.pending.set(key,next);
+      return next;
+    },
     async list() {
       const rows=await store.list();
       for(const [key,value] of hold.pending) place(rows,{key,value});
       return rows;
     },
     hold(items){ for(const {key,fresh,sent,...value} of items) hold.pending.set(identity(value),value); },
-    async remove(key){ if(!hold.pending.delete(key)) await store.remove(key); },
+    async remove(key,value){ if(!hold.pending.delete(key)) await store.remove(key,value); },
     async erase(key,value){ if(!hold.pending.delete(key)) await store.erase(key,value); },
     async sealBranch(branch) {
       await store.sealBranch(branch);
@@ -270,6 +317,11 @@ async function together(store,hold) {
     async clear(options) {
       hold.pending.clear();
       await store.clear(options);
+    },
+    async drain(options) {
+      const here=[...hold.pending.values()];
+      hold.pending.clear();
+      return [...await store.drain(options),...here];
     },
   };
 }
@@ -386,18 +438,29 @@ async function checkpoints(store,path,generation,name,actor,bound) {
     chain=next.catch(()=>{});
     return next;
   };
-  let uploaded=false;
+  // `restored` once everything of the server's copy is here as well. Until then nothing goes over it: it may
+  // have something that this device has lost. `dealt` are the edits that this tab took out meanwhile.
+  let uploaded=false, restored=false;
+  const dealt=new Set();
+  async function ensure() {
+    if(restored) return;
+    await restore();
+    restored=true;
+  }
   async function syncQueue(retiring) {
     if(stopped) return;
-    const removed=new Set(retiring?.map(identity));
-    const items=(await store.list()).map(row=>row.value).filter(item=>!removed.has(identity(item)));
+    await ensure();
+    const removed=new Set(retiring?.map(identity)), rows=await store.list(), over=rows.filter(({value})=>finished(value));
+    const items=rows.filter(({value})=>!finished(value) && !removed.has(identity(value))).map(row=>row.value);
     if(items.length) {
       await upload(queue,await store.encrypt(items,"queue",queue));
       uploaded=true;
-    } else if(uploaded || retiring) {
+    } else if(uploaded || retiring || over.length) {
       await remote("DELETE",queue);
       uploaded=false;
     }
+    // The server's copy has let go of these, so nothing can bring them back.
+    for(const {key} of over) await store.remove(key);
   }
   // Never put the network on the path from typing to the local commit.
   function schedule() {
@@ -429,7 +492,7 @@ async function checkpoints(store,path,generation,name,actor,bound) {
     }
     if(uploaded) {
       for(const value of await read(queue)??[]) {
-        if(value.actor===actor && !seen.has(identity(value))) {
+        if(value.actor===actor && !seen.has(identity(value)) && !dealt.has(identity(value)) && !finished(value)) {
           await store.add(value);
           seen.add(identity(value));
         }
@@ -439,7 +502,7 @@ async function checkpoints(store,path,generation,name,actor,bound) {
     for(const branch of branches) if(!ids.includes(branch.branchId))
       await upload(branch.branchId,await store.encrypt(branch,"branch",branch.branchId));
   }
-  try { await lock(restore); }
+  try { await lock(ensure); }
   catch(error) {
     if(["401","403"].includes(error.message)) throw error;
     // A missing checkpoint service must not strand verified local rows.
@@ -447,7 +510,11 @@ async function checkpoints(store,path,generation,name,actor,bound) {
   return {
     ...store,generation,schedule,name,actor,
     async add(value){ const id=await store.add(value); schedule(); return id; },
-    async remove(id){ await store.remove(id); schedule(); },
+    async remove(id,value) {
+      await store.remove(id);
+      if(value) dealt.add(identity(value));
+      schedule();
+    },
     /** Takes out what must not come back. The server's copy goes first: a visit before the next upload, or
         after one that failed, would bring it back from there. */
     async erase(id,value) {
@@ -458,6 +525,7 @@ async function checkpoints(store,path,generation,name,actor,bound) {
       });
     },
     async change(id,value){ await store.change(id,value); schedule(); },
+    async update(id,turn){ const now=await store.update(id,turn); schedule(); return now; },
     async sealBranch(branch) {
       const row=await store.sealBranch(branch);
       if(!row || stopped) return;
@@ -482,6 +550,11 @@ async function checkpoints(store,path,generation,name,actor,bound) {
       stopped=true;
       clearTimeout(timer);
       await store.clear(options);
+    },
+    async drain(options) {
+      stopped=true;
+      clearTimeout(timer);
+      return store.drain(options);
     },
   };
 }

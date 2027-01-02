@@ -241,5 +241,12 @@ export class MemoryJournal {
   async add(value:any){ if(this.fail) throw Error("full"); this.entries.set(this.next,structuredClone(value)); return this.next++; }
   async remove(key:number){ this.entries.delete(key); }
   async change(key:number,value:any){ if(this.fail) throw Error("full"); if(this.entries.has(key)) this.entries.set(key,structuredClone(value)); }
+  /** As it is at that moment: what two tabs take out of one row is out. */
+  async update(key:number,turn:(value:any)=>any) {
+    if(!this.entries.has(key)) return;
+    const next=turn(structuredClone(this.entries.get(key)));
+    await this.change(key,next);
+    return next;
+  }
   async clear(){ this.entries.clear(); }
 }

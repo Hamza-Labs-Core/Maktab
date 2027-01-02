@@ -930,6 +930,76 @@ test("a copy of the journal on the server does not bring back what was dismissed
   assert.deepEqual(asked,[op_id,op_id]);
 });
 
+for(const how of ["one after the other","at once"]) test("what two tabs dismiss of one edit is out, "+how,async t=>{
+  const net=await open("jadawel");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const journal=new MemoryJournal(), first=net.join("bob",{journal});
+  await net.settle();
+  const target=at(first,"s1").id, [one,two,three]=["c:5:0","c:7:0","c:8:0"].map(cell=>({...claimed("=1"),target,cell}));
+  for(const op of first.edit((m:any)=>m.set(target,{"c:5:0":"=1","c:7:0":"=1","c:8:0":"=1"}))) op.over=[one,two,three];
+  await net.settle(()=>first.status==="local" && !first.outbox.length);
+  for(const {id} of [one,two,three]) await first.refuse(id,"changed");
+  const second=net.join("bob",{journal}), names=()=>[...journal.entries.values()].map(({over})=>over.map((item:any)=>item.again));
+  await net.settle(()=>second.synced && second.refused.size===3);
+  // The second one goes by what the journal said before the first one wrote.
+  if(how==="at once") {
+    const list=journal.list.bind(journal), before=await list();
+    await first.dismiss(one.again);
+    journal.list=async()=>before;
+    await second.dismiss(two.again);
+    journal.list=list;
+  } else {
+    await first.dismiss(one.again);
+    await second.dismiss(two.again);
+  }
+  assert.deepEqual(names(),[[three.again]]);
+  // The second tab still shows the one that the first has dismissed. To ask for it again changes nothing else.
+  await second.askAgain(one.again);
+  assert.deepEqual([second.claims.size,[...second.refused.keys()],second.owed.map(({over}:any)=>over.map((item:any)=>item.again)),names()],[0,[three.again],[[three.again]],[[three.again]]]);
+  await first.dismiss(three.again);
+  assert.deepEqual(names(),[]);
+  first.stop(); second.stop();
+  const b=net.join("bob",{journal});
+  await net.settle(()=>b.synced);
+  nothing(b);
+});
+
+for(const end of ["downgrade","reduced","gone"]) test("what another tab has left is counted and handed over when the right ends, "+end,async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const journal=new MemoryJournal(), lapsed=async()=>end==="gone"?"":end, first=net.join("bob",{journal,...end!=="downgrade" && {lapsed}});
+  await net.settle(()=>first.status==="saved");
+  // The first tab knows nothing of what the second one does, and that one is closed by now.
+  const second=net.join("bob",{journal}), claim=claimed("=1"), write=(text:string,over?:any[])=>{ for(const op of second.edit((m:any)=>m.edit(at(second,"p1").id,text))) if(over) op.over=over; };
+  await net.settle(()=>second.synced);
+  write("One",[claim]);
+  await net.settle(()=>second.status==="local" && !second.outbox.length);
+  await second.refuse(claim.id,"changed");
+  net.offline(second);
+  await net.settle(()=>second.status==="offline");
+  write("Two");
+  await second.note({kind:"comment",text:"still allowed",anchor:{target:at(second,"p1").id,start:0,end:1}});
+  await second.writing;
+  second.stop();
+  net.online(second);
+  assert.deepEqual([first.outbox.length,first.refused.size,journal.entries.size],[0,0,3]);
+  // What somebody else has left there is not counted as theirs.
+  await journal.add({actor:"somebody",note:{id:crypto.randomUUID(),text:"not hers"}});
+  if(end==="downgrade") {
+    net.grant("bob","commenter");
+    first.socketEnd.close(4001);
+    await net.settle(()=>first.synced && first.role==="commenter");
+  } else {
+    first.revoke();
+    await net.settle(()=>first.events.some((e:any)=>e.kind==="ended"));
+  }
+  const all=first.events.filter((e:any)=>e.kind===(end==="downgrade"?"unsent":"ended"));
+  assert.deepEqual(all.map(({count,lost,open,notes}:any)=>[count??lost,open,notes.map(({note}:any)=>note.text)]),[end==="gone"?[3,true,[]]:[2,true,["still allowed"]]]);
+  assert.equal(journal.entries.size,0);
+});
+
 function delayWrite(journal:MemoryJournal) {
   const started=Promise.withResolvers<void>(), release=Promise.withResolvers<void>();
   const add=journal.add.bind(journal);

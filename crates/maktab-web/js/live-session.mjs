@@ -3,6 +3,7 @@
 // are handed in, so the tests run it as it is against the real room.
 import { CODEC, GENESIS_PEER, Inbound, Outbound, PROTOCOL as COLLAB, SCHEMA_VERSION, handles, opId, same, sha256 } from "./live-wire.mjs";
 import { Model, Outline } from "./live-document.mjs";
+import { finished } from "./live-journal.mjs";
 
 const LIVE="maktab.live.v1";
 /** How long an undoing waits for its answer, in milliseconds. */
@@ -35,13 +36,52 @@ function earlier(claim,rows) {
 /** Whether a row of the journal still has this claim. Older rows do not have its own number. */
 const among=(claim,over)=>!!over?.some(one=>one.id===claim.id && (one.again??claim.again)===claim.again);
 const spot=({target,cell})=>JSON.stringify([target,cell]);
-/** Whether nothing of a row is left: its writer has dismissed all of it that waited, and the room has
-    the edit, or it writes nothing else. `gone` has the cells that were dismissed: see `amend`. */
-function spent({op,arrived,over,gone}) {
+/** Whether nothing of a row is left: the room has the edit and nothing of it is open, or its writer has
+    dismissed all of it and it writes nothing else. `gone` has the cells that were dismissed: see `revise`. */
+function spent(value) {
+  const {op,over,gone}=value;
+  if(finished(value)) return true;
   if(!op || over?.length || !gone) return false;
-  if(arrived) return true;
   const all=JSON.parse(decoder.decode(op.intent));
   return (all.intents??[all]).every(({kind,id,key})=>kind==="set_attr" && gone.includes(spot({target:id,cell:key})));
+}
+/** What is still open of these rows, which are in the order in which they were written. The last one counts:
+    this person wrote it after the others. An answer can get lost, or the journal may not have noted it, so
+    what the room has confirmed says nothing about the order. */
+function standing(rows) {
+  const claims=new Map(), refused=new Map();
+  for(const {over} of rows) for(const claim of over??[]) {
+    claim.again??=crypto.randomUUID();
+    if(claim.refused) refused.set(claim.again,claim); else claims.set(claim.id,claim);
+  }
+  // Another tab may have gone on from there.
+  for(const [again,{id}] of refused) if([...claims.values(),...refused.values()].some(one=>one.id===id && one.over?.includes(again))) refused.delete(again);
+  // Something older than what was refused is not asked for instead of it.
+  for(const claim of refused.values()) if(earlier(claim,rows).has(claims.get(claim.id)?.again)) claims.delete(claim.id);
+  return {claims,refused};
+}
+/** What ends with a right, each edit and each comment once. `rows` are all that the device had, also from
+    other tabs. The rest is what this tab knows: `items` that were not sent, those that the room has, and
+    the claims. */
+function remains(rows,{items,owed,claims}) {
+  const name=item=>item.op || item.note?numbered(item):undefined, there=new Set(owed.map(name)), known=new Set(rows.map(name));
+  const all=[...rows,...[...owed,...items].filter(item=>!known.has(name(item)))], has=item=>item.arrived || there.has(name(item));
+  const settled=new Set(claims.filter(one=>one.settled).map(({again})=>again)), now=standing(all);
+  const open=[...now.claims.values(),...now.refused.values()].filter(({again})=>!settled.has(again));
+  for(const one of claims) if(!one.settled && !open.some(({id})=>id===one.id)) open.push(one);
+  const notes=new Map();
+  for(const item of [...items,...rows]) if(item.note && !item.arrived && !notes.has(item.note.id)) notes.set(item.note.id,item);
+  return {...losing(all.filter(item=>item.op && !has(item) && !spent(item)),all.filter(item=>item.op && has(item)),open),notes:[...notes.values()]};
+}
+/** Takes everything out of a journal, and gives it. What cannot be read is not known. */
+async function emptied(journal,actor,options) {
+  let rows;
+  if(journal.drain) rows=await journal.drain(options).catch(()=>[]);
+  else {
+    rows=(await journal.list().catch(()=>[])).map(({value})=>value);
+    await journal.clear(options).catch(()=>{});
+  }
+  return rows.filter(row=>row.actor===undefined || row.actor===actor);
 }
 /** Numbers of writers are never used again, so a tab that was copied is no danger. What another
     tab left in the journal still goes out under the number of that tab: see `rebind`. */
@@ -151,17 +191,9 @@ export class Session {
         const own=item=>item.actor===undefined || item.actor===info.actor;
         this.outbox=this.outbox.filter(own);
         this.owed=this.owed.filter(own);
-        // The last one counts: this person wrote it after the others. An answer can get lost, or the
-        // journal may not have noted it, so what the room has confirmed says nothing about the order.
-        const began=(this.began??[]).filter(own);
-        for(const {over} of began) for(const claim of over??[]) {
-          claim.again??=crypto.randomUUID();
-          if(claim.refused) this.refused.set(claim.again,claim); else this.claims.set(claim.id,claim);
-        }
-        // Another tab may have gone on from there.
-        for(const [again,{id}] of this.refused) if([...this.claims.values(),...this.refused.values()].some(one=>one.id===id && one.over?.includes(again))) this.refused.delete(again);
-        // Something older than what was refused is not asked for instead of it.
-        for(const claim of this.refused.values()) if(earlier(claim,began).has(this.claims.get(claim.id)?.again)) this.claims.delete(claim.id);
+        const {claims,refused}=standing((this.began??[]).filter(own));
+        for(const [id,claim] of claims) this.claims.set(id,claim);
+        for(const [again,claim] of refused) this.refused.set(again,claim);
         this.began=null;
         Object.assign(this,{actor:info.actor,bound:info.bound||undefined,account:info.account??info.role!=="viewer"});
       }
@@ -178,7 +210,7 @@ export class Session {
     this.bound=info.bound||undefined;
     const collab=edits(info.role), waiting=info.role==="viewer" && info.waiting===true;
     const wasWaiting=this.waiting;
-    let unsent, notes=[], cleared;
+    let parting;
     Object.assign(this,{role:info.role,waiting,app:info.app,actor:info.actor,policy:info.policy_rev,history:info.history,
       account:info.account??info.role!=="viewer"});
     if(!waiting && info.role!=="viewer" && this.journal.listBranches) {
@@ -210,15 +242,15 @@ export class Session {
       if(!current()) return;
       if(waiting) {
         console.debug("live.outbox.pause",{queued:this.outbox.length});
-      } else if(this.shed || this.owed.length || this.claims.size || this.refused.size || [...this.outbox,...this.withheld].some(item=>item.op || info.role==="viewer")) {
+      } else if(this.journal.generation!==undefined || this.shed || this.owed.length || this.claims.size || this.refused.size || [...this.outbox,...this.withheld].some(item=>item.op || info.role==="viewer")) {
         // What the room has and is not settled ends here too. Another grant does not bring it back.
-        unsent=losing([...this.outbox,...this.withheld],this.owed,[...this.claims.values(),...this.refused.values()]);
-        notes=[...this.outbox,...this.withheld].filter(item=>item.note);
+        const mine={items:[...this.outbox,...this.withheld],owed:this.owed,claims:[...this.claims.values(),...this.refused.values()]};
         console.debug("live.outbox.discard",{reason:"downgrade",queued:this.outbox.length+this.withheld.length});
         Object.assign(this,{outbox:[],withheld:[],owed:[],claims:new Map(),refused:new Map(),shed:false});
-        // Not waited for before the notes are handed over below: a turn that comes meanwhile finds
-        // empty queues, and this one would not go on. The journal first lets go of what the page has.
-        cleared=this.journal.clear({activeOnly:!this.journal.generation}).catch(()=>{});
+        // Another tab that is closed by now may have left something here as well. It is counted and handed
+        // over like the rest. A turn that comes meanwhile finds empty queues, so this one says it in any
+        // case. The journal first lets go of what the page has.
+        parting=emptied(this.journal,this.actor,{activeOnly:!this.journal.generation}).then(rows=>remains(rows,mine));
       }
     }
     if(!collab && !waiting && this.journal.generation) {
@@ -226,9 +258,9 @@ export class Session {
     }
     this.emit({kind:"role"});
     if(this.claims.size || this.refused.size) this.emit({kind:"claims"});
-    if(unsent?.lost || notes.length) this.emit({kind:"unsent",count:unsent?.lost??0,...unsent?.open && {open:true},...notes.length && {notes}});
-    if(cleared) {
-      await cleared;
+    if(parting) {
+      const {lost,open,notes}=await parting;
+      if(lost || notes.length) this.emit({kind:"unsent",count:lost,...open && {open},...notes.length && {notes}});
       if(!current()) return;
     }
     const socket=this.socket=this.open(this.path+"room"+(this.bound?"?actor="+this.bound:""),collab?COLLAB:LIVE);
@@ -309,13 +341,12 @@ export class Session {
     const why=await this.lapsed().catch(()=>"unknown");
     console.debug("live.outbox.retire",{why:why||"revoked",queued:outbox.length+this.outbox.length});
     const items=[...outbox,...this.outbox], over=!why || why==="reduced";
-    // What was set aside as a copy goes with the journal as well.
-    const all=[...items,...sealed], notes=[...new Map(all.filter(({note})=>note).map(item=>[item.note.id,item])).values()];
-    const {lost,open}=over?losing(all,[...owed,...this.owed],[...claims,...this.claims.values(),...this.refused.values()]):{lost:0};
-    if(over) await journal.clear().catch(()=>{});
+    // What was set aside as a copy goes with the journal as well, and so does what other tabs have left.
+    const {lost,open,notes}=over?remains(await emptied(journal,this.actor),{items:[...items,...sealed],owed:[...owed,...this.owed],
+      claims:[...claims,...this.claims.values(),...this.refused.values()]}):{lost:0,notes:[]};
     // What the device could not store stays in this page. So do the comments of somebody
     // who may not open the journal again.
-    else journal.hold?.(items.filter(({key,note})=>key===undefined || note && this.parting));
+    if(!over) journal.hold?.(items.filter(({key,note})=>key===undefined || note && this.parting));
     const kept=!over && !!journal.generation && await journal.hasPending().catch(()=>false);
     // Whoever may still comment keeps their comments. Of anybody else these end too.
     this.emit({kind:"ended",why,kept,lost:lost+(over && why!=="reduced"?notes.length:0),...open && {open},notes:why==="reduced"?notes:[]});
@@ -415,6 +446,15 @@ export class Session {
     socket.close(1000);
     this.closed(socket,4001);
   }
+  /** An answer of the room has said that the right which this session goes by is not what it was, and
+      nothing of that has come over the connection yet. So it asks for itself, and does what follows. */
+  renew() {
+    if(this.frozen || this.over) return;
+    const {socket}=this;
+    if(!socket) return void this.connect();
+    socket.close(1000);
+    this.closed(socket,4001);
+  }
   /** Everything up to the room's version is here. Now what is still in the journal goes out. */
   arrive() {
     if(this.synced || !this.view || this.rev<this.head) return;
@@ -499,7 +539,7 @@ export class Session {
   async forget(items) {
     const gone=this.withheld.filter(item=>items.includes(item));
     this.withheld=this.withheld.filter(item=>!gone.includes(item));
-    for(const {key} of gone) await this.journal.remove(key).catch(()=>{});
+    for(const {key,note} of gone) await this.journal.remove(key,{note}).catch(()=>{});
   }
   beat(ms) {
     const {socket}=this;
@@ -953,7 +993,9 @@ export class Session {
     if(this.frozen || this.refused.get(again)!==claim) return;
     this.refused.delete(again);
     if(!rows.some(({value:{over}})=>over?.some(one=>one.again===again))) {
-      this.owed=this.owed.filter(({over})=>!over?.every(one=>one.again===again));
+      // What else the same edit is over is still open.
+      for(const item of this.owed) item.over=item.over?.filter(one=>one.again!==again);
+      this.owed=this.owed.filter(({over})=>over?.length);
       return this.tell();
     }
     delete claim.refused;
@@ -986,17 +1028,12 @@ export class Session {
     for(const {key,value} of rows) {
       const {actor,arrived,op,over}=value;
       if(actor!==this.actor || !op || !over?.some(about) || this.owed.some(item=>item.key===key)) continue;
-      const left=[], gone=[...value.gone??[]], queued=this.outbox.find(item=>item.key===key);
-      for(const one of over) {
-        const now=about(one)?turn(one):one;
-        if(now) left.push(now); else gone.push(spot(one));
-      }
-      if(queued) Object.assign(queued,{over:queued.over?.filter(one=>left.some(({again})=>again===one.again))},gone.length && {gone});
+      const queued=this.outbox.find(item=>item.key===key);
       // What is queued here is in the model before the room has it.
       const there=arrived || !queued && this.synced && (this.model?.doc.oplogVersion().get(String(op.peer))??0)>op.counter;
       try {
-        if(there && !left.length) await this.drop({...value,key,arrived:true,over:left,gone});
-        else await this.journal.change(key,{...value,over:left,...gone.length && {gone}});
+        const left=await this.revise({key},one=>about(one)?turn(one):one,{arrived:there,decided:true});
+        if(queued && left) Object.assign(queued,{over:queued.over?.filter(one=>among(one,left.over))},left.gone && {gone:left.gone});
       } catch(error) { failed=error; }
     }
     if(failed) throw failed;
@@ -1005,43 +1042,54 @@ export class Session {
       An edit of several cells stays there for the others, but for what another tab took out. `decided`
       if this person has dismissed them. */
   async sweep(about,keep=()=>false,decided=false) {
-    const picked=()=>this.owed.filter(({over})=>over?.some(about)), rows=picked().length?await this.journal.list().catch(()=>null):null;
     let failed;
-    for(const item of picked()) {
-      const row=rows?.find(({key})=>key===item.key);
-      const over=item.over.filter(one=>(!about(one) || keep(one)) && (!row || among(one,row.value.over)));
-      const gone=[...item.gone??[],...row?.value.gone??[],...decided?item.over.filter(one=>about(one) && !keep(one)).map(spot):[]];
-      if(gone.length) item.gone=[...new Set(gone)];
+    for(const item of this.owed.filter(({over})=>over?.some(about))) {
       try {
-        if(over.length) await this.noteArrived(Object.assign(item,{over}));
-        else {
-          await this.drop({...item,actor:this.actor,arrived:true,over});
-          this.owed=this.owed.filter(other=>other!==item);
-        }
+        const left=await this.revise(item,one=>{
+          const mine=item.over.find(it=>among(it,[one]));
+          return mine && (!about(mine) || keep(mine)) && mine;
+        },{arrived:true,decided});
+        this.keepOwing(item,left);
       } catch(error) { failed=error; }
     }
     if(failed) throw failed;
   }
-  noteArrived({key,fresh,sent,...value}){ return this.journal.change(key,{...value,actor:this.actor,arrived:true}); }
-  /** Takes a row out of the journal. If something in it was dismissed, a copy that the server keeps of the
-      journal must not bring it back with the next visit. So the row says first that it is over, and stays
-      until the server has let go of it as well. */
-  async drop({key,fresh,sent,...value}) {
+  /** What this tab goes on waiting for, after its row says what is `left`. */
+  keepOwing(item,left) {
+    item.over=item.over.filter(one=>among(one,left?.over));
+    if(left?.gone) item.gone=left.gone;
+    if(!item.over.length) this.owed=this.owed.filter(other=>other!==item);
+  }
+  /** Goes through a row by what it says at that moment: other tabs take claims out of it as well. `turn`
+      gives what a claim says from now on, or nothing if it goes. So what is out never comes back in, and
+      what somebody has not decided about stays. `arrived` if the room has the edit. `decided` if this
+      person has dismissed what goes: then the row says in `gone` which cells that were. Gives what it
+      says then, or nothing if there is no row any more. */
+  async revise({key},turn,{arrived=false,decided=false}={}) {
+    const left=await this.journal.update(key,value=>{
+      const over=[], gone=new Set(value.gone);
+      for(const one of value.over??[]) {
+        const now=turn(one);
+        if(now) over.push(now); else if(decided) gone.add(spot(one));
+      }
+      return {...value,over,...arrived && {arrived},...gone.size && {gone:[...gone]}};
+    });
+    if(left && finished(left)) await this.drop({...left,key},decided);
+    return left;
+  }
+  /** Takes a row out of the journal. What was over something must not come back from a copy that the
+      server keeps of the journal: with the next visit it would be asked for once more. So that row says
+      already that it is over, and stays until the server has let go of it as well. Nobody waits for that
+      unless they have `decided` it. */
+  async drop({key,fresh,sent,...value},decided=false) {
     const {journal}=this;
-    if(!value.gone || !journal.erase) return journal.remove(key);
-    await journal.change(key,value);
-    await journal.erase(key,value).catch(()=>{});
+    if(!value.over && !value.gone || !journal.erase) return journal.remove(key,value);
+    const going=journal.erase(key,value).catch(()=>{});
+    if(decided) await going;
   }
   /** Another tab may have decided about some of its claims while this one waited. These do not come back. */
   async noteConfirmed(item) {
-    const row=(await this.journal.list()).find(({key})=>key===item.key);
-    if(!row) return;
-    item.over=item.over.filter(one=>among(one,row.value.over));
-    const over=(row.value.over??[]).filter(one=>item.over.some(mine=>among(mine,[one])));
-    if(row.value.gone) item.gone=row.value.gone;
-    if(over.length) return this.noteArrived({...item,over});
-    await this.drop({...item,actor:this.actor,arrived:true,over});
-    this.owed=this.owed.filter(other=>other!==item);
+    this.keepOwing(item,await this.revise(item,one=>item.over.find(mine=>among(mine,[one])),{arrived:true}));
   }
   owes({over}){ return !!over?.some(({id,again})=>this.claims.has(id) || this.refused.has(again)); }
   async confirm(id) {
@@ -1054,7 +1102,7 @@ export class Session {
     if(this.owes(item)) {
       this.owed.push(item);
       await this.noteConfirmed(item).catch(()=>{});
-    } else await this.drop({...item,actor:this.actor,arrived:true}).catch(()=>{});
+    } else await (item.over?this.revise(item,()=>undefined,{arrived:true}):this.drop(item)).catch(()=>{});
     this.flush();
     this.tell();
   }
