@@ -1620,7 +1620,9 @@ export function mount({loro,wasm,recovery},launch) {
   async function create(upload,who,confirm) {
     // An older server takes no name. Then this is as close as it gets.
     if(confirm || !who.name) {
-      const answer=await api("/v1/live");
+      let answer;
+      // Somebody else may have come with the window getting the focus. Then it is asked again.
+      for(let look;look!==looks;) { look=looks; answer=await api("/v1/live"); }
       if(confirm) confirm(answer);
       else if(!sameAccount(accountOf(answer),who)) throw Error("accountChanged");
     }
@@ -1674,6 +1676,10 @@ export function mount({loro,wasm,recovery},launch) {
     original.type="checkbox";
     // `owner` is the account that was last seen here, also while nobody is signed in.
     let offer, owner, loading=false;
+    // Several may ask at once who is here. What was asked first says nothing any more once a later
+    // question has its answer, in whatever order they arrive.
+    let question=0, settled=0;
+    const latest=mine=>mine>=settled && !!(settled=mine);
     function showOffer(found) {
       offer=found;
       original.checked=false;
@@ -1689,10 +1695,17 @@ export function mount({loro,wasm,recovery},launch) {
       if(!start.isConnected) return window.removeEventListener("focus",discover);
       if(loading || leaving || !panel.open) return;
       loading=true;
-      let out=false;
-      const account=await api("/v1/live").catch(error=>{ out=error.message==="401"; });
+      let out, account, mine, look;
+      do {
+        mine=++question;
+        look=looks;
+        out=false;
+        account=await api("/v1/live").catch(error=>{ out=error.message==="401"; });
+      // The window got the focus meanwhile, and somebody else may be here with it.
+      } while(look!==looks && start.isConnected && panel.open && !leaving);
       loading=false;
       if(!start.isConnected || !panel.open || leaving) return;
+      if(out || account?!latest(mine):mine<settled) return;
       const now=accountOf(account), moved=!!owner && !!now && !sameAccount(now,owner);
       // Consent stays with the account that gave it, also when this asks again.
       if(!offer || out || moved || account && !now) showOffer(offered(account));
@@ -1705,12 +1718,18 @@ export function mount({loro,wasm,recovery},launch) {
     }
     /** Somebody began to share before the panel knew who they are. This finds out, and no more. */
     async function meet() {
-      const answer=await api("/v1/live"), now=accountOf(answer);
+      const mine=++question, answer=await api("/v1/live").catch(error=>{
+        // Whoever asked later has heard otherwise.
+        if(error.message==="401" && !latest(mine)) throw Error("whose");
+        throw error;
+      }), now=accountOf(answer);
       if(!now) throw Error("unavailable");
       if(!start.isConnected || leaving) return;
-      owner=now;
-      showOffer(offered(answer));
-      signed(true);
+      if(latest(mine)) {
+        owner=now;
+        showOffer(offered(answer));
+        signed(true);
+      }
       throw Error("whose");
     }
     /** Whoever is known here when it begins is whom it is for, however long it takes. If nobody
@@ -1722,9 +1741,11 @@ export function mount({loro,wasm,recovery},launch) {
         catch(error) {
           if(error.message!=="accountChanged") throw error;
           // They are told, and the next try is a new decision.
-          const answer=await api("/v1/live").catch(()=>null);
-          owner=accountOf(answer)??undefined;
-          showOffer(offered(answer));
+          const mine=++question, answer=await api("/v1/live").catch(()=>null);
+          if(start.isConnected && !leaving && latest(mine)) {
+            owner=accountOf(answer)??undefined;
+            showOffer(offered(answer));
+          }
           throw error;
         }
       }):meet)();
@@ -1739,13 +1760,16 @@ export function mount({loro,wasm,recovery},launch) {
         const upload=await prepareOriginal(found,expected);
         // Recheck consent and the complete offer after everything else. Only passive discovery
         // swallows request errors. A failed upload check must still prompt sign-in or retry.
+        const mine=++question;
         await create(upload,who,answer=>{
           const fresh=offered(answer), now=accountOf(answer);
           if(!panel.open || !start.isConnected || !original.checked || expected!==offer) throw Error("noOriginal");
           if(!fresh || !sameAccount(now,who) || fresh.allowed.length!==expected.allowed.length ||
             !expected.allowed.every(ext=>fresh.allowed.includes(ext))) {
-            owner=now??owner;
-            showOffer(fresh);
+            if(latest(mine)) {
+              owner=now??owner;
+              showOffer(fresh);
+            }
             throw Error(fresh?"offerChanged":"noOriginal");
           }
         }).catch(error=>{
