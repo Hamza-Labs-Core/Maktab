@@ -612,7 +612,7 @@ test("chromium a shared original keeps its hidden formulas when it is saved",asy
     "xl/_rels/workbook.xml.rels":rels(["a","worksheet","worksheets/sheet1.xml"],["b","styles","styles.xml"]),
     "xl/styles.xml":`<styleSheet xmlns="${main}">${font}<cellStyleXfs count="1">${xf}/></cellStyleXfs><cellXfs count="3">${xf} xfId="0"/>${xf} xfId="0" applyProtection="1"><protection hidden="1"/></xf>${xf} xfId="0" applyProtection="1"><protection locked="0"/></xf></cellXfs></styleSheet>`,
     "xl/worksheets/sheet1.xml":`<worksheet xmlns="${main}"><sheetData><row r="1"><c r="A1" s="2"><v>2</v></c><c r="B1" s="1"><f>A1*3</f><v>6</v></c></row></sheetData><sheetProtection sheet="1"/></worksheet>`,
-  })).toString("base64");
+  },true)).toString("base64");
   const result=await page.evaluate(async data=>{
     const {nativeSource,read,exportNative,unzip}=await import("/live-files.mjs");
     const original=Uint8Array.from(atob(data),c=>c.charCodeAt(0)), {headers}=await nativeSource(original,"xlsx");

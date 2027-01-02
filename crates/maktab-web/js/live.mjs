@@ -32,6 +32,8 @@ const WRONG={
   loss:["Some changes cannot be preserved. Save a copy without history instead.","يتعذّر الاحتفاظ ببعض التغييرات. احفظ نسخة بدون سجلّ."],
   unsafe:["The editor refused this export. For a protected PDF, save the notes as XFDF.","رفض المحرّر التصدير. احفظ ملاحظات ملف PDF المحمي بصيغة XFDF."],
   integrity:["The original file could not be verified.","تعذّر التحقق من الملف الأصلي."],
+  outdated:["This original hides formulas and was shared under older rules, so it can no longer be saved. Save a copy without history instead.",
+    "يخفي هذا الملف الأصلي صيغًا، وقد شورك وفق قواعد أقدم، فلم يعد حفظه ممكنًا. احفظ نسخة بدون سجلّ."],
   changed:["The copy could not be verified. Nothing was saved.","تعذّر التحقق من النسخة. لم يُحفظ شيء."],
   403:["You have no access to this document.","لا تملك صلاحية الوصول إلى هذا المستند."],
   401:["Sign in, then try again.","سجّل الدخول ثم أعد المحاولة."],
@@ -847,8 +849,8 @@ export function mount({loro,wasm,recovery},launch) {
       link.click();
       setTimeout(()=>URL.revokeObjectURL(link.href),60000);
     }));
-    downloads.append(el("p",tr("A local copy keeps visible content. Hidden formulas become their results. Formatting, notes and comments may be lost.",
-      "تحتفظ النسخة المحلية بالمحتوى الظاهر، وتحل النتائج محل الصيغ المخفية، وقد تفقد التنسيق والملاحظات والتعليقات.")),output,save);
+    downloads.append(el("p",tr("Another format keeps visible content only. Hidden formulas become their results, and formatting, notes and comments may be lost. The format that the open file already has gives the whole file, including its hidden formulas.",
+      "تحتفظ الصيغة المختلفة بالمحتوى الظاهر فقط، فتحل النتائج محل الصيغ المخفية، وقد يُفقد التنسيق والملاحظات والتعليقات. أما صيغة الملف المفتوح نفسها فتعطي الملف كاملًا، بما فيه صيغه المخفية.")),output,save);
   }
   function begin() {
     const app=document.querySelector("#main-workspace")?.dataset.editor, file=el("input"), pick=el("label",tr("Share a file: ","مشاركة ملف: "));
@@ -909,8 +911,8 @@ export function mount({loro,wasm,recovery},launch) {
     pick.append(file);
     content.replaceChildren(start);
     start.append(
-      el("p",tr("The text, cells, shapes and notes of the whole document are shared. Formulas that a protected sheet hides are shared as results only. Everybody who may edit can also see its history.",
-        "تتم مشاركة نصوص المستند كله وخلاياه وأشكاله وملاحظاته. أما الصيغ التي تخفيها ورقة محمية فتُشارك نتائجها فقط. يمكن لكل من يحق له التعديل عرض سجله أيضًا.")),
+      el("p",tr("The text, cells, shapes and notes of the whole document are shared. This shared view shows only the results of formulas that a protected sheet hides. An original file that you choose to share still contains them. Everybody who may edit can also see its history.",
+        "تتم مشاركة نصوص المستند كله وخلاياه وأشكاله وملاحظاته. ولا يُظهر هذا العرض المشترك إلا نتائج الصيغ التي تخفيها ورقة محمية. أما الملف الأصلي الذي تختار مشاركته فيبقى محتويًا عليها. يمكن لكل من يحق له التعديل عرض سجله أيضًا.")),
       notice,
       ...globalThis.maktabLocalCopy?[action(tr("Share the open document","مشاركة المستند المفتوح"),share(current))]:[],
       pick,...["nosos","jadawel","shara2e7","rosoom"].includes(app)?[action(tr("Start an empty one","بدء مستند فارغ"),run(()=>shareVisible(blank(app))))]:[],signin,companyLogin());

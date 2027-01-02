@@ -73,9 +73,27 @@ class Node {
   all(name){ return this.kids.filter(kid=>kid.name===name); }
   get words(){ return this.kids.map(kid=>typeof kid==="string"?kid:kid.words).join(""); }
 }
+// The prefixes that are read here. A file may bind any other prefix to the same namespace.
+const ODF=new Map([["http://openoffice.org/2004/calc","oooc"],["urn:oasis:names:tc:opendocument:xmlns:of:1.2","of"],
+  ...Object.entries({office:"office",text:"text",draw:"drawing",svg:"svg-compatible",table:"table",style:"style",fo:"xsl-fo-compatible"})
+    .map(([prefix,name])=>["urn:oasis:names:tc:opendocument:xmlns:"+name+":1.0",prefix])]), USUAL=new Set(ODF.values());
+/** The attributes of an OpenDocument element under the usual prefixes, and what its prefixes stand for. */
+function usual(attrs,outer) {
+  const declared=Object.entries(attrs).filter(([key])=>key.startsWith("xmlns:")).map(([key,uri])=>[key.slice(6),uri]);
+  const scope=declared.length?new Map([...outer,...declared]):outer, out={};
+  for(const [key,value] of Object.entries(attrs)) {
+    const at=key.indexOf(":"), prefix=key.slice(0,Math.max(at,0)), uri=scope.get(prefix), known=ODF.get(uri);
+    // A usual prefix can also stand for something else. Then it must not be taken for the usual one.
+    const name=known?known+key.slice(at):uri!==undefined && USUAL.has(prefix)?"{"+uri+"}"+key.slice(at+1):key;
+    need(!Object.hasOwn(out,name));
+    // The language of a formula is named by a prefix too.
+    out[name]=name==="table:formula"?value.replace(/^([^:=]+):(?==)/,(all,language)=>ODF.has(scope.get(language))?ODF.get(scope.get(language))+":":all):value;
+  }
+  return [out,scope];
+}
 /** A small XML reader. Names lose their prefix, and there are no document types to expand. */
-export function xml(source) {
-  const root=new Node("",{}), open=[root];
+export function xml(source,odf=false) {
+  const root=new Node("",{}), open=[root], scopes=[new Map()];
   const tag=/<(?:!--[\s\S]*?--|\?[\s\S]*?\?|!\[CDATA\[([\s\S]*?)\]\]|!DOCTYPE[^>[]*(?:\[[\s\S]*?\])?\s*|(\/?)([^\s\/>]+)((?:\s+[^\s=>\/]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?))>/g;
   let last=0;
   for(let found;(found=tag.exec(source));last=tag.lastIndex) {
@@ -84,12 +102,13 @@ export function xml(source) {
     if(data!==undefined) top.kids.push(data);
     if(!full) continue;
     const name=full.slice(full.indexOf(":")+1);
-    if(close){ need(open.length>1 && top.name===name); open.pop(); continue; }
-    const attrs={};
+    if(close){ need(open.length>1 && top.name===name); open.pop(); scopes.pop(); continue; }
+    let attrs={}, scope;
     if(attributes) for(const [,key,,double,single] of attributes.matchAll(/([^\s=]+)\s*=\s*("([^"]*)"|'([^']*)')/g)) attrs[key]=plain(double??single);
+    if(odf) [attrs,scope]=usual(attrs,scopes.at(-1));
     const node=new Node(name,attrs);
     top.kids.push(node);
-    if(!empty){ need(open.length<500); open.push(node); }
+    if(!empty){ need(open.length<500); open.push(node); scopes.push(scope); }
   }
   need(open.length===1);
   return root.kids.find(kid=>kid instanceof Node) ?? need(false);
@@ -207,6 +226,15 @@ function date(value,since1904) {
   const day=new Date(Date.UTC(1899,11,30)+(Math.floor(days)+(days<60?1:0))*864e5).toISOString().slice(0,10);
   return seconds?day+" "+clock:day;
 }
+/** A time of OpenDocument, such as PT01H02M03S, as hours, minutes and seconds. */
+function duration(value="") {
+  const found=/^(-?)P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)(?:[.,](\d+))?S)?)?$/.exec(value);
+  if(!found || !found.slice(2).some(Boolean)) return value;
+  const [days,hours,minutes,seconds]=found.slice(2,6).map(part=>Number(part??0)), total=((days*24+hours)*60+minutes)*60+seconds;
+  if(!Number.isSafeInteger(total)) return value;
+  const part=(found[6]??"").replace(/0+$/,""), rest=total%60;
+  return found[1]+[total/3600,total/60%60,...rest || part?[rest]:[]].map(n=>String(Math.floor(n)).padStart(2,"0")).join(":")+(part && "."+part);
+}
 const flag=value=>/^(?:1|true)$/i.test(value??"");
 const literal=value=>/^[=']/.test(value)?"'"+value:value;
 async function xlsx(zip) {
@@ -236,7 +264,7 @@ async function xlsx(zip) {
         const place=/^([A-Z]{1,3})\d+$/.exec(cell.attrs.r??"");
         col=place?column(place[1]):col+1;
         const {t}=cell.attrs, raw=cell.one("v")?.words??"", formula=cell.one("f");
-        let value=t==="s"?words[Number(raw)]?say(words[Number(raw)]):"":t==="inlineStr"?say(cell.one("is")):t==="b"?(raw==="1"?"TRUE":"FALSE"):
+        let value=t==="s"?words[Number(raw)]?say(words[Number(raw)]):"":t==="inlineStr"?cell.one("is")?say(cell.one("is")):"":t==="b"?(raw==="1"?"TRUE":"FALSE"):
           raw && !t && dated[Number(cell.attrs.s)]?date(raw,since1904):raw;
         const secret=!!formula && locked && hides[Number(cell.attrs.s??0)];
         let text=formula?.words;
@@ -247,7 +275,8 @@ async function xlsx(zip) {
         }
         if(secret) {
           // Share only the result that the file shows. Without one, nobody could tell what is missing.
-          need(raw!=="" || t==="str" || t==="inlineStr","hidden");
+          // An empty text is a result too, if the file says so.
+          need(t==="inlineStr"?cell.one("is"):t==="str"?cell.one("v"):raw!=="" && (t!=="s" || words[Number(raw)]),"hidden");
           hidden.set(nodes.length+" c:"+row+":"+col,text);
         }
         if(text && !secret) value="="+text;
@@ -545,16 +574,20 @@ function odt(body) {
 }
 /** Whether a cell style hides formulas. The styles it is based on can say so for it. */
 async function formulaLocks(zip,content) {
-  const common=zip.has("styles.xml")?xml(await zip.text("styles.xml")).one("styles"):undefined;
+  const common=zip.has("styles.xml")?xml(await zip.text("styles.xml"),true).one("styles"):undefined;
   const cells=(from,kind="style")=>(from?.all(kind)??[]).filter(({attrs})=>attrs["style:family"]==="table-cell");
   const byName=from=>new Map(cells(from).map(style=>[style.attrs["style:name"],style]));
   const own=byName(content.one("automatic-styles")), named=byName(common);
   const lock=style=>style?.all("table-cell-properties").map(({attrs})=>attrs["style:cell-protect"]).find(Boolean);
+  const known=new Map();
   return name=>{
+    if(known.has(name)) return known.get(name);
     const seen=new Set();
     let at=own.get(name)??named.get(name)??named.get("Default"), found;
     for(;at && !seen.has(at) && !(found=lock(at));at=named.get(at.attrs["style:parent-style-name"])) seen.add(at);
-    return /(?:^|\s)(?:formula-hidden|hidden-and-protected)(?:\s|$)/.test(found??lock(cells(common,"default-style")[0])??"");
+    const hides=/(?:^|\s)(?:formula-hidden|hidden-and-protected)(?:\s|$)/.test(found??lock(cells(common,"default-style")[0])??"");
+    known.set(name,hides);
+    return hides;
   };
 }
 /** The style that each column of a table gives to its cells. */
@@ -565,7 +598,9 @@ function columnStyles(table) {
     for(const kid of node.kids) {
       if(["table-columns","table-header-columns","table-column-group"].includes(kid.name)) walk(kid);
       if(kid.name!=="table-column") continue;
-      end+=Number(kid.attrs["table:number-columns-repeated"]??1);
+      const n=Number(kid.attrs["table:number-columns-repeated"]??1);
+      need(Number.isSafeInteger(n) && n>0);
+      end+=n;
       out.push({end,name:kid.attrs["table:default-cell-style-name"]});
     }
   })(table);
@@ -581,7 +616,7 @@ async function ods(body,zip,content) {
   const isLocked=table=>flag(table.attrs["table:protected"]);
   const hides=body.all("table").some(isLocked) && await formulaLocks(zip,content);
   const nodes=body.all("table").map((table,index)=>{
-    const attrs={name:table.attrs["table:name"]??"Sheet"+(index+1)}, usual=isLocked(table) && columnStyles(table);
+    const attrs={name:table.attrs["table:name"]??"Sheet"+(index+1)}, usualStyle=isLocked(table) && columnStyles(table);
     let row=0;
     for(const line of table.all("table-row")) {
       const rows=repeat(line,"rows",1048576-row);
@@ -589,23 +624,32 @@ async function ods(body,zip,content) {
       for(const cell of line.kids) {
         if(!["table-cell","covered-table-cell"].includes(cell.name)) continue;
         const cols=repeat(cell,"columns",16384-col), a=cell.attrs, formula=a["table:formula"];
-        let value=a["office:value"]??a["office:date-value"]??a["office:boolean-value"]??a["office:string-value"]??
-          cell.all("p").map(p=>formatted(visible(p)).text).join("\n");
-        // A repeated cell can reach over columns with different styles.
+        const text=()=>cell.all("p").map(p=>formatted(visible(p)).text).join("\n");
+        const typed=a["office:value"]??a["office:date-value"]??a["office:boolean-value"]??a["office:string-value"];
+        let result=typed??(text() || duration(a["office:time-value"]));
+        // A repeated cell can reach over columns with different styles, so each column is asked.
         const style=a["table:style-name"]??line.attrs["table:default-cell-style-name"];
-        const secret=!!formula && !!usual && (style!==undefined?hides(style):Array.from({length:cols},(_,x)=>usual(col+x)).some(hides));
-        if(secret) {
+        const secret=formula && usualStyle?Array.from({length:cols},(_,x)=>hides(style??usualStyle(col+x))):[];
+        if(secret.includes(true)) {
           // An error is an empty string with its name only in the text of the cell.
-          value||=cell.all("p").map(p=>formatted(visible(p)).text).join("\n");
-          need(value || a["office:value-type"]==="string","hidden");
-          value=literal(value);
-        } else if(formula) value=formula.replace(/^(of|oooc):=/,"=").replace(/\[\.([A-Z$0-9]+)(?::\.([A-Z$0-9]+))?\]/gi,(_,x,y)=>y?x+":"+y:x);
-        else if(/^[=']/.test(value)) value="'"+value;
-        if(value) {
-          remaining-=rows*cols;
-          bytes-=value.length*rows*cols;
-          need(remaining>=0&&bytes>=0,"too_large");
-          for(let y=0;y<rows;y++) for(let x=0;x<cols;x++) attrs["c:"+(row+y)+":"+(col+x)]=formula && !secret?shift(value,y,x):value;
+          result||=text() || duration(a["office:time-value"]);
+          // An empty text is a result too, if the file says so.
+          need(result || a["office:value-type"]==="string" && (typed!==undefined || cell.one("p")),"hidden");
+        }
+        result=literal(result);
+        const open=formula?.replace(/^(of|oooc):=/,"=").replace(/\[\.([A-Z$0-9]+)(?::\.([A-Z$0-9]+))?\]/gi,(_,x,y)=>y?x+":"+y:x);
+        const says=x=>open && !secret[x]?open:result;
+        // Count only what is written, and before it is written.
+        const filled=Array.from({length:says(0) || secret.length?cols:0},(_,x)=>x).filter(says);
+        remaining-=rows*filled.length;
+        for(const x of filled) bytes-=says(x).length*rows;
+        need(remaining>=0&&bytes>=0,"too_large");
+        for(let y=0;y<rows && filled.length;y++) for(const x of filled) {
+          const value=open && !secret[x]?shift(open,y,x):result;
+          // References can grow on the way.
+          bytes-=value.length-says(x).length;
+          need(bytes>=0,"too_large");
+          attrs["c:"+(row+y)+":"+(col+x)]=value;
         }
         col+=cols;
       }
@@ -661,7 +705,7 @@ function drawing(body,slides,svg=false) {
 async function openDocument(bytes,ending) {
   const zip=unzip(bytes), family={odt:"text",ods:"spreadsheet",odp:"presentation",odg:"graphics"}[ending];
   if(zip.has("mimetype")) need(await zip.text("mimetype")==="application/vnd.oasis.opendocument."+family);
-  const content=xml(await zip.text("content.xml")), body=content.one("body",ending==="odg"?"drawing":family);
+  const content=xml(await zip.text("content.xml"),true), body=content.one("body",ending==="odg"?"drawing":family);
   need(body);
   return ending==="odt"?odt(body):ending==="ods"?ods(body,zip,content):drawing(body,ending==="odp");
 }
@@ -807,7 +851,8 @@ export function exportFile(view,threads,ext,profile="preserve") {
   return encodeFile(ext==="md"?notes.join("\n\n"):'<xfdf xmlns="http://ns.adobe.com/xfdf/"><annots>'+notes.join("")+'</annots></xfdf>');
 }
 
-/** Use the same visible-content writers locally, without joining or creating a room. */
+/** Use the same visible-content writers locally, without joining or creating a room.
+ * The format that the file already has gives the whole file, also what it hides. The panel says so. */
 export async function convertLocal(bytes,ending,ext) {
   if(ending===ext) return bytes;
   const doc=await read(bytes,ending);
@@ -887,10 +932,13 @@ async function describeSource(bytes,format,expected,maxInflatedBytes) {
   const sha256=await digest(bytes);
   if(expected) need(expected.get("source-sha256")===sha256 && expected.get("import-profile")==="native-review","integrity");
   const zip=format==="pdf"?null:unzip(bytes,maxInflatedBytes);
-  const parts=await inventory(bytes,format,zip), doc=await read(bytes,format,zip,maxInflatedBytes);
+  const parts=await inventory(bytes,format,zip), doc=await read(bytes,format,zip,maxInflatedBytes).catch(error=>{
+    // The file is the one that was shared. Only the rules for its hidden formulas are newer.
+    throw expected && error.message==="hidden"?Error("outdated"):error;
+  });
   const visible=await digest(encodeFile(JSON.stringify(doc)));
   const manifest=await digest(encodeFile(JSON.stringify({version:1,format,sha256,size:bytes.length,parts,visible})));
-  if(expected) need(expected.get("manifest-digest")===manifest,"integrity");
+  if(expected) need(expected.get("manifest-digest")===manifest,doc.hidden?.size?"outdated":"integrity");
   return {doc,source:{bytes,format,sha256,manifest}};
 }
 export function inspectSource(bytes,headers,maxInflatedBytes=MOST.bytes) {
@@ -923,7 +971,7 @@ function sameNode(before,now) {
 export async function verifyNative(bytes,format,list,hidden=new Map()) {
   const zip=format==="pdf"?null:unzip(bytes);
   await inventory(bytes,format,zip);
-  const doc=await read(bytes,format,zip);
+  const doc=await read(bytes,format,zip).catch(error=>{ throw error.message==="hidden"?Error("changed"):error; });
   for(const [place,formula] of hidden) need(doc.hidden?.get(place)===formula,"changed");
   const semantic=nodes=>nodes.filter(n=>format!=="pdf" || n.kind==="page").map(({kind,text,attrs={}},i)=>{
     if(kind==="sheet") return [kind,attrs.name,sorted(attrs).filter(([key])=>key.startsWith("c:") && !hidden.has(i+" "+key))];

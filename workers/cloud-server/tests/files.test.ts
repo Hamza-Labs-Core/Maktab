@@ -146,6 +146,38 @@ test("a hidden formula without a saved result stops the import, also of an origi
   }
 });
 
+test("an empty text is a saved result only if the workbook says so",async()=>{
+  const cell=(kind:string,result:string,look=1)=>guarded(`<row r="1"><c r="A1" s="${look}" t="${kind}"><f>SECRET(1)</f>${result}</c><c r="B1"><v>5</v></c></row>`);
+  for(const [kind,result] of [["str","<v></v>"],["str","<v/>"],["inlineStr","<is><t></t></is>"],["inlineStr","<is/>"]])
+    assert.deepEqual((await read(cell(kind,result),"xlsx")).nodes[0].attrs,{name:"S","c:0:1":"5"},kind+result);
+  assert.equal((await read(cell("inlineStr","<is><t>=x</t></is>"),"xlsx")).nodes[0].attrs["c:0:0"],"'=x");
+  for(const [kind,result] of [["str",""],["inlineStr",""],["inlineStr","<v></v>"],["b",""],["b","<v/>"],["e",""],["n",""],["s",""],["s","<v/>"],["s","<v>7</v>"]]) {
+    await assert.rejects(read(cell(kind,result),"xlsx"),{message:"hidden"},kind+result);
+    // A formula that everybody may see needs no result.
+    assert.equal((await read(cell(kind,result,0),"xlsx")).nodes[0].attrs["c:0:0"],"=SECRET(1)",kind+result);
+  }
+});
+
+test("an original that was shared under older rules leads to a clean copy, a damaged one does not",async()=>{
+  const {inspectSource,nativeSource,exportNative}=await import("../../../crates/maktab-web/js/live-files.mjs");
+  const row=(look:number,result="<v>7</v>")=>guarded(`<row r="1"><c r="A1" s="${look}"><f>SECRET(1)</f>${result}</c></row>`);
+  const old="0".repeat(64), {headers}=await nativeSource(row(1),"xlsx"), given=(more:object)=>new Headers({...headers,...more});
+  assert.equal((await inspectSource(row(1),given({}))).doc.nodes[0].attrs["c:0:0"],"7");
+  await assert.rejects(inspectSource(row(1),given({"manifest-digest":old})),{message:"outdated"});
+  await assert.rejects(inspectSource(row(1),given({"source-sha256":old})),{message:"integrity"});
+  await assert.rejects(inspectSource(row(2),given({})),{message:"integrity"});
+  // Nothing is hidden here, so the rules cannot explain the difference.
+  const open=row(0), plain=new Headers((await nativeSource(open,"xlsx")).headers);
+  plain.set("manifest-digest",old);
+  await assert.rejects(inspectSource(open,plain),{message:"integrity"});
+  // Under the older rules a missing result did not stop anybody.
+  const bare=row(1,""), {createHash}=await import("node:crypto");
+  const sha=createHash("sha256").update(bare).digest("hex");
+  await assert.rejects(inspectSource(bare,given({"source-sha256":sha,"manifest-digest":old})),{message:"outdated"});
+  const view={app:"jadawel",list:()=>[{id:"1",kind:"sheet",attrs:{name:"S","c:0:0":"=SECRET(1)"}}]};
+  await assert.rejects(exportNative(view,"xlsx",{profile:"preserve",source:async()=>new Response(row(1),{headers:{...headers,"manifest-digest":old}})}),{message:"outdated"});
+});
+
 test("a saved original must still have its hidden formulas, whatever their new results",async()=>{
   const {verifyNative}=await import("../../../crates/maktab-web/js/live-files.mjs");
   const book=(input:number,cell:string)=>guarded(`<row r="1"><c r="A1" s="3"><v>${input}</v></c>${cell}</row>`);
@@ -228,6 +260,57 @@ test("OpenDocument sheets keep hidden formulas to themselves too",async()=>{
   assert.deepEqual(nodes[0].attrs,{name:"S","c:0:0":"7","c:0:1":"7","c:0:2":"=OPEN(A9)","c:0:3":"'=1+1","c:0:4":"#DIV/0!","c:0:5":"=OPEN(2)"});
   assert.equal((await read(book(cells,"false"),"ods")).nodes[0].attrs["c:0:1"],"=SECRET(B9)");
   await assert.rejects(read(book(cell('table:style-name="own"',"SECRET(1)","")),"ods"),{message:"hidden"});
+});
+/** A protected sheet as a program may write it that calls the namespaces of OpenDocument something else. */
+const foreign=(rows:string,columns="",more="")=>{
+  const urn="urn:oasis:names:tc:opendocument:xmlns:", bound=`xmlns:o="${urn}office:1.0" xmlns:t="${urn}table:1.0" xmlns:s="${urn}style:1.0" xmlns:x="${urn}text:1.0" xmlns:f="${urn}of:1.2"`;
+  return pack({
+    "styles.xml":`<o:document-styles ${bound}><o:styles><s:style s:name="Secret" s:family="table-cell"><s:table-cell-properties s:cell-protect="hidden-and-protected"/></s:style></o:styles></o:document-styles>`,
+    "content.xml":`<o:document-content ${bound} ${more}><o:automatic-styles><s:style s:name="child" s:family="table-cell" s:parent-style-name="Secret"/></o:automatic-styles>
+      <o:body><o:spreadsheet><t:table t:name="S" t:protected="true">${columns}${rows}</t:table></o:spreadsheet></o:body></o:document-content>`});
+};
+test("other prefixes for the namespaces of OpenDocument hide the same formulas",async()=>{
+  const rows=`<t:table-row><t:table-cell t:style-name="child" t:formula="f:=SECRET([.A9])" o:value-type="float" o:value="7"/><t:table-cell t:formula="f:=OPEN([.A9])" o:value-type="float" o:value="8"/></t:table-row>`;
+  assert.deepEqual((await read(foreign(rows),"ods")).nodes[0].attrs,{name:"S","c:0:0":"7","c:0:1":"=OPEN(A9)"});
+  // The usual prefix can belong to somebody else, and a prefix can be bound where it is used.
+  const own=rows.replace("<t:table-cell ",'<q:table-cell xmlns:q="urn:oasis:names:tc:opendocument:xmlns:table:1.0" ').replace('t:style-name="child"','q:style-name="child" table:style-name="open"');
+  assert.equal((await read(foreign(own,"",'xmlns:table="urn:example:other"'),"ods")).nodes[0].attrs["c:0:0"],"7");
+  // Two prefixes for one namespace cannot give the same attribute twice.
+  const twice=rows.replace('t:style-name="child"','t:style-name="child" u:style-name="open"');
+  await assert.rejects(read(foreign(twice,"",'xmlns:u="urn:oasis:names:tc:opendocument:xmlns:table:1.0"'),"ods"),{message:"unreadable"});
+});
+test("a repeated cell hides its formula only in the columns that hide it",async()=>{
+  const columns='<t:table-column t:number-columns-repeated="2"/><t:table-column t:default-cell-style-name="child"/><t:table-column t:number-columns-repeated="100"/>';
+  const row=(cols:number,rows=1,result='o:value-type="float" o:value="7"')=>`<t:table-row t:number-rows-repeated="${rows}"><t:table-cell t:number-columns-repeated="${cols}" t:formula="f:=[.A9]*2" ${result}/></t:table-row>`;
+  const sheet=async(rows:string)=>(await read(foreign(rows,columns),"ods")).nodes[0].attrs;
+  assert.deepEqual(await sheet(row(4,2)),{name:"S","c:0:0":"=A9*2","c:0:1":"=B9*2","c:0:2":"7","c:0:3":"=D9*2","c:1:0":"=A10*2","c:1:1":"=B10*2","c:1:2":"7","c:1:3":"=D10*2"});
+  // Only a hidden formula needs a result.
+  assert.deepEqual(await sheet(row(2,1,"")),{name:"S","c:0:0":"=A9*2","c:0:1":"=B9*2"});
+  for(const result of ["",'o:value-type="float"','o:value-type="string"']) await assert.rejects(sheet(row(3,1,result)),{message:"hidden"});
+  // An empty result fills no cell and counts as none. 50,000 rows of two cells are the most there can be.
+  const empty='o:value-type="string" o:string-value=""', full=await sheet(row(3,50000,empty));
+  assert.equal(Object.keys(full).length,100001);
+  assert.deepEqual([full["c:49999:1"],full["c:49999:2"]],["=B50008*2",undefined]);
+  await assert.rejects(sheet(row(3,50001,empty)),{message:"too_large"});
+  await assert.rejects(sheet(row(3,50000)),{message:"too_large"});
+  // The row speaks before the columns do.
+  assert.equal((await sheet(row(1).replace("<t:table-row ",'<t:table-row t:default-cell-style-name="child" ')))["c:0:0"],"7");
+});
+test("times without words are shown as times, also as the result of a hidden formula",async()=>{
+  const times=[["PT01H02M03S","01:02:03"],["PT1H30M00S","01:30"],["P1DT2H","26:00"],["PT90M","01:30"],["-PT05M","-00:05"],["PT00H00M01.50S","00:00:01.5"],["PT0S","00:00"],["P1Y","P1Y"]];
+  for(const [value,shown] of times) for(const secret of ["",'t:style-name="child" t:formula="f:=SECRET()"']) {
+    const row=(words="")=>`<t:table-row><t:table-cell ${secret} o:value-type="time" o:time-value="${value}">${words}</t:table-cell></t:table-row>`;
+    assert.equal((await read(foreign(row()),"ods")).nodes[0].attrs["c:0:0"],shown,value);
+    assert.equal((await read(foreign(row("<x:p>noon</x:p>")),"ods")).nodes[0].attrs["c:0:0"],"noon");
+  }
+  const bare='<t:table-row><t:table-cell t:style-name="child" t:formula="f:=SECRET()" o:value-type="time"/></t:table-row>';
+  await assert.rejects(read(foreign(bare),"ods"),{message:"hidden"});
+});
+test("only another format removes hidden formulas from a local copy",async()=>{
+  const {convertLocal}=await import("../../../crates/maktab-web/js/live-files.mjs");
+  const book=foreign('<t:table-row><t:table-cell t:style-name="child" t:formula="f:=SECRET()" o:value-type="float" o:value="7"/></t:table-row>');
+  assert.deepEqual(await convertLocal(book,"ods","ods"),book);
+  for(const ext of ["csv","tsv"]) assert.match(new TextDecoder().decode(await convertLocal(book,"ods",ext)),/^"?7"?$/);
 });
 test("ODF slides and drawings retain text, geometry and connector references",async()=>{
   const page='<draw:page draw:name="First"><draw:frame draw:id="a" svg:x="1in" svg:y="2pt" svg:width="40pt" svg:height="30pt"><draw:text-box><text:p>A &amp; B</text:p></draw:text-box></draw:frame><draw:rect draw:id="b"/><draw:connector draw:start-shape="a" draw:end-shape="b"><text:p>link</text:p></draw:connector></draw:page>';
