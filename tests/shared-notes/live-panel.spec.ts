@@ -2476,6 +2476,107 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(alice,page);
   });
 
+  for(const lang of ["en","ar"]) await t.test("what was asked before the window got the focus decides nothing about a draft, in "+lang,{timeout:180000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,"commenter");
+    const page=await person("dave",lang,"nosos","#live/"+id), out=button(page,ar?"تسجيل الخروج":"Sign out");
+    await same(server,id,[alice,page]);
+    const box=page.getByLabel(ar?"اقتراح كلمات أخرى":"Suggest other words"), suggestion=page.getByLabel(ar?"النص المقترح":"Suggested text");
+    const discard=button(page,ar?"تجاهل هذا النص":"Discard this text"), leave=button(page,ar?"اتركها دون إرسال وسجّل الخروج":"Leave them unsent and sign out");
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const said=(en:string,arabic:string)=>page.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const owner=()=>said("Sign in with the account that wrote this","سجّل الدخول بالحساب الذي كتب هذا");
+    const focus=()=>page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+    /** Every answer about who is here waits, until the test lets the oldest or all of them go. */
+    const holdAll=()=>page.evaluate(()=>{
+      const state=globalThis as any, real=state.fetch;
+      state.waiting=[];
+      state.fetch=async(...request:any[])=>{
+        const answer=await real(...request);
+        if(String(request[0]).endsWith("/room")) await new Promise<void>(go=>{ state.waiting.push(go); });
+        return answer;
+      };
+      state.free=()=>{ state.fetch=real; for(const go of state.waiting.splice(0)) go(); };
+    });
+    const held=(count:number)=>page.waitForFunction(count=>(globalThis as any).waiting.length===count,count);
+    const next=()=>page.evaluate(()=>{ (globalThis as any).waiting.shift()(); }), free=()=>page.evaluate(()=>{ (globalThis as any).free(); });
+    const hidden=async()=>assert.deepEqual([await suggestion.isVisible(),await discard.count(),await suggestion.inputValue(),await warns(page)],[false,0,"one",true]);
+    await fields(page).nth(1).evaluate((area:HTMLTextAreaElement)=>{ area.focus(); area.setSelectionRange(0,4); area.dispatchEvent(new Event("select")); });
+    await box.check();
+    await suggestion.fill("one");
+    await box.uncheck();
+
+    // Before it is shown. The server said that it is Dave, and Erin looks at the window by then.
+    await holdAll();
+    await out.click();
+    await held(1);
+    await beCalled("erin");
+    await focus();
+    await next();
+    await held(1);
+    await hidden();
+    await free();
+    await owner();
+    await hidden();
+    assert.equal(await leave.count(),1);
+
+    // The other way round: the no was for Erin, and Dave is back.
+    await holdAll();
+    await out.click();
+    await held(1);
+    await beCalled("dave");
+    await focus();
+    await next();
+    await held(1);
+    await hidden();
+    await free();
+    await discard.waitFor();
+    assert.ok(await suggestion.isVisible());
+
+    // Before it is deleted. What is on the screen is asked about as well.
+    await holdAll();
+    await discard.click();
+    await held(1);
+    await beCalled("erin");
+    await focus();
+    await held(2);
+    await next();
+    await held(2);
+    assert.deepEqual([await suggestion.inputValue(),await warns(page)],["one",true]);
+    await free();
+    await owner();
+    await suggestion.waitFor({state:"hidden"});
+    await hidden();
+
+    // Dave only looked elsewhere for a moment, both times.
+    await beCalled("dave");
+    await holdAll();
+    await out.click();
+    await held(1);
+    await focus();
+    await next();
+    await held(1);
+    await hidden();
+    await free();
+    await discard.waitFor();
+    assert.ok(await suggestion.isVisible());
+    await holdAll();
+    await discard.click();
+    await held(1);
+    await focus();
+    await held(2);
+    await next();
+    await held(2);
+    assert.equal(await suggestion.inputValue(),"one");
+    await free();
+    await t.waitFor(async()=>assert.equal(await suggestion.inputValue(),""));
+    assert.equal(await warns(page),false);
+    await out.click();
+    await said("You are signed out of Maktab in this browser.","سُجّل خروجك من مكتب في هذا المتصفح.");
+    await well(alice,page);
+  });
+
   await t.test("comments are sent, saved or discarded before signing out, and suggestions stay whole",{timeout:120000},async t=>{
     const {server,person,share,well}=await setup(t,browser);
     const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
