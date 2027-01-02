@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { join, sep } from "node:path";
 import { describe, it } from "node:test";
 import { gzipSync } from "node:zlib";
 import {
@@ -287,42 +287,55 @@ it("preserves WASM features until binding generation and strips worker metadata 
 });
 
 it("leaves the folders of the libraries out of a worker, and ends no flag that somebody has set for cargo", () => {
-  const home = resolve("cargo-home"), target = "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS";
+  // Folders of their own, so that it does not matter where this repository is.
+  const at = (...parts: string[]) => [sep === "\\" ? "C:" : "", ...parts].join(sep);
+  const home = at("cache"), work = at("work"), me = at("me");
   const named = (folder: string) => [
     `--remap-path-prefix=${[folder, "registry", "src"].join(sep)}=r`, `--remap-path-prefix=${[folder, "git", "checkouts"].join(sep)}=g`];
-  const flags = named(home), from = (env: Record<string, string>) => withoutFolders({ CARGO_HOME: home, ...env }, resolve("work"), resolve("me"));
+  const flags = named(home);
   const encoded = (env: Record<string, string>) => {
-    const made = from(env);
-    assert.deepEqual(made.args, []);
-    return made.env.CARGO_ENCODED_RUSTFLAGS.split("\x1f");
+    const made: Record<string, string> = withoutFolders({ CARGO_HOME: home, ...env }, work, me);
+    const { CARGO_ENCODED_RUSTFLAGS: list, ...rest } = made, { CARGO_ENCODED_RUSTFLAGS: _, ...before } = env;
+    assert.deepEqual(rest, { CARGO_HOME: home, ...before });
+    return list.split("\x1f");
   };
   // Cargo looks at these two first, also if they are empty, and the first one can have a space in a flag.
-  assert.deepEqual(encoded({ RUSTFLAGS: " -D  warnings", [target]: "-Cother" }), ["-D", "warnings", ...flags]);
-  assert.deepEqual(encoded({ CARGO_ENCODED_RUSTFLAGS: '--cfg\x1fa="b c"', RUSTFLAGS: "-Dwarnings" }), ["--cfg", 'a="b c"', ...flags]);
+  assert.deepEqual(encoded({ RUSTFLAGS: " -D  warnings", CARGO_BUILD_RUSTFLAGS: "-Cother" }), [...flags, "-D", "warnings"]);
+  assert.deepEqual(encoded({ CARGO_ENCODED_RUSTFLAGS: '--cfg\x1fa="b c"', RUSTFLAGS: "-Dwarnings" }), [...flags, "--cfg", 'a="b c"']);
   for (const name of ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"]) assert.deepEqual(encoded({ [name]: "" }), flags, name);
-  // What is set for the target or for each build stays, and nothing that would count before it is set.
-  for (const name of [target, "CARGO_BUILD_RUSTFLAGS"]) {
-    const { env, args } = from({ [name]: "-Dwarnings" });
-    assert.deepEqual([env, args], [{ CARGO_HOME: home, [name]: ["-Dwarnings", ...flags].join(" ") }, []]);
-    // It is split at spaces, so a folder with one is not named there.
-    const spaced = { CARGO_HOME: resolve("cargo home"), [name]: "-Dwarnings" };
-    assert.deepEqual(withoutFolders(spaced, home, home), { env: spaced, args: [] });
+  // A name that somebody has given to one of these folders, or to all of them, counts: the compiler takes the last one that fits.
+  const renamed = (list: string[], path: string) => {
+    for (const flag of list.toReversed()) {
+      const [, from, to] = /^--remap-path-prefix=(.*)=(.*)$/.exec(flag) ?? [];
+      if (from !== undefined && (path === from || path.startsWith(from + sep))) return to + path.slice(from.length);
+    }
+    return path;
+  };
+  const library = at("cache", "registry", "src", "one", "lib.rs"), checkout = at("cache", "git", "checkouts", "two", "lib.rs");
+  const given = `--remap-path-prefix=${at("cache", "registry", "src")}=vendor`;
+  for (const env of [{ RUSTFLAGS: given }, { CARGO_ENCODED_RUSTFLAGS: given }]) {
+    assert.equal(renamed(encoded(env), library), ["vendor", "one", "lib.rs"].join(sep));
+    assert.equal(renamed(encoded(env), checkout), ["g", "two", "lib.rs"].join(sep));
   }
-  // Those of the target count before the others.
-  assert.deepEqual(from({ [target]: "-Dwarnings", CARGO_BUILD_RUSTFLAGS: "-Cother" }).env,
-    { CARGO_HOME: home, [target]: ["-Dwarnings", ...flags].join(" "), CARGO_BUILD_RUSTFLAGS: "-Cother" });
-  // With nothing in the environment the files of cargo can still have some, and cargo joins this with them.
-  const { env, args } = from({});
-  assert.deepEqual(env, { CARGO_HOME: home });
-  assert.equal(args[0], "--config");
-  assert.match(args[1], /^build\.rustflags=\[/);
-  assert.deepEqual(JSON.parse(args[1].slice("build.rustflags=".length)), flags);
-  // A relative folder begins where cargo is started. Without one it is the usual one.
-  const listed = (env: Record<string, string>) => JSON.parse(withoutFolders(env, resolve("work"), resolve("me")).args[1].split(/=(.*)/s)[1]);
-  assert.deepEqual(listed({ CARGO_HOME: ".cargo-cache" }), named(resolve("work", ".cargo-cache")));
-  for (const none of [{}, { CARGO_HOME: "" }]) assert.deepEqual(listed(none), named(resolve("me", ".cargo")));
+  assert.equal(renamed(encoded({ RUSTFLAGS: `--remap-path-prefix=${home}=all` }), checkout), ["all", "git", "checkouts", "two", "lib.rs"].join(sep));
+  // Without those two, the files of cargo can have flags for the target or for each build, as a text or as a list,
+  // and names of their own in them. Then nothing is added, in the environment or as an argument.
+  for (const env of [{}, { CARGO_BUILD_RUSTFLAGS: "-Dwarnings" }, { CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS: given }]) {
+    const set = { CARGO_HOME: home, ...env };
+    assert.equal(withoutFolders(set, work, me), set);
+  }
+  // A relative folder begins where cargo is started. Without one it is the usual one. Each can have a space.
+  const listed = (env: Record<string, string>, folder = work) =>
+    (withoutFolders({ RUSTFLAGS: "", ...env }, folder, me) as Record<string, string>).CARGO_ENCODED_RUSTFLAGS.split("\x1f");
+  assert.deepEqual(listed({ CARGO_HOME: ".cargo-cache" }), named(at("work", ".cargo-cache")));
+  assert.deepEqual(listed({ CARGO_HOME: ".cargo-cache" }, at("Work Projects", "Maktab")), named(at("Work Projects", "Maktab", ".cargo-cache")));
+  for (const none of [{}, { CARGO_HOME: "" }]) assert.deepEqual(listed(none), named(at("me", ".cargo")));
   const workers = source("scripts/web/build-workers.mjs");
-  assert.match(workers, /run\("cargo", \["build"[\s\S]*?\.\.\.cargo\.args\], cargo\.env\);/);
+  assert.match(workers, /const cargoEnv = withoutFolders\(\);/);
+  assert.match(workers, /run\("cargo", \["build"[^;]*\], cargoEnv\);/);
+  assert.doesNotMatch(workers, /build\.rustflags/);
+  // The builds that are measured and published have the flags in the environment.
+  assert.match(source(".github/workflows/web.yml").replace(/\r\n/g, "\n").split("\njobs:")[0], /^  RUSTFLAGS: /m);
 });
 
 it("builds the two largest workers for size, except what draws and hashes", () => {

@@ -20,7 +20,7 @@ const wasmOpt = process.argv[3] ?? "wasm-opt";
 if (!out) throw Error("Expected an output directory");
 mkdirSync(out, { recursive: true });
 const run = (command, args, env = process.env) => execFileSync(command, args, { stdio: "inherit", env });
-const cargo = withoutFolders();
+const cargoEnv = withoutFolders();
 // Whoever types in a document waits for its page to be drawn at every letter, and whoever drags
 // in a diagram or edits a sheet/slide/PDF waits on the engine's layout and raster path. Build
 // those hot crates for speed as far as the worker stays small enough, and the rest for size.
@@ -95,7 +95,7 @@ function optimizeWorker(engine, path, script) {
 for (const engine of ENGINES) {
   run("cargo", ["build", "-p", "maktab-wasm", "--bin", "maktab-wasm", "--features", engine,
     "--profile", "wasm-release", "--target", "wasm32-unknown-unknown",
-    ...(FAST[engine] ?? []).flatMap(name => ["--config", `profile.wasm-release.package.${name}.opt-level=3`]), ...cargo.args], cargo.env);
+    ...(FAST[engine] ?? []).flatMap(name => ["--config", `profile.wasm-release.package.${name}.opt-level=3`])], cargoEnv);
   run("wasm-bindgen", ["--target", "web", "--remove-name-section", "--remove-producers-section",
     "--out-dir", out, "--out-name", "maktab-wasm-" + engine, wasm]);
   const path = join(out, `maktab-wasm-${engine}_bg.wasm`);

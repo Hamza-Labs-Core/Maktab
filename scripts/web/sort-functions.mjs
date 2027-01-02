@@ -198,6 +198,12 @@ export const alikeOrder = wasm => alikeOrders(wasm, [0.6])[0];
 
 /** One such order for each of `powers`: how much less the code of a long function counts. */
 export function alikeOrders(wasm, powers) {
+  const order = alikeOrdering(wasm);
+  return powers.map(power => order(power));
+}
+
+/** Makes such an order for a power and how far back a function is compared. */
+function alikeOrdering(wasm) {
   const bodies = bodiesOf(wasm);
   // Each run of instructions that occurs: how long it is, and the functions that have it.
   const numbers = new Map(), long = [], having = [];
@@ -221,11 +227,10 @@ export function alikeOrders(wasm, powers) {
   });
   // A long function has much in common with everything, so what it has counts for less.
   const sizes = runsOf.map(runs => runs.reduce((sum, run) => sum + long[run], 0) + 20);
-  return powers.map(power => placed(bodies, runsOf, having, long, sizes.map(size => size ** power)));
+  return (power, window = WINDOW) => placed(bodies, runsOf, having, long, sizes.map(size => size ** power), window);
 }
 
-function placed(bodies, runsOf, having, long, weight) {
-
+function placed(bodies, runsOf, having, long, weight, window) {
   // For each function how much of it is in the window, which holds the last ones placed.
   const common = new Float64Array(bodies.length);
   const inWindow = new Int32Array(having.length);
@@ -239,7 +244,7 @@ function placed(bodies, runsOf, having, long, weight) {
     order.push(next);
     size += bodies[next].length;
     for (const run of runsOf[next]) if (inWindow[run]++ === 0) count(run, 1);
-    while (size > WINDOW && oldest < order.length - 1) {
+    while (size > window && oldest < order.length - 1) {
       const gone = order[oldest++];
       size -= bodies[gone].length;
       for (const run of runsOf[gone]) if (--inWindow[run] === 0) count(run, -1);
@@ -271,20 +276,25 @@ export function shortCallOrder(wasm, order) {
 }
 
 /** The module with functions that look alike side by side, if that makes it smaller. `large` is for
-    the largest worker: then a few such orders are tried, and the smallest module is taken. */
+    the launcher and the largest worker, which every first sheet needs: then a few such orders are tried,
+    and the smallest module is taken. */
 export function sortFunctions(wasm, warn = console.warn, large = false) {
   if (!bodiesOf(wasm).length) return wasm;
   const packed = bytes => gzipSync(bytes, { level: 9 }).length;
   let best = wasm, size = packed(wasm);
-  const consider = order => {
-    const candidate = checkedOrder(wasm, order), now = packed(candidate);
-    if (now < size) [best, size] = [candidate, now];
+  const ordering = alikeOrdering(wasm);
+  let power = 0.6;
+  const consider = (next, window) => {
+    const order = ordering(next, window);
+    for (const one of [order, large && shortCallOrder(wasm, order)]) {
+      if (!one) continue;
+      const candidate = checkedOrder(wasm, one), now = packed(candidate);
+      if (now < size) [best, size, power] = [candidate, now, next];
+    }
   };
-  for (const order of large ? alikeOrders(wasm, [0.6, 0.5, 0.75, 0.4, 0.9]) : [alikeOrder(wasm)]) {
-    consider(order);
-    const short = large && shortCallOrder(wasm, order);
-    if (short) consider(short);
-  }
+  for (const next of large ? [0.6, 0.5, 0.75, 0.4, 0.9] : [0.6]) consider(next);
+  // A repeat that is nearer takes fewer bits. So the best of these is also tried with less to look back at.
+  if (large) for (const window of [24_000, 16_000]) consider(power, window);
   if (best === wasm) warn("Warning: function sorting gave no gain in gzip size. Keeping the original module.");
   return best;
 }
@@ -317,7 +327,7 @@ export function smallestSorted(variants, warn = console.warn, large = false, log
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const path = process.argv[2];
   const wasm = readFileSync(path);
-  const sorted = sortFunctions(wasm);
+  const sorted = sortFunctions(wasm, console.warn, true);
   writeFileSync(path, sorted);
   const packed = bytes => gzipSync(bytes, { level: 9 }).length;
   console.log(`Packed: ${packed(wasm)} bytes before, ${packed(sorted)} after`);

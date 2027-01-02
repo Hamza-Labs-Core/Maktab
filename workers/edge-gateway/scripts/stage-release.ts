@@ -205,13 +205,13 @@ async function openLive(){
 share.onclick=openLive;
 if(location.hash.startsWith("#s/")||location.hash.startsWith("#live/")) await openLive();`;
   }
+  // The manifest is verified against the HTML pin as it is read. The shell takes worker
+  // and font pack paths only from this text.
   const boot = emit("launcher", "js", jsType, `import init from "${module}";
 const hex = document.querySelector('meta[name="maktab-manifest-sha256"]').content;
 const digest = btoa(String.fromCharCode(...hex.match(/../g).map(pair => parseInt(pair, 16))));
 const response = await fetch("/manifest.json", { integrity: "sha256-" + digest, credentials: "omit" });
 if (!response.ok) throw Error("Release unavailable");
-// The body is verified against the HTML pin as it is read. The shell takes worker
-// and font pack paths only from this text.
 globalThis.maktabManifest = Object.freeze({ json: await response.text(), sha256: hex });
 globalThis.maktabRecover = async file => (await import("${recovery}")).recover(file);
 await init({ module_or_path: "${binary}" });
@@ -252,10 +252,11 @@ ${liveBoot}
   const html = readFileSync(join(web, "index.html"), "utf8");
   const release = html.match(/name="maktab-release" content="([^"]+)"/)?.[1];
   if (!release || !html.includes("{{manifest-sha256}}")) throw Error("Missing release metadata");
-  const page = html.replace("/assets/icon.svg", icon).replace("/assets/style.css", style).replace("/assets/launcher.js", boot);
+  // Nothing compresses the page on the way, so the space at the start of its lines stays here.
+  const page = html.replace(/^[ \t]+/gm, "").replace("/assets/icon.svg", icon).replace("/assets/style.css", style).replace("/assets/launcher.js", boot);
   // The page names the manifest, so the manifest can name the page only as it is before that.
   const manifest = { schema: 1, release, protocolVersion: 1, host, ...live && { live, pageSha256: sha(page) }, launcher, assets, workers, packs };
-  const json = JSON.stringify(manifest, null, 2) + "\n";
+  const json = JSON.stringify(manifest) + "\n";
   writeFileSync(manifestPath, json);
   writeFileSync(join(dir, "index.html"), page.replace("{{manifest-sha256}}", sha(json)));
   return manifest;

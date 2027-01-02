@@ -304,6 +304,14 @@ it("stages a fully pinned launcher, measures every byte source and keeps the pre
     const html = readFileSync(join(dir, "index.html"), "utf8");
     assert.ok(html.includes(hash(readFileSync(join(dir, "manifest.json")))));
     assert.ok(second.release && second.protocolVersion === 1);
+    // Only what a browser needs is sent: no space at the start of a line, no notes, and no more in the page or the manifest.
+    const lines = (text: string) => text.split(/\r?\n/).map(line => line.trim());
+    const own = readFileSync(new URL("../../../crates/maktab-web/index.html", import.meta.url), "utf8");
+    assert.doesNotMatch(html, /^[ \t]/m);
+    assert.equal(lines(html).length, lines(own).length);
+    assert.deepEqual(lines(html).filter(line => !/\/assets\/|manifest-sha256/.test(line)), lines(own).filter(line => !/\/assets\/|manifest-sha256/.test(line)));
+    assert.equal(readFileSync(join(dir, "manifest.json"), "utf8"), JSON.stringify(second) + "\n");
+    assert.doesNotMatch(readFileSync(join(dir, second.launcher.find(path => path.includes("/launcher."))!), "utf8"), /^\s*\/\//m);
     assert.notDeepEqual(first.launcher, second.launcher);
     const env = { MANIFEST: second, ASSETS: { async fetch(req: Request) {
       return new Response(readFileSync(join(dir, new URL(req.url).pathname)));
