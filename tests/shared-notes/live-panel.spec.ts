@@ -112,6 +112,16 @@ const holdAnswer=(page:Page,leaf:string)=>page.evaluate(leaf=>{
 },leaf);
 const answerHeld=(page:Page)=>page.waitForFunction(()=>(globalThis as any).answer);
 const giveAnswer=(page:Page)=>page.evaluate(()=>{ (globalThis as any).answer(); });
+/** What the room sends to somebody waits until the function that this gives is called. */
+function late(sockets:Set<any>,who:string) {
+  const ends=[...sockets].filter(end=>end.who===who).map(end=>{
+    const {send}=end, held:Uint8Array[]=[];
+    end.send=(data:Uint8Array)=>{ held.push(data.slice()); };
+    return ()=>{ end.send=send; for(const data of held) send(data); };
+  });
+  assert.ok(ends.length);
+  return ()=>{ for(const go of ends) go(); };
+}
 /** A page that lost its connection comes back only when it hears that it is online. */
 const noRetry=(page:Page)=>page.evaluate(()=>{
   const real=globalThis.setTimeout, state=globalThis as any;
@@ -3317,6 +3327,156 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
         await p.waitForFunction(()=>!document.querySelector(".sheet-cell-conflict"));
       }
       assert.equal(store.entries.at(-1).subject,"alice");
+    }
+    await well(page,bob);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("a version comes back only over what it was compared with, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("nosos",fixture("Loom Yard.docx")), {store,sockets}=server.rooms.get(id);
+    await first.close();
+    server.grant(id,"bob","editor");
+    const [page,bob]=[await person("alice",lang,"nosos","#live/"+id),await person("bob",lang,"nosos","#live/"+id)];
+    const before=await same(server,id,[page,bob]);
+    await fields(page).first().fill("Alice wrote this");
+    await same(server,id,[page,bob]);
+    const history=page.getByRole("dialog",{name:ar?"سجل الإصدارات":"Version history",exact:true});
+    const original=history.getByRole("button",{name:ar?/^النسخة الأولى/:/^Original/}), restore=history.getByRole("button",{name:ar?"استعادة":"Restore",exact:true});
+    const newer=page.getByText(ar?"غيّر شخص آخر المستند. راجع المعاينة من جديد ثم استعد الإصدار.":"Somebody changed the document. Check the preview again, then restore.",{exact:true});
+    const toastGone=()=>page.waitForFunction(()=>!document.querySelector(".juice-toast"));
+
+    // The room has what Bob wrote, and it has not come to Alice. She is not shown it either.
+    const arrive=late(sockets,"alice");
+    await fields(bob).nth(1).fill("Written meanwhile");
+    await saved(bob);
+    const {rev}=store.row;
+    await button(page,ar?"سجل الإصدارات":"Version history").click();
+    await original.click();
+    await restore.click();
+    await newer.waitFor();
+    assert.notEqual((await texts(page))[1],"Written meanwhile");
+    assert.equal(store.row.rev,rev);
+
+    // It comes while she looks at that. She has to see it first.
+    arrive();
+    await page.waitForFunction(()=>(document.querySelectorAll(".live-text > .live-words > textarea")[1] as HTMLTextAreaElement).value==="Written meanwhile");
+    await toastGone();
+    await restore.click();
+    await newer.waitFor();
+    assert.equal(store.row.rev,rev);
+    await history.getByRole("button",{name:ar?"جنبًا إلى جنب":"Side by side",exact:true}).click();
+    await history.getByRole("group",{name:ar?"الآن":"Now",exact:true}).getByText("Written meanwhile",{exact:true}).waitFor();
+    await restore.click();
+    await page.getByRole("status").getByText(ar?"استُعيد الإصدار":"Version restored",{exact:true}).waitFor();
+    assert.deepEqual(await same(server,id,[page,bob]),before);
+    assert.equal(store.row.rev,rev+1);
+    await well(page,bob);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("a version that is saved late is not about the document that is open by then, in "+lang,{timeout:180000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("nosos",fixture("Loom Yard.docx")), {store}=server.rooms.get(id);
+    await first.close();
+    const page=await person("alice",lang,"nosos","#live/"+id);
+    const [before]=await same(server,id,[page]);
+    await fields(page).first().fill("Alice wrote this");
+    await same(server,id,[page]);
+    const history=page.getByRole("dialog",{name:ar?"سجل الإصدارات":"Version history",exact:true});
+    const visit=async()=>{ await page.goto(server.origin+"/"+lang+"/nosos#live/"+id); await page.reload(); await saved(page); };
+    for(const act of ["name","restore"]) {
+      if(act==="restore") await visit();
+      await button(page,ar?"سجل الإصدارات":"Version history").click();
+      if(act==="name") {
+        await history.getByLabel(ar?"اسم هذا الإصدار":"Name this version").fill("Draft");
+        await holdAnswer(page,"/versions");
+        await history.getByRole("button",{name:ar?"حفظ":"Save",exact:true}).click();
+      } else {
+        await history.getByRole("button",{name:ar?/^النسخة الأولى/:/^Original/}).click();
+        await history.getByRole("button",{name:ar?"استعادة":"Restore",exact:true}).waitFor();
+        await holdAnswer(page,"/restore");
+        await history.getByRole("button",{name:ar?"استعادة":"Restore",exact:true}).click();
+      }
+      await answerHeld(page);
+      await page.keyboard.press("Escape");
+      await history.waitFor({state:"detached"});
+      await saved(page);
+      await button(page,ar?"تسجيل الخروج":"Sign out").click();
+      await button(page,ar?"بدء مستند فارغ":"Start an empty one").waitFor();
+      await page.context().addCookies([{name:"who",value:"alice",url:server.origin}]);
+      await page.locator('dialog input[type="file"]').setInputFiles(fixture("Loom Yard.docx"));
+      await page.waitForFunction(old=>location.hash.startsWith("#live/") && !location.hash.endsWith(old),id);
+      await saved(page);
+      const other=/#live\/(.*)/.exec(page.url())![1], next=server.rooms.get(other).store, now=await same(server,other,[page]);
+      // Her window for the versions of this one stays as it is.
+      await button(page,ar?"سجل الإصدارات":"Version history").click();
+      await history.getByRole("button",{name:ar?/^النسخة الأولى/:/^Original/}).waitFor();
+      await page.evaluate(()=>{
+        const toasts:string[]=(globalThis as any).toasts=[];
+        new MutationObserver(all=>{ for(const {addedNodes} of all) for(const node of addedNodes)
+          if(node instanceof Element && node.classList.contains("juice-toast")) toasts.push(node.textContent!); }).observe(document.body,{childList:true,subtree:true});
+      });
+      await giveAnswer(page);
+      await page.evaluate(()=>new Promise<void>(done=>setTimeout(done,300)));
+      assert.deepEqual(await page.evaluate(()=>(globalThis as any).toasts),[]);
+      assert.ok(await history.isVisible());
+      assert.deepEqual([next.row.rev,next.entries.length,next.versionRows.filter((v:any)=>v.label).length],[0,0,0]);
+      assert.deepEqual(await same(server,other,[page]),now);
+      // It was saved where it belongs.
+      if(act==="name") assert.deepEqual(store.versionRows.filter((v:any)=>v.label).map(({label}:any)=>label),["Draft"]);
+      else assert.equal(server.stored(id).list().find(({kind}:any)=>kind==="paragraph").text,before);
+      await page.keyboard.press("Escape");
+      await history.waitFor({state:"detached"});
+    }
+    await visit();
+    assert.equal((await same(server,id,[page]))[0],before);
+    await well(page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("a formula is taken back also if it has not arrived yet, and nothing newer is, in "+lang,{timeout:180000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store,sockets}=server.rooms.get(id);
+    await first.close();
+    server.grant(id,"bob","editor");
+    const [page,bob]=[await person("alice",lang,"jadawel","#live/"+id),await person("bob",lang,"jadawel","#live/"+id)];
+    await saved(page); await saved(bob);
+    const cell=(p:Page,at:string)=>p.locator('[data-cell="'+at+'"]');
+    const put=async(p:Page,at:string,text:string)=>{ await cell(p,at).click(); await p.keyboard.type(text); await p.keyboard.press("Enter"); };
+    const undo=page.locator(".juice-toast").getByRole("button",{name:ar?"تراجع":"Undo",exact:true});
+    // By the time that Alice gets the formula nobody has written there, or Bob has, or he has put it back himself.
+    for(const [at,his,hers,then] of [["2,8","=1+1","=2+2",[]],["3,8","=3+3","=4+4",["=9+9"]],["5,8","=5+5","=6+6",["=9+9",""]]] as [string,string,string,string[]][]) {
+      server.offline("bob");
+      await bob.locator('output[data-state="offline"]').waitFor();
+      await put(bob,at,his);
+      await page.waitForTimeout(5);
+      await put(page,at,hers);
+      await saved(page);
+      server.online("bob");
+      await bob.evaluate(()=>window.dispatchEvent(new Event("online")));
+      await saved(bob);
+      await cell(page,at).and(page.locator(".sheet-cell-conflict")).waitFor();
+      await saved(page);
+      const won=(await cell(page,at).textContent())!, lost=won===his?hers:his;
+      await cell(page,at).click();
+      const arrive=late(sockets,"alice");
+      await page.getByRole("button",{name:ar?"استعادة الصيغة الأخرى":"Restore other formula",exact:true}).click();
+      await undo.waitFor();
+      await cell(bob,at).getByText(lost,{exact:true}).waitFor();
+      assert.equal(await cell(page,at).textContent(),won);
+      const {rev}=store.row;
+      await undo.click();
+      await page.getByText(ar?"سيتم التراجع فور وصول التغيير…":"Undoing as soon as the change is here…",{exact:true}).waitFor();
+      assert.equal(await undo.getAttribute("aria-disabled"),"true");
+      assert.equal(store.row.rev,rev);
+      for(const text of then) { await put(bob,at,text || lost); await saved(bob); }
+      const newest=then.length?then.at(-1) || lost:won, count=store.row.rev;
+      arrive();
+      if(then.length) {
+        await page.getByText(ar?"غيّر شخص آخر هذه الخلية في هذه الأثناء. لم يُتراجع عن شيء.":"Somebody changed this cell meanwhile. Nothing was undone.",{exact:true}).waitFor();
+        await page.waitForTimeout(300);
+        assert.equal(store.row.rev,count);
+      } else await t.waitFor(()=>assert.equal(store.row.rev,count+1));
+      for(const p of [page,bob]) { await cell(p,at).getByText(newest,{exact:true}).waitFor(); await saved(p); }
+      assert.equal(await undo.count(),0);
     }
     await well(page,bob);
   });

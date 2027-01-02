@@ -459,6 +459,7 @@ export class Session {
       if(this.model) this.show(this.model.take(copy));
       else { this.replaceModel(new Model(this.loro,{id:this.id,peer:this.own,bytes:copy})); this.emit({kind:"view"}); }
       this.rev=Math.max(this.rev,body.at_lsn);
+      this.emit({kind:"arrived",rev:this.rev});
       this.arrive();
     } else if(kind==="offer") {
       if(body.lsn<=this.rev) return;
@@ -466,6 +467,8 @@ export class Session {
       const patch=this.model.take(frame.update);
       this.show(patch);
       this.rev=body.lsn;
+      // The document is now as it was at this revision, and nothing newer is in it.
+      this.emit({kind:"arrived",rev:this.rev});
       // Not waited for: what arrives next does not depend on it.
       if(patch.threads && this.synced) this.listen();
       // Our own: it was written, but the answer got lost.
@@ -652,21 +655,25 @@ export class Session {
 
   // ---- Earlier versions ----
   versions(before){ return this.ask("versions"+(before==null?"":"?before="+before)); }
-  /** What was on the page then, to read. `head` is where the document was at that moment: only on
-      top of that can what is looked at be brought back. */
+  /** What was on the page then, to read. `head` is where the document was at that moment. This session
+      may not have all of that yet: what is on the screen is at `rev`. */
   async version(rev) {
     const then=await this.ask("versions?rev="+rev), outline=new Outline(then.app,then.revision);
     outline.apply({upserts:then.nodes,removed:[]});
     return {outline,head:then.head};
   }
   nameVersion(label){ return this.ask("versions",{label,...this.rev>0 && {rev:this.rev}}); }
-  /** Bring a version back, as a new change on top of the document that it was compared with. What
-      others wrote since then has not been seen, wherever this session is by now. */
-  async restoreVersion(rev,head) {
-    // What only this device has would come after it, and look as if it had not been put away.
-    const still=()=>{ if(this.frozen || !this.synced || this.unsaved || this.outbox.length) throw Error("409"); };
+  /** Bring a version back, as a new change on top of the document that it was compared with: `seen` is
+      the `rev` that this session had then. What others wrote since has not been seen, whether it is
+      here by now or only in the room. */
+  async restoreVersion(rev,seen) {
+    const still=()=>{
+      // What only this device has would come after it, and look as if it had not been put away.
+      if(this.frozen || !this.synced || this.unsaved || this.outbox.length) throw Error("409");
+      if(this.rev!==seen) throw Object.assign(Error("409"),{reason:"changed"});
+    };
     still();
-    return this.ask("restore",{id:crypto.randomUUID(),rev,expected:head},still);
+    return this.ask("restore",{id:crypto.randomUUID(),rev,expected:seen},still);
   }
 
   /** The comments that name this person and that they have not seen yet, newest first. `nextCursor`
