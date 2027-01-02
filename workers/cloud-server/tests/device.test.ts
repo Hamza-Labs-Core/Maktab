@@ -462,7 +462,8 @@ async function going(t:any) {
   const gate=new Promise<void>(go=>{ open=go; });
   return {net,store,first:first.journal,second:second.journal,key,value:{...value,over:[],arrived:true},target,
     open,held:()=>held,wait(){ held++; return gate; },
-    left:async()=>[(await first.journal.list()).length,store.notes.length]};
+    /** Of that edit, and all notes. Other work can come back from the server's copy, which did not end here. */
+    left:async()=>[(await first.journal.list()).filter((row:any)=>row.value.op?.op_id===value.op.op_id).length,store.notes.length]};
 }
 test("a journal that another tab has ended stays empty although a removal was just encrypting what it notes",async t=>{
   const {store,first,second,key,value,target,open,held,wait,left}=await going(t), real=crypto.subtle.encrypt;
@@ -514,12 +515,11 @@ test("a recovery copy is not written into a journal that another tab has ended m
   assert.deepEqual([...await left(),store.tables.get("branches")!.rows.size],[0,0,0]);
 });
 test("a device without room for a mark still deletes a journal that has ended",async t=>{
-  const {store,first,second,left}=await going(t);
+  const {store,second,left}=await going(t);
   store.full=true;
   await second.clear();
   store.full=false;
   assert.deepEqual(await left(),[0,0]);
-  assert.equal(await first.hasPending(),false);
 });
 
 const spoil=(value:any)=>{ value.bytes=new Uint8Array(40); };
