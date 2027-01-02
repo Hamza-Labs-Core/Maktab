@@ -253,6 +253,80 @@ test("whoever keeps the current formula settles the conflict for everybody",asyn
   net.wake();
   assert.deepEqual(await b.cellConflicts(),[]);
 });
+/** The lost formula of a conflict is put back by Alice. `undo` takes back a change, this one if no other is named. */
+async function putBack(t:any) {
+  const net=await grid(), {a,b}=await contested(t,(path,body,actor,who)=>net.http(who,path,body,actor),net);
+  const [{target,cell,lost,kept}]=await a.cellConflicts(), entry=(await a.cellConflicts())[0], made=await a.settle(entry,true);
+  await net.settle(()=>[a,b].every(s=>s.rev===3 && s.status==="saved"));
+  assert.deepEqual([made.rev,typeof made.undo],[3,"string"]);
+  const undo=(who="alice",more:any={})=>ask(net,who,"settle",{id:crypto.randomUUID(),undo:made.undo,target,cell,...more});
+  const value=(s:any)=>s.view.get(target).attrs[cell];
+  const put=(s:any,text:string,at=cell)=>s.edit((m:any)=>m.set(target,{[at]:text}));
+  assert.deepEqual([a,b].map(value),[lost,lost]);
+  return {net,a,b,target,cell,lost,kept,made,undo,value,put};
+}
+test("a formula that was put back is undone once, by whoever put it back",async t=>{
+  const {net,a,b,kept,undo,value,put}=await putBack(t), id=crypto.randomUUID();
+  net.grant("carol","commenter");
+  // What is written beside it has nothing to do with it.
+  put(b,"beside it","c:0:1"); put(a,"below","c:1:0");
+  await net.settle(()=>[a,b].every(s=>s.rev===5));
+  for(const [who,more,status] of [["bob",{},403],["carol",{},403],["alice",{undo:crypto.randomUUID()},409],["alice",{undo:net.store.entries[3].id},net.store.entries[3].subject==="alice"?409:403],
+    ["alice",{cell:"c:0:1"},409],["alice",{target:crypto.randomUUID()},409],["alice",{undo:"x"},400],["alice",{value:"=9"},400],["alice",{cell:7},400]] as [string,any,number][])
+    assert.equal((await undo(who,more)).status,status,JSON.stringify([who,more]));
+  assert.equal(net.store.row.rev,5);
+  assert.deepEqual(await undo("alice",{id}),{status:200,rev:6});
+  // The answer got lost: it is done already. Another request is about a change that is over.
+  assert.deepEqual(await undo("alice",{id}),{status:200,rev:6});
+  assert.deepEqual(await undo(),{status:409,error:"changed"});
+  await net.settle(()=>[a,b].every(s=>s.rev===6));
+  for(const s of [a,b]) { assert.equal(value(s),kept); assert.deepEqual(await s.cellConflicts(),[]); }
+  assert.deepEqual([a.view.list()[0].attrs["c:0:1"],a.view.list()[0].attrs["c:1:0"]],["beside it","below"]);
+  net.wake();
+  assert.equal((await undo()).status,409);
+});
+for(const who of ["alice","bob"]) for(const again of [false,true]) test("nothing is undone once "+who+" wrote there, "+(again?"also the same words":"whatever it was"),async t=>{
+  const {net,a,b,lost,undo,value,put}=await putBack(t), s=who==="alice"?a:b;
+  put(s,"=9+9");
+  if(again) put(s,lost);
+  const rev=again?5:4, now=again?lost:"=9+9";
+  await net.settle(()=>[a,b].every(s=>s.rev===rev && s.status==="saved"));
+  assert.deepEqual(await undo(),{status:409,error:"changed"});
+  assert.deepEqual([net.store.row.rev,value(a),value(b)],[rev,now,now]);
+});
+for(const same of [false,true]) test("a write that did not know of the formula keeps it from being undone, "+(same?"with the same words":"whoever wins"),async t=>{
+  const net=await grid(), {a,b}=await contested(t,(path,body,actor,who)=>net.http(who,path,body,actor),net);
+  const [entry]=await a.cellConflicts(), {target,cell,lost}=entry;
+  net.offline(b);
+  await net.settle(()=>b.status==="offline");
+  // Bob is away when it is put back, and sends what he wrote only then.
+  for(const text of same?["=9+9",lost]:["=9+9"]) b.edit((m:any)=>m.set(target,{[cell]:text}));
+  const {undo}=await a.settle(entry,true);
+  net.online(b);
+  await net.settle(()=>[a,b].every(s=>s.status==="saved" && s.rev===(same?5:4)));
+  const now=a.view.get(target).attrs[cell];
+  assert.equal((await ask(net,"alice","settle",{id:crypto.randomUUID(),undo,target,cell})).status,409);
+  assert.deepEqual([a,b].map(s=>s.view.get(target).attrs[cell]),[now,now]);
+});
+for(const beside of [true,false]) test("after a reconnect that begins at a newer checkpoint, a formula "+(beside?"is still undone":"that was written over stays"),async t=>{
+  const {net,a,b,lost,kept,undo,value,put}=await putBack(t);
+  net.offline(a);
+  await net.settle(()=>a.status==="offline");
+  put(b,beside?"beside it":"=9+9",beside?"c:0:1":"c:0:0");
+  if(!beside) put(b,lost);
+  const rev=beside?4:5;
+  await net.settle(()=>b.rev===rev && b.status==="saved");
+  await (net.room as any).save(net.store.row);
+  assert.equal(net.store.row.checkpoint.rev,rev);
+  // More than fits into the changes one by one.
+  const since=net.store.since.bind(net.store);
+  net.store.since=async(from,limit)=>limit===501?Array(501):since(from,limit);
+  net.online(a);
+  await net.settle(()=>a.status==="saved" && a.rev===rev);
+  assert.equal((await undo()).status,beside?200:409);
+  await net.settle(()=>[a,b].every(s=>s.rev===(beside?rev+1:rev)));
+  assert.deepEqual([a,b].map(value),beside?[kept,kept]:[lost,lost]);
+});
 /** Alice and Bob have written the same cell. `who` is signed in where Alice's session asks. */
 async function contested(t:any,wire:(path:string,body:any,actor:string|undefined,who:string)=>Promise<Response>,net:Net) {
   t.after(()=>net.close());

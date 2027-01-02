@@ -41,61 +41,79 @@ export function conflicts({panel,ctx,run}) {
     if(stays(session)) gone(item);
     return made;
   }
-  // Formulas that were put back. The answer can be here before the formula, and by the time that it
-  // is, somebody may have written there again. So `op` is the very write that stood in the cell when
-  // the document was at the revision of the answer, and only that one is undone.
+  // Formulas that were put back here. Whether such a change may be undone is for the room to say, by
+  // its number: only there is it known what the cell has by then, and nothing comes in between. What
+  // this person wrote in the cell since may not have got there yet, so that is noted here.
   const watched=new Set(), sleep=ms=>new Promise(go=>setTimeout(go,ms));
-  /** Which write a cell has what it has from. */
-  const source=({session,item})=>{ try { return JSON.stringify(session.model.wrote([item])[0]); } catch { return undefined; } };
-  function arrived(rev) {
-    for(const mine of watched) if(mine.session===ctx.session && mine.op===undefined && (mine.rev===undefined || mine.rev===rev)) mine.seen.set(rev,source(mine));
-  }
-  function back(mine) {
-    const {session,item,before}=mine, {target,cell}=item;
-    if(!stays(session) || !may()) return;
-    mine.op??=mine.seen.get(mine.rev);
-    if(!mine.op || value(item)!==item.lost || source(mine)!==mine.op) {
-      toast(panel,tr("Somebody changed this cell meanwhile. Nothing was undone.","غيّر شخص آخر هذه الخلية في هذه الأثناء. لم يُتراجع عن شيء."));
-      return;
+  /** What was just written here. */
+  function edited(ops) {
+    if(watched.size) for(const {intent} of ops) {
+      const all=JSON.parse(new TextDecoder().decode(intent));
+      for(const {kind,id,key:cell,value} of all.intents??[all]) for(const mine of watched)
+        if(kind==="set_attr" && id===mine.item.target && cell===mine.item.cell) mine.typed={value};
     }
-    return ctx.write(model=>model.set(target,{[cell]:before}));
   }
-  /** The formula is still on its way. It is undone when it is here, with all that the room has by then:
-      nobody's newer words are to be written over unseen. */
-  async function whenHere(mine,note) {
-    const {session}=mine, on=()=>watched.has(mine) && stays(session) && may();
-    mine.wanted=true;
+  /** A change of the room is here. If it undoes a formula, and something was written in the cell before
+      that was seen, the newer words of this person go on top of it. */
+  function arrived({id,peer}) {
+    for(const mine of watched) if(mine.id===id && mine.session===ctx.session) {
+      const {typed,item:{target,cell}}=mine;
+      mine.done=true;
+      if(typed && Number(mine.session.model.wrote([mine.item])[0]?.peer)===Number(peer)) ctx.write(model=>model.set(target,{[cell]:typed.value}));
+      // It was done although the answer got lost.
+      if(!mine.wanted){ watched.delete(mine); mine.note.remove(); }
+    }
+  }
+  function offer(mine,words) {
+    const note=mine.note=undoing=toast(panel,words,()=>{ if(!mine.wanted) void back(mine,note); return false; });
+  }
+  async function back(mine,note) {
+    const {session,item}=mine, on=()=>watched.has(mine) && stays(session), end=words=>{
+      watched.delete(mine);
+      note.remove();
+      if(words) toast(panel,words);
+    };
+    // Nothing is undone while somebody ends the sharing. If that fails, it is still offered.
+    if(!on() || !may() || ctx.locked()) return;
+    const changed=tr("This cell was changed meanwhile. Nothing was undone.","تغيّرت هذه الخلية في هذه الأثناء. لم يُتراجع عن شيء.");
+    if(mine.typed) {
+      if(!mine.asked) return end(changed);
+      // Nobody knows whether it was undone when it was asked first. If so, what was written goes on top.
+      note.remove();
+      return void toast(panel,tr("This cell was changed meanwhile.","تغيّرت هذه الخلية في هذه الأثناء."));
+    }
+    mine.wanted=mine.asked=true;
     reword(note.firstChild,tr("Undoing as soon as the change is here…","سيتم التراجع فور وصول التغيير…"));
     note.querySelector("button").setAttribute("aria-disabled","true");
-    for(let head=null;on();) {
-      // Nothing is written while somebody ends the sharing. If that fails, this goes on.
-      if(ctx.locked()) await sleep(50);
-      else if(session.synced && session.rev>=(head??mine.rev)) {
-        if(head!==null) break;
-        head=await session.versions().then(page=>page.head,()=>null);
-        if(head!==null) continue;
-        await sleep(1000);
-      } else await sleep(50);
+    let rev;
+    // Asked again under the same number, it is done once.
+    try { ({rev}=await session.undoSettled(item,mine.op,mine.id)); }
+    catch(error) {
+      if(!on()) return;
+      mine.wanted=false;
+      if(mine.done) return end();
+      if(error.reason==="changed") return end(changed);
+      if(["400","404"].includes(error.message)) return end(tr("This cannot be undone here. Nothing was changed.","لا يمكن التراجع عن هذا هنا. لم يتغيّر شيء."));
+      note.remove();
+      return offer(mine,tr("That did not work. Try again.","تعذّر إكمال الطلب. أعد المحاولة."));
     }
-    note.remove();
-    if(on()) back(mine);
-    watched.delete(mine);
+    while(on() && session.rev<rev) await sleep(50);
+    if(on()) end();
   }
   const other=press("btn-other","",run(async()=>{
-    const {session}=ctx, item=here(), before=value(item), {target,cell}=item;
-    const mine={session,item:{target,cell,lost:item.lost},before,seen:new Map(),rev:undefined,op:undefined,wanted:false};
+    const {session}=ctx, item=here(), {target,cell}=item;
+    const mine={session,item:{target,cell},op:undefined,id:crypto.randomUUID(),typed:undefined,wanted:false,asked:false,done:false,note:undefined};
     watched.add(mine);
-    try { ({rev:mine.rev}=await decide(item,true)); }
+    let undo;
+    try { ({undo}=await decide(item,true)); }
     catch(error){ watched.delete(mine); throw error; }
     console.debug("live.cell.restored");
     if(!stays(session)) return;
-    const note=undoing=toast(panel,tr("Other formula restored","استُعيدت الصيغة الأخرى"),()=>{
-      if(mine.wanted) return false;
-      if(session.rev<mine.rev){ void whenHere(mine,note); return false; }
-      const done=back(mine);
-      if(done!==false) watched.delete(mine);
-      return done;
-    });
+    const words=tr("Other formula restored","استُعيدت الصيغة الأخرى");
+    // A server that gives no number for it cannot undo it safely. Nobody guesses here instead.
+    if(!undo){ watched.delete(mine); return void toast(panel,words); }
+    mine.op=undo;
+    offer(mine,words);
   }));
   const keep=press("btn-keep",tr("Keep current","إبقاء الحالية"),run(async()=>{
     // That somebody else has settled it already is what was asked for.
@@ -138,7 +156,7 @@ export function conflicts({panel,ctx,run}) {
     list=found.filter(item=>!later.has(key(item)));
     draw();
   }
-  return {draw,refresh,arrived,
+  return {draw,refresh,arrived,edited,
     /** Whether something is still to be undone. */
     waiting:()=>[...watched].some(({wanted})=>wanted),
     /** After others wrote: at most once in a while, however much they write. */

@@ -459,7 +459,6 @@ export class Session {
       if(this.model) this.show(this.model.take(copy));
       else { this.replaceModel(new Model(this.loro,{id:this.id,peer:this.own,bytes:copy})); this.emit({kind:"view"}); }
       this.rev=Math.max(this.rev,body.at_lsn);
-      this.emit({kind:"arrived",rev:this.rev});
       this.arrive();
     } else if(kind==="offer") {
       if(body.lsn<=this.rev) return;
@@ -467,8 +466,7 @@ export class Session {
       const patch=this.model.take(frame.update);
       this.show(patch);
       this.rev=body.lsn;
-      // The document is now as it was at this revision, and nothing newer is in it.
-      this.emit({kind:"arrived",rev:this.rev});
+      this.emit({kind:"arrived",id:body.op_id,peer:body.peer});
       // Not waited for: what arrives next does not depend on it.
       if(patch.threads && this.synced) this.listen();
       // Our own: it was written, but the answer got lost.
@@ -652,6 +650,9 @@ export class Session {
       other one back. Nobody is asked about this one again. The room does it, and refuses when
       somebody was faster or wrote there since. */
   settle({target,cell,lost,kept,written},restore=false){ return this.ask("settle",{id:crypto.randomUUID(),target,cell,lost,kept,written,restore}); }
+  /** Take back the value that the change `undo` put into this cell, as the answer to it named it. The
+      room looks whether that is still what the cell has from, and refuses if anybody wrote there since. */
+  undoSettled({target,cell},undo,id){ return this.ask("settle",{id,undo,target,cell}); }
 
   // ---- Earlier versions ----
   versions(before){ return this.ask("versions"+(before==null?"":"?before="+before)); }

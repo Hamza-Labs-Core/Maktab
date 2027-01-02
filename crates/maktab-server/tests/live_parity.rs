@@ -1715,7 +1715,10 @@ fn cells_written_at_once(addr: &Server) {
     assert_eq!(named(OWNER), (412, json!({"error":"actor"})));
     assert_eq!(open(EDITOR), found);
     let (status, done) = named(EDITOR);
-    assert_eq!((status, &done), (200, &json!({"rev":5})));
+    assert_eq!(
+        (status, &done),
+        (200, &json!({"rev":5,"undo":operation(20)}))
+    );
     let again = settle(20, first, &first["kept"], true);
     assert_eq!(ask(addr, EDITOR, &path("settle"), again, 200), done);
     let late = settle(21, first, &first["kept"], true);
@@ -1773,6 +1776,60 @@ fn cells_written_at_once(addr: &Server) {
     }
     notice(&mut reader, "conflicts");
     assert_eq!(open(OWNER), json!([]));
+
+    // What was put back is undone by whoever did it, and other cells have nothing to do with it.
+    let undo = |op: u128, done: u128, key: &str| {
+        Some(json!({"id":operation(op),"undo":operation(done),"target":target,"cell":key}))
+    };
+    let held = |key: &str| {
+        ask(addr, VIEWER, &path("projection"), None, 200)["nodes"][0]["attrs"][key].take()
+    };
+    for (actor, done, key, status) in [
+        (OWNER, 20, "c:0:0", 403),
+        (VIEWER, 20, "c:0:0", 403),
+        (EDITOR, 29, "c:0:0", 409),
+        (EDITOR, 20, "c:1:0", 409),
+        (EDITOR, 20, "name", 409),
+    ] {
+        http(addr, actor, &path("settle"), undo(30, done, key), status);
+    }
+    let mut guessed = undo(30, 20, "c:0:0").unwrap();
+    guessed["value"] = json!("=9");
+    http(addr, EDITOR, &path("settle"), Some(guessed), 400);
+    assert_eq!(held("c:0:0"), first["lost"]);
+    let undone = ask(addr, EDITOR, &path("settle"), undo(31, 20, "c:0:0"), 200);
+    assert_eq!(held("c:0:0"), first["kept"]);
+    // The answer may get lost. Another request is about a change that is over.
+    let again = ask(addr, EDITOR, &path("settle"), undo(31, 20, "c:0:0"), 200);
+    assert_eq!(again, undone);
+    let over = ask(addr, EDITOR, &path("settle"), undo(32, 20, "c:0:0"), 409);
+    assert_eq!(over, json!({"error":"changed"}));
+
+    // Somebody writes the cell after it was put back, without having seen that: another value, and
+    // then the same one again. Whatever the cell shows by then, it is not the change of before.
+    for (at, (key, same)) in [("c:2:0", false), ("c:3:0", true)].into_iter().enumerate() {
+        let mine = one.write(cell(key, "=5"));
+        let other = two.write(cell(key, "=6"));
+        one.send(&mine);
+        two.send(&other);
+        let clash = open(EDITOR)[0].take();
+        assert_eq!(clash["cell"], key);
+        let restored = 33 + 2 * at as u128;
+        let body = settle(restored, &clash, &clash["kept"], true);
+        let made = ask(addr, EDITOR, &path("settle"), body, 200);
+        assert_eq!(made["undo"], json!(operation(restored)));
+        let newer = one.write(cell(key, "=7"));
+        one.send(&newer);
+        if same {
+            let back = one.write(cell(key, clash["lost"].as_str().unwrap()));
+            one.send(&back);
+        }
+        let now = held(key);
+        let body = undo(restored + 1, restored, key);
+        let refused = ask(addr, EDITOR, &path("settle"), body, 409);
+        assert_eq!(refused, json!({"error":"changed"}));
+        assert_eq!(held(key), now);
+    }
 }
 
 /// A document whose earlier version takes several changes to bring back. All of them are
