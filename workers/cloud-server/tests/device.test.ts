@@ -53,12 +53,15 @@ async function underway(t:any,others=[B],values=["=2"]) {
     deliver(edits=Infinity){ end.send=send; for(const data of held.splice(0,2*edits)) send(data); }};
 }
 /** A tab that gets everything of the room, and of which the room hears nothing after its HELLO. */
-const unheard=(net:any,journal:any)=>net.join("bob",{journal,open:(path:string,protocol:string)=>{
-  const end=net.open("bob",path,protocol), send=end.send.bind(end);
-  let greeted=false;
-  end.send=(data:Uint8Array)=>{ if(!greeted) send(data); greeted=true; };
-  return end;
-}});
+const unheard=(net:any,journal:any)=>{
+  const tab=net.join("bob",{journal,open:(path:string,protocol:string)=>{
+    const end=tab.socketEnd=net.open("bob",path,protocol), send=end.send.bind(end);
+    let greeted=false;
+    end.send=(data:Uint8Array)=>{ if(!greeted) send(data); greeted=true; };
+    return end;
+  }});
+  return tab;
+};
 
 for(const rest of [true,false]) for(const when of ["while another tab is there","while nobody is there"])
 test("a dismissed value that arrives after its tab and the one that replaced it were closed is put right, "+when+(rest?", with a rest":""),async t=>{
@@ -626,6 +629,12 @@ test("a journal that another tab has ended stays empty although a removal was ju
   assert.ok(next>key);
   await first.remove(next,value);
   assert.deepEqual(await left(),[0,1]);
+  // An ordinary edit, of which nothing was dismissed, goes as well, and nothing is noted about it.
+  const {over:_,gone:__,arrived:___,...rest}=value, plain={...rest,op:{...value.op,op_id:crypto.randomUUID()}};
+  const at=await first.add(plain), there=async()=>(await first.list()).some((row:any)=>row.key===at);
+  assert.equal(await there(),true);
+  await first.remove(at,plain);
+  assert.deepEqual([await there(),store.notes.length],[false,1]);
 });
 test("a journal that another tab has ended stays empty although the server was just letting go of its copy",async t=>{
   const {first,second,key,value,open,held,wait,left}=await going(t), real=globalThis.fetch;
