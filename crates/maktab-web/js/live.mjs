@@ -360,12 +360,15 @@ export function mount({loro,wasm,recovery},launch) {
     region.setAttribute("aria-label",name);
     result.setAttribute("role","status");
     let busy=false;
-    // Only for whoever wrote it, and only while they may open the document.
-    const own=async()=>{
+    // Only for whoever wrote it, and only while they may open the document. A copy needs proof. To
+    // send from the document that is still open, the word of whoever looks at it has to do where a
+    // server cannot tell accounts apart.
+    const own=async(copy=false)=>{
       const info=await roomInfo(hold.room,hold.bound??hold.actor).catch(({message:code})=>{
         throw Error(code==="412" && !hold.bound?"unproven":["401","403","404","412"].includes(code)?"owner":code);
       });
       if(!isOf(info,hold)) throw Error(!hold.bound===!info.bound?"owner":"unproven");
+      if(copy && !await proves(info,hold)) throw Error("unproven");
       return info;
     };
     const attempt=fn=>async()=>{
@@ -382,7 +385,7 @@ export function mount({loro,wasm,recovery},launch) {
     };
     let confirmCopy;
     const save=action(tr("Save a separate copy","حفظ نسخة مستقلة"),attempt(async()=>{
-      const info=await own(), items=stuck(hold);
+      const info=await own(true), items=stuck(hold);
       const text=new TextEncoder().encode(JSON.stringify({app:info.app,pending:items.map(intended)}));
       const suggestedName="unsent-"+info.app+".json";
       if(await deliver(await window.showSaveFilePicker?.({suggestedName}),suggestedName,text)) return drop(hold,items);
@@ -398,7 +401,7 @@ export function mount({loro,wasm,recovery},launch) {
       const room=session;
       await own();
       if(hold!==writer || room!==session) throw Error("409");
-      room.release();
+      await room.release();
       shelve();
     }));
     buttons.append(discarding(region,()=>busy,()=>drop(hold,stuck(hold))),save,sendNow);
@@ -953,7 +956,7 @@ export function mount({loro,wasm,recovery},launch) {
       signin.hidden=false;
       status.textContent=tr("Closed","مغلق");
       launch.textContent=label()+" · "+status.textContent;
-      if(why==="other" || why==="unproven") conceal();
+      if(why==="other" || why==="unproven" || why==="unknown" && !session.bound) conceal();
       const words=[tr(...{
         stale:["The connection belonged to an earlier sign-in.","كان الاتصال تابعًا لتسجيل دخول سابق."],
         reduced:["You can no longer edit this document. Edits that were not sent are deleted.","لم يعد بإمكانك تعديل هذا المستند. حُذفت التعديلات التي لم تُرسل."],
@@ -971,7 +974,7 @@ export function mount({loro,wasm,recovery},launch) {
       say(tr(...status===409?["The text changed meanwhile. Select it again.","تغيّر النص في هذه الأثناء. حدّده من جديد."]:["This comment was not accepted.","لم يُقبل هذا التعليق."]));
     },
     withheld:()=>shelve(),
-    bound({info}){ handOver(held(session.id,info)); shelve(); },
+    bound({info}){ handOver(held(session.id,info,{page:writer})); shelve(); },
     mention:()=>void calls.refresh(),
     conflicts:()=>void cells.refresh(),
     policy() {
@@ -990,12 +993,23 @@ export function mount({loro,wasm,recovery},launch) {
     title.textContent=label();
     content.replaceChildren();
   }
+  /** Whether what was kept belongs to the account that this answer of the room is about. A server
+      that cannot tell accounts apart gives each editor a generation of their own. Of anybody else it
+      has only a name, which two accounts may share. */
+  async function proves(info,{room,actor,bound,generation,doubt}) {
+    if(bound) return info.bound===bound;
+    if(info.actor!==actor) return false;
+    if(info.bound) return info.sole===true;
+    return generation!==undefined && !doubt && await generationOf(room,actor).catch(()=>null)===generation;
+  }
+  const workOf=({id,actor,bound,journal})=>({room:id,actor,bound,generation:journal.generation,doubt:journal.page?.doubt});
   window.addEventListener("focus",async()=>{
     const room=session;
     if(room?.status!=="revoked" || !room.subject) return;
     // Accounts of two providers can have the same subject. The room can tell them apart.
     const other=room.bound?await roomInfo(room.id,room.bound).then(()=>false,({message})=>message==="412"):
-      await whoami().then(now=>now && (now!==room.subject || roomInfo(room.id).then(info=>!isOf(info,room),()=>false)));
+      await whoami().then(now=>now && (now!==room.subject || roomInfo(room.id).then(async info=>!(room.account?await proves(info,workOf(room)):isOf(info,room)),
+        ({message})=>!!room.account && ["403","404"].includes(message))));
     if(room===session && other) conceal();
   });
   // Every tab with a room shares this lock, from before it asks for the room and for as long as it
@@ -1055,13 +1069,13 @@ export function mount({loro,wasm,recovery},launch) {
     before??=whoami();
     info??=await roomInfo(id);
     let store;
-    const refresh=(info,current)=>edits(info.role) || info.waiting?provision(id,info,current):projectionJournal(id,info);
+    const refresh=(info,current)=>edits(info.role) || info.waiting?provision(id,info,current):projectionJournal(id,info,current);
     try { store=await refresh(info); }
     catch(error) {
       if(["401","403"].includes(error.message)) throw error;
       throw Error("journal");
     }
-    handOver(held(id,info));
+    handOver(store.page);
     shown=last=paused=null;
     known={at:0};
     company=null;
@@ -1086,12 +1100,13 @@ export function mount({loro,wasm,recovery},launch) {
     try {
       const info=await roomInfo(mine.id,mine.name);
       if(!isOf(info,mine)) return !mine.bound===!info.bound?"other":"unproven";
-      if(!generation) return "stale";
       // Where two accounts can have one name, this may be about the other. Then nothing is deleted.
-      if(!edits(info.role) && !info.waiting) return info.bound?"reduced":"unknown";
+      if(!info.bound) return await proves(info,workOf(mine))?"stale":"unproven";
+      if(!generation) return "stale";
+      if(!edits(info.role) && !info.waiting) return "reduced";
       // Another grant: the one that these edits were made under has ended.
       const current=await generationOf(mine.id,mine.actor,info.bound).catch(()=>null);
-      return current===null?"unknown":current===generation?"stale":info.bound?"":"unknown";
+      return current===null?"unknown":current===generation?"stale":"";
     } catch(error) {
       const {message:code,actor}=error;
       if(code==="403" && actor && actor===mine.bound) return "";

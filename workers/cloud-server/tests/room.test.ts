@@ -1008,6 +1008,140 @@ test("a server that cannot tell accounts apart gets a comment again only on some
   assert.equal(journal.entries.size,0);
 });
 
+/** A server that cannot tell accounts apart while `older` is true. It counts the comments it gets. */
+function telling(net:Net,who:string) {
+  const here={older:true,refuse:false,posts:0,request:async(path:string,body?:any,_signal?:any,actor?:string)=>{
+    if(body) { here.posts++; if(here.refuse) return Response.json({},{status:503}); }
+    const res=await net.http(who,path,body,here.older?undefined:actor);
+    if(!here.older || !path.endsWith("/room")) return res;
+    const {bound,sole,...info}=await res.json() as any;
+    return Response.json(info);
+  }};
+  return here;
+}
+/** The journal of an editor from before comments were marked, with one that was not sent. */
+async function unmarked(net:Net) {
+  const journal=new MemoryJournal(), {nodes}=await clean(net), {actor}=await (await net.http("bob","/v1/live/"+net.id+"/room")).json() as any;
+  const note={id:crypto.randomUUID(),kind:"comment",text:"from before",anchor:{target:nodes[1].id,start:0,end:3,rev:0}};
+  await journal.add({note,actor});
+  return {journal,note,actor};
+}
+const quiet=()=>new Promise(resolve=>setTimeout(resolve,60));
+
+for(const tried of [false,true]) test("a comment from an older journal waits for a word in every new session"+(tried?", also after an attempt that failed":""),async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const {journal,note,actor}=await unmarked(net), here=telling(net,"bob");
+  const first=net.join("bob",{journal,request:here.request});
+  await net.settle(()=>first.synced && first.withheld.length===1);
+  assert.deepEqual([...journal.entries.values()],[{note,actor,unsure:true}]);
+  if(tried) {
+    here.refuse=true;
+    await first.release();
+    await net.settle(()=>here.posts===1 && first.withheld.length===1);
+  }
+  first.stop();
+  // Only what was written is there after a reload, and the server can tell accounts apart by now.
+  const stored=new MemoryJournal();
+  stored.entries=structuredClone(journal.entries);
+  stored.next=journal.next;
+  Object.assign(here,{older:false,refuse:false});
+  const posts=here.posts, second=net.join("bob",{journal:stored,request:here.request});
+  await net.settle(()=>second.synced && second.withheld.length===1);
+  await quiet();
+  assert.ok(second.bound);
+  assert.deepEqual([here.posts,net.store.entries.length,stored.entries.size],[posts,0,1]);
+  await second.release();
+  await net.settle(()=>second.status==="saved" && !stored.entries.size);
+  assert.deepEqual([here.posts,net.store.entries.length],[posts+1,1]);
+});
+test("nothing is sent on somebody's word before the journal knows that it is uncertain",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const {journal}=await unmarked(net), here=telling(net,"bob"), change=journal.change.bind(journal);
+  let full=true;
+  const gate=Promise.withResolvers<void>();
+  journal.change=async(key:number,value:any)=>{ if(full) throw Error("full"); await gate.promise; return change(key,value); };
+  const b=net.join("bob",{journal,request:here.request});
+  await net.settle(()=>b.synced && b.withheld.length===1);
+  await assert.rejects(b.release(),(e:any)=>e.message==="journal");
+  assert.deepEqual([here.posts,b.withheld.length,b.outbox.length],[0,1,0]);
+  full=false;
+  const sending=b.release();
+  await quiet();
+  assert.deepEqual([here.posts,b.withheld.length],[0,1]);
+  gate.resolve();
+  await sending;
+  await net.settle(()=>b.status==="saved" && !journal.entries.size);
+  assert.deepEqual([here.posts,net.store.entries.length],[1,1]);
+});
+for(const during of ["deletion","writing"]) for(const tells of [true,false]) test("a second wake during the "+during+" of a downgrade keeps each comment once, on "+(tells?"a current":"an older")+" server",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const here=telling(net,"bob");
+  here.older=!tells;
+  const b=net.join("bob",{later:()=>{},request:here.request}), journal=b.journal as MemoryJournal; // Driven with wake.
+  await net.settle();
+  net.offline(b);
+  await net.settle(()=>b.status==="offline");
+  const target=at(b,"p1").id, comment=(text:string)=>b.note({kind:"comment",text,anchor:{target,start:0,end:5}});
+  await comment("one");
+  const started=Promise.withResolvers<void>(), gate=Promise.withResolvers<void>();
+  let clears=0;
+  if(during==="deletion") {
+    b.edit((m:any)=>m.edit(target,"not allowed any more"));
+    await comment("two");
+    const clear=journal.clear.bind(journal);
+    journal.clear=async()=>{ clears++; started.resolve(); await gate.promise; return clear(); };
+  } else {
+    const add=journal.add.bind(journal);
+    journal.add=async(item:any)=>{ started.resolve(); await gate.promise; return add(item); };
+    void comment("two");
+  }
+  net.grant("bob","commenter");
+  net.online(b);
+  const first=b.wake();
+  await started.promise;
+  await t.waitFor(()=>assert.ok(b.role==="commenter" && !b.model));
+  const second=b.wake();
+  await quiet();
+  gate.resolve();
+  await Promise.all([first,second]);
+  await net.settle(()=>b.synced);
+  const unsent=b.events.filter((e:any)=>e.kind==="unsent");
+  assert.deepEqual(unsent.flatMap(({notes=[]}:any)=>notes.map(({note}:any)=>note.text)),["one","two"]);
+  assert.equal(unsent.reduce((n:number,{count}:any)=>n+count,0),during==="deletion"?1:0);
+  if(during==="deletion") assert.equal(clears,1);
+  assert.deepEqual([b.role,b.outbox.length,b.withheld.length,journal.entries.size,here.posts,net.store.entries.length],["commenter",0,0,0,0,0]);
+});
+
+test("a role that ends on a server that cannot tell accounts apart deletes and hands over nothing",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  // The next one of that name is no editor. It may be another account.
+  const here=telling(net,"bob"), held:any[]=[];
+  const journal=Object.assign(new MemoryJournal(),{generation:"of one editor",hasPending:async()=>true,hold:(items:any[])=>{ held.push(...items); }});
+  const b=net.join("bob",{journal,later:()=>{},request:here.request,refresh:(_info:any,current:any)=>current,lapsed:async()=>"unproven"});
+  await net.settle();
+  net.offline(b);
+  await net.settle(()=>b.status==="offline");
+  const target=at(b,"p1").id;
+  b.edit((m:any)=>m.edit(target,"not sent"));
+  await b.note({kind:"comment",text:"queued",anchor:{target,start:0,end:3}});
+  net.grant("bob","commenter");
+  net.online(b);
+  await b.wake();
+  await net.settle(()=>b.events.some((e:any)=>e.kind==="ended"));
+  assert.deepEqual(b.events.findLast((e:any)=>e.kind==="ended"),{kind:"ended",why:"unproven",kept:true,lost:0,notes:[]});
+  assert.ok(!b.events.some((e:any)=>e.kind==="unsent"));
+  assert.deepEqual([b.view,journal.entries.size,here.posts],[null,2,0]);
+  assert.deepEqual(held.map(({note})=>note?.text),["queued"]);
+});
+
 test("two accounts that share the older name are not taken for each other",async t=>{
   const net=await open("nosos");
   t.after(()=>net.close());
