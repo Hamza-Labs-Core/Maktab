@@ -254,6 +254,24 @@ function columnFormats(page) {
     return found[0]?.style;
   };
 }
+/** Which cell formats hide formulas. Jadawel always reads the style table under its usual name, whatever the case of its
+ * letters, and other programs read the one that the workbook links to. If these are two, or a link leads nowhere,
+ * nobody can tell which formulas are hidden. */
+async function formulaFormats(zip,links,linked) {
+  const usual="xl/styles.xml", same=name=>name.toLowerCase().split(/[\\/]/).filter(step=>step && step!==".").join("/");
+  const named=[...links.values()].filter(({type})=>type==="styles").map(({path})=>{
+    try { return [same(path),same(decodeURI(path))]; } catch { return [same(path)]; }
+  });
+  const found=zip.names.filter(name=>same(name)===usual || named.some(names=>names.includes(same(name))));
+  need(found.length<2 && named.every(names=>found.some(name=>names.includes(same(name)))),"unclear");
+  const styles=linked.path===found[0] && linked.styles || (found.length?xml(await zip.text(found[0])):undefined);
+  // A cell format says itself that it hides formulas, or leaves it to the named style behind it.
+  const hiding=xf=>flag(xf.one("protection")?.attrs.hidden), behind=(styles?.one("cellStyleXfs")?.all("xf")??[]).map(hiding);
+  const hides=(styles?.one("cellXfs")?.all("xf")??[]).map(xf=>hiding(xf) ||
+    (!xf.one("protection") || /^(?:0|false)$/i.test(xf.attrs.applyProtection??"")) && !!behind[Number(xf.attrs.xfId)]);
+  // A format that the workbook does not have could mean anything.
+  return id=>{ const n=/^\d+$/.test(id)?Number(id):-1; need(n===0 || n>0 && n<hides.length,"unclear"); return !!hides[n]; };
+}
 /** With `older`, a workbook as it was shared before hidden formulas were kept back. Only for telling such an
  * original from a damaged one. Nobody gets to see it. */
 async function xlsx(zip,older=false) {
@@ -265,27 +283,28 @@ async function xlsx(zip,older=false) {
   const styles=find("styles") && zip.has(find("styles"))?xml(await zip.text(find("styles"))):undefined;
   const codes=new Map((styles?.one("numFmts")?.kids??[]).filter(kid=>kid.attrs).map(({attrs})=>[Number(attrs.numFmtId),attrs.formatCode]));
   const dated=(styles?.one("cellXfs")?.all("xf")??[]).map(({attrs})=>{ const id=Number(attrs.numFmtId); return DATES.has(id) || codes.has(id) && isDate(codes.get(id)); });
-  // A cell format says itself that it hides formulas, or leaves it to the named style behind it.
-  const hiding=xf=>flag(xf.one("protection")?.attrs.hidden), named=(styles?.one("cellStyleXfs")?.all("xf")??[]).map(hiding);
-  const hides=(styles?.one("cellXfs")?.all("xf")??[]).map(xf=>hiding(xf) ||
-    (!xf.one("protection") || /^(?:0|false)$/i.test(xf.attrs.applyProtection??"")) && !!named[Number(xf.attrs.xfId)]);
-  // A format that the workbook does not have could mean anything.
-  const secretive=id=>{ const n=/^\d+$/.test(id)?Number(id):-1; need(n===0 || n>0 && n<hides.length,"unclear"); return !!hides[n]; };
+  // Only a formula on a protected sheet asks for it.
+  let secretive;
   const since1904=["1","true"].includes(book.one("workbookPr")?.attrs.date1904), nodes=[], hidden=new Map();
   for(const {attrs:sheet} of book.one("sheets").all("sheet")) {
     const link=links.get(sheet["r:id"]??Object.entries(sheet).find(([key])=>key.endsWith(":id"))?.[1]);
     if(link?.type!=="worksheet") continue;
-    const page=xml(await zip.text(link.path)), attrs={name:sheet.name}, shared=new Map(), locked=!older && flag(page.one("sheetProtection")?.attrs.sheet);
+    const page=xml(await zip.text(link.path)), attrs={name:sheet.name}, shared=new Map(), locked=!older && page.all("sheetProtection").some(({attrs})=>flag(attrs.sheet));
     const fromColumn=columnFormats(page), rows=new Set();
     if(["1","true"].includes(page.one("sheetViews","sheetView")?.attrs.rightToLeft)) attrs.dir="rtl";
-    let row=-1;
+    // `adrift` once a row has a number that Jadawel reads in another way: then it also counts on from another one.
+    let row=-1, adrift=false;
     for(const line of page.one("sheetData")?.all("row")??[]) {
       row=line.attrs.r?Number(line.attrs.r)-1:row+1;
+      adrift||=line.attrs.r!==undefined && !/^0*[1-9]\d{0,6}$/.test(line.attrs.r);
       const again=rows.has(row);
       rows.add(row);
-      let col=-1;
+      // A cell without a place comes behind the one before it. `lost` if nobody knows where that one is: Jadawel also
+      // reads places such as $C$1.
+      let col=-1, lost=false;
       for(const cell of line.all("c")) {
         const place=/^([A-Z]{1,3})(\d+)$/.exec(cell.attrs.r??"");
+        if(cell.attrs.r!==undefined) lost=!place;
         col=place?column(place[1]):col+1;
         const {t}=cell.attrs, raw=cell.one("v")?.words??"", formula=cell.one("f");
         let value=t==="s"?words[Number(raw)]?say(words[Number(raw)]):"":t==="inlineStr"?cell.one("is")?say(cell.one("is")):"":t==="b"?(raw==="1"?"TRUE":"FALSE"):
@@ -295,7 +314,8 @@ async function xlsx(zip,older=false) {
           const own=cell.attrs.s;
           // Jadawel gives a cell without a format that of its row, also if that is format zero, or else that of
           // its column. To other programs it has format zero. Whichever of the two hides the formula is followed.
-          if(own===undefined) need(row>=0 && !again && (cell.attrs.r===undefined || place && Number(place[2])===row+1),"unclear");
+          if(own===undefined) need(row>=0 && !again && !adrift && !lost && (!place || Number(place[2])===row+1),"unclear");
+          secretive??=await formulaFormats(zip,links,{path:find("styles"),styles});
           secret=own!==undefined?secretive(own):secretive(line.attrs.s??fromColumn(col)??0) || secretive(0);
         }
         let text=formula?.words;
@@ -959,13 +979,23 @@ async function inventory(bytes,format,zip) {
   return zip.names.sort();
 }
 
+/** The same parts, each unpacked only once however often it is read. So a second look costs nothing of the budget. */
+function keeping(zip) {
+  const texts=new Map();
+  return {...zip,async text(name) {
+    if(!texts.has(name)) texts.set(name,await zip.text(name));
+    return texts.get(name);
+  }};
+}
 /** The same manifest is reconstructed on upload and download. Only its hash goes in SQL.
  * It binds the original, package inventory and native references of the visible genesis. */
 async function describeSource(bytes,format,expected,maxInflatedBytes) {
   need(bytes.length<=25e6,"413");
   const sha256=await digest(bytes);
   if(expected) need(expected.get("source-sha256")===sha256 && expected.get("import-profile")==="native-review","integrity");
-  const zip=format==="pdf"?null:unzip(bytes,maxInflatedBytes);
+  const once=format==="pdf"?null:unzip(bytes,maxInflatedBytes);
+  // Only a workbook may have to be read by the older rules as well.
+  const zip=expected && format==="xlsx"?keeping(once):once;
   const parts=await inventory(bytes,format,zip);
   const manifestOf=async doc=>{
     const visible=await digest(encodeFile(JSON.stringify(doc)));
@@ -973,7 +1003,11 @@ async function describeSource(bytes,format,expected,maxInflatedBytes) {
   };
   // The digest that the older rules give for this very file is the only proof that it was shared under them.
   const refuse=async()=>{
-    const older=format==="xlsx" && await xlsx(unzip(bytes,maxInflatedBytes),true).then(manifestOf).catch(()=>null);
+    const older=format==="xlsx" && await xlsx(zip,true).then(manifestOf).catch(error=>{
+      // The first look may have stopped before the largest part.
+      if(error.message==="too_large") throw error;
+      return null;
+    });
     throw Error(older && expected.get("manifest-digest")===older?"outdated":"integrity");
   };
   const doc=await read(bytes,format,zip,maxInflatedBytes).catch(error=>{

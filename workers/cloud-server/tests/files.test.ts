@@ -105,7 +105,7 @@ test("shared formulas, dates and text that looks like a formula read as a person
 
 const SHEET="application/vnd.openxmlformats-officedocument.spreadsheetml.";
 /** A workbook whose formats 1 and 2 hide formulas, the second through its named style. Format 3 is unlocked. */
-const guarded=(rows:string,protection='<sheetProtection sheet="1"/>',columns="",usual=0)=>pack({
+const guarded=(rows:string,protection='<sheetProtection sheet="1"/>',columns="",usual=0,change=(parts:Record<string,string>)=>parts)=>pack(change({
   "[Content_Types].xml":`<Types><Default Extension="rels" ContentType="r"/><Override PartName="/xl/workbook.xml" ContentType="${SHEET}sheet.main+xml"/>
     <Override PartName="/xl/styles.xml" ContentType="${SHEET}styles+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${SHEET}worksheet+xml"/></Types>`,
   "_rels/.rels":rels(["r","officeDocument","xl/workbook.xml"]),
@@ -113,7 +113,7 @@ const guarded=(rows:string,protection='<sheetProtection sheet="1"/>',columns="",
   "xl/_rels/workbook.xml.rels":rels(["a","worksheet","worksheets/sheet1.xml"],["c","styles","styles.xml"]),
   "xl/styles.xml":`<styleSheet><cellStyleXfs><xf/><xf><protection hidden="1"/></xf></cellStyleXfs><cellXfs><xf xfId="${usual}"/>
     <xf xfId="0" applyProtection="1"><protection hidden="true"/></xf><xf xfId="1"/><xf xfId="0" applyProtection="1"><protection locked="0"/></xf></cellXfs></styleSheet>`,
-  "xl/worksheets/sheet1.xml":`<worksheet>${columns}<sheetData>${rows}</sheetData>${protection}</worksheet>`});
+  "xl/worksheets/sheet1.xml":`<worksheet>${columns}<sheetData>${rows}</sheetData>${protection}</worksheet>`}));
 
 test("a cell without a format hides its formula if its row or column does",async()=>{
   const {nativeSource,convertLocal}=await import("../../../crates/maktab-web/js/live-files.mjs");
@@ -150,6 +150,9 @@ test("a protected workbook that leaves open what it hides is not shared",async()
     ["a format that does not exist",`<row r="1">${cell('r="A1"','s="9"')}</row>`,""],["a format that is no number",`<row r="1">${cell('r="A1"','s="x"')}</row>`,""],
     ["a row format that does not exist",`<row r="1" s="9">${cell('r="A1"')}</row>`,""],["a cell of another row",`<row r="1">${cell('r="A2"')}</row>`,""],
     ["a place that cannot be read",`<row r="1">${cell('r="$A$1"')}</row>`,""],["a row that comes twice",'<row r="1" s="1"/>'+row,""],
+    ...["$C$1","c1","$C1"," C1 ","C",""].map(place=>["behind a cell at "+JSON.stringify(place),`<row r="1"><c r="${place}"><v>1</v></c>${cell("")}</row>`,`<cols>${col('min="4" max="4" style="1"')}</cols>`]),
+    ["two behind a cell that nobody can place",`<row r="1"><c r="$B$1"><v>1</v></c><c><v>1</v></c>${cell("")}</row>`,`<cols>${col('min="4" max="4" style="1"')}</cols>`],
+    ...["+1","0","1.0"," 1",""].map(number=>["below a row with the number "+JSON.stringify(number),`<row r="${number}"/><row>${cell("")}</row>`,""]),
     ["columns that overlap",row,`<cols>${col('min="1" max="3" style="1"')}${col('min="1" max="1" style="0"')}</cols>`],
     ["a column without an end",row,`<cols>${col('min="1" style="1"')}</cols>`],
   ]) {
@@ -157,6 +160,50 @@ test("a protected workbook that leaves open what it hides is not shared",async()
     // Without protection there is nothing to decide.
     assert.ok(JSON.stringify((await read(guarded(rows,"",columns),"xlsx")).nodes).includes("SECRET"),name);
   }
+});
+
+test("a cell without a place is behind the one before it, and hides its formula as its column does",async()=>{
+  const row=(before:string,look="")=>`<row r="1">${before}<c ${look}><f>SECRET(1)</f><v>7</v></c></row>`, cols='<cols><col min="4" max="4" style="1"/></cols>', protection='<sheetProtection sheet="1"/>';
+  const shared=async(rows:string)=>(await read(guarded(rows,protection,cols),"xlsx")).nodes[0].attrs as any;
+  assert.equal((await shared(row('<c r="C1"><v>1</v></c>')))["c:0:3"],"7");
+  assert.equal((await shared(row('<c r="B1"><v>1</v></c><c><v>2</v></c>')))["c:0:3"],"7");
+  assert.equal((await shared(row('<c r="B1"><v>1</v></c>')))["c:0:2"],"=SECRET(1)");
+  // Once a cell says clearly where it is, all is known again. And with a format of its own its place does not matter.
+  assert.equal((await shared(row('<c r="$A$1"><v>1</v></c><c r="C1"><v>1</v></c>')))["c:0:3"],"7");
+  assert.equal(Object.values(await shared(row('<c r="$C$1"><v>1</v></c>','s="1"'))).includes("7"),true);
+  assert.ok(Object.values(await shared(row('<c r="$C$1"><v>1</v></c>','s="0"'))).includes("=SECRET(1)"));
+  assert.equal((await read(guarded(row('<c r="C1"><v>1</v></c>'),'<sheetProtection sheet="0"/>'+protection,cols),"xlsx")).nodes[0].attrs["c:0:3"],"7");
+});
+
+test("a style table that the workbook does not link to hides formulas as well",async()=>{
+  const {nativeSource,convertLocal}=await import("../../../crates/maktab-web/js/live-files.mjs");
+  const links="xl/_rels/workbook.xml.rels", usual="xl/styles.xml", sheet=["a","worksheet","worksheets/sheet1.xml"] as [string,string,string], protection='<sheetProtection sheet="1"/>';
+  const rest=(parts:Record<string,string>,name:string)=>{ const {[name]:_,...others}=parts; return others; };
+  const open=`<styleSheet><cellXfs><xf/><xf/></cellXfs></styleSheet>`;
+  const cases:[string,(parts:Record<string,string>)=>Record<string,string>,string][]=[
+    ["as it should be",parts=>parts,"7"],
+    ["no link",parts=>({...parts,[links]:rels(sheet)}),"7"],
+    ["no link, and other letters in its name",parts=>({...rest(parts,usual),"xl/Styles.XML":parts[usual],[links]:rels(sheet)}),"7"],
+    ["a link with other letters",parts=>({...parts,[links]:rels(sheet,["c","styles","Styles.xml"])}),"7"],
+    ["another name",parts=>({...rest(parts,usual),"xl/looks.xml":parts[usual],[links]:rels(sheet,["c","styles","looks.xml"])}),"7"],
+    ["a link to an open one, and a hiding one under the usual name",parts=>({...parts,"xl/looks.xml":open,[links]:rels(sheet,["c","styles","looks.xml"])}),"unclear"],
+    ["two links",parts=>({...parts,"xl/looks.xml":open,[links]:rels(sheet,["c","styles","styles.xml"],["d","styles","looks.xml"])}),"unclear"],
+    ["a link that leads nowhere",parts=>({...rest(parts,usual),[links]:rels(sheet,["c","styles","looks.xml"])}),"unclear"],
+    ["none at all",parts=>({...rest(parts,usual),[links]:rels(sheet)}),"=SECRET(1)"],
+  ];
+  for(const [name,change,expected] of cases) {
+    // Format zero hides formulas here, through its named style.
+    const row='<row r="1"><c r="A1"><f>SECRET(1)</f><v>7</v></c></row>', bytes=guarded(row,protection,"",1,change);
+    if(expected==="unclear") {
+      await assert.rejects(read(bytes,"xlsx"),{message:"unclear"},name);
+      await assert.rejects(convertLocal(bytes,"xlsx","csv"),{message:"unclear"},name);
+    } else assert.equal((await read(bytes,"xlsx")).nodes[0].attrs["c:0:0"],expected,name);
+    assert.equal((await read(guarded(row,"","",1,change),"xlsx")).nodes[0].attrs["c:0:0"],"=SECRET(1)",name);
+  }
+  // Also for what is uploaded, and for a cell that names its format.
+  const bytes=guarded('<row r="1"><c r="A1" s="1"><f>SECRET(1)</f><v>7</v></c></row>',protection,"",0,parts=>({...parts,[links]:rels(sheet)}));
+  await nativeSource(bytes,"xlsx");
+  assert.equal((await read(bytes,"xlsx")).nodes[0].attrs["c:0:0"],"7");
 });
 
 test("formulas that a protected sheet hides are shared as their results",async()=>{
@@ -480,6 +527,35 @@ test("inventory and visible content share one inflation budget",async()=>{
   const size=Object.values(parts).join("").length;
   await assert.rejects(inspectSource(bytes,headers,size-1),{message:"too_large"});
   assert.equal((await inspectSource(bytes,headers,size)).doc.nodes[0].text.length,500);
+});
+
+test("a workbook is checked by the current and the older rules within one inflation budget",async()=>{
+  const {inspectSource}=await import("../../../crates/maktab-web/js/live-files.mjs"), {createHash}=await import("node:crypto");
+  const row=(look:string,result="<v>7</v>")=>`<row r="1"><c r="A1" s="${look}"><f>SECRET(1)</f>${result}</c></row>`;
+  const second=(parts:Record<string,string>)=>({...parts,
+    "[Content_Types].xml":parts["[Content_Types].xml"].replace("</Types>",`<Override PartName="/xl/worksheets/sheet2.xml" ContentType="${SHEET}worksheet+xml"/></Types>`),
+    "xl/workbook.xml":'<workbook><sheets><sheet name="S" sheetId="1" r:id="a"/><sheet name="T" sheetId="2" r:id="b"/></sheets></workbook>',
+    "xl/_rels/workbook.xml.rels":rels(["a","worksheet","worksheets/sheet1.xml"],["b","worksheet","worksheets/sheet2.xml"],["c","styles","styles.xml"]),
+    "xl/worksheets/sheet2.xml":`<worksheet><sheetData><row r="1"><c r="A1"><v>${"5".repeat(3000)}</v></c></row></sheetData></worksheet>`});
+  const extra={ref:"2",kind:"sheet",attrs:{name:"T","c:0:0":"5".repeat(3000)}};
+  for(const [name,rows,change,more,now] of [
+    ["a hidden formula",row("1"),(parts:any)=>parts,[],"7"],
+    ["a hidden formula without a result",row("1",""),(parts:any)=>parts,[],"hidden"],
+    // The first look ends at the first sheet, and the older rules also need the second one.
+    ["a format that does not exist, and another sheet behind it",row("9"),second,[extra],"unclear"],
+  ] as [string,string,(parts:any)=>Record<string,string>,object[],string][]) {
+    let parts:Record<string,string>={};
+    const bytes=guarded(rows,undefined,"",0,all=>parts=change(all)), size=Object.values(parts).join("").length;
+    const digest=(formula:string,others=more)=>manifestDigest(bytes,"xlsx",Object.keys(parts),{app:"jadawel",nodes:[{ref:"1",kind:"sheet",attrs:{name:"S","c:0:0":formula}},...others]});
+    const check=(manifest:string,most:number)=>inspectSource(bytes,new Headers({"source-format":"xlsx","import-profile":"native-review",
+      "source-sha256":createHash("sha256").update(bytes).digest("hex"),"manifest-digest":manifest}),most);
+    const old=digest("=SECRET(1)");
+    // Each part once is all that it takes.
+    await assert.rejects(check(old,size),{message:"outdated"},name);
+    await assert.rejects(check("0".repeat(64),size),{message:"integrity"},name);
+    await assert.rejects(check(old,size-1),{message:"too_large"},name);
+    if(now==="7") assert.equal((await check(digest("7"),size)).doc.nodes[0].attrs["c:0:0"],"7");
+  }
 });
 
 test("a rebuilt Word table with no cells has valid XML before and after text",async()=>{
