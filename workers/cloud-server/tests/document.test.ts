@@ -66,16 +66,25 @@ for(const what of ["settled","brought back"]) for(const order of ["first","last"
   room.take(right);
   assert.deepEqual([bob.get(sheet).attrs[cell],room.get(sheet).attrs[cell]],[wanted,wanted]);
 });
-test("an edit from before the numbers were divided is listed if it loses to what puts a value right at the same time",async()=>{
+for(const value of ["=9",null]) test((value?"an edit":"an emptied cell")+" from before the numbers were divided is listed if it loses to what puts a value right at the same time",async()=>{
   const room=await Model.create(loro,id,sources.jadawel), {id:sheet}=room.list()[0], cell="c:0:0";
   const bob=new Model(loro,{id,peer:2**50,bytes:room.snapshot()});
   for(const {update} of bob.set(sheet,{[cell]:"=2"})) room.take(update);
-  const bytes=room.snapshot(), [right]=new Model(loro,{id,peer:2**40-1,bytes}).set(sheet,{[cell]:"10"}), [old]=new Model(loro,{id,peer:100,bytes}).set(sheet,{[cell]:"=9"});
+  const bytes=room.snapshot(), [right]=new Model(loro,{id,peer:2**40-1,bytes}).set(sheet,{[cell]:"10"}), [old]=new Model(loro,{id,peer:100,bytes}).set(sheet,{[cell]:value});
   for(const [one,two] of [[{...right,peer:2**40-1},{...old,peer:100}],[{...old,peer:100},{...right,peer:2**40-1}]]) {
     const there=new Model(loro,{id,peer:1,bytes});
     for(const {update,peer,counter} of [one,two]) there.admit(update,peer,counter);
     // It had seen the value, and nobody can say which of them is newer. So whoever is asked can put it back.
-    assert.deepEqual([there.get(sheet).attrs[cell],there.conflicts],["10",[{target:sheet,cell,lost:"=9",kept:"10"}]]);
+    assert.deepEqual([there.get(sheet).attrs[cell],there.conflicts],["10",[{target:sheet,cell,lost:value??"",kept:"10"}]]);
+  }
+});
+test("an emptied cell that loses to a later edit of somebody with a number of today is no conflict",async()=>{
+  const room=await Model.create(loro,id,sources.jadawel), {id:sheet}=room.list()[0], cell="c:0:0", bytes=room.snapshot();
+  const [clear]=new Model(loro,{id,peer:2**50,bytes}).set(sheet,{[cell]:null}), [edit]=new Model(loro,{id,peer:2**50+2,bytes}).set(sheet,{[cell]:"=9"});
+  for(const order of [[[clear,2**50],[edit,2**50+2]],[[edit,2**50+2],[clear,2**50]]] as [any,number][][]) {
+    const there=new Model(loro,{id,peer:1,bytes});
+    for(const [{update,counter},peer] of order) there.admit(update,peer,counter);
+    assert.deepEqual([there.get(sheet).attrs[cell],there.conflicts],["=9",[]]);
   }
 });
 async function open(app:string,count=3):Promise<Peers> {
@@ -367,7 +376,8 @@ test("Jadawel: a formula that somebody deletes at the same time is told as well"
   for(const [first,second] of [["=A1*B1",null],[null,"=A1*B1"]]) {
     const {room,sheet,conflicts}=await meet((m,s)=>m.set(s,{"c:1:0":first}),(m,s)=>m.set(s,{"c:1:0":second}));
     const now=room.get(sheet).attrs["c:1:0"];
-    assert.deepEqual(conflicts,now===undefined?[{target:sheet,cell:"c:1:0",lost:"=A1*B1",kept:null}]:[]);
+    // These two have numbers from before they were divided, so an emptied cell that lost is told as well.
+    assert.deepEqual(conflicts,[{target:sheet,cell:"c:1:0",...now===undefined?{lost:"=A1*B1",kept:null}:{lost:"",kept:"=A1*B1"}}]);
   }
 });
 /** What one person does, and what the other one does in the same update after having seen it. */

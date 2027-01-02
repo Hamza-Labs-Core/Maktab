@@ -4,6 +4,9 @@
 // is handed in: the page, the Worker and the tests each load it in their own way.
 import { CODEC, EPOCH, GENESIS_PEER, LIMITS as WIRE, SCHEMA_VERSION, entityId, isUuid } from "./live-wire.mjs";
 
+/** No writer has a lower number, other than what puts a cell right and the room itself: see `writer` and `modest`
+    in the session. Versions from before that could take any number. */
+export const MODEST=2**40;
 export const LIMITS={nodes:50000,cells:100000,bytes:25000000,note:4000};
 const PIECE=8192, INTENT=60000;
 const NUMBER="-?\\d{1,7}(\\.\\d{1,4})?";
@@ -451,14 +454,18 @@ export class Model {
       for(const write of cellWrites(change)) mine.set(write.name,{...write,seen});
     }
     const cids=new Set([...mine.values()].map(({cid})=>cid)), conflicts=[];
-    for(const {name,cid,key,value,seen} of mine.values()) {
+    for(const {name,cid,key,value,lamport,seen} of mine.values()) {
       const theirs=this.meanwhile(seen,before,cids).get(name);
       const tid=cid.slice(4,-4), target=this.names.get(tid), cell=key.slice(5);
       if(!theirs || !target || this.tree.isNodeDeleted(tid)) continue;
       const was=this.get(target).attrs[cell], now=this.tree.getNodeByID(tid).data.get(key);
       // What stood there can also be something that the writer had seen and replaced.
-      const lost=now!==value?value:theirs.value===was?was:undefined;
-      if(typeof lost==="string" && lost!==now) conflicts.push({target,cell,lost,kept:now??null});
+      if(now===value && theirs.value!==was) continue;
+      const lost=now!==value?value:was;
+      // Somebody who emptied a cell hears of it only if nothing but the numbers of two writers from before
+      // `MODEST` decided, one of which may be what puts a value right. Then `lost` is empty.
+      const chance=theirs.lamport===lamport && Number(peer)<MODEST && Number(theirs.peer)<MODEST;
+      if(lost!==now && (typeof lost==="string" || chance)) conflicts.push({target,cell,lost:lost??"",kept:now??null});
     }
     return conflicts;
   }

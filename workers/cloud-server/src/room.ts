@@ -439,7 +439,7 @@ export class Room {
   private revived(patch:any) {
     const restored:Restored[]=[];
     if(this.contested.size) for(const {id:target,attrs} of patch.upserts) for(const [cell,lost] of Object.entries(attrs??{}))
-      if(typeof lost==="string" && this.contested.has(spot({target,cell}))) restored.push({target,cell,lost});
+      if((lost===null || typeof lost==="string") && this.contested.has(spot({target,cell}))) restored.push({target,cell,lost:lost??""});
     return restored;
   }
   /** What came after `rev`, or the checkpoint and what came after that. */
@@ -656,7 +656,7 @@ export class Room {
     if(written!==clash.written || restore && clash.replaced || kept!==undefined && kept!==now || restore && clash.kept!==now) return respond({error:"changed"},409);
     const before=this.stand();
     let made;
-    try { made=restore?model.settle(id,{target,cell,value:lost}):model.settle(id,{target,cell}); }
+    try { made=restore?model.settle(id,{target,cell,value:lost || null}):model.settle(id,{target,cell}); }
     catch(error:any) {
       this.model=null;
       if(error?.message==="budget_exceeded") throw Object.assign(Error("size"),{code:"MK413"});
@@ -757,7 +757,8 @@ export class Room {
       const actor=(await identify(id+subject)).slice(0,12);
       for(const {target,cell,lost,kept} of conflicts) {
         const now=model.get(target)?.attrs, key=JSON.stringify([target,cell,lost]);
-        if(!now || now[cell]===lost || seen.has(key)) continue;
+        // An emptied cell that lost is listed as an empty value.
+        if(!now || (now[cell]??"")===lost || seen.has(key)) continue;
         seen.add(key);
         found.push({rev,actor,target,cell,lost,kept});
       }

@@ -2,7 +2,7 @@
 // the room has not confirmed yet. It touches no page. The network, the journal and the clock
 // are handed in, so the tests run it as it is against the real room.
 import { CODEC, GENESIS_PEER, Inbound, Outbound, PROTOCOL as COLLAB, SCHEMA_VERSION, handles, opId, same, sha256 } from "./live-wire.mjs";
-import { Model, Outline } from "./live-document.mjs";
+import { MODEST, Model, Outline } from "./live-document.mjs";
 import { finished, spent, spot } from "./live-journal.mjs";
 
 const LIVE="maktab.live.v1";
@@ -88,8 +88,6 @@ async function emptied(journal,actor,options) {
   }
   return rows.filter(row=>row.actor===undefined || row.actor===actor);
 }
-/** Below this are only the numbers of what puts a cell right, see `corrections`, and that of the room itself. */
-const MODEST=2**40;
 /** Numbers of writers are never used again, so a tab that was copied is no danger. What another
     tab left in the journal still goes out under the number of that tab: see `rebind`. */
 function writer() {
@@ -101,10 +99,13 @@ function writer() {
     of the higher number stands, and no `writer` has a lower one, nor has a regional server: see
     `MIN_MINTED_PEER_ID` in identity.rs. What the room itself writes in a cell has a later time: see `settle` and
     `back` in the document. Versions from before that could take any number. If one of these loses to this, both
-    have been written without knowing of each other, and the room lists it as a conflict. */
-function modest() {
+    have been written without knowing of each other, and the room lists it as a conflict. Never one that is
+    `taken`, see there: then that is taken as well. */
+function modest(taken) {
   const peer=Number(BigInt.asUintN(40,crypto.getRandomValues(new BigUint64Array(1))[0]));
-  return peer>GENESIS_PEER?peer:modest();
+  if(peer<=GENESIS_PEER || taken.has(String(peer))) return modest(taken);
+  taken.add(String(peer));
+  return peer;
 }
 
 export class Session {
@@ -1082,7 +1083,7 @@ export class Session {
   async replan(rows,notes) {
     const {loro,model}=this, key=({peer,counter})=>peer+":"+counter;
     const none=()=>({changes:[],turned:new Map(),out:new Set(),arrived:[],lost:this.voided,sealed:null,wait:false});
-    const plan={...none(),lost:new Map(this.voided)}, {lost}=plan, waits=[], coming=new Map(this.had), sent=new Set();
+    const plan={...none(),lost:new Map(this.voided)}, taken=this.taken(rows,notes), {lost}=plan, waits=[], coming=new Map(this.had), sent=new Set();
     const arrives=op=>{ const [peer,,end]=this.span(op); coming.set(String(peer),Math.max(end,coming.get(String(peer))??0)); plan.arrived.push(op.op_id); };
     const stop=sealed=>({...none(),sealed,gone:waits.map(({item,next})=>[item,next.gone])});
     for(const {from,into,there} of notes.values()) if(from && !there) this.lose(lost,from,into);
@@ -1163,7 +1164,7 @@ export class Session {
       let fresh;
       try {
         const where=version=>doc.forkAt(doc.vvToFrontiers(new loro.VersionVector(version)));
-        const writes=next.mends?modest():made.get(op.peer)??made.set(op.peer,writer()).get(op.peer);
+        const writes=next.mends?modest(taken):made.get(op.peer)??made.set(op.peer,writer()).get(op.peer);
         const then=new Model(loro,{id:this.id,peer:writes,doc:where(base)}), places=left.filter(({kind})=>kind!=="set_attr");
         if(places.length) {
           // This names places in the document by their number. They have to be the same as when it was written, and
@@ -1222,8 +1223,8 @@ export class Session {
       behind the edit that it is about, each cell by a writer of its own. So it never has a later time than what
       somebody writes who has seen that edit, and never stands over it, however long it was on its way.
       Changes nothing itself. `left` are the cells where something stands over it that the room does not have
-      yet, and may never get: about these nobody knows yet. */
-  corrections(own,{base,gone,mends=[]}) {
+      yet, and may never get: about these nobody knows yet. `taken` are the numbers that none of them gets. */
+  corrections(own,{base,gone,mends=[]},taken) {
     const {model}=this, rows=[], left=[], writes=[own,...mends], then=this.vectorOf(base).set(String(own[0]),own[2]);
     const aside=[...this.voided.values()].map(({from})=>from).filter(from=>!within(this.had,from));
     const only=[...model.doc.oplogVersion().toJSON()].filter(([peer,end])=>end>(this.had.get(peer)??0)).map(([peer,end])=>[peer,this.had.get(peer)??0,end]);
@@ -1233,11 +1234,20 @@ export class Session {
         if(model.without({target,cell},writes,only)) left.push(one);
         continue;
       }
-      const {doc}=model, made=new Model(this.loro,{id:this.id,peer:modest(),doc:doc.forkAt(doc.vvToFrontiers(new this.loro.VersionVector(then)))});
+      const {doc}=model, made=new Model(this.loro,{id:this.id,peer:modest(taken),doc:doc.forkAt(doc.vvToFrontiers(new this.loro.VersionVector(then)))});
       for(const {base,intent,update,counter} of made.set(target,{[cell]:now.value}))
         rows.push({op:{peer:made.peer,counter,base,intent,update},gone:[one],mends:writes});
     }
     return {rows,left};
+  }
+  /** The numbers of all writers that the room, the document and the journal name. Two of these made on top of
+      the same edit begin at the same place. With the same number they would be one and the same for
+      everybody: the room would have the first one, and the second would never go out. So none is used twice,
+      also not one that another tab has just written into the journal. */
+  taken(rows,notes) {
+    const spans=[...notes.values()].flatMap(({from,into,late})=>[from,into,...late?.mends??[]]);
+    return new Set([...this.had.keys(),...this.model.doc.oplogVersion().toJSON().keys(),...spans.filter(Boolean).map(([peer])=>peer),
+      ...[...rows.map(({value})=>value),...this.outbox,...this.owed].flatMap(({op,was=[],mends=[]})=>[...op?[op.peer]:[],...was.map(one=>one.split(":")[0]),...mends.map(([peer])=>peer)])].map(String));
   }
   /** What the edit of a row had been before it was replaced, as far as the notes still say. */
   former(row,notes){ return [...notes.values()].filter(({from})=>from && row?.was?.includes(from[0]+":"+from[1])).map(({from})=>from); }
@@ -1245,38 +1255,47 @@ export class Session {
       journal says what that is, whichever tab it was and whether it is still there. It takes in the
       corrections in the same step in which it notes that this is done. So it is done once, and not lost if
       this tab is closed right then. `item` is one that the room has just confirmed. In that step its row says
-      so: until then another tab can dismiss something of it. False if none of this was done. */
+      so: until then another tab can dismiss something of it. False if none of this was done. Then it is known
+      that nothing of that one has to be put right, or the document does not go on: if the journal cannot be
+      read, nobody knows, and its row stays as it is for the next visit. */
   async repair(item) {
     const op=item?.op;
-    let rows=[], failed=null, done=false;
+    let rows=[], failed=null, done=false, looked=false;
     this.unsaved++;
     await (this.writing=this.writing.then(async()=>{
       if(this.frozen || !this.model) return;
       let keys;
-      try {
-        keys=await this.journal.exchange(async(all,notes)=>{
-          const changes=[], due=[];
-          rows=[]; failed=null;
-          try {
-            if(op) {
-              const row=all.find(({key})=>key===item.key)?.value, mine=!!row?.op && numbered(row)===numbered(item), note=notes.get(op.op_id);
-              if(mine && !row.arrived) changes.push({key:item.key,value:{...row,over:row.over??[],arrived:true}});
-              // If its row is gone, another tab has dealt with it, and the note says how.
-              const gone=mine?!row.arrived && row.gone:!row && !note && item.gone;
-              if(gone) due.push([op.op_id,{into:null,...note,from:this.span(op)},{base:op.base.vector,gone,mends:[...item.mends??[],...this.former(row,notes)]},true]);
-            }
-            for(const [id,{late,...note}] of notes) if(late && within(this.had,note.from) && !due.some(([other])=>other===id)) due.push([id,note,late]);
-            for(const [id,{open:_,...note},late,fresh] of due) {
-              const made=this.corrections(note.from,late), {left}=made;
-              rows.push(...made.rows);
-              if(fresh?left.length>0:left.length<late.gone.length)
-                changes.push({id,note:{...note,there:true,...left.length && {open:true,late:{...late,gone:left}}}});
-            }
-            for(const row of rows) await this.complete(row);
-          } catch { failed="need_base"; rows=[]; return []; }
-          return [...changes,...rows.map(row=>({value:{...row,actor:this.actor}}))];
-        });
-      } catch { failed="journal"; }
+      const turn=async(all,notes)=>{
+        const changes=[], due=[];
+        rows=[]; failed=null;
+        try {
+          const taken=this.taken(all,notes);
+          if(op) {
+            const row=all.find(({key})=>key===item.key)?.value, mine=!!row?.op && numbered(row)===numbered(item), note=notes.get(op.op_id);
+            if(mine && !row.arrived) changes.push({key:item.key,value:{...row,over:row.over??[],arrived:true}});
+            // If its row is gone, another tab has dealt with it, and the note says how.
+            const gone=mine?!row.arrived && row.gone:!row && !note && item.gone;
+            if(gone) due.push([op.op_id,{into:null,...note,from:this.span(op)},{base:op.base.vector,gone,mends:[...item.mends??[],...this.former(row,notes)]},true]);
+          }
+          for(const [id,{late,...note}] of notes) if(late && within(this.had,note.from) && !due.some(([other])=>other===id)) due.push([id,note,late]);
+          for(const [id,{open:_,...note},late,fresh] of due) {
+            const made=this.corrections(note.from,late,taken), {left}=made;
+            rows.push(...made.rows);
+            if(fresh?left.length>0:left.length<late.gone.length)
+              changes.push({id,note:{...note,there:true,...left.length && {open:true,late:{...late,gone:left}}}});
+          }
+          for(const row of rows) await this.complete(row);
+        } catch { failed="need_base"; rows=[]; return []; }
+        finally { looked=true; }
+        return [...changes,...rows.map(row=>({value:{...row,actor:this.actor}}))];
+      };
+      for(let tries=1;;tries++) {
+        try { keys=await this.journal.exchange(turn); break; }
+        catch { failed="journal"; }
+        // It was read, and only the note is missing. Otherwise this may have been a bad moment.
+        if(looked || tries===3 || this.frozen) break;
+        await new Promise(next=>this.later(next,100*tries));
+      }
       if(failed) return;
       done=true;
       if(this.dropped) for(const key of keys) await this.journal.remove(key).catch(()=>{});
@@ -1289,7 +1308,7 @@ export class Session {
     }));
     this.unsaved--;
     // If there is nothing to put right, only the note is missing. Then the next visit hears it again.
-    if(failed==="need_base" || failed && rows.length) void this.sealConflict(failed);
+    if(failed==="need_base" || failed && (rows.length || op && !looked)) void this.sealConflict(failed);
     if(done && rows.length) console.debug("live.dismissed.mend",{cells:rows.length});
     return done;
   }
@@ -1457,6 +1476,14 @@ export class Session {
     let failed;
     for(const item of this.owed.filter(({over})=>over?.some(about))) {
       try {
+        // Its row does not say yet that the room has it. What another tab has dismissed of it since is put
+        // right in the step that says so, and not passed over.
+        if(item.unnoted) {
+          if(!await this.repair(item)) throw Error("journal");
+          delete item.unnoted;
+          this.flush();
+          this.tell();
+        }
         const left=await this.revise(item,one=>{
           // This tab may know more of it: older rows do not have its own number, and what is new is not there yet.
           const mine=item.over.find(it=>among(it,[one]))??one;
@@ -1525,6 +1552,7 @@ export class Session {
     const noted=!item.op || !item.over && !item.gone || await this.repair(item);
     if(!noted && this.frozen) return;
     if(this.owes(item)) {
+      if(!noted) item.unnoted=true;
       this.owed.push(item);
       if(noted) await this.noteConfirmed(item).catch(()=>{});
     } else if(noted) await (item.over || item.gone?this.revise(item,()=>undefined,{arrived:true}):this.drop({...item,...item.op && {arrived:true}})).catch(()=>{});

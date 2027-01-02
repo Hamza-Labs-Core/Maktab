@@ -115,7 +115,7 @@ impl Clash {
     /// It has been put back, or there is no such cell any more.
     fn over(&self, doc: &SemanticDoc) -> bool {
         !doc.nodes.contains_key(&self.target)
-            || cell(doc, self.target, &self.cell) == Some(self.lost.as_str())
+            || cell(doc, self.target, &self.cell).unwrap_or_default() == self.lost
     }
 }
 
@@ -728,7 +728,8 @@ impl Room {
                 OperationId(op),
                 peer,
                 (target, key),
-                Some(lost),
+                // An emptied cell is listed as an empty value.
+                Some(lost).filter(|lost| !lost.is_empty()),
                 &OsRandom,
             )?
         } else {

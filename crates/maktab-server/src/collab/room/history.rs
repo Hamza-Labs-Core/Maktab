@@ -40,6 +40,8 @@ pub struct CellConflict {
     pub actor: ActorId,
     pub target: EntityId,
     pub cell: String,
+    /// Empty if somebody had emptied the cell. That is only told of writers whose numbers were
+    /// minted before they were divided: see `Clash::modest`.
     pub lost: String,
     /// What stands there. `None` when the cell was emptied.
     pub kept: Option<String>,
@@ -407,8 +409,10 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
             }
             let won = now == clash.mine;
             let lost = if won { before } else { clash.mine };
-            let Some(lost) = lost.filter(|lost| now.as_ref() != Some(lost)) else {
-                continue;
+            let lost = match lost {
+                Some(lost) if now.as_ref() != Some(&lost) => lost,
+                None if clash.modest && now.is_some() => String::new(),
+                _ => continue,
             };
             found.push(CellConflict {
                 rev: clash.rev,
