@@ -58,9 +58,12 @@ class EditSheetTest {
                 val late = assertThrows(AssertionError::class.java) { watch.awaitBlock(500) }
                 assertTrue(late.cause is ComposeTimeoutException)
                 assertTold(EditStage.LOADING, late)
+                assertOnlyStatus("edit-loading")
                 // The same sheet goes on, without a second touch.
                 gate.countDown()
                 watch.awaitBlock()
+                assertOnlyStatus("edit-ready")
+                rule.onNodeWithText("اختر فقرة أو خلية").assertIsDisplayed()
                 rule.onAllNodesWithTag("block").onFirst().assertIsDisplayed()
             }
         } finally {
@@ -74,6 +77,7 @@ class EditSheetTest {
         val empty = assertThrows(AssertionError::class.java) { watch.awaitBlock() }
         assertNull(empty.cause)
         assertTold(EditStage.EMPTY, empty)
+        assertOnlyStatus("edit-empty")
         rule.onNodeWithText("لا يوجد هنا نص يمكن تعديله.").assertIsDisplayed()
     }
 
@@ -83,7 +87,16 @@ class EditSheetTest {
         val refused = assertThrows(AssertionError::class.java) { watch.awaitBlock() }
         assertNull(refused.cause)
         assertTold(EditStage.REFUSED, refused)
-        rule.onNodeWithTag("note").assertIsDisplayed()
+        assertOnlyStatus("note")
+    }
+
+    // Check the screen independently of the order in which EditWatch reads the tags.
+    private fun assertOnlyStatus(expected: String) {
+        rule.onNodeWithTag(expected).assertIsDisplayed()
+        for (tag in listOf("edit-loading", "edit-ready", "edit-empty", "note")) {
+            if (tag != expected) rule.onNodeWithTag(tag).assertDoesNotExist()
+        }
+        if (expected != "edit-ready") rule.onNodeWithTag("block").assertDoesNotExist()
     }
 
     private fun assertTold(stage: EditStage, failure: AssertionError) {

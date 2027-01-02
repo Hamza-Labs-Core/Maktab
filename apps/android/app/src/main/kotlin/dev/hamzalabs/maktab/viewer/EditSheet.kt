@@ -1,5 +1,6 @@
 package dev.hamzalabs.maktab.viewer
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -63,18 +64,18 @@ fun EditSheet(model: ViewerModel, onError: (MobileException) -> Unit, onClose: (
         }
         Column(Modifier.imePadding().navigationBarsPadding().padding(horizontal = 16.dp)) {
             val open = chosen
-            if (open == null) {
-                Text(
-                    stringResource(if (loaded && blocks.isEmpty()) R.string.edit_empty else R.string.edit_hint),
-                    Modifier.padding(8.dp).testTag(
-                        when {
-                            !loaded -> "edit-loading"
-                            blocks.isEmpty() -> "edit-empty"
-                            else -> "edit-ready"
-                        },
-                    ),
-                    style = MaterialTheme.typography.titleMedium,
-                )
+            if (open != null) {
+                Editor(blocks[open], model, onError) { block, done ->
+                    blocks[open] = block
+                    if (done) chosen = null
+                }
+            } else if (!loaded) {
+                EditHeading(R.string.opening, "edit-loading")
+            } else if (blocks.isEmpty()) {
+                EditHeading(R.string.edit_empty, "edit-empty")
+            } else {
+                // Replace the loading heading and compose the rows together on the first page.
+                EditHeading(R.string.edit_hint, "edit-ready")
                 LazyColumn {
                     itemsIndexed(blocks) { index, block ->
                         Row(
@@ -95,14 +96,14 @@ fun EditSheet(model: ViewerModel, onError: (MobileException) -> Unit, onClose: (
                         HorizontalDivider()
                     }
                 }
-            } else {
-                Editor(blocks[open], model, onError) { block, done ->
-                    blocks[open] = block
-                    if (done) chosen = null
-                }
             }
         }
     }
+
+@Composable
+private fun EditHeading(@StringRes text: Int, tag: String) {
+    Text(stringResource(text), Modifier.padding(8.dp).testTag(tag), style = MaterialTheme.typography.titleMedium)
+}
 
 @Composable
 private fun Editor(block: EditBlock, model: ViewerModel, onError: (MobileException) -> Unit, onChange: (EditBlock, Boolean) -> Unit) {
