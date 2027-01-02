@@ -2,7 +2,7 @@
 // opens a shared one, so the cold start carries nothing of it.
 import { cellPlace } from "./live-document.mjs";
 import { Session, edits, isOf } from "./live-session.mjs";
-import { generationOf, held, holding, holds, previous, provision, projectionJournal, writerOf } from "./live-journal.mjs";
+import { clearEnded, generationOf, held, holding, holds, previous, provision, projectionJournal, writerOf } from "./live-journal.mjs";
 import { blank, read, formats, exportFile, convertLocal, nativeSource, nativeFormats, exportNative } from "./live-files.mjs";
 import { openAccess } from "./live-access.mjs";
 import { openCompany, openOrganizations } from "./live-company.mjs";
@@ -287,6 +287,18 @@ export function mount({loro,wasm,recovery},launch) {
     view:()=>last=session.view??last,
     node:id=>ctx.view()?.get(id),
     edits:()=>edits(session.role) && !!session.model && !session.frozen,
+    /** For what shows or decides something that only its writer may see. Throws unless they are here, in
+        the same visit, with the same document and connection, and `still` says that it is about what
+        was on the screen. Gives the last part of that, for when more has to be waited for. */
+    async confirm(still) {
+      const room=session, page=writer, link=room.link, {visit}=turn;
+      const same=()=>{ if(room!==session || room.over || page!==writer || link!==room.link || visit.over || !panel.open || locked() || shrouded || !still()) throw Error("409"); };
+      same();
+      await owned(workOf(room));
+      same();
+      return same;
+    },
+    unsure:()=>unsure(),
     look(anchor) {
       // Also if it is selected again later: the question was about what was there when it was asked.
       if(JSON.stringify(anchor)!==JSON.stringify(session.at)) lapse();
@@ -718,7 +730,7 @@ export function mount({loro,wasm,recovery},launch) {
     action(tr("Show what was being written","إظهار ما كان يُكتب"),()=>{ if(session?.status!=="revoked") say(); void lift(); }));
   const typed=()=>!!fresh.value.trim() || suggest.checked && !covered && suggesting() || replies.size>0 || [...entries.values()].some(entry=>answerOf(entry).value.trim());
   /** Whether the document shows something that only this page or this device has. */
-  const unsentHere=()=>!!shown && !!session && (!!shown.pending() || (session.over?session.unsent:session.unsaved>0 || session.outbox.some(({op})=>op)));
+  const unsentHere=()=>!!shown && !!session && (!!shown.pending() || (session.over?session.unsent:session.unsaved>0 || session.claims.size>0 || session.refused.size>0 || session.outbox.some(({op})=>op)));
   function drape() {
     const on=!!masked, all=!!shrouded;
     // First it cannot be used. A field that only loses the focus would enter what is in it.
@@ -745,6 +757,13 @@ export function mount({loro,wasm,recovery},launch) {
     }
     drape();
     if(inside) curtain.lastChild.focus();
+  }
+  /** Something of one person has come onto the screen. If the last check has failed, or the panel was
+      closed since, it is covered too, and comes back after the next check that succeeds. */
+  function unsure() {
+    if(!doubted || shrouded || !unsentHere()) return;
+    mask();
+    if(panel.open) void lift(true);
   }
   /** Only after a proof that its writer is here. */
   function unmask() {
@@ -1202,6 +1221,7 @@ export function mount({loro,wasm,recovery},launch) {
       present();
       about();
       discuss();
+      unsure();
     },
     patch(patch) {
       shown?.patch(patch);
@@ -1227,9 +1247,10 @@ export function mount({loro,wasm,recovery},launch) {
       signed(!!session.account);
       shelve();
       cells.draw();
+      remind();
     },
     /** What became of the edits of somebody who was refused. Nothing to say if it was a revocation. */
-    ended({why,kept:safe,lost,notes}) {
+    ended({why,kept:safe,lost,open,notes}) {
       kept=true;
       void vacate();
       // Whoever may still comment sends these with the next visit.
@@ -1237,7 +1258,8 @@ export function mount({loro,wasm,recovery},launch) {
       handOver(null);
       shelve();
       if(!why) {
-        if(lost) say(tr("Your access ended. Changes that were not sent and are deleted now: "+lost+".","انتهت صلاحيتك. تغييرات لم تُرسل وحُذفت الآن: "+lost+"."));
+        if(lost) say(open?tr("Your access ended. Changes that were not sent or may not have been applied, and are deleted now: "+lost+".","انتهت صلاحيتك. تغييرات لم تُرسل أو ربما لم تُطبَّق وحُذفت الآن: "+lost+"."):
+          tr("Your access ended. Changes that were not sent and are deleted now: "+lost+".","انتهت صلاحيتك. تغييرات لم تُرسل وحُذفت الآن: "+lost+"."));
         return;
       }
       signed(why!=="out");
@@ -1247,7 +1269,9 @@ export function mount({loro,wasm,recovery},launch) {
       if(why==="other" || why==="unproven" || why==="unknown" && !session.bound) conceal();
       const words=[tr(...{
         stale:["The connection belonged to an earlier sign-in.","كان الاتصال تابعًا لتسجيل دخول سابق."],
-        reduced:["You can no longer edit this document. Edits that were not sent are deleted.","لم يعد بإمكانك تعديل هذا المستند. حُذفت التعديلات التي لم تُرسل."],
+        reduced:!lost?["You can no longer edit this document.","لم يعد بإمكانك تعديل هذا المستند."]:
+          open?["You can no longer edit this document. Edits that were not sent or may not have been applied are deleted. Deleted now: "+lost+".","لم يعد بإمكانك تعديل هذا المستند. حُذفت التعديلات التي لم تُرسل أو ربما لم تُطبَّق. المحذوف الآن: "+lost+"."]:
+          ["You can no longer edit this document. Edits that were not sent are deleted. Deleted now: "+lost+".","لم يعد بإمكانك تعديل هذا المستند. حُذفت التعديلات التي لم تُرسل. المحذوف الآن: "+lost+"."],
         out:["You are signed out.","سُجّل خروجك."],
         other:["Another account is signed in now.","سُجّل الدخول الآن بحساب آخر."],
         unproven:["It cannot be confirmed that the account that is signed in now opened this document. Nothing was sent or deleted.",
@@ -1276,11 +1300,20 @@ export function mount({loro,wasm,recovery},launch) {
       equip();
       if(!session.history) past?.close();
     },
-    unsent({count,notes=[]}) {
+    unsent({count,open,notes=[]}) {
       returned(notes,!session.known);
-      if(count) say(tr(count+" changes were not sent: you can no longer edit this document.","لم يُرسل "+count+" من التغييرات: لم يعد بإمكانك تعديل هذا المستند."));
+      if(count) say(open?tr("Changes that were not sent or may not have been applied: "+count+". They are deleted, because you can no longer edit this document.","تغييرات لم تُرسل أو ربما لم تُطبَّق: "+count+". حُذفت لأنه لم يعد بإمكانك تعديل هذا المستند."):tr(count+" changes were not sent: you can no longer edit this document.","لم يُرسل "+count+" من التغييرات: لم يعد بإمكانك تعديل هذا المستند."));
     },
   };
+  /** `outlived` is the document whose device still had work from under a right that has ended since. It
+      is said for as long as the document is open, after whatever else there is to say. */
+  let outlived=null;
+  function remind() {
+    if(!session || outlived!==session.id || session.over) return;
+    const words=tr("Your earlier right to edit this document has ended. Work that was kept on this device until then, and may not have reached the document, can no longer be restored.",
+      "انتهت صلاحيتك السابقة لتعديل هذا المستند. ما كان محفوظًا على هذا الجهاز حتى ذلك الحين، وربما لم يصل إلى المستند، لم يعد من الممكن استعادته.");
+    if(message.firstChild) message.append(" ",words); else say(words);
+  }
   /** Another account is here now. What the one before had on the screen is not for it. */
   function conceal() {
     shown=last=company=null;
@@ -1351,7 +1384,7 @@ export function mount({loro,wasm,recovery},launch) {
     lapse(true);
     veil?.hide();
     // What is on its way may come back.
-    if(session && !session.over && (session.unsaved || session.outbox.length || session.withheld.length)) doubted=true;
+    if(session && !session.over && (session.unsaved || session.outbox.length || session.withheld.length || session.claims.size || session.refused.size)) doubted=true;
     mask();
   };
   // It may be open again by then, and `open` has done this already.
@@ -1434,12 +1467,20 @@ export function mount({loro,wasm,recovery},launch) {
     before??=whoami();
     info??=await roomInfo(id);
     let store;
-    const refresh=(info,current)=>edits(info.role) || info.waiting?provision(id,info,current):projectionJournal(id,info,current);
+    outlived=null;
+    const note=made=>{ if(made.stale){ made.stale=false; outlived=id; } return made; };
+    const refresh=(info,current)=>edits(info.role) || info.waiting?provision(id,info,current).then(note):projectionJournal(id,info,current);
     try { store=await refresh(info); }
     catch(error) {
       if(["401","403"].includes(error.message)) throw error;
       throw Error("journal");
     }
+    // Whoever only reads or comments gets no key that could tell. Their role does, asked for anew: a
+    // server that has no place left just now says so, and then the work still has its time.
+    if(!edits(info.role) && !info.waiting && info.bound && await clearEnded(id,info.bound,async()=>{
+      const now=await roomInfo(id,info.bound);
+      return now.bound===info.bound && !edits(now.role) && now.waiting===false;
+    })) outlived=id;
     handOver(store.page);
     // That was a proof as well.
     unmask();

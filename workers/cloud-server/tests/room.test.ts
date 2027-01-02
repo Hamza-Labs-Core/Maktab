@@ -651,6 +651,72 @@ test("what the room refuses for good stays with its writer until they decide, an
   assert.deepEqual([b.refused.size,b.owed.length,journal.entries.size],[0,0,0]);
 });
 
+for(const what of ["refused","confirmed","both","all"]) for(const end of ["downgrade","reduced","gone","unknown"])
+test("whoever may not edit any more hears of each edit once, "+what+" and "+end,async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const journal=new MemoryJournal(), lapsed=async()=>end==="gone"?"":end, b=net.join("bob",{journal,...end!=="downgrade" && {lapsed}});
+  const write=(text:string,over?:any[])=>{ for(const op of b.edit((m:any)=>m.edit(at(b,"p1").id,text))) if(over) op.over=over; };
+  const [one,two,three,four]=["=1","=2","=3","=4"].map(value=>claimed(value));
+  await net.settle();
+  // One edit of two cells is one edit, also if the room refuses one of them and the other is open.
+  write("One",what==="both" || what==="all"?[one,two]:[one]);
+  await net.settle(()=>b.status==="local" && !b.outbox.length);
+  if(what!=="confirmed") await b.refuse(one.id,"changed");
+  if(what==="all") {
+    // The same person wrote something newer there. Only that can still be lost.
+    write("Two",[three]);
+    write("Three",[{...claimed(null,three.id),over:[three.id,three.again]}]);
+    await net.settle(()=>b.status==="local" && !b.outbox.length);
+  }
+  net.offline(b);
+  await net.settle(()=>b.status==="offline");
+  if(what==="all") { write("Four",[four]); write("Five"); }
+  await b.note({kind:"comment",text:"still allowed",anchor:{target:at(b,"p1").id,start:0,end:1}});
+  await b.writing;
+  const rows=journal.entries.size, lost=what==="all"?4:1;
+  const words=(items:any[]=[])=>items.map(({note})=>note.text);
+  if(end==="downgrade") {
+    net.grant("bob","commenter");
+    net.online(b);
+    await b.wake();
+    await net.settle(()=>b.synced && b.role==="commenter");
+    const all=b.events.filter((e:any)=>e.kind==="unsent");
+    assert.deepEqual(all.map(({count,open,notes}:any)=>[count,open,words(notes)]),[[lost,true,["still allowed"]]]);
+  } else {
+    b.revoke();
+    assert.equal(b.unsent,true);
+    await net.settle(()=>b.events.some((e:any)=>e.kind==="ended"));
+    const {lost:count,open,notes}=b.events.find((e:any)=>e.kind==="ended");
+    // Without the right to comment the comment ends too. If nobody can tell, nothing does.
+    assert.deepEqual([count,open,words(notes)],end==="unknown"?[0,undefined,[]]:end==="reduced"?[lost,true,["still allowed"]]:[lost+1,true,[]]);
+  }
+  assert.deepEqual([b.claims.size,b.refused.size,b.owed.length,journal.entries.size],[0,0,0,end==="unknown"?rows:0]);
+});
+
+test("the room is not asked again for what the same person has dismissed in another tab",async t=>{
+  const net=await open("nosos");
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const journal=new MemoryJournal(), claim=claimed("=1"), first=net.join("bob",{journal});
+  await net.settle();
+  for(const op of first.edit((m:any)=>m.edit(at(first,"p1").id,"One"))) op.over=[claim];
+  await net.settle(()=>first.status==="local" && !first.outbox.length);
+  await first.refuse(claim.id,"size");
+  const second=net.join("bob",{journal});
+  await net.settle(()=>second.synced && second.refused.size===1);
+  await second.dismiss(claim.again);
+  const list=journal.list.bind(journal);
+  // Nobody knows what was decided while the device does not answer. It stays as it is.
+  journal.list=async()=>{ throw Error("away"); };
+  await assert.rejects(first.askAgain(claim.again),/journal/);
+  assert.deepEqual([first.refused.size,first.claims.size],[1,0]);
+  journal.list=list;
+  await first.askAgain(claim.again);
+  assert.deepEqual([first.status,first.refused.size,first.claims.size,first.owed.length,journal.entries.size],["saved",0,0,0,0]);
+});
+
 for(const how of ["was settled","has something newer","knows nothing"]) test("a refusal is only told if no other tab "+how,async t=>{
   const net=await open("nosos");
   t.after(()=>net.close());

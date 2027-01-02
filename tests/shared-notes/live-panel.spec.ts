@@ -5404,6 +5404,269 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(page,bob);
   });
 
+  /** Leaves on the device what the room has and did not put over an undoing, as an earlier visit of this
+      account would have. With `refused` it said so for good, and without it nobody knows yet. */
+  const plant=(page:Page,id:string,target:string,items:{cell:string,value:string|null,refused?:string}[])=>page.evaluate(async({id,target,items})=>{
+    const path=performance.getEntriesByType("resource").find(e=>e.name.includes("/live-journal."))!.name;
+    const {provision}=await import(path), info=await (await fetch("/v1/live/"+id+"/room")).json(), store=await provision(id,info);
+    for(const [n,item] of items.entries()) {
+      const undo=crypto.randomUUID(), number=crypto.randomUUID();
+      await store.add({actor:info.actor,arrived:true,op:{op_id:crypto.randomUUID(),peer:77,counter:n},
+        over:[{id:number,undo,target,again:crypto.randomUUID(),grant:store.generation,over:[number],...item}]});
+    }
+    store.close();
+  },{id,target,items});
+
+  for(const lang of ["en","ar"]) for(const what of ["refused","confirmed"]) await t.test("work that is "+what+" and not settled is only for its writer, in "+lang,{timeout:180000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store}=server.rooms.get(id);
+    await first.close();
+    for(const name of ["dave","erin"]) server.grant(id,name,"editor");
+    const page=await person("dave",lang,"jadawel","#live/"+id), {box,copy,review,retry,dismiss}=refusal(page,ar);
+    await saved(page);
+    const target=server.stored(id).list().find((n:any)=>n.kind==="sheet").id, rev=store.row.rev;
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const cells=page.locator('[data-cell="0,0"]'), show=button(page,ar?"إظهار ما كان يُكتب":"Show what was being written");
+    const shut=async()=>{ await page.keyboard.press("Escape"); await page.locator("dialog.live-panel").waitFor({state:"hidden"}); }, reopen=()=>page.locator("#liveShare").click();
+    const focus=()=>page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+    const there=async()=>{ await cells.waitFor(); if(what==="refused") await box.waitFor(); assert.equal(await show.isVisible(),false); };
+    const hidden=async()=>{ await show.waitFor(); assert.deepEqual([await cells.isVisible(),await box.isVisible()],[false,false]); };
+    await plant(page,id,target,what==="refused"?[{cell:"c:6:8",value:"=7+9",refused:"size"},{cell:"c:7:8",value:null,refused:"size"}]:[{cell:"c:6:8",value:"=7+9"}]);
+    // The room does not say what became of the one that nobody has refused.
+    let settles=0;
+    await page.route("**/settle",route=>{ settles++; return route.fulfill({status:503,json:{}}); });
+    await page.reload();
+    await page.locator('output[data-state="local"]').waitFor();
+    await there();
+    const rows=(await kept(page)).length;
+
+    // The same one opens the panel again. Without a connection nobody can tell who that is.
+    await shut(); await reopen(); await there();
+    await shut();
+    server.offline("dave");
+    await reopen();
+    await hidden();
+    await show.click();
+    await page.locator(".live-message").filter({hasText:/\S/}).waitFor();
+    await hidden();
+    server.online("dave");
+    await page.evaluate(()=>{ window.dispatchEvent(new Event("online")); });
+    // A check only counts on the connection that it was made on.
+    await page.locator('output[data-state="local"]').waitFor();
+    await focus();
+    await there();
+    // Somebody else does, and then the writer is back.
+    await shut();
+    await beCalled("erin");
+    await reopen();
+    await hidden();
+    await show.click();
+    await page.locator(".live-message").filter({hasText:ar?"سجّل الدخول بالحساب الذي كتب هذا":"Sign in with the account that wrote this"}).waitFor();
+    await hidden();
+    await beCalled("dave");
+    await focus();
+    await there();
+    assert.equal((await kept(page)).length,rows);
+    if(what==="confirmed") return void await well(page);
+
+    // The other one is here when something on the card is pressed. Nothing happens, and it goes.
+    if(engine===chromium) {
+      await page.context().grantPermissions(["clipboard-read","clipboard-write"]);
+      await page.evaluate(()=>navigator.clipboard.writeText("from before"));
+    }
+    for(const press of [copy,review,retry.first(),dismiss.first()]) {
+      await beCalled("erin");
+      await press.click();
+      await hidden();
+      if(engine===chromium) assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),"from before");
+      assert.equal(await page.evaluate(()=>getSelection()!.toString().includes("7+9")),false);
+      assert.deepEqual([settles,(await kept(page)).length,store.row.rev],[0,rows,rev]);
+      await beCalled("dave");
+      await focus();
+      await there();
+    }
+    assert.deepEqual([await retry.count(),await dismiss.count()],[2,2]);
+
+    // The panel was closed before the answer came. Whoever opens it next has not pressed anything.
+    for(const press of [retry.first(),dismiss.first()]) {
+      await holdAnswer(page,"/room");
+      await press.click();
+      await answerHeld(page);
+      await shut();
+      await giveAnswer(page);
+      await reopen();
+      await there();
+      await page.waitForTimeout(300);
+      assert.deepEqual([settles,await dismiss.count(),(await kept(page)).length],[0,2,rows]);
+    }
+
+    // Decided in another tab. The card that is still here brings nothing back.
+    const second=await page.context().newPage(), other=refusal(second,ar);
+    second.setDefaultTimeout(15000);
+    await second.goto(server.origin+"/"+lang+"/jadawel#live/"+id);
+    await other.box.waitFor();
+    await other.dismiss.first().click();
+    await t.waitFor(async()=>assert.equal((await kept(page)).length,1),{timeout:20000});
+    await second.close();
+    await retry.first().click();
+    await t.waitFor(async()=>assert.equal(await dismiss.count(),1),{timeout:20000});
+    assert.deepEqual([settles,store.row.rev],[0,rev]);
+    await dismiss.click();
+    await saved(page);
+    assert.deepEqual([await box.count(),await kept(page)],[0,[]]);
+    await well(page);
+  });
+
+  for(const lang of ["en","ar"]) for(const how of ["reduced","ended","live"]) await t.test("a right that ends says how much was still open, "+how+", in "+lang,{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store,sockets}=server.rooms.get(id);
+    await first.close();
+    server.grant(id,"dave","editor");
+    const page=await person("dave",lang,"jadawel","#live/"+id);
+    await saved(page);
+    await plant(page,id,server.stored(id).list().find((n:any)=>n.kind==="sheet").id,[{cell:"c:6:8",value:"=7+9",refused:"changed"}]);
+    await page.reload();
+    await refusal(page,ar).box.waitFor();
+    if(how==="ended") delete store.row.policy.grants.dave; else server.grant(id,"dave","commenter");
+    [...sockets].find((end:any)=>end.who==="dave").ws.close(how==="live"?4001:4003);
+    const words:{[how:string]:[string,string]}={
+      reduced:["Edits that were not sent or may not have been applied are deleted. Deleted now: 1.","حُذفت التعديلات التي لم تُرسل أو ربما لم تُطبَّق. المحذوف الآن: 1."],
+      ended:["Changes that were not sent or may not have been applied, and are deleted now: 1.","تغييرات لم تُرسل أو ربما لم تُطبَّق وحُذفت الآن: 1."],
+      live:["Changes that were not sent or may not have been applied: 1.","تغييرات لم تُرسل أو ربما لم تُطبَّق: 1."]};
+    await page.locator(".live-message").filter({hasText:words[how][ar?1:0]}).waitFor();
+    await t.waitFor(async()=>assert.deepEqual(await kept(page),[]));
+    assert.equal(await refusal(page,ar).box.count(),0);
+    await well(page);
+  });
+
+  for(const lang of ["en","ar"]) for(const how of ["role","grant"]) await t.test("what an ended right has left on the device goes with a word, and nothing else does, by "+how+", in "+lang,{timeout:180000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store,sockets,room}=server.rooms.get(id);
+    for(const name of ["dave","erin"]) server.grant(id,name,"editor");
+    const page=await person("dave",lang,"jadawel","#live/"+id), {box}=refusal(page,ar);
+    await saved(page);
+    await plant(page,id,server.stored(id).list().find((n:any)=>n.kind==="sheet").id,[{cell:"c:6:8",value:"=7+9",refused:"changed"}]);
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const message=page.locator(".live-message"), told=message.filter({hasText:ar?"انتهت صلاحيتك السابقة لتعديل هذا المستند.":"Your earlier right to edit this document has ended."});
+    let visits=0;
+    const visit=()=>page.goto(server.origin+"/"+lang+"/jadawel?"+(++visits)+"#live/"+id), left=async()=>(await kept(page)).length;
+    const stays=async()=>assert.deepEqual([await left(),await told.count()],[1,0]);
+    await visit();
+    await box.waitFor();
+
+    // Nobody is signed in, or there is no answer.
+    server.signOut("dave");
+    await visit();
+    await message.filter({hasText:ar?"سجّل الدخول لاسترداد تعديلاتك":"Sign in to recover your edits"}).waitFor();
+    await stays();
+    server.signIn("dave");
+    server.offline("dave");
+    await visit();
+    await message.filter({hasText:/\S/}).waitFor();
+    await stays();
+    server.online("dave");
+    // The first answer is an old one. The second says that it is over, or does not come.
+    for(const fails of [false,true]) {
+      let asked=0;
+      await page.route("**/room",async route=>{
+        if(route.request().method()!=="GET" || asked++>1) return route.continue();
+        if(asked===2) return fails?route.fulfill({status:503,json:{}}):route.continue();
+        const answer=await route.fetch();
+        await route.fulfill({response:answer,json:{...await answer.json(),role:"viewer",waiting:false}});
+      });
+      // This visit goes by the first answer, and only shows the document.
+      await visit();
+      await saved(page);
+      assert.ok(asked>1);
+      await page.unroute("**/room");
+      await stays();
+      assert.equal(await box.count(),0);
+    }
+    await visit();
+    await box.waitFor();
+    // All places are taken. That is no end of the right.
+    const like=[...sockets].find((end:any)=>end.who==="alice").deserializeAttachment();
+    const seats=Array.from({length:100},()=>{
+      let held={...like,session:crypto.randomUUID(),heard:0,at:undefined};
+      const end:any={who:"seat",ws:{terminate(){},close(){}},send(){},close(){ sockets.delete(end); },
+        serializeAttachment(value:any){ held=structuredClone(value); },deserializeAttachment:()=>structuredClone(held)};
+      return end;
+    });
+    await page.goto("about:blank");
+    for(const end of seats) sockets.add(end);
+    await visit();
+    await message.filter({hasText:ar?"يحرّر ١٠٠ شخص الآن.":"100 people are editing."}).waitFor();
+    await stays();
+    for(const end of seats) sockets.delete(end);
+    await room.left(seats[0]);
+    await box.waitFor();
+    await stays();
+    // A note from before it had the grant says nothing about which one it was.
+    const note="maktab-live-index-"+id;
+    const index=await page.evaluate(note=>sessionStorage.getItem(note)!,note), {generation:_,...legacy}=JSON.parse(index);
+    await page.goto("about:blank");
+
+    // The grant ends while another account is here. It neither hears of that nor deletes anything.
+    if(how==="role") server.grant(id,"dave","viewer"); else store.envelopes.delete("dave");
+    await beCalled("erin");
+    await visit();
+    await saved(page);
+    await stays();
+    assert.equal(await box.count(),0);
+    await page.evaluate(([note,legacy])=>sessionStorage.setItem(note,legacy),[note,JSON.stringify(legacy)] as const);
+    await beCalled("dave");
+    await visit();
+    await saved(page);
+    await stays();
+    await page.evaluate(([note,index])=>sessionStorage.setItem(note,index),[note,index] as const);
+
+    // Its writer is back. That is said once, and the document is as it was.
+    const before=store.row.rev;
+    await visit();
+    await told.waitFor();
+    await saved(page);
+    assert.deepEqual([await left(),await box.count(),store.row.rev],[0,0,before]);
+    await visit();
+    await saved(page);
+    assert.deepEqual([await told.count(),await left()],[0,0]);
+    // Nobody is asked to sign in for what is not there.
+    server.signOut("dave");
+    await visit();
+    await message.filter({hasText:/\S/}).waitFor();
+    assert.equal(await message.filter({hasText:ar?"سجّل الدخول لاسترداد تعديلاتك":"Sign in to recover your edits"}).count(),0);
+    await well(first,page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("the same tab finds what it kept for an account that was away while its right ended, in "+lang,{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store}=server.rooms.get(id);
+    for(const name of ["dave","erin"]) server.grant(id,name,"editor");
+    const page=await person("dave",lang,"jadawel","#live/"+id), target=server.stored(id).list().find((n:any)=>n.kind==="sheet").id;
+    await saved(page);
+    const told=page.locator(".live-message").filter({hasText:ar?"انتهت صلاحيتك السابقة لتعديل هذا المستند.":"Your earlier right to edit this document has ended."});
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const left=async()=>(await kept(page)).length;
+    let visits=0;
+    const visit=()=>page.goto(server.origin+"/"+lang+"/jadawel?"+(++visits)+"#live/"+id);
+    await plant(page,id,target,[{cell:"c:6:8",value:"=7+9",refused:"changed"}]);
+    await beCalled("erin");
+    await visit();
+    await saved(page);
+    await plant(page,id,target,[{cell:"c:7:8",value:"=8+9",refused:"changed"}]);
+    store.envelopes.delete("dave");
+    await beCalled("dave");
+    await visit();
+    await told.waitFor();
+    await saved(page);
+    // Only his has gone. Hers is there when she is back.
+    assert.equal(await left(),1);
+    await beCalled("erin");
+    await visit();
+    await refusal(page,ar).box.getByText("=8+9",{exact:true}).waitFor();
+    assert.deepEqual([await told.count(),await left()],[0,1]);
+    await well(first,page);
+  });
+
   for(const lang of ["en","ar"]) await t.test("versions and conflicts are decided by the account that is here, in "+lang,{timeout:120000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
     const {page:alice,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store}=server.rooms.get(id);

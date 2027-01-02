@@ -14,6 +14,17 @@ export const edits=role=>role==="owner" || role==="editor";
     name, and on a server that can tell this proves something only if it is `sole`: of no other
     account. Without `bound` it proves nothing: see `proves` in the panel for who gets kept work. */
 export const isOf=({actor,bound,sole},one)=>one.bound?bound===one.bound:actor===one.actor && (!bound || sole===true);
+const numbered=({op,note})=>op?op.peer+":"+op.counter:note.id;
+/** How many edits end with the right to edit: each of them once, whatever it is waiting for, and also
+    if it is about several cells. `items` were not sent, and the room has those that are `owed`. Of
+    these only what is still open counts: in `claims`, or refused. `open` if there is something the
+    room has. Of a claim that no edit here has, all that is known is its own number. */
+function losing(items,owed,claims) {
+  const unsent=new Set(items.filter(({op})=>op).map(numbered)), waits=new Set(claims.filter(({settled})=>!settled).map(({again})=>again));
+  const sent=new Set(owed.filter(({op,over})=>op && over?.some(({again})=>waits.has(again))).map(numbered).filter(id=>!unsent.has(id)));
+  for(const {over} of [...items,...owed]) for(const {again} of over??[]) waits.delete(again);
+  return {lost:unsent.size+sent.size+waits.size,...sent.size+waits.size>0 && {open:true}};
+}
 /** Numbers of writers are never used again, so a tab that was copied is no danger. What another
     tab left in the journal still goes out under the number of that tab: see `rebind`. */
 function writer() {
@@ -140,7 +151,7 @@ export class Session {
     this.bound=info.bound||undefined;
     const collab=edits(info.role), waiting=info.role==="viewer" && info.waiting===true;
     const wasWaiting=this.waiting;
-    let unsent=0, notes=[], cleared;
+    let unsent, notes=[], cleared;
     Object.assign(this,{role:info.role,waiting,app:info.app,actor:info.actor,policy:info.policy_rev,history:info.history,
       account:info.account??info.role!=="viewer"});
     if(!waiting && info.role!=="viewer" && this.journal.listBranches) {
@@ -174,7 +185,7 @@ export class Session {
         console.debug("live.outbox.pause",{queued:this.outbox.length});
       } else if(this.shed || this.owed.length || this.claims.size || this.refused.size || [...this.outbox,...this.withheld].some(item=>item.op || info.role==="viewer")) {
         // What the room has and is not settled ends here too. Another grant does not bring it back.
-        unsent=this.outbox.filter(item=>item.op).length+this.refused.size;
+        unsent=losing([...this.outbox,...this.withheld],this.owed,[...this.claims.values(),...this.refused.values()]);
         notes=[...this.outbox,...this.withheld].filter(item=>item.note);
         console.debug("live.outbox.discard",{reason:"downgrade",queued:this.outbox.length+this.withheld.length});
         Object.assign(this,{outbox:[],withheld:[],owed:[],claims:new Map(),refused:new Map(),shed:false});
@@ -188,7 +199,7 @@ export class Session {
     }
     this.emit({kind:"role"});
     if(this.claims.size || this.refused.size) this.emit({kind:"claims"});
-    if(unsent || notes.length) this.emit({kind:"unsent",count:unsent,...notes.length && {notes}});
+    if(unsent?.lost || notes.length) this.emit({kind:"unsent",count:unsent?.lost??0,...unsent?.open && {open:true},...notes.length && {notes}});
     if(cleared) {
       await cleared;
       if(!current()) return;
@@ -253,30 +264,34 @@ export class Session {
   revoke(){
     // A late answer to somebody who has left already says nothing about their rights.
     if(this.lapsed && (this.status==="revoked" || this.over && this.status!=="conflict")) return;
-    const {journal}=this, outbox=[...this.outbox,...this.withheld];
+    const {journal,owed}=this, outbox=[...this.outbox,...this.withheld], sealed=this.branch?.entries??[], claims=[...this.claims.values(),...this.refused.values()];
     // The page goes on showing it, and only its writer may see it there.
-    this.unsent=this.unsaved>0 || [...outbox,...this.branch?.entries??[]].some(({op})=>op);
+    this.unsent=this.unsaved>0 || claims.length>0 || [...outbox,...sealed].some(({op})=>op);
     if(!this.lapsed) console.debug("live.outbox.discard",{reason:"revoked",queued:outbox.length});
     this.dispose();
     Object.assign(this,{status:"revoked",model:null,outline:null,notes:[],beside:[],outbox:[],withheld:[],owed:[],claims:new Map(),refused:new Map(),branch:null});
     if(!this.lapsed) journal.clear().catch(()=>{});
     this.emit({kind:"status",value:"revoked"});
-    if(this.lapsed) void this.retire(journal,outbox);
+    if(this.lapsed) void this.retire(journal,outbox,{sealed,owed,claims});
   }
   /** The document is closed already. What was not sent goes only if the right to send it is gone.
       Otherwise it stays, encrypted, for when the same account is back: another tab may have
       written it, and the refusal may have been meant for an older sign-in. */
-  async retire(journal,outbox) {
+  async retire(journal,outbox,{sealed,owed,claims}) {
     await this.writing;
     const why=await this.lapsed().catch(()=>"unknown");
     console.debug("live.outbox.retire",{why:why||"revoked",queued:outbox.length+this.outbox.length});
     const items=[...outbox,...this.outbox], over=!why || why==="reduced";
+    // What was set aside as a copy goes with the journal as well.
+    const all=[...items,...sealed], notes=[...new Map(all.filter(({note})=>note).map(item=>[item.note.id,item])).values()];
+    const {lost,open}=over?losing(all,[...owed,...this.owed],[...claims,...this.claims.values(),...this.refused.values()]):{lost:0};
     if(over) await journal.clear().catch(()=>{});
     // What the device could not store stays in this page. So do the comments of somebody
     // who may not open the journal again.
     else journal.hold?.(items.filter(({key,note})=>key===undefined || note && this.parting));
     const kept=!over && !!journal.generation && await journal.hasPending().catch(()=>false);
-    this.emit({kind:"ended",why,kept,lost:over?items.length:0,notes:why==="reduced"?items.filter(({note})=>note):[]});
+    // Whoever may still comment keeps their comments. Of anybody else these end too.
+    this.emit({kind:"ended",why,kept,lost:lost+(over && why!=="reduced"?notes.length:0),...open && {open},notes:why==="reduced"?notes:[]});
   }
   /** Ends here without a decision about what was not sent. It stays where only its writer gets it: on
       the device, encrypted, or in the page if the device does not have it. */
@@ -284,7 +299,7 @@ export class Session {
     this.dispose();
     await this.writing;
     this.journal.hold?.([...this.outbox,...this.withheld].filter(({key})=>key===undefined));
-    Object.assign(this,{branch:null,outbox:[],withheld:[]});
+    Object.assign(this,{branch:null,outbox:[],withheld:[],owed:[],claims:new Map(),refused:new Map()});
   }
   /** After a revocation nothing more is written. After a sign-out what was typed before it is. */
   get dropped(){ return this.status==="revoked" && !this.lapsed; }
@@ -333,6 +348,8 @@ export class Session {
     this.status="conflict";
     this.branch=branch;
     this.reason=branch?.reason??this.reason;
+    // A copy has its own card. Without one, this is what the page still shows of its writer alone.
+    if(!branch) this.unsent=this.claims.size>0 || this.refused.size>0;
     this.emit({kind:"status",value:this.status,reason:this.reason,branch});
   }
   /** The recovery view is read-only. Never feed its updates back to the live room. */
@@ -898,11 +915,18 @@ export class Session {
     // If the device cannot note it, the room is asked again after a reload, and refuses again.
     await this.sweep(one=>one.id===id && !(one!==claim && this.refused.has(one.again)),one=>one===claim || one.again===claim.again).catch(()=>{});
   }
-  /** The room is asked once more, under the same number. It looks again itself what it may go over. */
+  /** The room is asked once more, under the same number. It looks again itself what it may go over.
+      Not if this person has decided about it in another tab: then the journal does not have it. */
   async askAgain(again) {
     const claim=this.refused.get(again);
     if(!claim || this.frozen) return;
+    const rows=await this.journal.list().catch(()=>{ throw Error("journal"); });
+    if(this.frozen || this.refused.get(again)!==claim) return;
     this.refused.delete(again);
+    if(!rows.some(({value:{over}})=>over?.some(one=>one.again===again))) {
+      this.owed=this.owed.filter(({over})=>!over?.every(one=>one.again===again));
+      return this.tell();
+    }
     delete claim.refused;
     this.claims.set(claim.id,claim);
     this.tell();
