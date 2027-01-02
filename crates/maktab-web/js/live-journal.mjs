@@ -172,8 +172,8 @@ function local(db,room,name,key) {
       without the key is nothing but numbers, and they go once no copy can be on its way any more. A tab that
       still has the edit itself goes by them as well: `there` if the room has it. If not, `from` is what it
       was, and `into` what it was replaced with, if with anything. Each is a writer, the number of the first
-      operation and that after the last one. `late` is what it takes to put right what was dismissed of it if
-      it gets to the room all the same. That names cells, so it is encrypted. `open` if it may be on its way:
+      operation and that after the last one. `twin` if the room has something else under that number. `late` is
+      what it takes to put right what was dismissed of it if it gets to the room all the same. That names cells, so it is encrypted. `open` if it may be on its way:
       then the note stays until that is done, also if no tab is there when it arrives. What does not know
       `from` adds to what the note says already. `sealed` if the edit itself is in a recovery copy: see
       `sealBranch`. That ends with the copy. */
@@ -187,7 +187,7 @@ function local(db,room,name,key) {
     }
   };
   /** Another text if anything in one of the notes has changed. */
-  const said=marks=>JSON.stringify(marks.filter(({gone})=>gone).map(({branchId,gone,from,into,there,open,sealed,late})=>[branchId,gone,from,into,there,open,sealed,late?.iv.join()]));
+  const said=marks=>JSON.stringify(marks.filter(({gone})=>gone).map(({branchId,gone,from,into,there,twin,open,sealed,late})=>[branchId,gone,from,into,there,twin,open,sealed,late?.iv.join()]));
   /** The same notes as they are stored: the cells that they are about cannot be read there. */
   const covered=notes=>Promise.all(notes.map(async({late,...note})=>{
     if(!late) return note;
