@@ -879,6 +879,9 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await said("The server has not confirmed the sign-out. Editing is paused here","لم يؤكد الخادم تسجيل الخروج. التحرير متوقف هنا");
     assert.equal(asked,2);
     assert.equal(await fields(alice).first().getAttribute("readonly"),"");
+    // What is paused is not called saved any more. So the next time that it is, it is open again.
+    const status=alice.locator("dialog output").first();
+    assert.deepEqual([await status.textContent(),await status.getAttribute("data-state")],[ar?"مغلق":"Closed",null]);
     await button(alice,ar?"إعادة محاولة تسجيل الخروج":"Try to sign out again").waitFor();
     await button(alice,ar?"فتح المستند من جديد":"Open the document again").click();
     await saved(alice);
@@ -2219,7 +2222,12 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await card.waitFor();
 
     const shown=async()=>{
-      await focus();
+      // The words may be there already. So they are taken away here, and only the page puts them back, once it
+      // has used the answer to this very question: one to an earlier question makes it ask again.
+      await copies.locator(".recovery-diff > span").last().evaluate(preview=>{
+        preview.textContent="not proven yet";
+        window.dispatchEvent(new Event("focus"));
+      });
       await words.waitFor();
       if(await open.count()) await open.click();
       await save.waitFor();
@@ -2237,6 +2245,20 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       await page.getByRole("dialog",{name:ar?"هل تريد تجاهل هذه التعديلات؟":"Discard these edits?"}).getByRole("button",{name:ar?"تجاهل":"Discard",exact:true}).click();
     };
     const keep=named(card,"Save a separate copy","حفظ نسخة مستقلة");
+
+    // That wait ends when the page has the answer, and not when the answer is there and everything is still on the screen.
+    await shown();
+    assert.deepEqual([await words.isVisible(),await save.isVisible()],[true,true]);
+    await holdAnswer(page,"/room");
+    let proven=false;
+    const proof=shown().then(()=>{ proven=true; });
+    proof.catch(()=>{});
+    await answerHeld(page);
+    await save.waitFor();
+    assert.deepEqual([proven,await words.count()],[false,0]);
+    await giveAnswer(page);
+    await proof;
+    assert.ok(await words.isVisible());
 
     // Nothing but the card for the refused comment asks who is here.
     for(const act of [()=>keep.click(),()=>discard(card)]) for(const unsure of [false,true]) {
