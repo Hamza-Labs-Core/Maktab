@@ -92,6 +92,12 @@ function local(db,room,name,key) {
       return at;
     },
     async remove(at) { const store=edits("readwrite"); store.delete(at); await kept(store.transaction); },
+    /** Another tab may have sent or removed it by now. Then it does not come back. */
+    async change(at,value) {
+      const row=await encrypt(value,"edit"), store=edits("readwrite"), request=store.get(at);
+      request.onsuccess=()=>{ if(request.result) store.put(row,at); };
+      await kept(store.transaction);
+    },
     async sealBranch(branch,restoring=false) {
       const {branchId,entries,createdAt}=branch, turn=generation;
       const row=await encrypt(branch,"branch",branchId);
@@ -149,31 +155,38 @@ export const writerOf=room=>{ try { return indexed(room)?.actor; } catch { retur
 // What only this page has, for each writer of each document: comments of people who may not edit,
 // and what the device could not store. It outlives a session, so that the same writer can send it
 // later. Nobody else is shown it. `refused` and `drafts` are never sent on their own.
-// Work from a server that cannot tell accounts apart has only the older name. That may also be the
-// `bound` of somebody, so the two kinds are never looked up as one.
-const pages=new Map();
-const pageOf=(room,actor,bound)=>JSON.stringify([room,bound?"account":"name",bound??actor]);
-/** What this account has in this page. Work under the older name becomes its own once the server
-    says that no other account has that name. Until then it stays where it is. */
-export function held(room,{actor,bound:account,sole}) {
-  const bound=account||undefined, key=pageOf(room,actor,bound), before=pageOf(room,actor), own=pages.get(key), old=bound && sole===true && pages.get(before);
-  if(old) {
-    pages.delete(before);
-    old.bound=bound;
-    // Somebody may have tried to send these already.
-    for(const value of old.pending.values()) if(value.note) value.unsure=true;
-    if(own) {
-      const ended=old.generation!==undefined && own.generation!==undefined && old.generation!==own.generation;
-      for(const [from,to] of [[own.pending,ended?old.refused:old.pending],[own.refused,old.refused]])
-        for(const [id,value] of from) if(!to.has(id)) to.set(id,value);
-      old.generation??=own.generation;
-      old.drafts.push(...own.drafts);
-    }
-    pages.set(key,old);
-  } else if(!own) pages.set(key,{room,actor,bound,generation:undefined,pending:new Map(),refused:new Map(),drafts:[]});
-  return pages.get(key);
+// Work from a server that cannot tell accounts apart has only the older name, and somebody else may
+// have that as well. `generation` is of one account, so it proves whose the work of an editor is.
+// `doubt` if some of it was there before that proof.
+const pages=new Set();
+/** What this account has in this page. `page` is that of the session that goes on. Without `bound`
+    only the same `generation` leads back to what was left here, and somebody who has none starts with
+    nothing. Work under the older name becomes the account's own once the server says that no other
+    one has that name. Until then it stays where it is. */
+export function held(room,{actor,bound:account,sole},{page,generation}={}) {
+  const bound=account||undefined, found=holds().filter(hold=>hold.room===room && (bound?
+    hold.bound===bound || sole===true && !hold.bound && hold.actor===actor:
+    hold===page || generation!==undefined && !hold.bound && !hold.doubt && hold.actor===actor && hold.generation===generation));
+  let mine=found.includes(page)?page:found.find(hold=>!hold.bound)??found[0];
+  if(!mine) pages.add(mine={room,actor,bound,generation:undefined,doubt:false,pending:new Map(),refused:new Map(),drafts:[]});
+  if(!bound) {
+    if(generation!==undefined && mine===page && page.generation===undefined) mine.doubt=true;
+    return mine;
+  }
+  // Somebody may have tried to send these already.
+  for(const hold of found) if(!hold.bound) for(const value of hold.pending.values()) if(value.note) value.unsure=true;
+  Object.assign(mine,{bound,doubt:false});
+  for(const hold of found) if(hold!==mine) {
+    const ended=mine.generation!==undefined && hold.generation!==undefined && mine.generation!==hold.generation;
+    for(const [from,to] of [[hold.pending,ended?mine.refused:mine.pending],[hold.refused,mine.refused]])
+      for(const [id,value] of from) if(!to.has(id)) to.set(id,value);
+    mine.generation??=hold.generation;
+    mine.drafts.push(...hold.drafts);
+    pages.delete(hold);
+  }
+  return mine;
 }
-export const holds=()=>[...pages.values()];
+export const holds=()=>[...pages];
 export const holding=()=>holds().some(({pending,refused,drafts})=>pending.size || refused.size || drafts.length);
 /** An edit builds on those that the same writer made before it. */
 function place(rows,item) {
@@ -193,7 +206,8 @@ async function together(store,hold) {
     for(const value of known) hold.pending.delete(identity(value));
   }
   return {
-    ...store,
+    ...store,page:hold,
+    async change(key,value){ if(hold.pending.has(key)) hold.pending.set(key,value); else await store.change(key,value); },
     async list() {
       const rows=await store.list();
       for(const [key,value] of hold.pending) place(rows,{key,value});
@@ -272,14 +286,16 @@ export async function provision(room,info,current) {
   // they stay where they are.
   if(envelope.sole===true) await migrate(room,actor,store);
   try { const last=indexed(room); if(last?.name!==name || last.actor!==bound) sessionStorage.setItem(indexName(room),JSON.stringify({name,actor:bound})); } catch { /* Optional sign-in hint only. */ }
-  return together(await checkpoints(store,path,generation,name,actor,bound),held(room,info));
+  return together(await checkpoints(store,path,generation,name,actor,bound),held(room,info,{page:current?.page,generation}));
 }
 
 // Projections have no right to the writer's key. Comments can queue in the
 // open page, without leaving a readable copy for another account.
-export function projectionJournal(room,info) {
-  const {pending}=held(room,info);
+export function projectionJournal(room,info,current) {
+  const page=held(room,info,{page:current?.page}), {pending}=page;
   return {
+    page,
+    async change(id,value){ if(pending.has(id)) pending.set(id,value); },
     async list(){ return [...pending].map(([key,value])=>({key,value})); },
     async add(value){ const id=identity(value); pending.set(id,value); return id; },
     async remove(id){ pending.delete(id); },
@@ -377,6 +393,7 @@ async function checkpoints(store,path,generation,name,actor,bound) {
     ...store,generation,schedule,name,actor,
     async add(value){ const id=await store.add(value); schedule(); return id; },
     async remove(id){ await store.remove(id); schedule(); },
+    async change(id,value){ await store.change(id,value); schedule(); },
     async sealBranch(branch) {
       const row=await store.sealBranch(branch);
       if(!row || stopped) return;
