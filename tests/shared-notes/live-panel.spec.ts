@@ -3286,11 +3286,13 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       await refused();
       await page.evaluate(last=>{
         const real=globalThis.fetch, state=globalThis as any;
-        let account=false;
+        // The first one is asked who is here before anything is put away.
+        let accounts=0;
         state.answer=null;
         globalThis.fetch=async(...request)=>{
-          const path=String(request[0]), mine=last==="account"?path==="/v1/live":account && path.endsWith("/room");
-          account||=path==="/v1/live";
+          const path=String(request[0]);
+          if(path==="/v1/live") accounts++;
+          const mine=accounts>1 && (last==="account"?path==="/v1/live":path.endsWith("/room"));
           if(!mine) return real(...request);
           globalThis.fetch=real;
           const answer=await real(...request);
@@ -3373,6 +3375,78 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await page.evaluate(()=>(globalThis as any).release());
     await said("You are signed out of Maktab in this browser.","سُجّل خروجك من مكتب في هذا المتصفح.");
     assert.deepEqual([(await kept(page)).length,await warns(page)],[1,false]);
+    await well(alice,page);
+  });
+
+  for(const lang of ["en","ar"]) for(const how of ["another account","a namesake","a newer sign-in"]) await t.test("whoever signs in while work is put away is not signed out: "+how+", in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("jadawel",fixture("sales-ar-light.xlsx")), {store}=server.rooms.get(id);
+    for(const name of ["dave","erin","carol"]) server.grant(id,name,"editor");
+    if(how==="a namesake") server.namesakes("erin","carol");
+    const page=await person("dave",lang,"jadawel","#live/"+id), cell=page.locator('td[data-cell="40,7"]');
+    await saved(page);
+    const said=(en:string,arabic:string)=>page.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const here=()=>page.evaluate(async()=>{ const answer=await fetch("/v1/live"); return [answer.status,answer.headers.get("live-session")]; });
+    let logouts=0;
+    page.on("request",req=>{ if(req.url().endsWith("/v1/live/signout")) logouts++; });
+    await page.evaluate(()=>{
+      const encrypt=SubtleCrypto.prototype.encrypt, state=globalThis as any, gate=new Promise<void>(resolve=>{ state.release=resolve; });
+      SubtleCrypto.prototype.encrypt=async function(...args){ state.writing=true; await gate; return encrypt.apply(this,args); };
+    });
+    const {rev}=store.row;
+    await cell.click();
+    await page.keyboard.press("5");
+    // Erin leaves what Dave has not entered, and the device takes a long time to keep it.
+    await beCalled("erin");
+    await button(page,ar?"تسجيل الخروج":"Sign out").click();
+    await said("Sign in with the account that wrote this","سجّل الدخول بالحساب الذي كتب هذا");
+    const [,erin]=await here();
+    const asked=page.waitForResponse(res=>new URL(res.url()).pathname==="/v1/live");
+    await button(page,ar?"اتركها دون إرسال وسجّل الخروج":"Leave them unsent and sign out").click();
+    await asked;
+    await page.waitForFunction(()=>(globalThis as any).writing && document.querySelector(".live-signout")!.getAttribute("aria-disabled")==="true");
+    // By then somebody else is here, who did not write it either.
+    if(how==="a newer sign-in") server.renew("erin"); else await beCalled("carol");
+    const now=await here();
+    assert.equal(now[0],200);
+    assert.notEqual(now[1],erin);
+    await page.evaluate(()=>(globalThis as any).release());
+    await said("The document changed meanwhile.","تغيّر المستند في هذه الأثناء.");
+    await page.waitForTimeout(1500);
+    assert.equal(logouts,0);
+    assert.deepEqual(await here(),now);
+    assert.deepEqual([(await kept(page)).length,store.row.rev],[1,rev]);
+    // Dave gets it back, and it goes out once.
+    await beCalled("dave");
+    await button(page,ar?"فتح المستند من جديد":"Open the document again").click();
+    await saved(page);
+    await cell.filter({hasText:/^5$/}).waitFor();
+    await t.waitFor(async()=>assert.deepEqual([(await kept(page)).length,store.row.rev,store.entries.at(-1).subject],[0,rev+1,"dave"]),{timeout:10000});
+    assert.equal(server.stored(id).list()[0].attrs["c:40:7"],"5");
+    await well(alice,page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("whoever signs in while the document is being closed is not signed out, in "+lang,{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,"commenter");
+    const page=await person("dave",lang,"nosos","#live/"+id);
+    await saved(page);
+    let logouts=0;
+    page.on("request",req=>{ if(req.url().endsWith("/v1/live/signout")) logouts++; });
+    // The browser takes its time to say that the document is closed.
+    await page.evaluate(()=>{
+      const request=LockManager.prototype.request as any, state=globalThis as any, gate=new Promise<void>(resolve=>{ state.release=resolve; });
+      (LockManager.prototype as any).request=async function(...args:any[]){ if(args[1]?.ifAvailable){ state.closing=true; await gate; } return request.apply(this,args); };
+    });
+    await button(page,ar?"تسجيل الخروج":"Sign out").click();
+    await page.waitForFunction(()=>(globalThis as any).closing);
+    await page.context().addCookies([{name:"who",value:"erin",url:server.origin}]);
+    await page.evaluate(()=>(globalThis as any).release());
+    await page.locator(".live-message").filter({hasText:ar?"تغيّر المستند في هذه الأثناء.":"The document changed meanwhile."}).waitFor();
+    await page.waitForTimeout(1500);
+    assert.deepEqual([logouts,await page.evaluate(async()=>(await fetch("/v1/live")).status)],[0,200]);
     await well(alice,page);
   });
 
