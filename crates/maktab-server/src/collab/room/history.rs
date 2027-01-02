@@ -15,7 +15,7 @@ use crate::collab::checkpoint::CheckpointBlobStore;
 use crate::collab::wal::{RoomWalStore, WalChangeRow};
 use maktab_collab::engine::EngineConfig;
 use maktab_collab::history::{self, Logged};
-use maktab_collab::identity::mint_random_peer_id;
+use maktab_collab::identity::{mint_op_id, mint_random_peer_id};
 use maktab_collab::open_engine;
 use maktab_collab::semantic::SemanticDoc;
 use maktab_crypto::SecureRandom;
@@ -36,6 +36,7 @@ const LOOK_BACK: u64 = 500;
 /// about. Any other change does not have it.
 #[derive(serde::Deserialize)]
 struct Mending {
+    kind: String,
     id: EntityId,
     key: String,
     mends: Vec<(u64, i32, i32)>,
@@ -359,32 +360,55 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
         Ok(changes)
     }
 
-    /// Whether a change is there only to put a cell right, and somebody has written there since.
-    /// Then nobody gets it: with the same clock a higher number would put it on top of that.
-    /// `head` is what the change would be added to, with nothing in between.
-    pub(super) fn outrun(&self, head: &Checkpoint, offer: &OfferMetadata) -> bool {
-        let Ok(Mending { id, key, mends }) = serde_json::from_slice(&offer.intent_json) else {
+    /// Whether a change is there only to put a cell right, and is not to get there: somebody has
+    /// written there since, or what stands there is not by `actor`. With the same clock a higher
+    /// number would put it on top of that. Nobody gets it either if that cannot be told. `head` is
+    /// what the change would be added to, with nothing in between.
+    pub(super) fn outrun(&self, head: &Checkpoint, offer: &OfferMetadata, actor: ActorId) -> bool {
+        let Ok(asked) = serde_json::from_slice::<serde_json::Value>(&offer.intent_json) else {
             return false;
         };
-        // Sent once more, it is answered like any change that is there already.
-        if self.cached_tail.iter().any(|row| row.op_id == offer.op_id) {
+        if asked.get("mends").is_none() {
             return false;
         }
-        let Ok(intents) = intents(&self.cached_tail) else {
+        // Sent once more, it is answered like any change that is there already.
+        match self.wal.lookup_receipt(self.scope, offer.op_id) {
+            Ok(Some(_)) => return false,
+            Ok(None) => {}
+            Err(_) => return true,
+        }
+        let Ok(Mending {
+            kind,
+            id,
+            key,
+            mends,
+        }) = serde_json::from_value(asked)
+        else {
+            return true;
+        };
+        let Ok(Some((peer, counter))) = history::last_write(head, id, &key) else {
+            return true;
+        };
+        kind != "set_attr"
+            || !mends.iter().any(|&(by, from, to)| {
+                by == peer.0
+                    && (from..to).contains(&counter)
+                    && self.made(actor, peer, from, counter)
+            })
+    }
+
+    /// Whether the change that a writer began with the operation `from` is by `actor`, and has
+    /// `counter` in it. Its receipt says so, which stays when the log is cut short.
+    fn made(&self, actor: ActorId, peer: PeerId, from: i32, counter: i32) -> bool {
+        let Ok(first) = u64::try_from(from) else {
             return false;
         };
-        let log: Vec<Logged<'_>> = self
-            .cached_tail
-            .iter()
-            .zip(&intents)
-            .map(|(row, intent)| Logged {
-                rev: row.lsn,
-                base: &row.base_vector,
-                intent,
-                raw: &row.raw,
-            })
-            .collect();
-        history::outrun(head, &log, id, &key, &mends).unwrap_or(false)
+        let op_id = mint_op_id(self.scope.doc_id, peer, first);
+        let Ok(Some(receipt)) = self.wal.lookup_receipt(self.scope, op_id) else {
+            return false;
+        };
+        receipt.actor_id == actor
+            && history::clock_in(&receipt.ack_vector, peer).is_ok_and(|end| counter < end)
     }
 
     /// The cells whose writers had not seen each other, of the changes after `since`. `watched`

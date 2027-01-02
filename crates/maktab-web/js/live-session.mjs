@@ -58,6 +58,8 @@ const numbers=([peer,counter])=>peer+":"+counter;
 /** What puts a cell right says so: `mends` has whose writes it is about. The room takes it only while the cell
     has its value from one of these, and looks at that when it writes. */
 const mending=(op,mends)=>({...op,intent:encoder.encode(JSON.stringify({...JSON.parse(decoder.decode(op.intent)),mends}))});
+/** An older version kept that only beside the edit, and not in it. Nothing else of the edit is different then. */
+const guarded=({op,mends})=>mends && !JSON.parse(decoder.decode(op.intent)).mends?mending(op,mends):op;
 /** What an edit says that it does, one by one. */
 const intentsOf=op=>{ const all=JSON.parse(decoder.decode(op.intent)); return all.intents??[all]; };
 /** Whether it is an edit that somebody would miss. What they have dismissed is none, nor what puts that right. */
@@ -901,7 +903,12 @@ export class Session {
     if(!ops.length) return ops;
     const {peer}=this.model;
     for(const {changes} of ops) this.emit({kind:"patch",local:true,...changes});
-    this.keep(()=>ops.map(({base,intent,update,counter,over})=>({op:{peer,counter,base,intent,update},...over && {over}})));
+    // Another device can take the number of a correction that waits here. `on` says that this is on top of ours.
+    const ours=this.outbox.filter(({op,mends,fresh})=>op && mends && fresh).map(({op})=>op);
+    this.keep(()=>ops.map(({base,intent,update,counter,over})=>{
+      const seen=ours.length?this.vectorOf(base.vector):null, on=ours.filter(({peer,counter})=>within(seen,[peer,counter])).map(({peer,counter})=>numbers([peer,counter]));
+      return {op:{peer,counter,base,intent,update},...over && {over},...on.length && {on}};
+    }));
     return ops;
   }
   /** Say something about the document: a comment, a reply, or that a thread is settled. */
@@ -1086,7 +1093,7 @@ export class Session {
         if(item.sent) continue;
         // A comment waits until the words it is about have arrived.
         if(item.note){ if(item===this.outbox[0]) this.post(item); return; }
-        const {update,...op}=item.op;
+        const {update,...op}=guarded(item);
         // Everything before it has to be confirmed first: it may build on that.
         if(op.peer!==this.peer){ if(item===this.outbox[0]) this.rebind(); return; }
         // One that can be dismissed goes out only right after the journal has said that it was not.
@@ -1104,14 +1111,15 @@ export class Session {
   span({peer,counter,update}) {
     return [peer,counter,this.loro.decodeImportBlobMeta(update,false).partialEndVersionVector.get(String(peer))];
   }
-  /** Notes what does not go out any more, and with what it was replaced, if with anything. */
-  lose(lost,from,into=null){ lost.set(from[0]+":"+from[1],{from,into}); }
+  /** Notes what does not go out any more, and with what it was replaced, if with anything. `twin` if the room has
+      something of another device under its number. */
+  lose(lost,from,into=null,twin=false){ lost.set(numbers(from),{from,into,...twin && {twin}}); }
   /** Whether the journal has to be asked before anything is sent or shown: something in the queue can have
       been dismissed in any tab, or was written on top of what does not go out. */
   unclear() {
     if(!this.model) return false;
     const waits=this.outbox.filter(({op,sent})=>op && !sent);
-    if(waits.some(({over,gone})=>over || gone)) return true;
+    if(waits.some(({over,gone,on})=>over || gone || on)) return true;
     const fresh=waits.filter(item=>!item.fresh);
     if(!this.tainted && !fresh.length) return false;
     const seen=this.model.doc.oplogVersion().toJSON(), lost=[...this.voided.values()].filter(({from:[peer,counter]})=>!this.there({peer,counter}));
@@ -1159,7 +1167,7 @@ export class Session {
       for(const [item,next] of plan.turned) {
         const anew=next.op!==item.op;
         Object.assign(item,next,anew && {fresh:false,sent:false});
-        for(const key of ["over","gone","tried","mends","was"]) if(next[key]===undefined) delete item[key];
+        for(const key of ["over","gone","tried","mends","was","on"]) if(next[key]===undefined) delete item[key];
       }
       this.outbox=this.outbox.filter(item=>!plan.out.has(item));
       this.voided=plan.lost;
@@ -1200,7 +1208,7 @@ export class Session {
     const plan={...none(),lost:new Map(this.voided)}, taken=this.taken(rows,notes), {lost}=plan, waits=[], twins=new Set(), coming=new Map(this.had), sent=new Set();
     const arrives=op=>{ const [peer,,end]=this.span(op); coming.set(String(peer),Math.max(end,coming.get(String(peer))??0)); plan.arrived.push(op.op_id); };
     const stop=sealed=>({...none(),sealed,gone:waits.map(({item,next})=>[item,next.gone])});
-    for(const {from,into,there} of notes.values()) if(from && !there) this.lose(lost,from,into);
+    for(const {from,into,there,twin} of notes.values()) if(from && !there) this.lose(lost,from,into,twin);
     for(const item of this.outbox) {
       const {op}=item;
       if(!op) continue;
@@ -1213,11 +1221,11 @@ export class Session {
         const next={...item,over:row.over,gone:row.gone,tried:!twins.has(item) && (item.tried??row.tried)};
         waits.push({item,next,row});
       } else if(row?.op || note && !note.sealed) {
-        twins.delete(item);
+        const twin=twins.delete(item);
         // Another tab has dealt with it. The room can have what it became, and then that comes from there.
         if(note?.there) { arrives(op); continue; }
         // The note of that may be gone by now. What the row has become since then still says it.
-        if(!note?.from) this.lose(lost,this.span(op),row?.op && row.was?.includes(key(op))?this.span(row.op):note?.into);
+        if(!note?.from) this.lose(lost,this.span(op),row?.op && row.was?.includes(key(op))?this.span(row.op):note?.into,twin);
         if(row?.op && !row.arrived) {
           plan.turned.set(item,row);
           waits.push({item,next:{...row,fresh:false},row});
@@ -1229,9 +1237,11 @@ export class Session {
     const out=({from:[peer,counter]})=>!within(this.had,[peer,counter]) && !sent.has(key({peer,counter}));
     // What the room does not have: nobody else sees it.
     const aside=[...waits.filter(({item})=>!twins.has(item)).flatMap(({item,next})=>[this.span(item.op),this.span(next.op)]),...[...lost.values()].filter(out).map(({from})=>from)];
-    let doc, tried=this.outbox.some(item=>item.tried && !item.sent) || waits.some(({next})=>next.tried);
+    // What the room has under the number of a twin is not ours, but what was written here on top of ours still is.
+    const under=(base,on,one)=>within(base,one.from) && (out(one) || one.twin && on.has(numbers(one.from)));
+    let doc, tried=this.outbox.some(item=>item.tried && !item.sent && !twins.has(item)) || waits.some(({next})=>next.tried);
     for(const {item,next,row} of waits) {
-      const {op}=next, base=this.vectorOf(op.base.vector), hits=new Set();
+      const {op}=next, base=this.vectorOf(op.base.vector), hits=new Set(), on=new Set(next.on);
       const gone=!next.mends && next.gone || [], all=intentsOf(op);
       let left=all.filter(({kind,id,key})=>kind!=="set_attr" || !gone.includes(spot({target:id,cell:key}))), anew=false;
       // What is to put a cell right goes by what stands there now. If somebody has written there since, it is not
@@ -1242,8 +1252,11 @@ export class Session {
         else if(now.value!==write.value || twins.has(item)) { left=[{...write,value:now.value}]; anew=true; }
       }
       for(let more=true;more;) {
-        const found=[...lost.values()].filter(one=>!hits.has(one) && out(one) && within(base,one.from));
-        for(const one of found) hits.add(one);
+        const found=[...lost.values()].filter(one=>!hits.has(one) && under(base,on,one));
+        for(const one of found) {
+          hits.add(one);
+          if(on.delete(numbers(one.from)) && one.into) on.add(numbers(one.into));
+        }
         for(const {from:[peer,counter]} of found) if(within(base,[peer,counter])) { if(counter>0) base.set(String(peer),counter); else base.delete(String(peer)); }
         for(const {into} of found) if(into) base.set(String(into[0]),Math.max(into[2],base.get(String(into[0]))??0));
         more=found.length>0;
@@ -1261,11 +1274,11 @@ export class Session {
       // there then. So the journal notes what that takes in the same step. What it had been before can arrive
       // as well, and has what is dismissed now too.
       const former=this.former(row,notes), chain=[...former,from];
-      const note=into=>({from,into,...next.gone?.length && !twins.has(item) && {...next.tried && {open:true},late:{base:op.base.vector,gone:next.gone,mends:[...next.mends??[],...former]}}});
+      const note=into=>({from,into,...twins.has(item) && {twin:true},...next.gone?.length && !twins.has(item) && {...next.tried && {open:true},late:{base:op.base.vector,gone:next.gone,mends:[...next.mends??[],...former]}}});
       if(gone.length) for(const [id,{late,...one}] of notes) if(late && former.includes(one.from))
         plan.changes.push({id,note:{...one,late:{...late,gone:[...new Set([...late.gone,...gone])],mends:apart(...late.mends,...chain)}}});
       const drop=()=>{
-        this.lose(lost,from);
+        this.lose(lost,from,null,twins.has(item));
         plan.turned.delete(item);
         plan.out.add(item);
         if(row) plan.changes.push({key:item.key,id:op.op_id,note:note(null)});
@@ -1299,11 +1312,11 @@ export class Session {
         if(next.mends) fresh.op=mending(fresh.op,next.mends);
       } catch { return stop("dismissed"); }
       await this.complete(fresh);
-      const into=this.span(fresh.op), {tried:_,gone:dismissed,arrived:__,...rest}=row;
-      const value={...rest,op:fresh.op,...next.mends && {gone:dismissed},...rest.over && {over:rest.over.filter(one=>!gone.includes(spot(one)))},was:[...row.was??[],key(op)]};
+      const into=this.span(fresh.op), {tried:_,gone:dismissed,arrived:__,on:___,...rest}=row;
+      const value={...rest,op:fresh.op,...next.mends && {gone:dismissed},...rest.over && {over:rest.over.filter(one=>!gone.includes(spot(one)))},...on.size && {on:[...on]},was:[...row.was??[],key(op)]};
       doc.import(fresh.op.update);
       seen.set(String(into[0]),into[2]);
-      this.lose(lost,from,into);
+      this.lose(lost,from,into,twins.has(item));
       plan.turned.set(item,value);
       plan.changes.push({key:item.key,value,id:op.op_id,note:note(into)});
     }
@@ -1315,7 +1328,7 @@ export class Session {
       next.tried=true;
       if(!row.tried) plan.changes.push({key:item.key,value:{...row,tried:true}});
     }
-    for(const {item,next} of waits) if(!plan.out.has(item) && !plan.turned.has(item)) plan.turned.set(item,{over:next.over,gone:next.gone,tried:next.tried,op:item.op,mends:item.mends,was:item.was});
+    for(const {item,next} of waits) if(!plan.out.has(item) && !plan.turned.has(item)) plan.turned.set(item,{over:next.over,gone:next.gone,tried:next.tried,op:item.op,mends:item.mends,was:item.was,on:item.on});
     return plan;
   }
   /** Goes on with a copy of the document that never had what does not go out. So nothing that is written

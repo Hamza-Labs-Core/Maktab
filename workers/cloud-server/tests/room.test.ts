@@ -1302,7 +1302,7 @@ for(const was of [undefined,"10"]) test("a version that is brought back stays wh
   assert.deepEqual([first.view.get(target).attrs["c:5:0"],await stands(net,target,"c:5:0")],[was,[was]]);
 });
 
-for(const closed of [false,true]) test("two devices of one account that take the same number put both cells right, "+(closed?"also if one of them was closed meanwhile":"while both are there"),async t=>{
+for(const later of [null,"=7"]) for(const closed of [false,true]) test("two devices of one account that take the same number put both cells right, "+(closed?"also if one of them was closed meanwhile":"while both are there")+(later?", and what was written on top goes on top of its own":""),async t=>{
   const net=await open("jadawel"), cells=["c:5:0","c:6:0"];
   t.after(()=>net.close());
   net.grant("bob","editor");
@@ -1328,6 +1328,11 @@ for(const closed of [false,true]) test("two devices of one account that take the
   await net.settle(()=>second.synced && second.outbox[0]?.sent);
   const held=second.outbox[0].op;
   assert.deepEqual([held.peer,net.store.row.rev,second.view.get(target).attrs[cells[1]]],[5,4,"=1"]);
+  if(later) {
+    second.edit((m:any)=>m.set(target,{[cells[1]]:later}));
+    await net.settle(()=>!second.unsaved && second.outbox.length===2);
+  }
+  const revs=later?7:6;
   if(closed) second.stop();
   second.open=(path:string,protocol:string)=>second.socketEnd=net.open("bob",path,protocol);
   const first=net.join("bob",{journal:journals[0]});
@@ -1337,20 +1342,78 @@ for(const closed of [false,true]) test("two devices of one account that take the
   assert.deepEqual([sent.id,sent.peer,sent.counter],[held.op_id,5,held.counter]);
   assert.notDeepEqual(new Uint8Array(sent.update),held.update);
   const last=closed?net.join("bob",{journal:journals[1]}):second;
-  await net.settle(()=>net.store.row.rev===6 && [first,last].every(tab=>tab.status==="saved" && tab.rev===6));
+  await net.settle(()=>net.store.row.rev===revs && [first,last].every(tab=>tab.status==="saved" && tab.rev===revs));
   for(const tab of [first,last]) {
     nothing(tab);
-    assert.deepEqual(cells.map(cell=>tab.view.get(target).attrs[cell]),["=1","=1"]);
+    assert.deepEqual(cells.map(cell=>tab.view.get(target).attrs[cell]),["=1",later??"=1"]);
   }
-  assert.notEqual(net.store.entries[5].peer,5);
-  assert.deepEqual(await stands(net,target,...cells),["=1","=1"]);
-  assert.deepEqual(await everywhere(net,target,cells[1]),{then:[undefined,"=1","=1","=2","=2","=1"],told:[]});
+  const mine=net.store.entries[5];
+  assert.notEqual(mine.peer,5);
+  if(later) {
+    // Its history names the correction that was written anew, and not what the other device has under that number.
+    const base=new Map<string,number>(last.vectorOf(decodeFrame(net.store.entries[6].offer).body.base.vector));
+    assert.deepEqual([base.get(String(mine.peer))!>mine.counter,base.has("5")],[true,false]);
+  }
+  assert.deepEqual(await stands(net,target,...cells),["=1",later??"=1"]);
+  assert.deepEqual(await everywhere(net,target,cells[1]),{then:[undefined,"=1","=1","=2","=2","=1",...later?[later]:[]],told:[]});
   // And only once.
   last.stop();
   const next=net.join("bob",{journal:journals[1]});
-  await net.settle(()=>next.status==="saved" && next.rev===6);
+  await net.settle(()=>next.status==="saved" && next.rev===revs);
   nothing(next);
-  assert.equal(net.store.row.rev,6);
+  assert.equal(net.store.row.rev,revs);
+});
+
+test("only what says that it was written on top of our own correction leaves what another device has under its number",async t=>{
+  const net=await open("jadawel"), cell="c:5:0", journal=new MemoryJournal();
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const writer=net.join("bob");
+  await net.settle(()=>writer.synced);
+  const target=at(writer,"s1").id;
+  writer.edit((m:any)=>m.set(target,{[cell]:"=1"}));
+  await net.settle(()=>writer.status==="saved");
+  const {id,peer,counter,update}=net.store.entries[0], from=writer.span({peer,counter,update:new Uint8Array(update)});
+  // This device had taken the same number once, and that was written anew.
+  journal.notes.set(id,{from,into:null,twin:true});
+  const b=unheard(net,journal);
+  await net.settle(()=>b.synced);
+  b.edit((m:any)=>m.set(target,{[cell]:"=2"}));
+  await net.settle(()=>b.outbox[0]?.sent);
+  const [item]=b.outbox;
+  Object.assign(item,{sent:false,tried:false});
+  for(const on of [undefined,[peer+":"+counter]]) {
+    if(on) item.on=on;
+    const {sealed,wait,changes,turned}=await b.replan(await journal.list(),journal.notes), {op}=turned.get(item);
+    assert.deepEqual([sealed,wait,changes.length,op===item.op],[null,false,on?1:0,!on]);
+    assert.equal(b.vectorOf(op.base.vector).has(String(peer)),!on);
+  }
+});
+
+for(const since of [null,"=9"]) test("a correction that an older version has left on the device names whose writes it is about before it goes out, "+(since?"and is not taken over what was written since":"and is taken once"),async t=>{
+  const {net,first,target,journal,second}=await correcting(await underway(t)), {alice}=await watched(net);
+  first.stop(); second.stop();
+  const [[key,row]]=[...journal.entries].filter(([,{mends,arrived}]:any)=>mends && !arrived) as any;
+  const read=(intent:any)=>JSON.parse(new TextDecoder().decode(intent)), {mends,...before}=read(row.op.intent);
+  assert.deepEqual(mends,row.mends);
+  journal.entries.set(key,{...row,op:{...row.op,intent:new TextEncoder().encode(JSON.stringify(before))}});
+  if(since) {
+    await net.settle(()=>alice.synced && alice.rev===2);
+    alice.edit((m:any)=>m.set(target,{"c:5:0":since}));
+    await net.settle(()=>alice.status==="saved" && net.store.row.rev===3);
+  }
+  const b=net.join("bob",{journal}), asked:any[]=[], open=b.open;
+  b.open=(path:string,protocol:string)=>{
+    const end=open(path,protocol), send=end.send.bind(end);
+    end.send=(data:Uint8Array)=>{ const frame:any=decodeFrame(data); if(frame.kind==="offer") asked.push(read(frame.body.intent)); send(data); };
+    return end;
+  };
+  await net.settle(()=>b.status==="saved" && !b.outbox.length && !b.unsaved && net.store.row.rev===3);
+  nothing(b);
+  for(const one of asked) assert.deepEqual(one,{...before,mends});
+  if(!since) assert.deepEqual([net.store.entries[2].id,read(decodeFrame(net.store.entries[2].offer).body.intent)],[row.op.op_id,{...before,mends}]);
+  assert.deepEqual(await stands(net,target,"c:5:0"),[since??"=1"]);
+  assert.deepEqual(await everywhere(net,target,"c:5:0"),{then:["=1","=2",since??"=1"],told:[]});
 });
 
 for(const refused of [true,false]) test("of 32 values one after the other none but the last one counts, "+(refused?"also if it was refused, ":"")+"whatever order the journal has them in",async t=>{

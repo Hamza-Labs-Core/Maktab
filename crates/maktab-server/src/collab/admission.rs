@@ -359,6 +359,20 @@ pub fn validate_uploaded_checkpoint(
     .map_err(|r| r.wire_code())
 }
 
+/// The intent of a correction as the web editor wrote it before it named in there whose writes it
+/// puts right. One that is still on a device can have been taken already, and its receipt is about
+/// that older form.
+fn without_mends(intent: &[u8]) -> Option<Vec<u8>> {
+    const NAME: &[u8] = b",\"mends\":";
+    let at = intent.windows(NAME.len()).rposition(|part| part == NAME)?;
+    let mut before = intent[..at].to_vec();
+    before.push(b'}');
+    let mut whole: serde_json::Value = serde_json::from_slice(intent).ok()?;
+    whole.as_object_mut()?.remove("mends")?;
+    let same = serde_json::from_slice::<serde_json::Value>(&before).ok()? == whole;
+    same.then_some(before)
+}
+
 /// A pair that passed every check of [`prepare_offer_pair`]. Nothing of it is written yet.
 #[derive(Clone, Debug)]
 pub struct PreparedOffer {
@@ -446,19 +460,24 @@ pub fn prepare_offer_pair(
     }
 
     // 2. Deduplicate by `(D, op_id)` and canonical request hash (reauthorized above!).
-    let req_hash = canonical_request_hash(
-        room.scope,
-        session.actor_id,
-        offer.peer,
-        offer.base.epoch,
-        &offer.base,
-        &offer.intent_json,
-        actual_sha,
-    );
+    let hash_with = |intent: &[u8]| {
+        canonical_request_hash(
+            room.scope,
+            session.actor_id,
+            offer.peer,
+            offer.base.epoch,
+            &offer.base,
+            intent,
+            actual_sha,
+        )
+    };
+    let req_hash = hash_with(&offer.intent_json);
     match wal.lookup_receipt(room.scope, offer.op_id) {
         Ok(Some(receipt)) => {
             if receipt.actor_id == session.actor_id
-                && receipt.request_hash == req_hash
+                && (receipt.request_hash == req_hash
+                    || without_mends(&offer.intent_json)
+                        .is_some_and(|before| receipt.request_hash == hash_with(&before)))
                 && receipt.epoch == offer.base.epoch
             {
                 emit_validate(room, "committed", "none");

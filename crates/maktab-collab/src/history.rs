@@ -101,10 +101,18 @@ pub fn same_vector(a: &[u8], b: &[u8]) -> Result<bool> {
     Ok(clocks(a)? == clocks(b)?)
 }
 
-/// Who wrote the value that an attribute has now, or emptied it. The value alone does not tell:
-/// somebody else may have written the same. `None` if the node or the attribute was never there.
+/// How many operations of a writer a vector names.
 #[cfg(feature = "loro-engine")]
-pub fn last_writer(head: &Checkpoint, target: EntityId, key: &str) -> Result<Option<PeerId>> {
+pub fn clock_in(vector: &[u8], peer: PeerId) -> Result<i32> {
+    Ok(clocks(vector)?.get(&peer.0).copied().unwrap_or(0))
+}
+
+/// The document of `head` and where it keeps the attributes of a node, if that is there.
+#[cfg(feature = "loro-engine")]
+fn attributes_of(
+    head: &Checkpoint,
+    target: EntityId,
+) -> Result<Option<(loro::LoroDoc, loro::LoroMap)>> {
     if head.at.codec != Codec::LoroV1 {
         return Err(CollabError::WrongCodec {
             expected: Codec::LoroV1,
@@ -119,7 +127,62 @@ pub fn last_writer(head: &Checkpoint, target: EntityId, key: &str) -> Result<Opt
         return Ok(None);
     };
     let attrs = tree.get_meta(node).map_err(|_| CollabError::MissingBase)?;
+    Ok(Some((doc, attrs)))
+}
+
+/// Who wrote the value that an attribute has now, or emptied it. The value alone does not tell:
+/// somebody else may have written the same. `None` if the node or the attribute was never there.
+#[cfg(feature = "loro-engine")]
+pub fn last_writer(head: &Checkpoint, target: EntityId, key: &str) -> Result<Option<PeerId>> {
+    let Some((_doc, attrs)) = attributes_of(head, target)? else {
+        return Ok(None);
+    };
     Ok(attrs.get_last_editor(&format!("attr:{key}")).map(PeerId))
+}
+
+/// Operations of a writer that are looked through at once.
+#[cfg(feature = "loro-engine")]
+const LOOK_THROUGH: i32 = 1024;
+
+/// The very operation that an attribute has its value from: as [`last_writer`], with its number.
+/// It is read from the history in `head`, which a room keeps when it cuts its log short. `None`
+/// also if that history does not go back far enough.
+#[cfg(feature = "loro-engine")]
+pub fn last_write(head: &Checkpoint, target: EntityId, key: &str) -> Result<Option<(PeerId, i32)>> {
+    use loro::ContainerTrait as _;
+    let Some((doc, attrs)) = attributes_of(head, target)? else {
+        return Ok(None);
+    };
+    let name = format!("attr:{key}");
+    let Some(peer) = attrs.get_last_editor(&name) else {
+        return Ok(None);
+    };
+    let cid = attrs.id();
+    // Of the writes of one writer the last one stands.
+    let mut end = doc.oplog_vv().get(&peer).copied().unwrap_or(0);
+    while end > 0 {
+        let start = (end - LOOK_THROUGH).max(0);
+        let found = doc
+            .export_json_in_id_span(loro::IdSpan::new(peer, start, end))
+            .iter()
+            .flat_map(|change| &change.ops)
+            .filter(|op| {
+                op.container == cid
+                    && matches!(
+                        &op.content,
+                        loro::JsonOpContent::Map(
+                            loro::JsonMapOp::Insert { key, .. } | loro::JsonMapOp::Delete { key }
+                        ) if *key == name
+                    )
+            })
+            .map(|op| op.counter)
+            .max();
+        if let Some(counter) = found {
+            return Ok(Some((PeerId(peer), counter)));
+        }
+        end = start;
+    }
+    Ok(None)
 }
 
 #[cfg(not(feature = "loro-engine"))]
@@ -142,6 +205,22 @@ pub fn without(_vector: &[u8], _raw: &[u8]) -> Result<Vec<u8>> {
 /// Without the engine there is no history to read.
 #[cfg(not(feature = "loro-engine"))]
 pub fn same_vector(_a: &[u8], _b: &[u8]) -> Result<bool> {
+    Err(DISABLED)
+}
+
+/// Without the engine there is no history to read.
+#[cfg(not(feature = "loro-engine"))]
+pub fn clock_in(_vector: &[u8], _peer: PeerId) -> Result<i32> {
+    Err(DISABLED)
+}
+
+/// Without the engine there is no history to read.
+#[cfg(not(feature = "loro-engine"))]
+pub fn last_write(
+    _head: &Checkpoint,
+    _target: EntityId,
+    _key: &str,
+) -> Result<Option<(PeerId, i32)>> {
     Err(DISABLED)
 }
 
@@ -527,52 +606,6 @@ pub fn writes(intent: &Intent) -> BTreeMap<(EntityId, String), Option<String>> {
         }
     }
     out
-}
-
-/// Whether somebody has written an attribute after these operations of a writer: each of `mends`
-/// is a writer, its first clock and the one after its last. `log` has the newest changes, and one
-/// that is not in it counts as known. It is `false` if nobody can tell.
-#[cfg(feature = "loro-engine")]
-pub fn outrun(
-    head: &Checkpoint,
-    log: &[Logged<'_>],
-    target: EntityId,
-    key: &str,
-    mends: &[(u64, i32, i32)],
-) -> Result<bool> {
-    let Some(PeerId(last)) = last_writer(head, target, key)? else {
-        return Ok(true);
-    };
-    let Some(known) = mends
-        .iter()
-        .filter(|(peer, _, _)| *peer == last)
-        .map(|(_, _, end)| *end)
-        .max()
-    else {
-        return Ok(true);
-    };
-    let at = (target, key.to_owned());
-    for row in log {
-        let later = spans(row.raw)?
-            .iter()
-            .any(|(peer, start, _)| *peer == last && *start >= known);
-        if later && writes(row.intent).contains_key(&at) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// Without the engine there is no history to read.
-#[cfg(not(feature = "loro-engine"))]
-pub fn outrun(
-    _head: &Checkpoint,
-    _log: &[Logged<'_>],
-    _target: EntityId,
-    _key: &str,
-    _mends: &[(u64, i32, i32)],
-) -> Result<bool> {
-    Err(DISABLED)
 }
 
 /// Writes to the same attribute where the later writer had not seen the earlier one. `log` is

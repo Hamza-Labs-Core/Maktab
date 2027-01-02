@@ -399,9 +399,9 @@ export class Room {
   private async mendable(model:any,intent:Uint8Array,sub:string) {
     let asked:any;
     try { asked=JSON.parse(new TextDecoder().decode(intent)); } catch { return true; }
-    if(!Array.isArray(asked?.mends)) return true;
+    if(asked?.mends===undefined) return true;
     const {kind,id:target,key:cell,mends}=asked;
-    if(kind!=="set_attr" || typeof target!=="string" || typeof cell!=="string" || !model.get(target)) return false;
+    if(!Array.isArray(mends) || kind!=="set_attr" || typeof target!=="string" || typeof cell!=="string" || !model.get(target)) return false;
     const [last]=model.wrote([{target,cell}]);
     return !!last && mends.some((one:any)=>Array.isArray(one) && one[0]===last.peer && one[1]<=last.counter && last.counter<one[2]) && await this.owns(last.peer,sub);
   }

@@ -377,3 +377,45 @@ fn the_last_writer_of_a_cell_is_known_also_when_it_reads_the_same() {
     edit(alice.as_mut(), 10, attr(1, "c:0:0", None));
     assert_eq!(writer(alice.as_mut(), 1, "c:0:0"), Some(PeerId(10)));
 }
+
+#[test]
+fn the_very_operation_that_a_cell_has_its_value_from_is_found() {
+    let (mut alice, mut bob) = (open(10), open(20));
+    let first = edit(
+        alice.as_mut(),
+        10,
+        node(1, None, 0, "table", &[("c:0:0", "1")]),
+    );
+    bob.import(&first.raw).unwrap();
+    let write = |engine: &mut dyn CollabEngine, id: u128, key: &str| {
+        let head = engine.checkpoint(Cut::Full).unwrap();
+        history::last_write(&head, entity(id), key).unwrap()
+    };
+    assert_eq!(write(bob.as_mut(), 1, "c:9:9"), None);
+    assert_eq!(write(bob.as_mut(), 2, "c:0:0"), None);
+
+    // The same value, also one that was emptied, and what is written elsewhere says nothing.
+    let clock =
+        |engine: &dyn CollabEngine| history::clock_in(&engine.stamp().vector, PeerId(20)).unwrap();
+    assert_eq!(clock(bob.as_ref()), 0);
+    let mut last = None;
+    for (n, value) in [Some("2"), Some("1"), None].into_iter().enumerate() {
+        let from = clock(bob.as_ref());
+        edit(bob.as_mut(), 20, attr(1, "c:0:0", value));
+        let end = clock(bob.as_ref());
+        last = write(bob.as_mut(), 1, "c:0:0");
+        let (peer, counter) = last.unwrap();
+        assert!(peer == PeerId(20) && (from..end).contains(&counter));
+        edit(bob.as_mut(), 20, attr(1, "c:1:0", Some(&n.to_string())));
+        assert_eq!(write(bob.as_mut(), 1, "c:0:0"), last);
+    }
+
+    // It is found behind much else of the same writer.
+    let before = clock(bob.as_ref());
+    for part in 0..3 {
+        let much = (0..400).map(|n| attr(1, "c:1:0", Some(&format!("{part}-{n}"))));
+        edit(bob.as_mut(), 20, Intent::Compound(much.collect()));
+    }
+    assert!(clock(bob.as_ref()) >= before + 1200);
+    assert_eq!(write(bob.as_mut(), 1, "c:0:0"), last);
+}
