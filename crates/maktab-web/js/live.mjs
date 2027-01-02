@@ -61,8 +61,8 @@ const WRONG={
   draft:["Send or clear the comment you are writing, then sign out.","أرسل التعليق الذي تكتبه أو امسحه، ثم سجّل الخروج."],
   entry:["Something that you typed in this document was not entered yet. Press Enter there to keep it, or Escape to leave the cell as it was, then sign out.",
     "كتبت شيئًا في هذا المستند ولم تُدخله بعد. اضغط Enter هناك للاحتفاظ به، أو Escape لتبقى الخلية كما كانت، ثم سجّل الخروج."],
-  tabs:["A shared document is open in another tab. There, wait until it says “Saved” and send or clear your comments. Then close the whole tab, not only this panel, and sign out here.",
-    "يوجد مستند مشترك مفتوح في علامة تبويب أخرى. انتظر هناك حتى تظهر «تم الحفظ» وأرسل تعليقاتك أو امسحها. ثم أغلق علامة التبويب كلها، لا هذه اللوحة فقط، وسجّل الخروج من هنا."],
+  tabs:["A shared document is open in another tab. There, press Enter to keep what you are still typing, or Escape to leave the cell as it was. Wait until it says “Saved” and send or clear your comments. Then close the whole tab, not only this panel, and sign out here.",
+    "يوجد مستند مشترك مفتوح في علامة تبويب أخرى. اضغط Enter هناك للاحتفاظ بما ما زلت تكتبه، أو Escape لتبقى الخلية كما كانت. انتظر حتى تظهر «تم الحفظ» وأرسل تعليقاتك أو امسحها. ثم أغلق علامة التبويب كلها، لا هذه اللوحة فقط، وسجّل الخروج من هنا."],
   opening:["A document is still opening. Wait until it is open, then sign out.","ما زال مستند قيد الفتح. انتظر حتى يُفتح ثم سجّل الخروج."],
   leaving:["Another tab is signing out. Try again in a moment.","تسجيل الخروج جارٍ في علامة تبويب أخرى. أعد المحاولة بعد لحظات."],
   locks:["This browser cannot check your other tabs for unsent work, so signing out here is not safe. You are still signed in. Update the browser, then sign out.",
@@ -677,9 +677,52 @@ export function mount({loro,wasm,recovery},launch) {
   // the whole of it was: it stays when the selection goes, and the words may have moved since.
   // `covered` is the last time that somebody wanted to see a suggestion again which was hidden, while
   // it is not known who that is. `sight` is when it was shown last.
-  let offeredWords="", spot=null, covered=null, sight={};
+  let offeredWords="", spot=null, covered=null, sight={}, choiceless=false;
   const suggesting=()=>change.value!==offeredWords && (suggest.checked || !!change.value);
-  const veiled=()=>prompt?.field!==change && (!!covered || !suggest.checked);
+  const veiled=()=>!!masked || prompt?.field!==change && (!!covered || !suggest.checked);
+  // `masked` while the fields are hidden with what is in them, because a check failed when it was on
+  // the screen. `doubted` from a failed check until one that succeeds: what comes back is hidden too.
+  let masked=null, doubted=false;
+  const curtain=el("div",null,"live-curtain");
+  curtain.hidden=true;
+  curtain.append(el("p",tr("What was being written here is hidden, because nobody could confirm that its writer is still signed in.","أُخفي ما كان يُكتب هنا لأنه تعذّر التأكد من أن كاتبه لا يزال مسجّل الدخول.")),
+    action(tr("Show what was being written","إظهار ما كان يُكتب"),()=>{ say(); void lift(); }));
+  const typed=()=>!!fresh.value.trim() || suggest.checked && !covered && suggesting() || [...entries.values()].some(entry=>answerOf(entry).value.trim());
+  function drape() {
+    const on=!!masked;
+    for(const part of [freshBox,add]) part.hidden=on;
+    for(const {reply,answer} of entries.values()) reply.hidden=answer.hidden=on;
+    choice.hidden=on || choiceless;
+    change.hidden=veiled();
+    curtain.hidden=!on;
+  }
+  /** Takes what is being written from the screen. It stays in its fields, and counts as before. */
+  function mask() {
+    if(masked || !typed()) return;
+    const inside=comments.contains(document.activeElement);
+    masked={};
+    drape();
+    if(inside) curtain.lastChild.focus();
+  }
+  function unmask() {
+    doubted=false;
+    if(!masked) return;
+    masked=null;
+    drape();
+  }
+  /** Shows it again if its writer is here. `quiet` if nobody asked for it. */
+  async function lift(quiet=false) {
+    const mine=masked, room=session, page=writer, link=room?.link, {visit}=turn;
+    if(!mine || !room) return;
+    let why=await doubt(room);
+    if(masked!==mine || room!==session || visit.over) return;
+    if(!why && (page!==writer || link!==room.link || leaving)) why="409";
+    if(!why) {
+      const inside=curtain.contains(document.activeElement);
+      unmask();
+      if(inside) fresh.focus();
+    } else if(!quiet && !leaving) say(wrong(why),...foreign(why) && !room.over?[behind(room)]:[]);
+  }
   function forget() {
     covered=null;
     change.value=offeredWords="";
@@ -716,8 +759,8 @@ export function mount({loro,wasm,recovery},launch) {
   const send=run(async()=>{
     const raw=fresh.value, text=raw.trim(), suggestion=suggest.checked?change.value:undefined;
     if(!text) return fresh.focus();
-    // It is not known yet whether whoever is here wrote the suggestion.
-    if(covered) throw Error("409");
+    // It is not known yet whether whoever is here wrote it.
+    if(masked || covered) throw Error("409");
     const at=suggestion===undefined?session.at:spot?.at;
     // Never without the suggestion, and never about other words than those that were meant.
     if(suggestion!==undefined && (!at || ctx.node(at.target)?.text!==spot.words)) throw Error("place");
@@ -739,7 +782,8 @@ export function mount({loro,wasm,recovery},launch) {
     if(words && suggest.checked && !written) change.value=offeredWords=quote(at);
     const meant=written && !words?spot?.at:node && at;
     place.textContent=meant?tr("About: ","حول: ")+quote(meant):tr("Select something to comment on it.","حدّد شيئًا للتعليق عليه.");
-    choice.hidden=!words && !written;
+    choiceless=!words && !written;
+    choice.hidden=!!masked || choiceless;
     if(prompt && (prompt.link!==session.link || prompt.about!==place.textContent)) withdraw();
     change.hidden=veiled();
   }
@@ -761,6 +805,7 @@ export function mount({loro,wasm,recovery},launch) {
     fresh.value="";
     forget();
     place.textContent="";
+    unmask();
   }
   /** Back into the fields. What finds no free field stays where it is. */
   function unstash() {
@@ -798,6 +843,7 @@ export function mount({loro,wasm,recovery},launch) {
     // Somebody who only watches has no fields.
     const shut=hidden || session.role==="viewer";
     for(const item of notes) if((shut || !putBack(item.note)) && (item.note.text || item.note.suggestion!==undefined)) writer.refused.set(item.note.id,{note:item.note});
+    if(doubted) mask();
     if(session.view && !session.over) about();
     shelve();
   }
@@ -806,9 +852,14 @@ export function mount({loro,wasm,recovery},launch) {
     const reply=input(tr("Write a reply","اكتب ردًا")), answer=run(async()=>{
       const raw=reply.value, text=raw.trim();
       if(!text) return;
+      if(masked) throw Error("409");
       reply.value="";
       try { await session.note({kind:"reply",thread:id,text}); }
-      catch(error) { reply.value||=raw; throw error; }
+      catch(error) {
+        reply.value||=raw;
+        if(doubted) mask();
+        throw error;
+      }
     });
     reply.value=replies.get(id)??"";
     replies.delete(id);
@@ -824,6 +875,7 @@ export function mount({loro,wasm,recovery},launch) {
   function tell({item,node,lines,reply,jump,answer,accept,settle}) {
     const {anchor,detached,suggestion,resolved}=item, may=session.role!=="viewer" && !session.over;
     node.classList.toggle("live-settled",resolved);
+    reply.hidden=answer.hidden=!!masked;
     reword(jump,detached?tr("Its text is gone","حُذف نصّه"):quote(anchor).slice(0,60)||tr("Go there","الانتقال إليه"));
     jump.disabled=detached;
     for(const {id,text,actor} of [{...item,actor:""},...item.replies]) if(!lines.has(id)) lines.set(id,words(text,actor && actor.slice(0,6)+" · "));
@@ -846,7 +898,7 @@ export function mount({loro,wasm,recovery},launch) {
       if(entry.key!==key) tell(Object.assign(entry,{key,item}));
       return entry.node;
     });
-    arrange(comments,[heading,...session.role==="viewer"?[]:[place,freshBox,choice,change,add],...now]);
+    arrange(comments,[heading,...session.role==="viewer"?[]:[place,freshBox,choice,change,add,curtain],...now]);
   }
 
   // ---- Who may do what ----
@@ -1201,6 +1253,8 @@ export function mount({loro,wasm,recovery},launch) {
         failures++;
         veil?.hide();
         withdraw();
+        doubted=true;
+        mask();
       }
       if(asked!==failures) throw look===looks && failed || Error("409");
       if(look!==looks) continue;
@@ -1225,6 +1279,7 @@ export function mount({loro,wasm,recovery},launch) {
     if(!panel.open) return;
     void veil?.look();
     void recheck();
+    void lift(true);
   });
   const cover=()=>{ lapse(true); veil?.hide(); };
   panel.addEventListener("close",cover);
@@ -1301,6 +1356,8 @@ export function mount({loro,wasm,recovery},launch) {
       throw Error("journal");
     }
     handOver(store.page);
+    // That was a proof as well.
+    unmask();
     shown=last=paused=null;
     known={at:0};
     company=null;
@@ -1364,7 +1421,7 @@ export function mount({loro,wasm,recovery},launch) {
   const drafts=()=>[fresh,...[...entries.values()].map(answerOf)].filter(field=>field.value.trim()).concat(suggesting()?[change]:[]);
   window.addEventListener("online",()=>session?.wake());
   // Edits wait on this device and come back. What only this page has does not.
-  window.addEventListener("beforeunload",event=>{ if(!kept || session?.unsaved && !session.over || holding() || drafts().length || replies.size){ event.preventDefault(); event.returnValue=true; } });
+  window.addEventListener("beforeunload",event=>{ if(!kept || session && !session.over && (session.unsaved || shown?.pending()) || holding() || drafts().length || replies.size){ event.preventDefault(); event.returnValue=true; } });
 
   // ---- Signing out ----
   /** Why signing out has to wait, or nothing. An edit that was not sent would be left behind. */
@@ -1381,8 +1438,9 @@ export function mount({loro,wasm,recovery},launch) {
   /** The way on for somebody who cannot show that the work of the open document is theirs. */
   const behind=room=>action(tr("Leave them unsent and sign out","اتركها دون إرسال وسجّل الخروج"),run(async()=>{
     if(room!==session || leaving) return;
-    const asked=turn, whose=await doubt(room);
-    if(room!==session || leaving) return;
+    const asked=turn, {visit}=asked, work=workOf(room), whose=await doubt(room);
+    // Whoever opens the panel again has not asked for it.
+    if(room!==session || leaving || visit.over || !panel.open) return;
     if(whose && !foreign(whose)) return say(wrong(whose),behind(room));
     if(!whose) {
       const why=blocked();
@@ -1402,6 +1460,11 @@ export function mount({loro,wasm,recovery},launch) {
       status.textContent=tr("Closed","مغلق");
       shelve();
       await vacate();
+      // All of that took a while. Nobody is signed out on the word of somebody who is gone: not
+      // after the panel was closed, and not if the writer is here again.
+      const still=await owned(work).then(()=>"409",({message})=>message);
+      if(room!==session || leaving) return;
+      if(visit.over || !foreign(still)) return again(room.id,wrong(foreign(still)?"409":still));
     }
     await signOut();
   }));
@@ -1420,13 +1483,15 @@ export function mount({loro,wasm,recovery},launch) {
     const room=session, page=writer, link=room?.link, more=[];
     if(why==="copy" || why==="draft" || why==="entry") {
       const whose=room?await doubt(room):"";
-      if(room!==session) return;
+      // The next one who opens the panel has not asked, and a way out is not for them.
+      if(room!==session || asked.visit.over || !panel.open) return;
       // A draft is shown to be judged, and only to somebody who is known to have written it.
       if(why==="draft") {
-        if(room.over || asked.visit.over || !panel.open) return;
+        if(room.over) return;
         if(asked!==turn) return prompt || leaving || say(wrong("409"));
         if(whose) return say(wrong(whose),...foreign(whose)?[behind(room)]:[]);
         if(leaving || page!==writer || link!==room.link) return say(wrong("409"));
+        unmask();
       }
       // None of it is for this account to see, send or discard, and it can go without that.
       if(whose==="owner") return say(wrong(whose),behind(room));
@@ -1447,7 +1512,7 @@ export function mount({loro,wasm,recovery},launch) {
         // It is about to be shown. Until somebody can tell who is here it goes on waiting as it is.
         try { await owned(workOf(room)); }
         catch({message:code}) {
-          if(room===session && !room.over) say(wrong(code),aside,...foreign(code)?[behind(room)]:[]);
+          if(room===session && !room.over && !asked.visit.over) say(wrong(code),aside,...foreign(code)?[behind(room)]:[]);
           return;
         }
         if(ready(asked)) await room.sealConflict("aside");
