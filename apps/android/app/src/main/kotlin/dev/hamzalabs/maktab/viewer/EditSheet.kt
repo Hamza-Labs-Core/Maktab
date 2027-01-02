@@ -39,9 +39,12 @@ import dev.hamzalabs.maktab.core.generated.MobileException
 import dev.hamzalabs.maktab.core.generated.TextChange
 import dev.hamzalabs.maktab.ui.Sheet
 import dev.hamzalabs.maktab.ui.ToolButton
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /** Choose a paragraph or a cell and type. Every finished word is saved at once. */
 @Composable
@@ -51,16 +54,17 @@ fun EditSheet(model: ViewerModel, onError: (MobileException) -> Unit, onClose: (
         var loaded by remember { mutableStateOf(false) }
         var chosen by remember { mutableStateOf<Int?>(null) }
         LaunchedEffect(Unit) {
-            try {
-                do {
-                    val more = model.blocks(blocks.size)
-                    blocks += more
+            loadEditBlocks(
+                read = model::blocks,
+                onPage = { page ->
+                    blocks += page
                     loaded = true
-                } while (more.size == ViewerModel.BLOCKS.toInt() && blocks.size < MOST)
-            } catch (error: MobileException) {
-                onError(error)
-                onClose()
-            }
+                },
+                onRefused = { error ->
+                    onError(error)
+                    onClose()
+                },
+            )
         }
         Column(Modifier.imePadding().navigationBarsPadding().padding(horizontal = 16.dp)) {
             val open = chosen
@@ -99,6 +103,28 @@ fun EditSheet(model: ViewerModel, onError: (MobileException) -> Unit, onClose: (
             }
         }
     }
+
+// Compose tests can resume an effect on the worker that finished the read. ViewerModel.blocks
+// does the native work on IO, but every result belongs to the sheet on Main.
+internal suspend fun loadEditBlocks(
+    read: suspend (Int) -> List<EditBlock>,
+    onPage: (List<EditBlock>) -> Unit,
+    onRefused: (MobileException) -> Unit,
+) = withContext(Dispatchers.Main.immediate) {
+    var first = 0
+    do {
+        val page = try {
+            read(first)
+        } catch (error: MobileException) {
+            ensureActive()
+            onRefused(error)
+            return@withContext
+        }
+        ensureActive()
+        onPage(page)
+        first += page.size
+    } while (page.size == ViewerModel.BLOCKS.toInt() && first < MOST)
+}
 
 @Composable
 private fun EditHeading(@StringRes text: Int, tag: String) {

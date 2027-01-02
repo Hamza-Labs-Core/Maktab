@@ -1,5 +1,6 @@
 package dev.hamzalabs.maktab
 
+import android.os.Looper
 import androidx.activity.compose.setContent
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsDisplayed
@@ -12,6 +13,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.hamzalabs.maktab.core.generated.DocumentSource
 import dev.hamzalabs.maktab.core.generated.EditBlock
+import dev.hamzalabs.maktab.core.generated.EditTarget
 import dev.hamzalabs.maktab.core.generated.EngineKind
 import dev.hamzalabs.maktab.core.generated.MobileException
 import dev.hamzalabs.maktab.core.generated.MobileSession
@@ -23,13 +25,17 @@ import dev.hamzalabs.maktab.ui.MaktabTheme
 import dev.hamzalabs.maktab.ui.Speaking
 import dev.hamzalabs.maktab.viewer.ViewerModel
 import dev.hamzalabs.maktab.viewer.ViewerScreen
+import dev.hamzalabs.maktab.viewer.loadEditBlocks
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -43,6 +49,34 @@ import java.util.concurrent.TimeUnit
 class EditSheetTest {
     @get:Rule
     val rule = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun pagesAndRefusalsReachTheSheetOnMain() = runBlocking {
+        val main = Looper.getMainLooper()
+        assertNotSame(main, Looper.myLooper())
+        val size = ViewerModel.BLOCKS.toInt()
+        val offsets = mutableListOf<Int>()
+        val outcomes = mutableListOf<String>()
+        loadEditBlocks(
+            read = { first ->
+                offsets += first
+                withContext(Dispatchers.IO) {
+                    if (offsets.size > 1) throw MobileException.Stale()
+                    List(size) { EditBlock(EditTarget.Paragraph(it.toUInt()), "", false) }
+                }
+            },
+            onPage = {
+                assertSame(main, Looper.myLooper())
+                outcomes += "page"
+            },
+            onRefused = {
+                assertSame(main, Looper.myLooper())
+                outcomes += "refused"
+            },
+        )
+        assertEquals(listOf(0, size), offsets)
+        assertEquals(listOf("page", "refused"), outcomes)
+    }
 
     @Test
     fun aLateLoadIsToldFromAnEmptyDocument() {
@@ -147,7 +181,10 @@ private class LoadingSession(
     override fun pollEvents(max: UInt, waitMs: UInt) = real.pollEvents(max, waitMs)
     override fun saveReport() = real.saveReport()
     override fun inkStrokes(surface: UInt) = real.inkStrokes(surface)
-    override fun editBlocks(first: UInt, limit: UInt) = load(real, first, limit)
+    override fun editBlocks(first: UInt, limit: UInt): List<EditBlock> {
+        assertNotSame(Looper.getMainLooper(), Looper.myLooper())
+        return load(real, first, limit)
+    }
     override fun shutdown() = real.shutdown()
     override fun destroy() {
         real.destroy()
