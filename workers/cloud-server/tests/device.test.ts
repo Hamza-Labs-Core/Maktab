@@ -202,6 +202,27 @@ for(const again of [true,false]) test("what was dismissed is put right although 
   await t.waitFor(()=>assert.equal(store.notes.filter(({late})=>late).length,0));
 });
 
+test("a correction that the room has does not count as waiting once the device can note that, without a new visit",async t=>{
+  const {net,first,second,target,newest,dismiss,deliver}=await underway(t,[]), real=first.journal.exchange;
+  await dismiss();
+  second.stop();
+  let full=true, failed=0;
+  first.journal.exchange=(turn:any)=>real(async(rows:any,notes:any)=>{
+    const changes=await turn(rows,notes);
+    if(full && changes.some(({value}:any)=>value?.mends && value.arrived)) { failed++; throw Error("full"); }
+    return changes;
+  });
+  deliver();
+  await net.settle(()=>failed>1 && net.store.row.rev===3);
+  const waits=async()=>(await first.journal.list()).filter(({value}:any)=>value.mends && !value.arrived).length;
+  assert.deepEqual([first.frozen,await waits(),await first.journal.hasPending()],[false,1,true]);
+  full=false;
+  await first.newer(newest.id);
+  await t.waitFor(async()=>assert.deepEqual([await waits(),await first.journal.hasPending(),first.status],[0,false,"saved"]));
+  assert.deepEqual([net.store.row.rev,first.view.get(target).attrs[A],await stands(net,target,A)],[3,"=1",["=1"]]);
+  assert.deepEqual(await listed(net),[]);
+});
+
 test("two cells that are put right at once never get the same writer, whatever the dice say",async t=>{
   fresh();
   const net:any=await Net.create("jadawel",[{ref:"s1",kind:"sheet",attrs:{name:"Sales"}}]);

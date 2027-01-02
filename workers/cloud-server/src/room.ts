@@ -391,6 +391,20 @@ export class Room {
     if(owner) this.writers.set(peer,owner);
     return !owner || owner===sub;
   }
+  /** What puts a cell right after somebody dismissed a value names in `mends` whose writes it is about, each by
+      its writer, the number of the first operation and that after the last one. It is taken only while the cell
+      has its value from one of these, and only for the one who made that. If anything else stands there by now,
+      also from a version that was brought back or by a writer with a lower number, nobody gets this one. Any
+      other edit is none of that. */
+  private async mendable(model:any,intent:Uint8Array,sub:string) {
+    let asked:any;
+    try { asked=JSON.parse(new TextDecoder().decode(intent)); } catch { return true; }
+    if(!Array.isArray(asked?.mends)) return true;
+    const {kind,id:target,key:cell,mends}=asked;
+    if(kind!=="set_attr" || typeof target!=="string" || typeof cell!=="string" || !model.get(target)) return false;
+    const [last]=model.wrote([{target,cell}]);
+    return !!last && mends.some((one:any)=>Array.isArray(one) && one[0]===last.peer && one[1]<=last.counter && last.counter<one[2]) && await this.owns(last.peer,sub);
+  }
   private async offer(socket:Socket,peer:Peer,row:Row,{epoch,body,update}:any) {
     const {op_id,base,intent,counter}=body, writer=body.peer;
     const refuse=(code:string)=>this.refuse(socket,code,op_id);
@@ -403,6 +417,12 @@ export class Room {
       return this.say(socket,"ack",{op_id,lsn:prior.rev,sha256:body.sha256,vector:(await this.load(row)).stamp().vector});
     }
     const model=await this.load(row);
+    // Nothing comes in between: all that reaches the room goes one after the other.
+    if(!await this.mendable(model,intent,peer.sub!)) {
+      this.say(socket,"error",{code:"protected",retryable:true,op_id});
+      console.info("live.mend.outrun");
+      return this.drop(socket,ROLE,"outrun");
+    }
     let patch;
     try { patch=model.admit(update,writer,counter); }
     catch(error:any) {
