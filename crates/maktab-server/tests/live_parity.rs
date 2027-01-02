@@ -662,6 +662,64 @@ fn namesakes_are_separate(addr: &Server, owner: &mut Client, keys: &RegionalKeyr
     assert_eq!(alone["actor"], json!(former));
     assert!(key(EMPLOYEE, &former).2 == alone, "one key for one account");
 
+    // Versions and conflicts: a request for the other one reads and writes nothing.
+    let mut writer = Writer::join(addr, COMMENTER, id, PeerId(71));
+    let doc = writer.engine.project().unwrap();
+    let change = Intent::TextInsert {
+        target: *doc.nodes.keys().next().unwrap(),
+        pos: 6,
+        text: " one".to_owned(),
+    };
+    let change = writer.write(change);
+    let rev = writer.send(&change);
+    let changes = [
+        ("versions", json!({"label":"Draft"})),
+        (
+            "restore",
+            json!({"id":operation(40),"rev":0,"expected":rev}),
+        ),
+        (
+            "settle",
+            json!({"id":operation(41),"target":target,"cell":"c:0:0","lost":"=1","kept":"=2",
+                "written":rev,"restore":true}),
+        ),
+    ];
+    let list = || meant(COMMENTER, "versions", None, Some(&ours));
+    let page = || meant(COMMENTER, "projection", None, Some(&ours));
+    let before = (list(), page());
+    assert_eq!((before.0 .0, before.1 .0), (200, 200));
+    for (actor, wrong) in [(NAMESAKE, &ours), (COMMENTER, &theirs)] {
+        let writes = changes.iter().map(|(leaf, body)| (*leaf, Some(body)));
+        for (leaf, body) in writes.chain([("versions", None), ("conflicts", None)]) {
+            let (status, _, answer) = meant(actor, leaf, body.cloned(), Some(wrong));
+            assert_eq!((status, &answer["error"]), (412, &json!("actor")));
+        }
+    }
+    // To be the right one gives nobody a right that they do not have.
+    invite(EMPLOYEE, "commenter");
+    for (leaf, body) in &changes {
+        let refused = meant(EMPLOYEE, leaf, Some(body.clone()), Some(&former));
+        assert_eq!(refused.0, 403);
+    }
+    assert_eq!(list(), before.0);
+    assert_eq!(page(), before.1);
+    let (status, _, answer) = meant(
+        NAMESAKE,
+        "versions",
+        Some(changes[0].1.clone()),
+        Some(&theirs),
+    );
+    assert_eq!((status, answer), (200, json!({"rev":rev})));
+    assert_eq!(list().2["versions"][0]["actor"], json!(theirs));
+    let (status, _, answer) = meant(
+        COMMENTER,
+        "restore",
+        Some(changes[1].1.clone()),
+        Some(&ours),
+    );
+    assert_eq!((status, answer), (200, json!({"rev":rev+1})));
+    assert_eq!(page().2["nodes"][0]["text"], "canary");
+
     owner
         .batch_execute("DELETE FROM organization_logins")
         .unwrap();
@@ -1588,14 +1646,19 @@ fn cells_written_at_once(addr: &Server) {
             "lost":clash["lost"],"kept":kept,"written":clash["written"],"restore":restore}),
         )
     };
-    let done = ask(
-        addr,
-        EDITOR,
-        &path("settle"),
-        settle(20, first, &first["kept"], true),
-        200,
-    );
-    assert_eq!(done, json!({"rev":5}));
+    // In the name of the one it is meant for, or not at all.
+    let named = |actor: u8| {
+        let body = settle(20, first, &first["kept"], true);
+        let name = handle(id, EDITOR);
+        let (status, _, mut io) = talk_as(addr, actor, &path("settle"), body, "", Some(&name));
+        let mut bytes = Vec::new();
+        io.read_to_end(&mut bytes).unwrap();
+        (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+    };
+    assert_eq!(named(OWNER), (412, json!({"error":"actor"})));
+    assert_eq!(open(EDITOR), found);
+    let (status, done) = named(EDITOR);
+    assert_eq!((status, &done), (200, &json!({"rev":5})));
     let again = settle(20, first, &first["kept"], true);
     assert_eq!(ask(addr, EDITOR, &path("settle"), again, 200), done);
     let late = settle(21, first, &first["kept"], true);

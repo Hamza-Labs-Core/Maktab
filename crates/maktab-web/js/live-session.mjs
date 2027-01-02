@@ -537,11 +537,30 @@ export class Session {
     return this.keep(async()=>[{note:{id:crypto.randomUUID(),...note,...place && {anchor:place}}}]);
   }
   /** What the room keeps beside the document, for this person. A refusal has its number, and in
-      `reason` the word that the room gives for it. */
-  async ask(leaf,body) {
-    const res=await this.request(this.path+leaf,body);
+      `reason` the word that the room gives for it. It is asked for the account of this session, and
+      a change is made in no other name: if somebody else is here by now, the session ends as it does
+      for a comment, and what was not sent stays. `still` throws if a change is not wanted any more. */
+  async ask(leaf,body,still) {
+    let name=this.bound;
+    if(body && !name && this.account) {
+      name=await this.recheck();
+      if(this.frozen) throw Error("409");
+      still?.();
+    }
+    const res=await this.request(this.path+leaf,body,undefined,name);
+    if(body && name && [401,412].includes(res.status) && !this.over) this.revoke();
     if(!res.ok) throw Object.assign(Error(String(res.status)),{reason:(await res.json().catch(()=>null))?.error});
     return res.json();
+  }
+  /** A server that cannot tell whom a change is meant for would make it in the name of whoever is
+      signed in. So it is asked who that is right before. Gives the name to use if it can tell by now. */
+  async recheck() {
+    const res=await this.request(this.path+"room");
+    if(!res.ok) throw Error(String(res.status));
+    const info=await res.json();
+    if(isOf(info,this)) return info.bound||undefined;
+    if(!this.over) this.revoke();
+    throw Error("412");
   }
   /** The formulas and values that lost to another one written at the same time, newest first. */
   async cellConflicts(){ return (await this.ask("conflicts")).cellConflicts; }
@@ -564,8 +583,9 @@ export class Session {
       others wrote since then has not been seen, wherever this session is by now. */
   async restoreVersion(rev,head) {
     // What only this device has would come after it, and look as if it had not been put away.
-    if(this.frozen || !this.synced || this.unsaved || this.outbox.length) throw Error("409");
-    return this.ask("restore",{id:crypto.randomUUID(),rev,expected:head});
+    const still=()=>{ if(this.frozen || !this.synced || this.unsaved || this.outbox.length) throw Error("409"); };
+    still();
+    return this.ask("restore",{id:crypto.randomUUID(),rev,expected:head},still);
   }
 
   /** The comments that name this person and that they have not seen yet, newest first. `nextCursor`

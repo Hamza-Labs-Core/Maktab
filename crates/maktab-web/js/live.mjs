@@ -47,6 +47,7 @@ const WRONG={
   secret:["The client secret is not set up on the server yet.","لم يُضبط سر العميل على الخادم بعد."],
   issuer:["The issuer did not answer as an identity provider.","لم تستجب جهة الإصدار بوصفها مزوّد هوية."],
   409:["The document changed meanwhile. Try again.","تغيّر المستند في هذه الأثناء. أعد المحاولة."],
+  412:["Another account is signed in now. Nothing was changed.","سُجّل الدخول الآن بحساب آخر. لم يتغيّر شيء."],
   413:["This document is too large to share.","هذا المستند أكبر من أن تتم مشاركته."],
   429:["You have reached your limit for shared documents.","وصلت إلى الحد الأقصى للمستندات المشتركة."],
   budget_exceeded:["The shared document is full. This change was not made.","المستند المشترك ممتلئ. لم يتم هذا التغيير."],

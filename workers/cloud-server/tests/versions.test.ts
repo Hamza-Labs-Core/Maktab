@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Net } from "./harness.ts";
+import { MemoryJournal, Net } from "./harness.ts";
 
 const paper=()=>Net.create("nosos",[{ref:"a",kind:"paragraph",text:"First"},{ref:"b",kind:"paragraph",text:"Second"}]);
 const grid=()=>Net.create("jadawel",[{ref:"s",kind:"sheet",attrs:{name:"S","c:0:0":"1"}}]);
@@ -228,6 +228,95 @@ test("whoever keeps the current formula settles the conflict for everybody",asyn
   assert.equal((await ask(net,"bob","settle",{target,cell,lost,written})).status,400);
   net.wake();
   assert.deepEqual(await b.cellConflicts(),[]);
+});
+/** Alice and Bob have written the same cell. `who` is signed in where Alice's session asks. */
+async function contested(t:any,wire:(path:string,body:any,actor:string|undefined,who:string)=>Promise<Response>,net:Net) {
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const here={who:"alice"}, journal=new MemoryJournal();
+  const a=net.join("alice",{journal,lapsed:async()=>"other",request:(path:string,body?:any,_signal?:any,actor?:string)=>wire(path,body,actor,here.who)}), b=net.join("bob");
+  await net.settle();
+  const target=at(a,"s");
+  net.offline(b);
+  await net.settle(()=>b.status==="offline");
+  b.edit((m:any)=>m.set(target,{"c:0:0":"=1+1"}));
+  a.edit((m:any)=>m.set(target,{"c:0:0":"=2+2"}));
+  await net.settle(()=>a.status==="saved");
+  net.online(b);
+  await net.settle(()=>[a,b].every(s=>s.status==="saved" && s.rev===2));
+  const [entry]=await a.cellConflicts();
+  /** An edit that the room never hears of. */
+  const unsent=async()=>{
+    a.socketEnd.send=()=>{};
+    a.edit((m:any)=>m.set(target,{"c:0:1":"not sent"}));
+    await a.writing;
+    assert.equal(journal.entries.size,1);
+  };
+  const stored=()=>JSON.stringify([net.store.row.rev,net.store.entries.length,net.store.versionRows.filter((v:any)=>v.label)]);
+  return {a,b,here,journal,unsent,stored,acts:{name:()=>a.nameVersion("Mine"),restore:()=>a.restoreVersion(0,2),keep:()=>a.settle(entry),other:()=>a.settle(entry,true)}};
+}
+for(const act of ["name","restore","keep","other"] as const) test("to "+act+" is done for the account of the session or not at all",async t=>{
+  for(const [who,code] of [["alice",""],["bob","412"],["","401"]]) await t.test(who||"nobody",async t=>{
+    const net=await grid();
+    const {a,b,here,journal,unsent,stored,acts}=await contested(t,(path,body,actor,who)=>net.http(who,path,body,actor),net);
+    if(!code) {
+      await acts[act]();
+      if(act==="name") assert.deepEqual(net.store.versionRows.filter((v:any)=>v.label).map(({label,subject}:any)=>[label,subject]),[["Mine","alice"]]);
+      else assert.deepEqual([net.store.entries.length,net.store.entries.at(-1).subject],[3,"alice"]);
+      return;
+    }
+    // Nothing is restored over an edit that is still on its way, whoever asks.
+    if(act!=="restore") await unsent();
+    const before=stored();
+    here.who=who;
+    await assert.rejects(acts[act](),(e:any)=>e.message===code);
+    await net.settle(()=>a.events.some((e:any)=>e.kind==="ended"));
+    assert.equal(stored(),before);
+    assert.equal(journal.entries.size,act==="restore"?0:1);
+    assert.equal((await b.cellConflicts()).length,1);
+  });
+});
+test("what is only read for somebody else is refused, and the session goes on",async t=>{
+  const net=await grid();
+  const {a,here}=await contested(t,(path,body,actor,who)=>net.http(who,path,body,actor),net);
+  here.who="bob";
+  for(const read of [()=>a.versions(),()=>a.version(1),()=>a.cellConflicts()]) await assert.rejects(read(),(e:any)=>e.message==="412");
+  assert.equal(a.status,"saved");
+  here.who="alice";
+  assert.equal((await a.cellConflicts()).length,1);
+});
+test("a server that cannot tell accounts apart is asked who is here before each change",async t=>{
+  const net=await grid();
+  let older=true, meanwhile:null|(()=>void)=null;
+  const posts:(string|undefined)[]=[];
+  const {a,here,journal,stored,acts,unsent}=await contested(t,async(path,body,actor,who)=>{
+    if(body) posts.push(actor);
+    const res=await net.http(who,path,body,older?undefined:actor);
+    if(!older || !path.endsWith("/room")) return res;
+    const {bound,sole,...info}=await res.json() as any;
+    meanwhile?.();
+    return Response.json(info);
+  },net);
+  await acts.name();
+  assert.deepEqual(posts,[undefined]);
+  // By the time that it has answered there is something to lose.
+  let wrote:Promise<void>|undefined;
+  meanwhile=()=>{ wrote=unsent(); };
+  const before=stored();
+  await assert.rejects(acts.restore(),(e:any)=>e.message==="409");
+  await wrote;
+  meanwhile=null;
+  assert.deepEqual([posts.length,stored()],[1,before]);
+  // It can tell by now, and is told whom this is meant for.
+  older=false;
+  await acts.name();
+  assert.match(posts.at(-1)!,/^[0-9a-f]{12}$/);
+  older=true;
+  const sent=posts.length, now=stored();
+  here.who="bob";
+  await assert.rejects(acts.keep(),(e:any)=>e.message==="412");
+  await net.settle(()=>a.events.some((e:any)=>e.kind==="ended"));
+  assert.deepEqual([posts.length,stored(),journal.entries.size],[sent,now,1]);
 });
 test("a formula that a restored version brings back is no conflict any more",async t=>{
   const net=await grid(); t.after(()=>net.close());

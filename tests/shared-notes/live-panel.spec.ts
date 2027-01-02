@@ -2321,6 +2321,90 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(alice,bob,vera);
   });
 
+  for(const lang of ["en","ar"]) await t.test("versions and conflicts are decided by the account that is here, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store}=server.rooms.get(id);
+    // Two editors whose providers call them the same.
+    for(const name of ["dave","erin"]) server.grant(id,name,"editor");
+    server.namesakes("dave","erin");
+    const page=await person("dave",lang,"jadawel","#live/"+id);
+    await saved(page);
+    const cell=(p:Page,at:string)=>p.locator('[data-cell="'+at+'"]');
+    const put=async(p:Page,at:string,text:string)=>{ await cell(p,at).click(); await p.keyboard.type(text); await p.keyboard.press("Enter"); };
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const history=page.getByRole("dialog",{name:ar?"سجل الإصدارات":"Version history",exact:true}), look=button(page,ar?"سجل الإصدارات":"Version history");
+    const card=page.getByRole("region",{name:ar?/^تغيّرت الخلية/:/^Cell .* changed$/});
+    const stored=()=>JSON.stringify([store.row.rev,store.entries.length,store.versionRows.filter((v:any)=>v.label)]);
+    /** The other one signs in right before this is pressed. Nothing happens, and the page goes. */
+    const refused=async(press:()=>Promise<void>)=>{
+      const before=stored();
+      await beCalled("erin");
+      await press();
+      await page.locator(".live-message").filter({hasText:ar?"سُجّل الدخول الآن بحساب آخر.":"Another account is signed in now."}).waitFor();
+      assert.equal(stored(),before);
+      assert.equal(await page.locator("[data-cell]").count(),0);
+      await history.waitFor({state:"detached"});
+    };
+    const again=async()=>{
+      await beCalled("dave");
+      await button(page,ar?"فتح المستند من جديد":"Open the document again").click();
+      await saved(page);
+    };
+    await put(page,"1,8","first");
+    await saved(page);
+
+    const name=history.getByLabel(ar?"اسم هذا الإصدار":"Name this version"), save=history.getByRole("button",{name:ar?"حفظ":"Save",exact:true});
+    await look.click();
+    await name.fill("Draft");
+    await refused(()=>save.click());
+    await again();
+    await look.click();
+    await name.fill("Draft");
+    await save.click();
+    await history.getByRole("button",{name:/^Draft/}).waitFor();
+    assert.deepEqual(store.versionRows.filter((v:any)=>v.label).map(({label,subject}:any)=>[label,subject]),[["Draft","dave"]]);
+
+    const original=history.getByRole("button",{name:ar?/^النسخة الأولى/:/^Original/}), restore=history.getByRole("button",{name:ar?"استعادة":"Restore",exact:true});
+    await original.click();
+    await restore.waitFor();
+    await refused(()=>restore.click());
+    await again();
+    await look.click();
+    await original.click();
+    await restore.click();
+    await page.getByRole("status").getByText(ar?"استُعيد الإصدار":"Version restored",{exact:true}).waitFor();
+    assert.equal(store.entries.at(-1).subject,"dave");
+
+    server.offline("alice");
+    await alice.locator('output[data-state="offline"]').waitFor();
+    await put(alice,"2,8","=1+1");
+    await page.waitForTimeout(5);
+    await put(page,"2,8","=2+2");
+    await saved(page);
+    server.online("alice");
+    await alice.evaluate(()=>window.dispatchEvent(new Event("online")));
+    await saved(alice);
+    const contested=cell(page,"2,8").and(page.locator(".sheet-cell-conflict")), keep=card.getByRole("button",{name:ar?"إبقاء الحالية":"Keep current",exact:true});
+    await contested.waitFor();
+    // An edit that has not arrived yet is not lost with it.
+    await page.evaluate(()=>{ (globalThis as any).send=WebSocket.prototype.send; WebSocket.prototype.send=()=>{}; });
+    await put(page,"0,8","77");
+    await t.waitFor(async()=>assert.equal((await kept(page)).length,1));
+    await cell(page,"2,8").click();
+    await keep.waitFor();
+    await refused(()=>keep.click());
+    assert.equal((await kept(page)).length,1);
+    await page.evaluate(()=>{ WebSocket.prototype.send=(globalThis as any).send; });
+    await again();
+    await cell(alice,"0,8").getByText("77",{exact:true}).waitFor();
+    await contested.waitFor();
+    await cell(page,"2,8").click();
+    await keep.click();
+    for(const p of [alice,page]) await p.waitForFunction(()=>!document.querySelector(".sheet-cell-conflict"));
+    assert.equal(store.entries.at(-1).subject,"dave");
+    await well(alice,page);
+  });
+
   await t.test("an admin's browser checks the audit log itself",{timeout:60000},async t=>{
     const {server,person,well}=await setup(t,browser);
     const tenant="11111111-1111-4111-8111-111111111111", nil="00000000-0000-0000-0000-000000000000", records:any[]=[];
