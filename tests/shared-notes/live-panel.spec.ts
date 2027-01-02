@@ -133,6 +133,18 @@ const concealed=async(page:Page)=>assert.doesNotMatch(await page.locator("dialog
 /** Whether the browser would ask before this page is closed. */
 const warns=(page:Page)=>page.evaluate(()=>!window.dispatchEvent(new Event("beforeunload",{cancelable:true})));
 const button=(page:Page,name:string)=>page.locator("dialog").getByRole("button",{name,exact:true});
+/** The window for sharing knows who is here. Only then is the original file on offer. */
+const known=(page:Page)=>page.locator("dialog").getByRole("checkbox",{name:/original file|الملف الأصلي/i});
+/** Signs in again after signing out in the panel. The cookie alone is worth nothing by then. */
+const returns=async(t:any,page:Page,server:any,name:string)=>{
+  server.signIn(name);
+  await page.context().addCookies([{name:"who",value:name,url:server.origin}]);
+  await t.waitFor(async()=>{
+    // While the last question is still open, another look asks nothing.
+    await page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+    assert.equal(await known(page).isVisible(),true);
+  },{timeout:10000});
+};
 const uploadRequest=(page:Page)=>page.waitForRequest(req=>new URL(req.url()).pathname==="/v1/live" && req.method()==="POST");
 
 const tab=(page:Page,name:string)=>page.locator("aside").getByRole("tab",{name,exact:true});
@@ -4606,7 +4618,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       assert.equal(await page.locator(".juice-toast").count(),0);
 
       // The same file again is another document, with the same cells.
-      await page.context().addCookies([{name:"who",value:"alice",url:server.origin}]);
+      await returns(t,page,server,"alice");
       await page.locator('dialog input[type="file"]').setInputFiles(fixture("sales-en-light.xlsx"));
       await page.waitForFunction(old=>location.hash.startsWith("#live/") && !location.hash.endsWith(old),id);
       await saved(page);
@@ -4716,7 +4728,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       await saved(page);
       await button(page,ar?"تسجيل الخروج":"Sign out").click();
       await button(page,ar?"بدء مستند فارغ":"Start an empty one").waitFor();
-      await page.context().addCookies([{name:"who",value:"alice",url:server.origin}]);
+      await returns(t,page,server,"alice");
       await page.locator('dialog input[type="file"]').setInputFiles(fixture("Loom Yard.docx"));
       await page.waitForFunction(old=>location.hash.startsWith("#live/") && !location.hash.endsWith(old),id);
       await saved(page);
@@ -6342,6 +6354,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     const {server,person,well}=await setup(t,browser), ar=lang==="ar";
     const page=await person("alice",lang,"nosos"), file=page.locator('dialog input[type="file"]');
     await page.locator("#liveShare").click();
+    await known(page).waitFor();
 
     // It could not be opened.
     await page.route("**/v1/live/*/room",route=>route.fulfill({status:503,json:{}}),{times:1});
@@ -6711,11 +6724,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await button(page,ar?"تسجيل الخروج":"Sign out").click();
     const empty=button(page,ar?"بدء مستند فارغ":"Start an empty one");
     await empty.waitFor();
-    await beCalled("alice");
-    await t.waitFor(async()=>{
-      await page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
-      assert.equal(await button(page,ar?"تسجيل الخروج":"Sign out").isVisible(),true);
-    },{timeout:5000});
+    await returns(t,page,server,"alice");
     await empty.click();
     await saved(page);
     assert.ok(!page.url().endsWith(id));
