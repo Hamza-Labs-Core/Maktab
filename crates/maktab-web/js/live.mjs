@@ -272,38 +272,47 @@ export function mount({loro,wasm,recovery},launch) {
   /** The refusal in the line above, with the account that it was about. An owner can only invite one that they
       can name. `met` is the last lookup of who is here, and after how many `looks` it began. */
   let named=null, met=null;
-  const sameOne=(a,b)=>!!a?.subject && a.subject===b?.subject && a.sitting===b.sitting;
-  /** Names that account, as long as it is the one that is here. The first answer says whose refusal it was, and
-      the newest one who is here now: asked for again when the window gets the focus or the panel is opened
-      again. Somebody else gets neither the name nor the refusal, in whatever order the answers arrive. Two accounts
-      can have one subject, so the sign-in has to be the same as well. `basis` is who it was when this was tried. If
-      somebody may have come since (`moved`), nothing is said before it is known that they have not. */
+  const sameOne=(a,b)=>!!a?.subject && a.subject===b?.subject && !!a.sitting && a.sitting===b.sitting;
+  /** Names that account, as long as it is the one that is here. `basis` says whose refusal it was: who was here when
+      this was tried. An answer from after the refusal cannot say that, so without a basis nobody is named. The newest
+      answer says who is here now: asked for again when the window gets the focus or the panel is opened again.
+      Somebody else gets neither the name nor the refusal, in whatever order the answers arrive. Two accounts can have
+      one subject, so the sign-in has to be the same as well, and an older server has no names for them. If somebody
+      may have come since (`moved`, or any time but the first), the words go until it is known that they have not. */
   async function identify(one=named) {
     const still=()=>named===one && message.firstChild===one.line;
     if(!one || !still()) return;
     const asked=++one.asked;
+    if(asked>1) one.line.data="";
     // A way to sign in stays: it may be what was clicked.
     if(!one.out) one.part.replaceChildren();
     const now=await signedAs(), basis=await one.basis;
-    if(basis && basis.subject!==undefined) one.first=basis; else if(asked===1 && !one.moved) one.first=now;
+    if(basis?.subject!==undefined) one.first=basis;
     if(asked===one.asked) Object.assign(one,{now,heard:asked});
     // Something else may be said by then, and that account may have signed out.
     if(!still() || one.heard!==one.asked) return;
-    one.out=!one.now.subject;
+    const known=!!one.first?.subject;
+    one.out=one.now.subject===null;
     if(one.out) {
+      // Somebody who had an account then was refused for it, which says nothing about now.
+      if(!one.line.data) one.line.data=one.first?.subject===null?one.words:wrong("401");
       signin.hidden=false;
       one.part.replaceChildren(" ",signin);
     } else if(sameOne(one.now,one.first)) {
       one.line.data=one.words;
       one.part.replaceChildren(" ",tr("Your account ID: ","معرّف حسابك: "),el("code",one.now.subject));
-    } else if(one.first?.subject) say();
-    else if(one.moved) say(wrong("409"));
-    else one.part.replaceChildren();
+    } else if(one.now.subject===undefined && known) {
+      // Nobody can tell who is here. The next time may.
+    } else if(one.line.data && (!known || !one.now.sitting && one.now.subject===one.first.subject)) {
+      // This cannot be proven, and nobody has come or gone. So the words stay, and nobody is named.
+      one.part.replaceChildren();
+    } else say(known?"":wrong("409"));
   }
-  /** Nobody is named while the panel is closed. An answer that arrives then only says whose refusal it was. */
+  /** Nobody is named while the panel is closed, and what was refused is not there for whoever opens it next. */
   function unname() {
     if(!named) return;
     named.asked++;
+    named.line.data="";
     if(!named.out) named.part.replaceChildren();
   }
   /** `basis` tells who is here when this is tried, if that is known. A refusal is about them. */
