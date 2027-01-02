@@ -326,6 +326,11 @@ pub fn sheet_edit_refusal(
     edit: Option<&GridEdit>,
 ) -> String {
     match code {
+        WebErrorCode::TableHeader => s.sheet_table_unsafe_header.clone(),
+        WebErrorCode::TableHidden => s.sheet_table_hidden.clone(),
+        WebErrorCode::InputSpill if matches!(edit, Some(GridEdit::CreateTable { .. })) => {
+            s.sheet_table_spill.clone()
+        }
         WebErrorCode::InputSpill => s.sheet_input_spill.clone(),
         WebErrorCode::MoveResults => s.sheet_move_results.clone(),
         WebErrorCode::ResultsUnclear => s.sheet_results_unclear.clone(),

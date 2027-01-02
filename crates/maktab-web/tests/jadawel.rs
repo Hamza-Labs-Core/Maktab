@@ -1764,7 +1764,15 @@ fn specific_refusals_take_priority_over_generic_range_messages() {
             message(WebErrorCode::Permission, &table),
             s.sheet_protected_edit_refused
         );
-        for edit in [&moving, &paste, &table] {
+        for (code, reason) in [
+            (WebErrorCode::TableHeader, &s.sheet_table_unsafe_header),
+            (WebErrorCode::TableHidden, &s.sheet_table_hidden),
+            (WebErrorCode::InputSpill, &s.sheet_table_spill),
+            (WebErrorCode::ResultsUnclear, &s.sheet_results_unclear),
+        ] {
+            assert_eq!(&message(code, &table), reason);
+        }
+        for edit in [&moving, &paste] {
             assert!(message(WebErrorCode::InputSpill, edit).contains(change));
             assert!(message(WebErrorCode::ResultsUnclear, edit).contains(unchanged));
         }

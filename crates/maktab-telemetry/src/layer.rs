@@ -214,6 +214,8 @@ impl<const SERVER: bool> Visit for SafeFields<SERVER> {
                         | "move_results"
                         | "results_unclear"
                         | "move_header"
+                        | "table_header"
+                        | "table_hidden"
                         | "trap"
                         | "timed_out"
                         | "cancelled"

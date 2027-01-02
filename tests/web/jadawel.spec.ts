@@ -1060,6 +1060,15 @@ for (const engine of [chromium, firefox, webkit]) {
     await goTo(page, "C10");
     await settled(page);
     assert.equal(await page.locator("#grid-cell-r9-c2").textContent(), "18");
+    // A numeric header would turn the price into text. A refusal leaves Redo intact.
+    await grid.press("Shift+ArrowUp");
+    await settled(page);
+    await open.click();
+    await create.click();
+    await page.waitForFunction(() => document.body.innerText.includes("uncheck the header option"));
+    await settled(page);
+    assert.equal(await page.locator("#grid-cell-r8-c2").textContent(), "12");
+    assert.ok(await page.locator("#sheetRedoBtn").isEnabled());
     await page.locator("#sheetRedoBtn").click();
     await settled(page);
     const saved = await save();
