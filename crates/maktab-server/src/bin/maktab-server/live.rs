@@ -745,7 +745,7 @@ impl Runtime {
             return self.answer(id, head, data, None);
         }
         let account = self.store.account(&head)?;
-        let name = account.as_ref().map(|a| policy::handle(id, &a.subject));
+        let name = account.as_ref().map(|a| policy::name_of(id, a));
         let response = self.answer(id, head, data, account).unwrap_or_else(error);
         match name {
             Some(name) => header(response, ACTOR, &name),
@@ -863,14 +863,21 @@ impl Runtime {
         };
         let doc = actor.project()?;
         if leaf == "room" {
+            // `bound` is the account. Browsers from before it go by `actor`, also for the edits
+            // that they have kept, so that one stays as it was.
+            let bound = visitor.account.as_ref().map(|_| visitor.actor.clone());
+            let actor_name = match &visitor.account {
+                Some(account) => policy::former(id, account),
+                None => visitor.actor,
+            };
             return Ok(json_reply(
                 200,
                 json!({
                     "role":role, "waiting":waiting, "rev":rev, "app":model::surface(&doc)?,
                     // An offer names the policy of the log. The others learn of the owner's.
                     "policy_rev":if edits(role) { actor.room().policy_rev } else { visitor.policy_rev },
-                    "actor":visitor.actor, "history":visitor.history,
-                    "account":visitor.account.is_some(), "bound":visitor.account.is_some()
+                    "actor":actor_name, "history":visitor.history,
+                    "account":bound.is_some(), "bound":bound
                 }),
             ));
         }
@@ -884,7 +891,7 @@ impl Runtime {
             }
             return Ok(response);
         }
-        let threads = store.threads(id, &visitor.access)?;
+        let threads = store.discussion(id, &visitor)?;
         Ok(json_reply(
             200,
             model::projection(&doc, role, rev, threads)?,

@@ -36,6 +36,9 @@ const ISSUE_SESSION: &str = "INSERT INTO web_sessions(handle_mac,session_id,tena
 pub(super) struct Account {
     pub actor: ActorId,
     pub id: Uuid,
+    /// The provider that `subject` is from, unless it is ours. The same subject of another
+    /// provider is somebody else.
+    pub issuer: Option<String>,
     pub subject: String,
     /// Signed in with a second factor or a passkey.
     pub mfa: bool,
@@ -140,7 +143,7 @@ impl Store {
         self.app(|tx| {
             let row = tx.query_opt(
                 "SELECT s.actor_id,s.session_id,i.sub,s.assurance>=3,m.role IN ('owner','admin'),
-                s.issuer=$4 AND i.sub=ANY($5),m.tenure FROM web_sessions s
+                s.issuer=$4 AND i.sub=ANY($5),m.tenure,NULLIF(i.iss,$4) FROM web_sessions s
                 JOIN org_members m USING (tenant_id,actor_id)
                 JOIN org_identity_bindings b USING(tenant_id,binding_ver)
                 JOIN identities i ON i.id=s.actor_id AND i.iss=s.issuer
@@ -166,6 +169,7 @@ impl Store {
                 admin: r.get(4),
                 operator: r.get(5),
                 tenure: r.get(6),
+                issuer: r.get(7),
             }))
         })
     }
@@ -226,16 +230,30 @@ impl Store {
         Ok(rows.iter().map(|row| ActorId(row.get(0))).collect())
     }
 
-    /// The names of accounts, as their provider calls them.
-    pub(super) fn subjects(&self, actors: &[Uuid]) -> Result<BTreeMap<ActorId, String>> {
+    /// Whether no other provider has an account of this name.
+    pub(super) fn sole(&self, subject: &str) -> Result<bool> {
+        self.app(|tx| {
+            let sql = "SELECT count(*)=1 FROM identities WHERE sub=$1";
+            Ok(tx.query_one(sql, &[&subject])?.get(0))
+        })
+    }
+
+    /// The names of accounts, as their provider calls them, and that provider if it is not ours.
+    pub(super) fn subjects(
+        &self,
+        actors: &[Uuid],
+    ) -> Result<BTreeMap<ActorId, (Option<String>, String)>> {
         if actors.is_empty() {
             return Ok(BTreeMap::new());
         }
         self.app(|tx| {
-            let rows = tx.query("SELECT id,sub FROM identities WHERE id=ANY($1)", &[&actors])?;
+            let rows = tx.query(
+                "SELECT id,NULLIF(iss,$2),sub FROM identities WHERE id=ANY($1)",
+                &[&actors, &self.cfg.site.environment().issuer_url()],
+            )?;
             Ok(rows
                 .iter()
-                .map(|row| (ActorId(row.get(0)), row.get(1)))
+                .map(|row| (ActorId(row.get(0)), (row.get(1), row.get(2))))
                 .collect())
         })
     }

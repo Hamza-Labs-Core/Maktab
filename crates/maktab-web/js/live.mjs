@@ -26,6 +26,8 @@ async function api(path,body,signal,actor) {
   return response.json();
 }
 /** What may be needed to sign out or to come back is not waited for without an end. */
+/** Whether the answer to a request for this account is about it. */
+const isFor=(info,name)=>info.bound===name || info.actor===name;
 const roomInfo=(id,actor)=>api("/v1/live/"+id+"/room",undefined,AbortSignal.timeout(20000),actor);
 const once=fn=>{ let running; return ()=>running??=fn().catch(error=>{ running=undefined; throw error; }); };
 const STATUS={saved:["Saved","تم الحفظ"],local:["Saved on this device","تم الحفظ على هذا الجهاز"],offline:["Offline","غير متصل"],
@@ -342,8 +344,8 @@ export function mount({loro,wasm,recovery},launch) {
       const {region,desc,sendNow}=shelf??cards.set(hold,heldCard(hold)).get(hold);
       const asks=hold===writer && !!session && !session.over && session.withheld.length>0;
       sendNow.hidden=!asks;
-      reword(desc,asks?tr("Waiting to be sent: "+count+". This server cannot confirm whose name queued comments are sent in. Check that the account that wrote them is signed in, then send them or save a copy.",
-        "في انتظار الإرسال: "+count+". لا يستطيع هذا الخادم تأكيد الاسم الذي ستُرسل به التعليقات المؤجلة. تأكد من تسجيل الدخول بالحساب الذي كتبها، ثم أرسلها أو احفظ نسخة."):tr("Comments, suggestions or edits that were not sent: "+count+". Only this tab has them. Open the document again with the same account to go on, or save a copy.",
+      reword(desc,asks?tr("Waiting to be sent: "+count+". It could not be confirmed whose name these comments would be sent in. Check that the account that wrote them is signed in, then send them or save a copy. Sending again does not repeat a comment.",
+        "في انتظار الإرسال: "+count+". تعذّر تأكيد الاسم الذي ستُرسل به هذه التعليقات. تأكد من تسجيل الدخول بالحساب الذي كتبها، ثم أرسلها أو احفظ نسخة. إعادة الإرسال لا تكرّر التعليق."):tr("Comments, suggestions or edits that were not sent: "+count+". Only this tab has them. Open the document again with the same account to go on, or save a copy.",
         "تعليقات أو اقتراحات أو تعديلات لم تُرسل: "+count+". لا توجد إلا في علامة التبويب هذه. افتح المستند من جديد بالحساب نفسه للمتابعة، أو احفظ نسخة."));
       if(!region.isConnected) heldBox.append(region);
     }
@@ -358,7 +360,7 @@ export function mount({loro,wasm,recovery},launch) {
     // Only for whoever wrote it, and only while they may open the document.
     const own=async()=>{
       const info=await roomInfo(hold.room,hold.actor).catch(error=>{ throw Error(["401","403","404","412"].includes(error.message)?"owner":error.message); });
-      if(info.actor!==hold.actor) throw Error("owner");
+      if(!isFor(info,hold.actor)) throw Error("owner");
       return info;
     };
     const attempt=fn=>async()=>{
@@ -646,7 +648,7 @@ export function mount({loro,wasm,recovery},launch) {
       ...item.replies.map(({id})=>lines.get(id)),
       ...may?[reply,answer]:[],
       ...may && suggestion!==undefined && !resolved && !detached && !item.beside && ctx.edits()?[accept]:[],
-      ...may && (ctx.edits() || item.actor===session.actor)?[settle]:[]]);
+      ...may && (ctx.edits() || item.actor===session.name)?[settle]:[]]);
   }
   const heading=el("h3",tr("Comments","التعليقات"));
   function discuss() {
@@ -972,8 +974,10 @@ export function mount({loro,wasm,recovery},launch) {
   window.addEventListener("focus",async()=>{
     const room=session;
     if(room?.status!=="revoked" || !room.subject) return;
-    const now=await whoami();
-    if(room===session && now && now!==room.subject) conceal();
+    // Accounts of two providers can have the same subject. The room can tell them apart.
+    const other=room.bound?await roomInfo(room.id,room.bound).then(()=>false,({message})=>message==="412"):
+      await whoami().then(now=>now && now!==room.subject);
+    if(room===session && other) conceal();
   });
   // Every tab with a room shares this lock, from before it asks for the room and for as long as it
   // may have something to lose. Whoever signs out needs it alone, until the server has answered.
@@ -1032,13 +1036,13 @@ export function mount({loro,wasm,recovery},launch) {
     before??=whoami();
     info??=await roomInfo(id);
     let store;
-    const refresh=({role,waiting,actor},current)=>edits(role) || waiting?provision(id,actor,current):projectionJournal(id,actor);
+    const refresh=({role,waiting,actor,bound},current)=>edits(role) || waiting?provision(id,actor,bound,current):projectionJournal(id,bound??actor);
     try { store=await refresh(info); }
     catch(error) {
       if(["401","403"].includes(error.message)) throw error;
       throw Error("journal");
     }
-    handOver(held(id,info.actor));
+    handOver(held(id,info.bound??info.actor));
     shown=last=paused=null;
     known={at:0};
     company=null;
@@ -1061,16 +1065,16 @@ export function mount({loro,wasm,recovery},launch) {
     // Somebody without an account has nothing here that they could lose.
     if(!mine.account) return "";
     try {
-      const info=await roomInfo(mine.id,mine.actor);
-      if(info.actor!==mine.actor) return "other";
+      const info=await roomInfo(mine.id,mine.name);
+      if(!isFor(info,mine.name)) return "other";
       if(!generation) return "stale";
       if(!edits(info.role) && !info.waiting) return "reduced";
       // Another grant: the one that these edits were made under has ended.
-      const current=await generationOf(mine.id,mine.actor).catch(()=>null);
+      const current=await generationOf(mine.id,mine.actor,info.bound).catch(()=>null);
       return current===null?"unknown":current===generation?"stale":"";
     } catch(error) {
       const {message:code,actor}=error;
-      if(code==="403" && actor===mine.actor) return "";
+      if(code==="403" && actor && actor===mine.bound) return "";
       if(code==="401") return "out";
       if(code==="412") return "other";
       // Nobody can tell whom this was about, so nothing is deleted. This is only for the words.
