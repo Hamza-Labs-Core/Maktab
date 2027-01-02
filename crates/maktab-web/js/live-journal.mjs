@@ -166,18 +166,20 @@ function local(db,room,name,key) {
         if(same) return;
       }
     },
-    /** Adds what the server's copy has, unless it was decided here, also if that was just now. True if it
-        came in. */
-    async revive(value) {
-      const row=await encrypt(value,"edit"), tx=db.transaction(["edits","meta"],"readwrite"), note=tx.objectStore("meta").get([name,GONE+identity(value)]);
-      note.onsuccess=()=>{ if(!note.result) tx.objectStore("edits").add(row); };
+    /** Adds what the server's copy has, but for what was decided here, also if that was just now. It comes in
+        as a whole or not at all: an edit must not be here without the one that it was written on top of. */
+    async revive(values) {
+      if(!values.length) return;
+      const rows=await Promise.all(values.map(value=>encrypt(value,"edit"))), tx=db.transaction(["edits","meta"],"readwrite");
+      const notes=values.map(value=>tx.objectStore("meta").get([name,GONE+identity(value)]));
+      // They are answered in their order, so with the last one all are there.
+      notes.at(-1).onsuccess=()=>{ for(const [i,row] of rows.entries()) if(!notes[i].result) tx.objectStore("edits").add(row); };
       await kept(tx);
-      return !note.result;
     },
-    /** What was decided here, by its number, and when. */
+    /** What was decided here, by its number, and when. `from` if something here can still be on top of it. */
     async buried() {
       const rows=await done(db.transaction("meta").objectStore("meta").index("name").getAll(name));
-      return new Map(rows.filter(({gone})=>gone).map(({branchId,gone})=>[branchId.slice(GONE.length),gone]));
+      return new Map(rows.filter(({gone})=>gone).map(({branchId,gone,from})=>[branchId.slice(GONE.length),{gone,from}]));
     },
     async forget(ids) {
       const tx=db.transaction("meta","readwrite");
@@ -607,14 +609,17 @@ async function checkpoints(store,path,generation,name,actor,bound) {
       else seen.add(identity(value));
     }
     if(uploaded) {
+      const back=new Map();
       for(const value of await read(queue)??[]) {
         past.add(identity(value));
-        if(value.actor===actor && !seen.has(identity(value)) && !dealt.has(identity(value)) && !finished(value) && await store.revive(value))
-          seen.add(identity(value));
+        if(value.actor===actor && !seen.has(identity(value)) && !dealt.has(identity(value)) && !finished(value)) back.set(identity(value),value);
       }
+      await store.revive([...back.values()]);
       schedule();
     }
-    const old=[...gone].filter(([id,when])=>when<Date.now()-864e5 && !past.has(id)).map(([id])=>id);
+    // What an edit here was written on top of says what becomes of that one, for as long as it waits.
+    const waits=(await store.list()).some(({value})=>value.op && !value.arrived);
+    const old=[...gone].filter(([id,{gone:when,from}])=>when<Date.now()-864e5 && !past.has(id) && !(from && waits)).map(([id])=>id);
     if(old.length) await store.forget(old);
     for(const branch of branches) if(!ids.includes(branch.branchId))
       await upload(branch.branchId,await store.encrypt(branch,"branch",branch.branchId));

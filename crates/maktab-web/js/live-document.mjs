@@ -506,19 +506,21 @@ export class Model {
   }
   /** If a cell has its value from one of these operations, what would stand there without them: `value` is
       null if nothing would. Nothing if somebody else's write stands there, or there is no such cell any
-      more. Each of `spans` is a writer, the number of the first operation and that after the last one. */
-  without({target,cell},spans) {
+      more. Each of `spans` is a writer, the number of the first operation and that after the last one. What is in
+      `aside` counts as if it was never written. */
+  without({target,cell},spans,aside=[]) {
     const tid=this.places.get(target);
     if(!tid) return;
     const cid=this.tree.getNodeByID(tid).data.id, name=cid+" attr:"+cell;
     const later=(one,other)=>!other || (one.lamport-other.lamport || (BigInt(one.peer)>BigInt(other.peer)?1:-1))>0;
     let last, rest;
+    const among=(list,peer,{counter})=>list.some(([by,from,to])=>String(by)===peer && counter>=from && counter<to);
     for(const [peer,end] of this.doc.oplogVersion().toJSON()) for(let counter=0;counter<end;counter+=1024) {
       const length=Math.min(1024,end-counter);
       if(!this.doc.getChangedContainersIn({peer,counter},length).includes(cid)) continue;
       for(const change of this.doc.exportJsonInIdSpan({peer,counter,length})) for(const write of cellWrites(change)) {
-        if(write.name!==name) continue;
-        const one={...write,peer,out:spans.some(([by,from,to])=>String(by)===peer && write.counter>=from && write.counter<to)};
+        if(write.name!==name || among(aside,peer,write)) continue;
+        const one={...write,peer,out:among(spans,peer,write)};
         if(later(one,last)) last=one;
         if(!one.out && later(one,rest)) rest=one;
       }

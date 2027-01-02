@@ -48,7 +48,9 @@ function standing(rows) {
   const claims=new Map(), refused=new Map();
   for(const {over} of rows) for(const claim of over??[]) {
     claim.again??=crypto.randomUUID();
-    if(claim.refused) refused.set(claim.again,claim); else claims.set(claim.id,claim);
+    // What came back from a copy of the journal is behind the others, also if it is older.
+    const last=claims.get(claim.id);
+    if(claim.refused) refused.set(claim.again,claim); else if(!last || !earlier(last,rows).has(claim.again)) claims.set(claim.id,claim);
   }
   // Another tab may have gone on from there.
   for(const [again,{id}] of refused) if([...claims.values(),...refused.values()].some(one=>one.id===id && one.over?.includes(again))) refused.delete(again);
@@ -86,6 +88,12 @@ function writer() {
   const peer=Number(BigInt.asUintN(53,raw));
   return peer>GENESIS_PEER?peer:writer();
 }
+/** One with a small number, for what puts a cell right: see `mend`. Of two writes with the same time the one
+    of the higher number stands, and nearly every other writer has a higher one. */
+function modest() {
+  const peer=Number(BigInt.asUintN(40,crypto.getRandomValues(new BigUint64Array(1))[0]));
+  return peer>GENESIS_PEER?peer:modest();
+}
 
 export class Session {
   /** `load` gives the Loro module. Only somebody who edits needs it. `lapsed` asks the server what a
@@ -106,6 +114,29 @@ export class Session {
     if(!op || op.op_id) return;
     const op_id=await opId(this.id,op.peer,op.counter), hash=await sha256(op.update);
     item.op={op_id,...op,sha256:hash};
+  }
+  /** Puts each edit of the queue behind those that it was written on top of. The journal can have them in
+      another order if some came back from the server's copy. All else stays where it is. */
+  arrange() {
+    const lists=new Map(), at=new Map(), out=[];
+    try {
+      for(const item of this.outbox) if(item.op) {
+        const peer=String(item.op.peer);
+        if(!lists.has(peer)) lists.set(peer,[]);
+        lists.get(peer).push(item);
+      }
+      for(const list of lists.values()) list.sort((a,b)=>a.op.counter-b.op.counter);
+      const take=(peer,end)=>{
+        const list=lists.get(peer)??[];
+        for(let i;(i=at.get(peer)??0)<list.length && list[i].op.counter<end;) {
+          at.set(peer,i+1);
+          for(const [on,until] of this.version(list[i].op.base.vector)) take(on,until);
+          out.push(list[i]);
+        }
+      };
+      for(const item of this.outbox) if(item.op) take(String(item.op.peer),item.op.counter+1); else out.push(item);
+    } catch { return; } // What cannot be read is judged when it is to go out.
+    this.outbox=out;
   }
   /** What the others call this person. */
   get name(){ return this.bound??this.actor; }
@@ -195,6 +226,7 @@ export class Session {
       }
       if(edits(info.role)) this.loro??=await this.load();
       for(const item of this.outbox) await this.complete(item);
+      if(edits(info.role)) this.arrange();
     } catch(error) {
       if(!current()) return;
       if(["401","403","404"].includes(error.message)) return this.revoke();
@@ -1052,10 +1084,20 @@ export class Session {
     }
     const seen=new Map(model.doc.oplogVersion().toJSON()), made=new Map();
     const out=({from:[peer,counter]})=>!within(this.had,[peer,counter]) && !sent.has(key({peer,counter}));
+    // What the room does not have: nobody else sees it.
+    const aside=[...waits.flatMap(({item,next})=>[this.span(item.op),this.span(next.op)]),...[...lost.values()].filter(out).map(({from})=>from)];
     let doc, tried=this.outbox.some(item=>item.tried && !item.sent) || waits.some(({next})=>next.tried);
     for(const {item,next,row} of waits) {
       const {op}=next, base=this.version(op.base.vector), hits=new Set();
-      const gone=!next.mends && next.gone || [], all=intentsOf(op), left=all.filter(({kind,id,key})=>kind!=="set_attr" || !gone.includes(spot({target:id,cell:key})));
+      const gone=!next.mends && next.gone || [], all=intentsOf(op);
+      let left=all.filter(({kind,id,key})=>kind!=="set_attr" || !gone.includes(spot({target:id,cell:key}))), anew=false;
+      // What is to put a cell right goes by what stands there now. If somebody has written there since, it is not
+      // needed any more. One that may be on its way stays as it is: it loses to all that is newer, see `mend`.
+      if(next.mends && !next.tried && next.mends.every(([peer,,end])=>(seen.get(String(peer))??0)>=end)) {
+        const [write]=all, now=model.without({target:write.id,cell:write.key},next.mends,aside);
+        if(!now) left=[];
+        else if(now.value!==write.value) { left=[{...write,value:now.value}]; anew=true; }
+      }
       for(let more=true;more;) {
         const found=[...lost.values()].filter(one=>!hits.has(one) && out(one) && within(base,one.from));
         for(const one of found) hits.add(one);
@@ -1071,8 +1113,8 @@ export class Session {
         return {...none(),wait:true};
       }
       const from=this.span(op), [peer,,end]=from;
-      if(left.length===all.length && !hits.size) { seen.set(String(peer),Math.max(end,seen.get(String(peer))??0)); continue; }
-      plan.late.push({op,gone:next.gone});
+      if(left.length===all.length && !hits.size && !anew) { seen.set(String(peer),Math.max(end,seen.get(String(peer))??0)); continue; }
+      plan.late.push({op,gone:next.gone,mends:next.mends});
       if(!left.length) {
         this.lose(lost,from);
         plan.turned.delete(item);
@@ -1089,7 +1131,7 @@ export class Session {
       let fresh;
       try {
         const where=version=>doc.forkAt(doc.vvToFrontiers(new loro.VersionVector(version)));
-        const writes=made.get(op.peer)??made.set(op.peer,writer()).get(op.peer);
+        const writes=next.mends?modest():made.get(op.peer)??made.set(op.peer,writer()).get(op.peer);
         const then=new Model(loro,{id:this.id,peer:writes,doc:where(base)}), places=left.filter(({kind})=>kind!=="set_attr");
         if(places.length) {
           // This names places in the document by their number. They have to be the same as when it was written, and
@@ -1142,16 +1184,19 @@ export class Session {
   /** The room has an edit of which something was dismissed only once it was on its way. What was dismissed is
       not to stay there. So where that is what stands in a cell, the cell gets what it would have without it,
       by an edit of its own. What anybody else wrote there stays. That edit has in `mends` whose writes it is
-      about: if somebody writes there before it arrives, that is put back in turn. */
+      about: if it arrives behind something that nobody here knew, that is put back in turn. It is made right
+      behind the edit that it is about, each cell by a writer of its own. So it never has a later time than what
+      somebody writes who has seen that edit, and never stands over it, however long it was on its way. */
   mend({op,gone,mends=[]}) {
     if(!this.model || !gone) return;
-    const rows=[], writes=[this.span(op),...mends];
+    const rows=[], own=this.span(op), writes=[own,...mends], then=this.version(op.base.vector).set(String(own[0]),own[2]);
     for(const one of gone) {
       const [target,cell]=JSON.parse(one), now=this.model.without({target,cell},writes);
       if(!now) continue;
-      for(const {base,intent,update,counter,changes} of this.model.set(target,{[cell]:now.value})) {
-        this.show(changes);
-        rows.push({op:{peer:this.model.peer,counter,base,intent,update},gone:[one],mends:writes});
+      const {doc}=this.model, made=new Model(this.loro,{id:this.id,peer:modest(),doc:doc.forkAt(doc.vvToFrontiers(new this.loro.VersionVector(then)))});
+      for(const {base,intent,update,counter} of made.set(target,{[cell]:now.value})) {
+        this.show(this.model.take(update));
+        rows.push({op:{peer:made.peer,counter,base,intent,update},gone:[one],mends:writes});
       }
     }
     if(!rows.length) return;
@@ -1378,7 +1423,7 @@ export class Session {
     if(this.owes(item)) {
       this.owed.push(item);
       await this.noteConfirmed(item).catch(()=>{});
-    } else await (item.over?this.revise(item,()=>undefined,{arrived:true,heard:this.learns(item)}):this.drop({...item,...item.op && {arrived:true}})).catch(()=>{});
+    } else await (item.over || item.gone?this.revise(item,()=>undefined,{arrived:true,heard:this.learns(item)}):this.drop({...item,...item.op && {arrived:true}})).catch(()=>{});
     if(this.frozen) return;
     try { if(item.op) this.mend(item); } catch { return this.sealConflict("need_base"); }
     this.flush();

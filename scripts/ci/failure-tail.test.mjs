@@ -133,8 +133,10 @@ test("only positions in the suite itself say where it stopped", async () => {
     assert.equal(await row(frames([], spoof, head)), begin + "\n");
   }
   // Another message than the stack begins with leaves open where that one ends. Nor do frames go on after other words.
-  for (const error of [{ ...frames([own(8, 4)], spoof), message }, { ...frames([own(8, 4)], spoof), message: "CANARY" }, { stack: frames([own(8, 4)], spoof).stack }])
+  for (const error of [{ ...frames([own(8, 4)], spoof), message: message + " CANARY" }, { ...frames([own(8, 4)], spoof), message: message.slice(0, -1) }, { ...frames([own(8, 4)], spoof), message: "CANARY" }, { stack: frames([own(8, 4)], spoof).stack }])
     assert.equal(await row(error), begin + "\n");
+  // If a message was cut right before such lines, nothing tells them from frames. All that gets out is numbers.
+  assert.match(await row({ ...frames([own(8, 4)], spoof), message }), /^FAIL case #3 live-panel\.spec\.ts:1:2 error at \d+:\d+( \d+:\d+){0,3}\n$/);
   const inner = frames([own(8, 4)]);
   assert.equal(await row({ ...inner, stack: inner.stack + "\n<inner error>\n    at " + own(9, 1) }), begin + " error at 8:4\n");
   // Another file with the same name is not the suite.
