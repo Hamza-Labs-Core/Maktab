@@ -48,7 +48,7 @@ diagnose() {
 }
 diagnostics() {
   diagnose server maktab-login "listening on port" "did not start" "is missing" "is invalid" \
-    "could not start" "could not listen" "stopped on an error" "panicked at"
+    "could not start" "log initialization failed" "could not listen" "stopped on an error" "panicked at"
   diagnose issuer maktab-login-issuer "Error: Set ISSUER_" SyntaxError EACCES EADDRINUSE ENOENT \
     ERR_MODULE_NOT_FOUND ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX
   local service
@@ -69,6 +69,9 @@ trap finish EXIT
 
 mkdir "$CERTS"
 chmod 755 "$work" "$CERTS"
+# What the server logged is only copied here, and goes with the rest.
+private="$work/private"
+mkdir -m 700 "$private"
 (
   cd "$CERTS"
   curve=(-newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes)
@@ -147,29 +150,43 @@ refused MAKTAB_OIDC_CLIENT_ID "$other_client"
 refused MAKTAB_LIVE_ORIGIN "https://$other.maktab.qa.hamzalabs.dev"
 passed "the client or the origin of another region stops the start"
 
-docker run -d --name maktab-login "${settings[@]}" -p 127.0.0.1:8080:8080 "$image" >/dev/null
+# Its structured log is in memory of this one container, which only the server's account can read,
+# and which is gone with the container.
+logs=(--tmpfs "/logs:rw,noexec,nosuid,nodev,size=8m,mode=0700,uid=65532,gid=65532" -e MAKTAB_LOG_DIR=/logs)
+docker run -d --name maktab-login "${settings[@]}" "${logs[@]}" -p 127.0.0.1:8080:8080 "$image" >/dev/null
 curl -fsS --retry 20 --retry-delay 1 --retry-all-errors "$base/livez" >/dev/null
 curl -fsS --max-time 30 "$base/readyz" >/dev/null || fail "not ready"
+[ "$(docker exec maktab-login stat -c '%a %u:%g' /logs)" = "700 65532:65532" ] || fail "the structured log is not private"
 
-# elsewhere <curl arguments...>: refused, without a way to the issuer and without a cookie.
+# elsewhere <name to print> <curl arguments...>: refused, without a way to the issuer and without
+# a cookie.
 elsewhere() {
-  local got
+  local name="$1" got
+  shift
   got="$(curl -sS -i -o "$work/out" -w '%{http_code}' --max-time 30 \
-    -H "host: $other.maktab.qa.hamzalabs.dev" "$@")" || fail "no answer: $*"
-  [ "$got" = 403 ] || fail "answers another region with $got: $*"
-  ! grep -qiE '^(location|set-cookie):' "$work/out" || fail "begins something for another region: $*"
+    -H "host: $other.maktab.qa.hamzalabs.dev" "$@")" || fail "no answer to a $name"
+  [ "$got" = 403 ] || fail "answers a $name of another region with $got"
+  ! grep -qiE '^(location|set-cookie):' "$work/out" || fail "begins something with a $name of another region"
 }
-elsewhere "$base/v1/live/login"
-elsewhere "$base/v1/live/callback?code=a&state=b"
-elsewhere -X POST -H "origin: https://$other.maktab.qa.hamzalabs.dev" "$base/v1/live/logout"
-elsewhere -X POST -H "origin: https://$other.maktab.qa.hamzalabs.dev" "$base/v1/live/signout"
+elsewhere sign-in "$base/v1/live/login"
+elsewhere callback "$base/v1/live/callback?code=a&state=b"
+elsewhere sign-out -X POST -H "origin: https://$other.maktab.qa.hamzalabs.dev" "$base/v1/live/logout"
+elsewhere "sign-out of one session" -X POST -H "origin: https://$other.maktab.qa.hamzalabs.dev" "$base/v1/live/signout"
 passed "nobody signs in or out under the host of another region"
 
 MAKTAB_TEST_CERTS="$CERTS" node --test --test-timeout=300000 --experimental-strip-types "$here/login.ts"
 
-docker logs maktab-login > "$work/log" 2>&1
-for pattern in canary '[?&](code|state)=' cookie eyJ; do
-  ! grep -qiE -- "$pattern" "$work/log" || fail "the log has something of a request, which matches $pattern"
+docker logs maktab-login > "$private/console" 2>&1
+docker exec maktab-login sh -c 'cat /logs/maktab.*.json' > "$private/structured" 2>/dev/null ||
+  fail "could not read the structured log"
+for log in console structured; do
+  [ -s "$private/$log" ] || fail "the $log log is empty"
+  for pattern in canary '[?&](code|state)=' cookie eyJ; do
+    ! grep -qiE -- "$pattern" "$private/$log" ||
+      fail "the $log log has something of a request, which matches $pattern"
+  done
+  for key in MAKTAB_OIDC_CLIENT_SECRET MAKTAB_SESSION_KEY MAKTAB_LIVE_KEY; do
+    ! grep -qF -- "${!key}" "$private/$log" || fail "the $log log has the value of $key"
+  done
 done
-! grep -qF -- "$MAKTAB_OIDC_CLIENT_SECRET" "$work/log" || fail "the log has the client's secret"
-passed "people sign in, edit and sign out in the region, and the log has nothing of it"
+passed "people sign in, edit and sign out in the region, and neither log has anything of them"
