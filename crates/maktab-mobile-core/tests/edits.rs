@@ -2,6 +2,8 @@
 
 mod support;
 
+use jadawel_core::write::write_xlsx;
+use jadawel_core::{parse_bytes, Cell, CellValue, SecurityLimits, Sheet, SourceFormat, Workbook};
 use maktab_mobile::ink::{InkFitter, InkSample, InkStroke};
 use maktab_mobile::runtime::{check_text_boundary, text_change};
 use maktab_mobile::session::{EditRequest, MobileEvent};
@@ -170,6 +172,139 @@ fn a_cell_takes_numbers_formulas_and_arabic() {
     let session = host.sample(EngineKind::Jadawel, true);
     let restored = session.edit_block(cell(202, 1)).unwrap();
     assert_eq!(restored.text, "=B201+B202");
+}
+
+const ARABIC_FORMULA: &str = "\"مجموع\"&\" الربع\"";
+
+/// `A1` and `A2` hide their formulas once the sheet is protected, `A3` does not. `A4` is a value.
+fn hidden_formulas(protected: bool, rtl: bool) -> Vec<u8> {
+    let mut workbook = Workbook::new("W", SourceFormat::Xlsx);
+    let mut style = workbook.styles[0].clone();
+    style.hidden_formula = true;
+    let hidden = workbook.add_style(style);
+    let mut sheet = Sheet::new("S");
+    sheet.protected = protected;
+    sheet.right_to_left = rtl;
+    let number = CellValue::Number(10.0);
+    for (row, value, formula, style_id) in [
+        (0, number.clone(), Some("5*2"), hidden),
+        (
+            1,
+            CellValue::Text("مجموع الربع".into()),
+            Some(ARABIC_FORMULA),
+            hidden,
+        ),
+        (2, number, Some("5*2"), 0),
+        (3, CellValue::Number(7.0), None, hidden),
+    ] {
+        sheet.set_cell(
+            row,
+            0,
+            Cell {
+                value,
+                formula: formula.map(Into::into),
+                style_id,
+                ..Default::default()
+            },
+        );
+    }
+    workbook.sheets.push(sheet);
+    write_xlsx(&workbook).unwrap()
+}
+
+#[test]
+fn a_protected_sheet_gives_the_result_of_a_hidden_formula_and_never_its_text() {
+    let host = Host::new(true);
+    for rtl in [false, true] {
+        let staged = host.stage(&hidden_formulas(true, rtl));
+        let session = host.open_staged(&staged).unwrap();
+        settled(&session);
+        let shown = [
+            ("10", false),
+            ("مجموع الربع", true),
+            ("=5*2", false),
+            ("7", false),
+        ];
+        // The list and each cell alone say the same.
+        let blocks = session.edit_blocks(0, 50).unwrap();
+        assert_eq!(blocks.len(), shown.len());
+        for (row, (block, (text, to_left))) in blocks.iter().zip(shown).enumerate() {
+            let target = EditTarget::Cell {
+                sheet: 0,
+                row: row as u32,
+                col: 0,
+            };
+            assert_eq!(block.target, target);
+            assert_eq!((block.text.as_str(), block.rtl), (text, to_left));
+            assert_eq!(&session.edit_block(target).unwrap(), block);
+        }
+
+        // Neither the result that is shown nor anything else takes the place of a formula.
+        for block in &blocks {
+            let all = length(&block.text);
+            for (start, text) in [(0, ""), (0, "42"), (all, "0")] {
+                assert_eq!(
+                    session
+                        .apply_edit(replace(block, 0, start, all, text))
+                        .unwrap_err(),
+                    MobileError::Unsupported
+                );
+            }
+            // Typing what is there already changes nothing.
+            let same = session
+                .apply_edit(replace(block, 0, 0, all, &block.text))
+                .unwrap();
+            assert_eq!((same.revision, &same.block), (0, block));
+        }
+        assert_eq!(session.edit_blocks(0, 50).unwrap(), blocks);
+        assert!(session
+            .save_report()
+            .unwrap()
+            .is_none_or(|report| report.outbox == 0));
+
+        // The exported copy still has the formulas, and still hides them.
+        let copy = session.export_document().unwrap();
+        let book = parse_bytes(
+            &host.staged(&copy.id),
+            Some("copy.xlsx"),
+            &SecurityLimits::default(),
+        )
+        .unwrap();
+        let sheet = &book.sheets[0];
+        assert!(sheet.protected);
+        assert_eq!(sheet.right_to_left, rtl);
+        for (row, formula, hides) in [
+            (0, "5*2", true),
+            (1, ARABIC_FORMULA, true),
+            (2, "5*2", false),
+        ] {
+            let cell = sheet.get_cell(row, 0).unwrap();
+            assert_eq!(cell.formula.as_deref(), Some(formula));
+            assert_eq!(sheet.hides_formula(&book, cell), hides);
+        }
+        session.close();
+        drop(session);
+        let reopened = host.open_staged(&copy.id).unwrap();
+        assert_eq!(reopened.edit_blocks(0, 50).unwrap(), blocks);
+    }
+}
+
+#[test]
+fn a_formula_that_would_be_hidden_is_edited_while_nothing_protects_the_sheet() {
+    let host = Host::new(true);
+    let staged = host.stage(&hidden_formulas(false, true));
+    let session = host.open_staged(&staged).unwrap();
+    settled(&session);
+    let blocks = session.edit_blocks(0, 50).unwrap();
+    let texts: Vec<&str> = blocks.iter().map(|block| block.text.as_str()).collect();
+    let arabic = format!("={ARABIC_FORMULA}");
+    assert_eq!(texts, ["=5*2", &arabic, "=5*2", "7"]);
+    let receipt = session
+        .apply_edit(replace(&blocks[0], 0, 0, length("=5*2"), "=20/2"))
+        .unwrap();
+    assert_eq!(receipt.block.text, "=20/2");
+    assert_eq!(session.edit_block(blocks[0].target).unwrap().text, "=20/2");
+    assert_eq!(session.edit_blocks(1, 50).unwrap(), blocks[1..]);
 }
 
 #[test]

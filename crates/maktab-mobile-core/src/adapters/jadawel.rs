@@ -138,6 +138,9 @@ impl JadawelEngine {
         Ok(GridLayout::for_sheet(&loose))
     }
 
+    /// A cell with what is typed to get it. A formula that its protected sheet hides gives its
+    /// result instead, as the sheet shows it: nobody can type in such a sheet, so the result
+    /// never takes the place of the formula.
     fn cell(&self, surface: u32, row: u32, col: u32) -> Option<EditBlock> {
         let index = *self.sheets.get(surface as usize)?;
         let workbook = self.session.workbook();
@@ -147,7 +150,13 @@ impl JadawelEngine {
         }
         let text = sheet
             .get_cell(row, col)
-            .map(|cell| workbook.input_text(cell))
+            .map(|cell| {
+                if sheet.hides_formula(workbook, cell) {
+                    workbook.format_cell_value(&cell.value, cell.style_id)
+                } else {
+                    workbook.input_text(cell)
+                }
+            })
             .unwrap_or_default();
         let number = sheet
             .get_cell(row, col)
