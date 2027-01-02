@@ -504,6 +504,11 @@ pub struct Clash {
     pub key: String,
     /// What the later change wanted to write.
     pub mine: Option<String>,
+    /// Both have writers from before [`MIN_MINTED_PEER_ID`], or one of them corrects a cell. At the
+    /// same Lamport time nothing but those numbers decides between them.
+    ///
+    /// [`MIN_MINTED_PEER_ID`]: crate::identity::MIN_MINTED_PEER_ID
+    pub modest: bool,
 }
 
 /// The last write of each attribute in a change.
@@ -547,15 +552,19 @@ pub fn clashes(
                 continue;
             }
             let writers = written.entry((target, key.clone())).or_default();
-            let unseen = writers
+            let unseen: Vec<u64> = writers
                 .iter()
-                .any(|(peer, clock)| seen.get(peer).copied().unwrap_or(0) < *clock);
-            if unseen && row.rev > since {
+                .filter(|&(peer, clock)| seen.get(peer).copied().unwrap_or(0) < *clock)
+                .map(|(peer, _)| *peer)
+                .collect();
+            if !unseen.is_empty() && row.rev > since {
+                let low = |peer: &u64| *peer < crate::identity::MIN_MINTED_PEER_ID;
                 found.push(Clash {
                     rev: row.rev,
                     target,
                     key,
                     mine,
+                    modest: unseen.iter().any(low) && ends.iter().all(|(peer, _)| low(peer)),
                 });
             }
             writers.extend(ends.iter().copied());

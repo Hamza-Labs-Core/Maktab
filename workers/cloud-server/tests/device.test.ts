@@ -42,7 +42,8 @@ async function underway(t:any,others=[B]) {
     dismiss:()=>second.dismiss(newest.again),
     /** That tab ends, and what it has sent is still on its way. */
     shut(){ end.close=()=>{}; first.stop(); },
-    deliver(){ for(const data of held.splice(0)) send(data); }};
+    /** From here on the network holds nothing of it any more. */
+    deliver(){ end.send=send; for(const data of held.splice(0)) send(data); }};
 }
 /** A tab that gets everything of the room, and of which the room hears nothing after its HELLO. */
 const unheard=(net:any,journal:any)=>net.join("bob",{journal,open:(path:string,protocol:string)=>{
@@ -158,14 +159,68 @@ test("a device that cannot note that the room has an edit does not stop the docu
   deliver();
   await net.settle(()=>calm(first) && net.store.row.rev===2);
   assert.deepEqual([first.frozen,first.branch??null],[false,null]);
-  first.edit((m:any)=>m.set(target,{"c:9:0":"on"}));
+  const unnoted=async(tab:any)=>(await tab.journal.list()).filter(({value}:any)=>!value.arrived).length;
+  assert.equal(await unnoted(first),1);
   store.full=false;
+  first.edit((m:any)=>m.set(target,{"c:9:0":"on"}));
   await net.settle(()=>calm(first) && net.store.row.rev===3);
+  assert.equal(await unnoted(first),1);
   first.stop();
   const next=net.join("bob",{journal:await visit(net)});
   await net.settle(()=>calm(next));
-  assert.deepEqual([net.store.row.rev,(await next.journal.list()).filter(({value}:any)=>!value.arrived).length],[3,0]);
+  assert.deepEqual([net.store.row.rev,await unnoted(next)],[3,0]);
   assert.deepEqual(await stands(net,target,A,B,"c:9:0"),["=2","=2","on"]);
+});
+
+for(const again of [true,false]) test("what was dismissed is put right although the journal could not be read when the room had it, "+(again?"with the next try":"with the next visit"),async t=>{
+  const {net,store,first,second,target,newest,dismiss,deliver}=await underway(t);
+  await dismiss();
+  second.stop();
+  const real=first.journal.exchange;
+  let failed=0;
+  // It is not even asked what is to become of it.
+  first.journal.exchange=async(turn:any)=>{ if(!again || !failed){ failed++; throw Error("closed"); } return real(turn); };
+  deliver();
+  await net.settle(()=>again?calm(first) && net.store.row.rev===3:first.status==="conflict");
+  assert.equal(failed,again?1:3);
+  let last=first;
+  if(!again) {
+    // Nobody here says that the edit is done with. So it is known what is missing.
+    assert.deepEqual([net.store.row.rev,first.reason],[2,"journal"]);
+    first.journal.exchange=real;
+    await first.newer(newest.id);
+    const rows=(await first.journal.list()).filter(({value}:any)=>!value.arrived);
+    assert.deepEqual(rows.map(({value}:any)=>value.gone),[[JSON.stringify([target,A])]]);
+    last=net.join("bob",{journal:await visit(net)});
+    await net.settle(()=>calm(last) && net.store.row.rev===3);
+  } else await first.newer(newest.id);
+  assert.deepEqual([last.view.get(target).attrs[A],await stands(net,target,A,B)],["=1",["=1","=2"]]);
+  last.stop();
+  const next=net.join("bob",{journal:await visit(net)});
+  await net.settle(()=>calm(next));
+  assert.deepEqual([net.store.row.rev,await stands(net,target,A,B)],[3,["=1","=2"]]);
+  await t.waitFor(()=>assert.equal(store.notes.filter(({late})=>late).length,0));
+});
+
+test("two cells that are put right at once never get the same writer, whatever the dice say",async t=>{
+  fresh();
+  const net:any=await Net.create("jadawel",[{ref:"s1",kind:"sheet",attrs:{name:"Sales"}}]);
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const tab=net.join("bob",{journal:await visit(net)});
+  await net.settle(()=>calm(tab));
+  const target=at(tab,"s1").id, [op]=tab.edit((m:any)=>m.set(target,{[A]:"=2",[B]:"=2"})), own=tab.span({...op,peer:tab.model.peer});
+  await net.settle(()=>calm(tab) && net.store.row.rev===1);
+  const about={base:op.base.vector,gone:[A,B].map(cell=>JSON.stringify([target,cell]))}, real=crypto.getRandomValues.bind(crypto);
+  const throws=(...dice:bigint[])=>t.mock.method(crypto,"getRandomValues",(into:any)=>{ if(!dice.length || !(into instanceof BigUint64Array)) return real(into as any); into[0]=dice.shift()!; return into; });
+  const mocked=throws(5n,5n,6n), {rows}=tab.corrections(own,about,tab.taken([],new Map()));
+  mocked.mock.restore();
+  assert.deepEqual(rows.map(({op}:any)=>op.peer),[5,6]);
+  // Nor one that another tab has written into the journal, or that is only in a note there.
+  const journal=rows.map((value:any,key:number)=>({key,value})), notes=new Map([["one",{from:[7,0,1],into:[8,0,1]}]]);
+  const other=throws(5n,6n,7n,8n,9n,9n,10n), more=tab.corrections(own,about,tab.taken(journal,notes)).rows;
+  other.mock.restore();
+  assert.deepEqual(more.map(({op}:any)=>op.peer),[9,10]);
 });
 
 test("if the device cannot note what is left of an edit, the copy has all of it and says what was dismissed",async t=>{

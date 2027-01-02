@@ -414,6 +414,44 @@ fn a_viewer_brings_nothing_back() {
 }
 
 #[test]
+fn an_emptied_cell_of_an_older_writer_is_reported_if_it_lost() {
+    for cleared_first in [true, false] {
+        let mut room = room();
+        let mut alice = Writer::join(&mut room, 11, 101);
+        let mut bob = Writer::join(&mut room, 12, 102);
+        let table = alice.write(node(TABLE, 0, "table"));
+        alice.send(&mut room, &table);
+        let one = alice.write(cell("c:0:0", "=2"));
+        let known = alice.send(&mut room, &one);
+        for batch in [&table, &one] {
+            bob.engine.import(&batch.raw).unwrap();
+        }
+
+        // At the same time, and the higher number stands.
+        let emptied = alice.write(Intent::SetAttr {
+            id: TABLE,
+            key: "c:0:0".to_owned(),
+            value: None,
+        });
+        let other = bob.write(cell("c:0:0", "=1"));
+        let rev = if cleared_first {
+            alice.send(&mut room, &emptied);
+            bob.send(&mut room, &other)
+        } else {
+            bob.send(&mut room, &other);
+            alice.send(&mut room, &emptied)
+        };
+        let doc = room.project().unwrap();
+        assert_eq!(value(&doc, "c:0:0"), Some("=1"));
+        let found = room.cell_conflicts(known, cells).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!((found[0].rev, found[0].lost.as_str()), (rev, ""));
+        assert_eq!(found[0].kept.as_deref(), Some("=1"));
+        assert_eq!(found[0].won, cleared_first);
+    }
+}
+
+#[test]
 fn only_cells_written_without_knowing_of_each_other_are_reported() {
     let mut room = room();
     let mut alice = Writer::join(&mut room, 11, 101);

@@ -541,19 +541,54 @@ test("an edit over an undoing stays in the journal until that is settled, also t
   assert.deepEqual([b.claims.size,b.owed.length],[0,0]);
 });
 
+for(const first of ["alice","bob"]) test("a cell that an older page emptied can be emptied again if only its number lost, and "+first+" was faster",async t=>{
+  const net=await open("jadawel"), cell="c:0:0", bytes=net.store.blobs.get(0);
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const old=(peer:number):any=>new Model(loro,{id:net.id,peer,bytes}), target=at({view:old(2)},"s1").id;
+  // What such a page has left in the journal still goes out under the number that it had.
+  const left:Record<string,[number,string|null]>={alice:[200,"=9"],bob:[100,null]}, tabs:any[]=[];
+  for(const who of [first,first==="alice"?"bob":"alice"]) {
+    const journal=new MemoryJournal(), [number,value]=left[who], [{peer,counter,base,intent,update}]=old(number).set(target,{[cell]:value});
+    await journal.add({op:{peer,counter,base,intent,update}});
+    const tab=net.join(who,{journal});
+    tabs.push(tab);
+    await net.settle(()=>net.store.row.rev===tabs.length && tabs.every(one=>one.status==="saved" && one.rev===tabs.length));
+  }
+  const now=()=>tabs.map(tab=>tab.view.get(target).attrs[cell]);
+  assert.deepEqual(now(),["=9","=9"]);
+  net.wake();
+  const [entry,...more]=await tabs[0].cellConflicts();
+  assert.deepEqual([entry.cell,entry.lost,entry.kept,entry.replaced,more.length],[cell,"","=9",false,0]);
+  await tabs[0].settle(entry,true);
+  await net.settle(()=>tabs.every(tab=>tab.status==="saved" && tab.rev===3));
+  assert.deepEqual([now(),await tabs[1].cellConflicts()],[[undefined,undefined],[]]);
+  // That is settled, also when the cell changes again.
+  tabs[1].edit((m:any)=>m.set(target,{[cell]:"5"}));
+  await net.settle(()=>tabs.every(tab=>tab.status==="saved" && tab.rev===4));
+  assert.deepEqual([now(),await tabs[0].cellConflicts()],[["5","5"],[]]);
+});
+
 for(const how of ["an answer got lost","the journal could not note the answer"]) test("the last value written over an undoing counts, also when "+how,async t=>{
   const net=await open("nosos");
   t.after(()=>net.close());
   net.grant("bob","editor");
   const journal=new MemoryJournal(), first=net.join("bob",{journal}), older=claimed(null), newer={...claimed("=1+1",older.id),undo:older.undo};
   await net.settle();
-  const change=journal.change.bind(journal);
-  if(how.startsWith("the journal")) journal.change=async(key,value)=>{ if(key===1) throw Error("full"); return change(key,value); };
+  const exchange=journal.exchange.bind(journal);
+  let lost=0;
+  // It is noted in one step with all that follows from it. So none of that is written either.
+  if(how.startsWith("the journal")) journal.exchange=turn=>exchange(async(rows,notes)=>{
+    const changes=await turn(rows,notes);
+    if(changes.some(({key,value})=>key===1 && value?.arrived)) { lost++; throw Error("full"); }
+    return changes;
+  });
   for(const [text,claim] of [["Emptied",older],["Written again",newer]] as [string,any][])
     for(const op of first.edit((m:any)=>m.edit(at(first,"p1").id,text))) op.over=[claim];
   await net.settle(()=>first.status==="local" && !first.outbox.length && net.store.row.rev===2);
-  journal.change=change;
+  journal.exchange=exchange;
   first.stop();
+  assert.equal(lost,how.startsWith("the journal")?1:0);
   if(how.startsWith("an answer")) { const {arrived:_,...row}=journal.entries.get(1); journal.entries.set(1,row); }
   assert.deepEqual([...journal.entries].map(([key,{arrived}])=>[key,!!arrived]),[[1,false],[2,true]]);
 
