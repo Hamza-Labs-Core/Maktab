@@ -135,6 +135,18 @@ function local(db,room,name,key) {
 const identity=item=>item.op?.op_id??item.note?.id;
 const indexName=room=>"maktab-live-index-"+room;
 const options={credentials:"same-origin",cache:"no-store",redirect:"error"};
+// Whose rows a tab left behind, as a digest. Another account that is refused must not purge them.
+const ownerName=room=>"maktab-live-owner-"+room;
+const ownerMark=(room,subject)=>digest(encoder.encode(JSON.stringify([room,subject])));
+export async function own(room,subject) {
+  try {
+    if(subject) sessionStorage.setItem(ownerName(room),await ownerMark(room,subject));
+    else sessionStorage.removeItem(ownerName(room));
+  } catch { /* Without the mark the rows stay, encrypted. */ }
+}
+export async function owns(room,subject) {
+  try { return sessionStorage.getItem(ownerName(room))===await ownerMark(room,subject); } catch { return false; }
+}
 
 // A v3 tab may still hold its old seed. Re-encrypt matching rows before
 // retiring the seed. An unbound or different writer's row is never replayed.
@@ -162,7 +174,7 @@ async function migrate(room,actor,store) {
 /** One authenticated account on one device. Neither input alone opens a draft. */
 export async function provision(room,actor,current) {
   const path="/v1/live/"+room+"/recovery";
-  const response=await fetch(path+"/key",{...options,method:"POST"});
+  const response=await fetch(path+"/key",{...options,method:"POST",signal:AbortSignal.timeout(20000)});
   if(!response.ok) throw Error(String(response.status));
   const envelope=await response.json();
   if(envelope.actor!==actor) throw Error("403");

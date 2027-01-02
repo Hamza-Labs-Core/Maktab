@@ -5,7 +5,7 @@ import { strict as assert } from "node:assert";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { chromium, firefox, webkit } from "playwright";
-import type { Browser, Page } from "playwright";
+import type { Browser, Page, Route } from "playwright";
 import { host, release } from "./live-host.ts";
 import { follow } from "../../crates/maktab-web/js/live-audit.mjs";
 
@@ -87,6 +87,19 @@ async function setup(t:any,browser:Browser) {
   };
   return {server,person,share,well};
 }
+/** The next sign-out request of a page stays unanswered until the test answers it. */
+async function holdLogout(page:Page) {
+  // The page gives up after a while. Here only the test decides when.
+  await page.evaluate(()=>{ AbortSignal.timeout=()=>new AbortController().signal; });
+  let arrived:(route:Route)=>void=()=>{};
+  const held=new Promise<Route>(resolve=>{ arrived=resolve; });
+  await page.route("**/v1/live/logout",route=>arrived(route),{times:1});
+  return {route:held};
+}
+const rooms=(page:Page,mode:string,state:"held"|"pending",count:number)=>page.waitForFunction(async([mode,state,count])=>
+  (await navigator.locks.query())[state as "held"]!.filter(lock=>lock.name==="live-room" && lock.mode===mode).length===count,[mode,state,count] as const);
+/** Whether the browser would ask before this page is closed. */
+const warns=(page:Page)=>page.evaluate(()=>!window.dispatchEvent(new Event("beforeunload",{cancelable:true})));
 const button=(page:Page,name:string)=>page.locator("dialog").getByRole("button",{name,exact:true});
 const uploadRequest=(page:Page)=>page.waitForRequest(req=>new URL(req.url()).pathname==="/v1/live" && req.method()==="POST");
 
@@ -705,12 +718,13 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     assert.equal(asked,0);
 
     // Refused by the server: still signed in, and back in the room.
-    await alice.route(path,route=>route.fulfill({status:503,json:{error:"unavailable"}}),{times:1});
+    await alice.route(path,route=>route.fulfill({status:403,json:{error:"denied"}}),{times:1});
     await out.focus();
     await alice.keyboard.press("Enter");
     await said("You may still be signed in.","ربما لا تزال مسجّل الدخول.");
     assert.equal(asked,1);
     await saved(alice);
+    assert.ok(await out.evaluate(el=>el===document.activeElement));
     await fields(alice).first().fill("written after the refusal");
     assert.equal((await same(server,id,[alice,bob]))[0],"written after the refusal");
 
@@ -741,6 +755,255 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await signin.waitFor();
     assert.equal(asked,2);
     await well(alice,bob);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("a document that is opened during a sign-out waits for its end, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("nosos",fixture("Loom Yard.docx"));
+    await first.close();
+    const alice=await person("alice",lang,"nosos","#live/"+id), out=button(alice,ar?"تسجيل الخروج":"Sign out");
+    await saved(alice);
+    const said=(page:Page,en:string,arabic:string)=>page.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const beside=async()=>{
+      const page=await alice.context().newPage(), asked:string[]=[];
+      page.setDefaultTimeout(15000);
+      page.on("request",req=>{ const {pathname}=new URL(req.url()); if(pathname.startsWith("/v1/")) asked.push(pathname); });
+      await page.goto(server.origin+"/"+lang+"/nosos#live/"+id);
+      await said(page,"Another tab is signing out. Waiting for it…","في الانتظار…");
+      await rooms(page,"shared","pending",1);
+      assert.deepEqual(asked,[],"nothing is asked before the sign-out is over");
+      assert.equal(await fields(page).count(),0);
+      return page;
+    };
+
+    // The server refuses: both go on, and what they write is stored.
+    let held=await holdLogout(alice);
+    await out.click();
+    await rooms(alice,"exclusive","held",1);
+    const second=await beside();
+    await (await held.route).fulfill({status:403,json:{error:"denied"}});
+    await said(alice,"You may still be signed in.","ربما لا تزال مسجّل الدخول.");
+    await Promise.all([saved(alice),saved(second)]);
+    await fields(second).first().fill("written beside");
+    assert.equal((await same(server,id,[alice,second]))[0],"written beside");
+    await out.click();
+    await said(alice,"open in another tab","علامة تبويب أخرى");
+    await second.close();
+    await rooms(alice,"shared","held",1);
+
+    // The server agrees: whoever waited never had anything to write in.
+    held=await holdLogout(alice);
+    await out.click();
+    await rooms(alice,"exclusive","held",1);
+    const third=await beside();
+    await (await held.route).continue();
+    await said(alice,"You are signed out of Maktab","سُجّل خروجك من مكتب");
+    await said(third,"You have no access to this document.","لا تملك صلاحية الوصول");
+    await third.locator('dialog a[href="/v1/live/login"]').waitFor();
+    assert.equal(await fields(third).count(),0);
+    assert.deepEqual(await kept(third),[]);
+    assert.equal(server.stored(id).list().find((n:any)=>n.kind==="paragraph").text,"written beside");
+    await well(alice,third);
+  });
+
+  await t.test("signing out waits for a document that another tab has begun to open",{timeout:60000},async t=>{
+    const {server,share,well}=await setup(t,browser);
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    const second=await alice.context().newPage(), out=button(alice,"Sign out");
+    let asked=0, arrived:(route:Route)=>void=()=>{};
+    const held=new Promise<Route>(resolve=>{ arrived=resolve; });
+    alice.on("request",req=>{ if(req.url().endsWith("/v1/live/logout")) asked++; });
+    await second.route("**/v1/live/*/room",route=>arrived(route),{times:1});
+    await second.goto(server.origin+"/en/nosos#live/"+id);
+    const room=await held;
+    await out.click();
+    await alice.locator(".live-message").filter({hasText:"open in another tab"}).waitFor();
+    assert.equal(asked,0);
+    await room.continue();
+    await saved(second);
+    await fields(second).first().fill("opened in time");
+    assert.equal((await same(server,id,[alice,second]))[0],"opened in time");
+    assert.equal(asked,0);
+    await well(alice,second);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("edits survive a sign-out that takes effect after its answer was lost, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("nosos",fixture("Loom Yard.docx"));
+    await first.close();
+    const alice=await person("alice",lang,"nosos","#live/"+id), late=ar?"كُتب بعد الخروج المتأخر":"written after the late sign-out";
+    await saved(alice);
+    const said=(en:string,arabic:string)=>alice.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const stored=()=>server.stored(id).list().find((n:any)=>n.kind==="paragraph").text;
+    const before=stored();
+    let asked=0;
+    await alice.route("**/v1/live/logout",route=>{ asked++; return route.abort(); });
+    await button(alice,ar?"تسجيل الخروج":"Sign out").click();
+    await said("The server has not confirmed the sign-out. Editing is paused here","لم يؤكد الخادم تسجيل الخروج. التحرير متوقف هنا");
+    assert.equal(asked,2);
+    assert.equal(await fields(alice).first().getAttribute("readonly"),"");
+    await button(alice,ar?"إعادة محاولة تسجيل الخروج":"Try to sign out again").waitFor();
+    await button(alice,ar?"فتح المستند من جديد":"Open the document again").click();
+    await saved(alice);
+
+    // Only now one of the lost requests arrives. The room refuses the next edit.
+    server.signOut("alice");
+    await fields(alice).first().fill(late);
+    await said("You are signed out.","سُجّل خروجك.");
+    await said("Your unsent edits are kept on this device","محفوظة على هذا الجهاز");
+    const rows=await kept(alice);
+    assert.ok(rows.length>0);
+    assert.ok(!rows.join().includes(late));
+    assert.equal(stored(),before);
+    assert.equal((await texts(alice))[0],late);
+    assert.equal(await warns(alice),false);
+    await button(alice,ar?"فتح المستند من جديد":"Open the document again").click();
+    await said("Sign in, then try again.","سجّل الدخول ثم أعد المحاولة.");
+    assert.equal((await kept(alice)).length,rows.length);
+
+    // Somebody else at the same device is refused. That is no reason to delete the edits of Alice.
+    await alice.context().addCookies([{name:"who",value:"carol",url:server.origin}]);
+    await alice.reload();
+    await said("You have no access to this document.","لا تملك صلاحية الوصول");
+    assert.equal((await kept(alice)).length,rows.length);
+
+    server.signIn("alice");
+    await alice.context().addCookies([{name:"who",value:"alice",url:server.origin}]);
+    await button(alice,ar?"إعادة المحاولة":"Try again").click();
+    assert.equal((await same(server,id,[alice]))[0],late);
+    await t.waitFor(async()=>assert.deepEqual(await kept(alice),[]));
+    await well(alice);
+  });
+
+  for(const how of ["missing","rejected"]) await t.test("nobody signs out when the locks between tabs are "+how,{timeout:60000},async t=>{
+    const {server,share,well}=await setup(t,browser);
+    const {page,id}=await share("nosos",fixture("Loom Yard.docx"));
+    await page.addInitScript(how=>{
+      if(how==="missing") return void Object.defineProperty(Navigator.prototype,"locks",{configurable:true,value:undefined});
+      LockManager.prototype.request=LockManager.prototype.query=()=>Promise.reject(new DOMException("refused","SecurityError"));
+    },how);
+    let asked=0;
+    page.on("request",req=>{ if(req.url().endsWith("/v1/live/logout")) asked++; });
+    await page.reload();
+    await saved(page);
+    await button(page,"Sign out").click();
+    await page.locator(".live-message").filter({hasText:"You are still signed in. Update the browser, then sign out."}).waitFor();
+    assert.equal(asked,0);
+    await fields(page).first().fill("still open");
+    assert.equal((await same(server,id,[page]))[0],"still open");
+    await well(page);
+  });
+
+  await t.test("comments that only this tab has are sent, saved or discarded before signing out",{timeout:90000},async t=>{
+    const {server,person,share,well}=await setup(t,browser);
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    server.grant(id,"dave","commenter");
+    const dave=await person("dave","en","nosos","#live/"+id), out=button(dave,"Sign out"), message=dave.locator(".live-message");
+    await same(server,id,[alice,dave]);
+    await allowDownloads(dave);
+    const comment=dave.getByPlaceholder("Comment on the selection"), card=dave.getByRole("region",{name:"Unsent edits found"});
+    const select=(nth:number,end:number)=>fields(dave).nth(nth).evaluate((area:HTMLTextAreaElement,end)=>{ area.focus(); area.setSelectionRange(0,end); area.dispatchEvent(new Event("select")); },end);
+    const queue=async(text:string)=>{
+      server.offline("dave");
+      await dave.locator('output[data-state="offline"]').waitFor();
+      await select(1,4);
+      await comment.fill(text);
+      await button(dave,"Comment").click();
+      await dave.waitForFunction(()=>!(document.querySelector('[placeholder="Comment on the selection"]') as HTMLInputElement).value);
+    };
+
+    await queue("queued words");
+    assert.equal(await warns(dave),true);
+    await out.click();
+    await message.filter({hasText:"not fully saved yet"}).waitFor();
+    await button(dave,"Save a copy or discard them").click();
+    await card.getByText("These edits are only in this tab.").waitFor();
+    assert.equal(await warns(dave),true);
+    const [download]=await Promise.all([dave.waitForEvent("download"),card.getByRole("button",{name:"Save a separate copy"}).click()]);
+    assert.ok(readFileSync(await download.path(),"utf8").includes("queued words"));
+    server.online("dave");
+    await card.getByRole("button",{name:"I have the copy"}).click();
+    await saved(dave);
+    assert.equal(await warns(dave),false);
+
+    // The account goes while a comment is still waiting. Nothing but this page has it.
+    await queue("waiting words");
+    server.signOut("dave");
+    server.online("dave");
+    await dave.evaluate(()=>window.dispatchEvent(new Event("online")));
+    await message.filter({hasText:"These comments were not sent."}).locator("q").getByText("waiting words").waitFor();
+    assert.equal(await warns(dave),true);
+    server.signIn("dave");
+    await button(dave,"Open the document again").click();
+    await saved(dave);
+    assert.equal(await comment.inputValue(),"waiting words");
+    await out.click();
+    await message.filter({hasText:"Send or clear the comment"}).waitFor();
+    assert.ok(await comment.evaluate(el=>el===document.activeElement));
+    await button(dave,"Discard this text").click();
+    assert.equal(await comment.inputValue(),"");
+
+    // A suggestion is hidden once its words are no longer selected, and must not block unseen.
+    const suggestion=dave.getByLabel("Suggested text");
+    await select(1,4);
+    await dave.getByLabel("Suggest other words").check();
+    await suggestion.fill("other words");
+    await select(1,0);
+    await suggestion.waitFor({state:"hidden"});
+    await out.click();
+    await message.filter({hasText:"Send or clear the comment"}).waitFor();
+    assert.equal(await suggestion.inputValue(),"other words");
+    assert.ok(await suggestion.evaluate(el=>el===document.activeElement));
+    await button(dave,"Discard this text").click();
+    await suggestion.waitFor({state:"hidden"});
+    assert.ok(await out.evaluate(el=>el===document.activeElement));
+    await out.click();
+    await message.filter({hasText:"You are signed out of Maktab"}).waitFor();
+    await well(alice,dave);
+  });
+
+  await t.test("the panel follows the account, and nothing else begins while it signs out",{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser);
+    const page=await person("alice"), out=button(page,"Sign out"), signin=page.locator('dialog a[href="/v1/live/login"]');
+    const company=button(page,"Sign in with your organization"), original=page.getByRole("checkbox",{name:/original file/i});
+    const focus=()=>page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+    await page.locator("#liveShare").click();
+    await original.check();
+    await out.waitFor();
+    assert.equal(await company.isVisible(),false);
+    await page.context().clearCookies();
+    await focus();
+    await signin.waitFor();
+    await company.waitFor();
+    assert.equal(await out.count(),0);
+    assert.equal(await original.count(),0);
+    await page.context().addCookies([{name:"who",value:"alice",url:server.origin}]);
+    await focus();
+    await out.waitFor();
+    assert.equal(await company.isVisible(),false);
+    assert.equal(await original.isChecked(),false);
+    await page.close();
+
+    const {page:alice}=await share("nosos",fixture("Loom Yard.docx")), leave=button(alice,"Sign out");
+    let asked=0;
+    alice.on("request",req=>{ if(req.url().endsWith("/v1/live/logout")) asked++; });
+    const held=await holdLogout(alice);
+    await leave.click();
+    const route=await held.route;
+    assert.equal(await leave.getAttribute("aria-disabled"),"true");
+    await leave.evaluate((el:HTMLElement)=>el.click());
+    assert.equal(await alice.evaluate(()=>[...document.querySelectorAll("dialog .live-content,dialog aside,dialog .live-head-tools > :not(.live-signout)")]
+      .every(el=>(el as HTMLElement).inert)),true);
+    // Closing the panel does not stop it, and opening it again shows that it goes on.
+    await alice.keyboard.press("Escape");
+    await alice.locator("#liveShare").click();
+    await alice.locator(".live-message").getByText("Signing out…").waitFor();
+    await route.continue();
+    await alice.locator(".live-message").filter({hasText:"You are signed out of Maktab"}).waitFor();
+    assert.equal(asked,1);
+    assert.ok(await alice.locator('dialog a[href="/v1/live/login"]').evaluate(el=>el===document.activeElement));
+    assert.equal(await alice.locator("dialog .live-content").evaluate((el:HTMLElement)=>el.inert),false);
+    await well(alice);
   });
 
   for(const sealed of [false,true]) await t.test("expired sign-in preserves "+(sealed?"a sealed branch":"unsent edits")+" until retry",async t=>{

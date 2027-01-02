@@ -2,7 +2,7 @@
 // opens a shared one, so the cold start carries nothing of it.
 import { cellPlace } from "./live-document.mjs";
 import { Session, edits } from "./live-session.mjs";
-import { previous, provision, projectionJournal } from "./live-journal.mjs";
+import { own, owns, previous, provision, projectionJournal } from "./live-journal.mjs";
 import { blank, read, formats, exportFile, convertLocal, nativeSource, nativeFormats, exportNative } from "./live-files.mjs";
 import { openAccess } from "./live-access.mjs";
 import { openCompany, openOrganizations } from "./live-company.mjs";
@@ -12,18 +12,20 @@ import { inbox, mentionable, said } from "./live-mentions.mjs";
 import { ICONS, icon, picture, press, toast } from "./live-tools.mjs";
 import { action, arrange, cellName, color, el, input, reword, tr, view } from "./live-view.mjs";
 
-const request=(path,body)=>fetch(path,{method:body?"POST":"GET",headers:{"content-type":"application/json"},
-  body:body?JSON.stringify(body):undefined,credentials:"same-origin",cache:"no-store",redirect:"error"});
+const request=(path,body,signal)=>fetch(path,{method:body?"POST":"GET",headers:{"content-type":"application/json"},
+  body:body?JSON.stringify(body):undefined,signal,credentials:"same-origin",cache:"no-store",redirect:"error"});
 /** Refusals that say more than their number. */
 const WORDED={issuer:"issuer",mfa:"mfa",secret:"secret"};
-async function api(path,body) {
-  const response=await request(path,body);
+async function api(path,body,signal) {
+  const response=await request(path,body,signal);
   if(!response.ok) {
     const {error:reason,field}=await response.json().catch(()=>null)??{};
     throw Object.assign(Error(Object.hasOwn(WORDED,reason)?WORDED[reason]:String(response.status)),{reason,field});
   }
   return response.json();
 }
+/** What may be needed to sign out or to come back is not waited for without an end. */
+const roomInfo=id=>api("/v1/live/"+id+"/room",undefined,AbortSignal.timeout(20000));
 const once=fn=>{ let running; return ()=>running??=fn().catch(error=>{ running=undefined; throw error; }); };
 const STATUS={saved:["Saved","تم الحفظ"],local:["Saved on this device","تم الحفظ على هذا الجهاز"],offline:["Offline","غير متصل"],
   revoked:["No longer shared","لم تعد المشاركة متاحة"],conflict:["Not saved","لم يتم الحفظ"],pending:["Saving…","جارٍ الحفظ…"]};
@@ -56,8 +58,13 @@ const WRONG={
   unsent:["The document is not fully saved yet. Wait until it says “Saved”, then sign out.","لم يكتمل حفظ المستند بعد. انتظر حتى تظهر «تم الحفظ» ثم سجّل الخروج."],
   copy:["Save or discard your unsent edits first, then sign out.","احفظ تعديلاتك التي لم تُرسل أو تجاهلها أولًا، ثم سجّل الخروج."],
   draft:["Send or clear the comment you are writing, then sign out.","أرسل التعليق الذي تكتبه أو امسحه، ثم سجّل الخروج."],
-  tabs:["A shared document is open in another tab. Close that tab, then sign out.","يوجد مستند مشترك مفتوح في علامة تبويب أخرى. أغلقها ثم سجّل الخروج."],
-  opening:["A document is still being shared. Wait until it opens, then sign out.","ما زالت مشاركة مستند جارية. انتظر حتى يُفتح ثم سجّل الخروج."],
+  tabs:["A shared document is open in another tab. There, wait until it says “Saved” and send or clear your comments. Then close the whole tab, not only this panel, and sign out here.",
+    "يوجد مستند مشترك مفتوح في علامة تبويب أخرى. انتظر هناك حتى تظهر «تم الحفظ» وأرسل تعليقاتك أو امسحها. ثم أغلق علامة التبويب كلها، لا هذه اللوحة فقط، وسجّل الخروج من هنا."],
+  opening:["A document is still opening. Wait until it is open, then sign out.","ما زال مستند قيد الفتح. انتظر حتى يُفتح ثم سجّل الخروج."],
+  leaving:["Another tab is signing out. Try again in a moment.","تسجيل الخروج جارٍ في علامة تبويب أخرى. أعد المحاولة بعد لحظات."],
+  locks:["This browser cannot check your other tabs for unsent work, so signing out here is not safe. You are still signed in. Update the browser, then sign out.",
+    "لا يستطيع هذا المتصفح التحقق من وجود عمل لم يُرسل في علامات التبويب الأخرى، لذا فتسجيل الخروج هنا غير آمن. ما زلت مسجّل الدخول. حدّث المتصفح ثم سجّل الخروج."],
+  unsure:["The server has not confirmed the sign-out. Editing is paused here, because it may still take effect.","لم يؤكد الخادم تسجيل الخروج. التحرير متوقف هنا لأنه قد يسري لاحقًا."],
   signout:["Could not confirm the sign-out. You may still be signed in. Try again.","تعذّر التأكد من تسجيل الخروج. ربما لا تزال مسجّل الدخول. أعد المحاولة."],
   nothing:["No document is open.","لا يوجد مستند مفتوح."],
   partial:["Not all of your latest edits could be read. Save the document and choose the file.","تعذّرت قراءة كل تعديلاتك الأخيرة. احفظ المستند ثم اختر الملف."]};
@@ -149,13 +156,14 @@ export function mount({loro,wasm,recovery},launch) {
   let session, shown, last, kept=true, marked=[], waiting, card;
 
   const say=(words,...more)=>message.replaceChildren(...words?[words]:[],...more.flatMap(part=>[" ",part]));
+  const wrong=code=>tr(...WRONG[code]??["That did not work. Try again.","تعذّر إكمال الطلب. أعد المحاولة."]);
   const run=fn=>async()=>{
     try { say(); await fn(); }
     catch(error) {
       if(error.name==="AbortError") return;
       const {message:code}=error;
       if(code==="401") signed(false);
-      say(tr(...WRONG[code]??["That did not work. Try again.","تعذّر إكمال الطلب. أعد المحاولة."]),...code==="401"?[signin]:[]);
+      say(wrong(code),...code==="401"?[signin]:[]);
       // An owner can only invite an account that they can name.
       if(code==="403") api("/v1/live").then(({subject})=>message.append(" ",tr("Your account ID: ","معرّف حسابك: "),el("code",subject)),()=>{ signin.hidden=false; message.append(" ",signin); });
     }
@@ -219,12 +227,20 @@ export function mount({loro,wasm,recovery},launch) {
   const accessTool=press("btn-share",null,()=>openAccess(panelTools));
   accessTool.append(icon(ICONS.share),el("span",tr("Manage access","إدارة الوصول")));
   const signOutTool=picture("btn-ghost live-signout",tr("Sign out","تسجيل الخروج"),ICONS.signout,()=>leaving || signOut());
-  let signedIn=false, leaving=false, opening=0;
+  // `paused` is the document that waits for the end of a sign-out nobody could confirm.
+  let signedIn=null, leaving=false, opening=0, paused=null, companyRow=null;
   /** What the server said last about this browser. Only one of the two ways is offered. */
   function signed(now) {
     signedIn=now;
     signin.hidden=now;
+    if(companyRow) companyRow.hidden=now;
     equip();
+  }
+  /** While somebody signs out, nothing else may begin. The button itself keeps the focus. */
+  function hush() {
+    content.inert=side.inert=leaving;
+    for(const tool of headTools.children) tool.inert=leaving && tool!==signOutTool;
+    signOutTool.setAttribute("aria-disabled",String(leaving));
   }
   mentionTool.append(badge);
   badge.hidden=true;
@@ -232,6 +248,7 @@ export function mount({loro,wasm,recovery},launch) {
     const has=!!session?.role && !session.frozen && session.history!==undefined;
     arrange(headTools,[...has?[...session.history?[historyTool]:[],...session.account?[mentionTool]:[],
       ...company?.admin?[companyTool]:[],...session.role==="owner"?[accessTool]:[]]:[],...signedIn?[signOutTool]:[]]);
+    hush();
   }
   /** Whom one can name here. Asked for again after a while: people come and go. */
   let known={at:0};
@@ -273,10 +290,11 @@ export function mount({loro,wasm,recovery},launch) {
     freeze();
     card?.remove();
     if(branch) return recover(branch);
+    // Until `ended` says what became of the edits.
+    if(value==="revoked") return say();
     kept=true;
     vacate();
-    if(value==="revoked") say();
-    else say(tr(...WRONG[reason]??["Your last changes could not be merged.","تعذّر دمج تغييراتك الأخيرة."]));
+    say(tr(...WRONG[reason]??["Your last changes could not be merged.","تعذّر دمج تغييراتك الأخيرة."]));
   }
   function recover(branch) {
     const owner=session, {branchId,entries,reason}=branch;
@@ -295,7 +313,7 @@ export function mount({loro,wasm,recovery},launch) {
     lock.append(svg("rect",{x:5,y:11,width:14,height:10,rx:2}),svg("path",{d:"M8 11V7a4 4 0 0 1 8 0v4"}));
     heading.append(lock,el("span",tr("Unsent edits found","عُثر على تعديلات لم تُرسل")));
     top.append(heading);
-    const desc=el("p",tr("Your edits conflict with the shared version. The original will stay unchanged.",
+    const aside=reason==="aside", desc=el("p",aside?tr("You set these edits aside. Save a copy or discard them.","نحّيت هذه التعديلات جانبًا. احفظ نسخة منها أو تجاهلها."):tr("Your edits conflict with the shared version. The original will stay unchanged.",
       "تتعارض تعديلاتك مع النسخة المشتركة. ستبقى النسخة الأصلية دون تغيير."),"recovery-desc");
     const diff=el("div",null,"recovery-diff"), preview=el("span"), marker=el("span","+","diff-marker");
     marker.setAttribute("aria-hidden","true");
@@ -308,7 +326,8 @@ export function mount({loro,wasm,recovery},launch) {
     result.setAttribute("role","status");
     result.setAttribute("aria-live","polite");
     const report=(state,words)=>{ result.dataset.state=state; result.textContent=words; };
-    if(branch.unsealed || reason==="journal") report("error",tr(...WRONG.journal));
+    if(aside && branch.unsealed) report("warning",tr("These edits are only in this tab. Save a separate copy before closing it.","هذه التعديلات موجودة في علامة التبويب هذه فقط. احفظ نسخة مستقلة قبل إغلاقها."));
+    else if(branch.unsealed || reason==="journal") report("error",tr(...WRONG.journal));
     else if(branch.localOnly) report("warning",tr("Kept on this device only. Save a separate copy.","حُفظت على هذا الجهاز فقط. احفظ نسخة مستقلة."));
     else if(reason==="budget_exceeded") report("warning",tr(...WRONG.budget_exceeded));
     else report("warning",branch.due?tr("This copy is over 30 days old. Save it now.","مرّ أكثر من ٣٠ يومًا على هذه النسخة. احفظها الآن."):
@@ -333,7 +352,7 @@ export function mount({loro,wasm,recovery},launch) {
         status.textContent=tr("Copy saved","تم حفظ النسخة");
       }
       owner.dispose();
-      await join(owner.id);
+      await join(owner.id).catch(error=>again(owner.id,wrong(error.message)));
     }
     const confirmCopy=action(tr("I have the copy","لديّ النسخة"),attempt(()=>finish(true)));
     const save=action(tr("Save a separate copy","حفظ نسخة مستقلة"),attempt(async()=>{
@@ -408,7 +427,8 @@ export function mount({loro,wasm,recovery},launch) {
   change.hidden=true;
   suggest.type="checkbox";
   choice.append(suggest,tr("Suggest other words","اقتراح كلمات أخرى"));
-  suggest.onchange=()=>{ change.hidden=!suggest.checked; if(suggest.checked) change.value=quote(session.at); };
+  let offeredWords="";
+  suggest.onchange=()=>{ change.hidden=!suggest.checked; if(suggest.checked) change.value=offeredWords=quote(session.at); };
   const send=run(async()=>{
     const {at}=session, text=fresh.value.trim();
     if(!at || !text) return fresh.focus();
@@ -715,6 +735,30 @@ export function mount({loro,wasm,recovery},launch) {
       signed(!!session.account);
       cells.draw();
     },
+    /** What became of the edits of somebody who was refused. Nothing to say if it was a revocation. */
+    ended({why,kept:safe,lost}) {
+      kept=true;
+      void vacate();
+      if(!why) return;
+      signed(why!=="out");
+      signin.hidden=false;
+      status.textContent=tr("Closed","مغلق");
+      launch.textContent=label()+" · "+status.textContent;
+      const texts=lost.flatMap(({note})=>note?.text?[note.text]:[]), words=[tr(...{
+        out:["You are signed out.","سُجّل خروجك."],
+        other:["Another account is signed in now.","سُجّل الدخول الآن بحساب آخر."],
+        unknown:["Your access could not be checked.","تعذّر التحقق من صلاحيتك."]}[why])];
+      if(safe) words.push(tr("Your unsent edits are kept on this device, encrypted. Open the document again with the same account to restore them.",
+        "تعديلاتك التي لم تُرسل محفوظة على هذا الجهاز ومشفّرة. افتح المستند من جديد بالحساب نفسه لاستعادتها."));
+      if(lost.some(({op})=>op)) words.push(tr("Some of your last edits could not be stored. Copy them from this page before you close it.",
+        "تعذّر تخزين بعض تعديلاتك الأخيرة. انسخها من هذه الصفحة قبل إغلاقها."));
+      if(texts.length) {
+        // Back in the field, so that it can be sent from here later.
+        if(!fresh.value) fresh.value=texts[0];
+        words.push(tr("These comments were not sent. Copy them before you close this page:","لم تُرسل هذه التعليقات. انسخها قبل إغلاق هذه الصفحة:"),...texts.map(text=>el("q",text)));
+      }
+      again(session.id,...words);
+    },
     refused({note,status}) {
       if(note.text && !fresh.value) fresh.value=note.text;
       say(tr(...status===409?["The text changed meanwhile. Select it again.","تغيّر النص في هذه الأثناء. حدّده من جديد."]:["This comment was not accepted.","لم يُقبل هذا التعليق."]));
@@ -727,16 +771,62 @@ export function mount({loro,wasm,recovery},launch) {
     },
     unsent:({count})=>say(tr(count+" changes were not sent: you can no longer edit this document.","لم يُرسل "+count+" من التغييرات: لم يعد بإمكانك تعديل هذا المستند.")),
   };
-  // Every tab with a room holds this lock, for as long as it may have something to lose.
+  // Every tab with a room shares this lock, from before it asks for the room and for as long as it
+  // may have something to lose. Whoever signs out needs it alone, until the server has answered.
   const ROOM="live-room";
   let occupied=null;
-  const occupy=()=>occupied??=new Promise(ready=>{
-    if(!navigator.locks) return ready(()=>{});
-    navigator.locks.request(ROOM,{mode:"shared"},()=>new Promise(free=>ready(free))).catch(()=>ready(()=>{}));
-  });
-  const vacate=()=>{ occupied?.then(free=>free()); occupied=null; };
-  async function join(id,info) {
-    info??=await api("/v1/live/"+id+"/room");
+  function occupy() {
+    if(occupied) return occupied.ready;
+    // Longer than signing out can take, so that a tab that hangs shuts nobody out.
+    const mine=occupied={}, signal=AbortSignal.timeout(75000);
+    mine.ready=new Promise((ready,fail)=>{
+      mine.done=(async()=>navigator.locks.request(ROOM,{mode:"shared",signal},()=>new Promise(free=>{ mine.free=free; ready(); })))().catch(()=>{
+        // Without locks documents open as before. It is signing out that is refused then.
+        if(!signal.aborted || mine.free) return ready();
+        if(occupied===mine) occupied=null;
+        fail(Error("leaving"));
+      });
+    });
+    return mine.ready;
+  }
+  /** Resolves when the lock is free again. */
+  async function vacate() {
+    const mine=occupied;
+    occupied=null;
+    if(!mine) return;
+    await mine.ready.catch(()=>{});
+    mine.free?.();
+    await mine.done;
+  }
+  /** Opening a document, with all that is asked before it. It waits for a sign-out in another tab,
+      and a sign-out waits for it. */
+  async function inside(fn) {
+    opening++;
+    let told=false;
+    const slow=setTimeout(()=>{ told=true; say(tr("Another tab is signing out. Waiting for it…","تسجيل الخروج جارٍ في علامة تبويب أخرى. في الانتظار…")); },500);
+    try {
+      await occupy();
+      clearTimeout(slow);
+      if(told) say();
+      return await fn();
+    } finally {
+      clearTimeout(slow);
+      if(!--opening && (!session || session.over && kept)) void vacate();
+    }
+  }
+  const reach=(path,method)=>fetch(path,{method,credentials:"same-origin",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(10000)});
+  /** The account of this browser, null if there is none, and undefined if nobody can tell. */
+  const whoami=async()=>{
+    try {
+      const response=await reach("/v1/live","GET");
+      return response.status===401?null:response.ok?(await response.json()).subject:undefined;
+    } catch { return undefined; }
+  };
+  const join=(id,info,before)=>inside(async()=>{
+    // Asked first: if the account changes before the room answers, the two do not match, and
+    // nothing is taken for a revocation later.
+    before??=whoami();
+    info??=await roomInfo(id);
     let store;
     const refresh=({role,waiting,actor},current)=>edits(role) || waiting?provision(id,actor,current):projectionJournal();
     try { store=await refresh(info); }
@@ -744,11 +834,17 @@ export function mount({loro,wasm,recovery},launch) {
       if(["401","403"].includes(error.message)) throw error;
       say(tr(...WRONG.journal)); return;
     }
-    await occupy();
-    shown=last=null;
+    if(edits(info.role) || info.waiting) void before.then(subject=>own(id,subject));
+    shown=last=paused=null;
     known={at:0};
     company=null;
-    const mine=session=new Session({id,journal:store,refresh,load,request,emit:event=>{ if(mine===session) heard[event.kind](event); },
+    const mine=session=new Session({id,journal:store,refresh,load,request,async lapsed() {
+      const was=await before;
+      // Somebody without an account cannot have lost it.
+      if(was===null && !mine.account) return "";
+      const now=await whoami();
+      return now===null?"out":now===undefined || !was?"unknown":now===was?"":"other";
+    },emit:event=>{ if(mine===session) heard[event.kind](event); },
       open:(path,protocol)=>new WebSocket(location.origin.replace(/^http/,"ws")+path,protocol),later:(fn,ms)=>setTimeout(fn,ms)});
     // Only who belongs to an organization has one, and only its admins may read its log.
     api("/v1/live/organization").then(found=>{ if(mine!==session) return; company=found.handle?found:null; equip(); }).catch(()=>{});
@@ -757,57 +853,116 @@ export function mount({loro,wasm,recovery},launch) {
     content.replaceChildren(el("p",tr("Opening…","جارٍ الفتح…")));
     state("pending");
     await session.start(info);
+  });
+  /** What is on the screen stays there to be read. The way back first asks who is signed in. */
+  function again(id,...words) {
+    say(...words,signin,action(tr("Open the document again","فتح المستند من جديد"),run(()=>inside(async()=>{
+      if(await whoami()===null) {
+        signed(false);
+        return again(id,wrong("401"));
+      }
+      try { await join(id); } catch(error) { again(id,wrong(error.message)); }
+    }))));
   }
+  /** What was typed for the discussion and not sent. The words that a suggestion starts with are not. */
+  const drafts=()=>[freshBox,...[...entries.values()].map(({reply})=>reply)].map(box=>box.querySelector("input,textarea")).concat(change)
+    .filter(field=>field.value.trim() && (field!==change || field.value!==offeredWords));
   window.addEventListener("online",()=>session?.wake());
-  window.addEventListener("beforeunload",event=>{ if(session?.unsaved && !session.over || !kept){ event.preventDefault(); event.returnValue=true; } });
+  // Edits wait on this device and come back. Comments of people who may not edit wait in this page only.
+  const waits=()=>session && !session.over && (session.unsaved || session.outbox.length && !session.journal.generation);
+  window.addEventListener("beforeunload",event=>{ if(!kept || waits() || drafts().length){ event.preventDefault(); event.returnValue=true; } });
 
   // ---- Signing out ----
-  const reach=(path,method)=>fetch(path,{method,credentials:"same-origin",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(10000)});
-  const isOut=()=>reach("/v1/live","GET").then(({status})=>status===401,()=>false);
-  /** A room that loses its account deletes what was not sent. So nobody signs out before that is safe. */
-  function ready() {
-    if(opening) throw Error("opening");
-    if(!kept) throw Error("copy");
+  /** Why signing out has to wait, or nothing. An edit that was not sent would be left behind. */
+  function blocked() {
+    if(opening) return "opening";
+    if(!kept) return "copy";
     if(!session || session.over) return;
-    if(session.status!=="saved" || session.unsaved || session.outbox.length) throw Error("unsent");
-    if([...comments.querySelectorAll("input:not([type=checkbox]),textarea")].some(box=>box.value.trim())) throw Error("draft");
+    if(session.unsaved || session.outbox.length) return "unsent";
+    if(drafts().some(field=>comments.contains(field))) return "draft";
+  }
+  /** Says so, and offers the way on. */
+  function refuse(why) {
+    const room=session, more=[];
+    if(why==="unsent") more.push(action(tr("Save a copy or discard them","حفظ نسخة منها أو تجاهلها"),run(async()=>{
+      // Meanwhile all of it may have arrived.
+      if(room!==session || room.over || !room.unsaved && !room.outbox.length) return;
+      if(drafts().some(field=>comments.contains(field))) return refuse("draft");
+      await room.sealConflict("aside");
+    })));
+    if(why==="draft") {
+      const field=drafts().find(field=>comments.contains(field));
+      selectTab(tabs.firstChild);
+      // A suggestion stays when its words are no longer selected. It has to be seen to be judged.
+      if(field===change) change.hidden=false;
+      field.focus();
+      more.push(action(tr("Discard this text","تجاهل هذا النص"),()=>{
+        field.value="";
+        if(field===change) change.hidden=!(suggest.checked=false);
+        say();
+        signOutTool.focus();
+      }));
+    }
+    say(wrong(why),...more);
+  }
+  /** Asks the server to end the session. "in" if it refused, and "unsure" if a request may still be
+      on its way: it can take effect long after this browser stopped waiting for the answer. */
+  async function logout() {
+    if(await whoami()===null) return "already";
+    for(let turn=0;;turn++) {
+      const answer=await reach("/v1/live/logout","POST").then(({status})=>status,()=>0);
+      // An answer that got lost may have been a yes.
+      if(answer===204 || await whoami()===null) return "out";
+      if(turn) return "unsure";
+      if(answer>=400 && answer<500) return "in";
+      await new Promise(resolve=>setTimeout(resolve,1000));
+    }
   }
   /** Ends the session of this browser at this host, and nothing else: no sharing, and not what the
-      identity provider knows. True when it is over. */
+      identity provider knows. Gives what is left to do once the panel may be used again. */
   async function leave() {
-    const room=session;
-    ready();
-    // Another tab has edits of its own, and only it knows whether they were sent.
-    const held=(await navigator.locks?.query())?.held.filter(({name})=>name===ROOM).length??0;
-    if(held>(occupied?1:0)) throw Error("tabs");
-    say(tr("Signing out…","جارٍ تسجيل الخروج…"));
-    const already=await isOut();
+    const room=session, why=blocked();
+    if(why) return ()=>refuse(why);
+    // Look before leaving the room. Nothing is left to chance by it: the lock below decides.
+    let held;
+    try { held=(await navigator.locks.query()).held.filter(({name})=>name===ROOM); }
+    catch { throw Error("locks"); }
+    if(held.some(({mode})=>mode==="exclusive")) throw Error("leaving");
+    if(held.length>(occupied?1:0)) throw Error("tabs");
     // Somebody may have gone on writing until here.
     if(room!==session) throw Error("409");
-    ready();
-    const live=!!room && !room.over;
+    const late=blocked();
+    if(late) return ()=>refuse(late);
+    say(tr("Signing out…","جارٍ تسجيل الخروج…"));
+    const live=!!room && !room.over, back=live?room.id:paused;
     if(live) {
       // Leave first: a room that hears of it on its own takes it for a revocation.
       room.dispose();
       freeze();
       kept=true;
     }
-    // An answer that got lost may have been a yes.
-    if(!already && !await reach("/v1/live/logout","POST").then(({status})=>status===204,()=>false) && !await isOut()) {
-      if(live) {
-        await join(room.id).catch(()=>{});
-        if(session===room) {
-          say(tr(...WRONG.signout),action(tr("Open the document again","فتح المستند من جديد"),run(()=>join(room.id))));
-          return false;
-        }
-      }
-      throw Error("signout");
+    await vacate();
+    let end;
+    try { end=await navigator.locks.request(ROOM,{ifAvailable:true},lock=>lock?logout():"tabs"); }
+    catch { end="locks"; }
+    if(end==="unsure" && back) {
+      paused=back;
+      return ()=>again(back,wrong("unsure"),action(tr("Try to sign out again","إعادة محاولة تسجيل الخروج"),()=>leaving || signOut()));
+    }
+    if(end!=="out" && end!=="already") {
+      const words=wrong(end==="in" || end==="unsure"?"signout":end);
+      if(!live) return ()=>paused?again(paused,words):say(words);
+      return async()=>{
+        try { await join(back); } catch { /* Said below, with the way back. */ }
+        if(session===room) again(back,words); else say(words);
+      };
     }
     clearTimeout(waiting);
-    vacate();
-    session=shown=last=company=null;
+    session=shown=last=company=paused=null;
     known={at:0};
     marked=[];
+    entries.clear();
+    fresh.value=change.value="";
     if(room) history.replaceState(null,"",location.pathname+location.search);
     status.textContent="";
     delete status.dataset.state;
@@ -816,17 +971,17 @@ export function mount({loro,wasm,recovery},launch) {
     side.replaceChildren(downloads);
     signed(false);
     begin();
-    say(already?tr("You were already signed out.","كنت قد سجّلت الخروج من قبل."):
+    say(end==="already"?tr("You were already signed out.","كنت قد سجّلت الخروج من قبل."):
       tr("You are signed out of Maktab in this browser. You may still be signed in with your identity provider.",
         "سُجّل خروجك من مكتب في هذا المتصفح. قد تظل مسجّل الدخول لدى مزوّد الهوية."));
-    return true;
+    return ()=>signin.focus();
   }
   const signOut=run(async()=>{
-    const busy=now=>{ leaving=content.inert=side.inert=now; signOutTool.setAttribute("aria-disabled",String(now)); };
-    let out=false;
-    busy(true);
-    try { out=await leave(); } finally { busy(false); }
-    if(out) signin.focus();
+    let next;
+    leaving=true;
+    hush();
+    try { next=await leave(); } finally { leaving=false; hush(); }
+    await next();
   });
 
   // ---- The beginning ----
@@ -901,20 +1056,21 @@ export function mount({loro,wasm,recovery},launch) {
     }
     // Passive discovery can fail closed. Retry on returning from sign-in in another tab.
     async function discover() {
-      if(loading || offer || !panel.open || !start.isConnected) return;
+      if(!start.isConnected) return window.removeEventListener("focus",discover);
+      if(loading || leaving || !panel.open) return;
       loading=true;
       let out=false;
       const account=await api("/v1/live").catch(error=>{ out=error.message==="401"; });
       loading=false;
-      if(!start.isConnected || !panel.open) return;
-      showOffer(offered(account));
-      if(out || account?.subject) signed(!out);
+      if(!start.isConnected || !panel.open || leaving) return;
+      // Consent stays with the account that gave it, also when this asks again.
+      if(!offer || out || account && account.subject!==offer.subject) showOffer(offered(account));
+      if(!out && !account?.subject) return;
+      // What was said about the account before is no longer true.
+      if(signedIn===out) say();
+      signed(!out);
     }
-    /** Signing out waits for a document that is on its way. */
-    const sharing=fn=>run(async()=>{
-      opening++;
-      try { await fn(); } finally { opening--; }
-    });
+    const sharing=fn=>run(()=>inside(fn));
     const share=source=>sharing(async()=>{
       const requested=original.checked, expected=offer;
       const found=await source();
@@ -954,10 +1110,10 @@ export function mount({loro,wasm,recovery},launch) {
         "تتم مشاركة نصوص المستند كله وخلاياه وأشكاله وملاحظاته. يمكن لكل من يحق له التعديل عرض سجله أيضًا.")),
       notice,
       ...globalThis.maktabLocalCopy?[action(tr("Share the open document","مشاركة المستند المفتوح"),share(current))]:[],
-      pick,...["nosos","jadawel","shara2e7","rosoom"].includes(app)?[action(tr("Start an empty one","بدء مستند فارغ"),sharing(()=>shareVisible(blank(app))))]:[],signin,companyLogin());
+      pick,...["nosos","jadawel","shara2e7","rosoom"].includes(app)?[action(tr("Start an empty one","بدء مستند فارغ"),sharing(()=>shareVisible(blank(app))))]:[],signin,companyRow=companyLogin());
+    companyRow.hidden=!!signedIn;
     discover();
     window.addEventListener("focus",discover);
-    panel.addEventListener("close",()=>window.removeEventListener("focus",discover),{once:true});
     operators(start);
   }
   /** Only whoever runs the service has a way from here to all organizations. */
@@ -969,7 +1125,7 @@ export function mount({loro,wasm,recovery},launch) {
       start.append(row);
     }).catch(()=>{});
   }
-  function open(){ if(!panel.open) panel.showModal(); if(!session) begin(); }
+  function open(){ if(!panel.open) panel.showModal(); if(!session && !leaving) begin(); }
   launch.onclick=open;
   /** For who signs in with their organization: its name decides where they are sent. */
   function companyLogin() {
@@ -993,18 +1149,18 @@ export function mount({loro,wasm,recovery},launch) {
     panel.showModal();
     title.textContent=label();
     const pass=input(tr("Passcode, if you were given one","رمز المرور إن أُعطيت واحدًا"),"password");
-    content.append(pass,action(tr("Open the shared document","فتح المستند المشترك"),run(async()=>{
+    content.append(pass,action(tr("Open the shared document","فتح المستند المشترك"),run(()=>inside(async()=>{
       const {id,offered:more}=await api("/s/"+link[1],{password:pass.value});
       pass.value="";
       await join(id);
       if(more) say(more==="editor"?tr("To edit, sign in and open the link again.","للتعديل، سجّل الدخول ثم افتح الرابط من جديد."):
         tr("To comment, sign in and open the link again.","للتعليق، سجّل الدخول ثم افتح الرابط من جديد."),signin);
-    })));
+    }))));
   } else if(invited) {
     panel.showModal();
     title.textContent=label();
-    const enter=run(async()=>{
-      const id=invited[1];
+    const enter=run(()=>inside(async()=>{
+      const id=invited[1], before=whoami();
       let store, pending=false;
       try {
         store=await previous(id);
@@ -1014,19 +1170,24 @@ export function mount({loro,wasm,recovery},launch) {
       // The room also returns 403 for anonymous requests. Check for an expired cookie first.
       let info;
       try {
-        if(pending && (await request("/v1/live")).status===401) return recoverLogin();
-        info=await api("/v1/live/"+id+"/room");
+        if(pending && await before===null) return recoverLogin();
+        info=await roomInfo(id);
       }
       catch(error) {
         if(error.message==="401" && pending) return recoverLogin();
-        if(store && ["403","404"].includes(error.message)) {
-          try { await store.clear(); } catch { /* Preserve the original access error. */ }
+        if(pending && ["403","404"].includes(error.message)) {
+          // Signed out between the two requests, or refused as somebody else: not a revocation.
+          const now=await whoami();
+          if(now===null) return recoverLogin();
+          if(now && now===await before && await owns(id,now)) {
+            try { await store.clear(); } catch { /* Preserve the original access error. */ }
+          }
         }
         throw error;
       }
       finally { store?.close(); }
-      await join(id,info);
-    });
+      await join(id,info,before);
+    }));
     content.append(action(tr("Try again","إعادة المحاولة"),enter));
     enter();
   } else open();

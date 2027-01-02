@@ -16,9 +16,11 @@ function writer() {
 }
 
 export class Session {
-  /** `load` gives the Loro module. Only somebody who edits needs it. */
-  constructor({id,journal,refresh,load,request,open,emit,later=setTimeout}) {
-    Object.assign(this,{id,journal,refresh,load,request,open,emit,later,path:"/v1/live/"+id+"/",status:"pending",reason:null,
+  /** `load` gives the Loro module. Only somebody who edits needs it. `lapsed` says why the server
+      may refuse somebody who still has the right: their sign-in ended. Without it every refusal
+      is a revocation. */
+  constructor({id,journal,refresh,load,request,open,emit,lapsed,later=setTimeout}) {
+    Object.assign(this,{id,journal,refresh,load,request,open,emit,lapsed,later,path:"/v1/live/"+id+"/",status:"pending",reason:null,
       role:null,waiting:false,app:null,actor:null,rev:-1,head:0,model:null,outline:null,notes:[],outbox:[],unsaved:0,
       others:new Map(),socket:null,own:null,peer:null,synced:false,lost:false,frozen:false,over:false,attempt:0,turn:0,at:null,
       chain:Promise.resolve(),writing:Promise.resolve(),gate:null,holds:new Set(),told:new Set(),named:null,beside:[],gathering:0});
@@ -182,12 +184,30 @@ export class Session {
   }
   stop(){ this.dispose(); }
   revoke(){
-    console.debug("live.outbox.discard",{reason:"revoked",queued:this.outbox.length});
+    // A late answer to somebody who has left already says nothing about their rights.
+    if(this.lapsed && (this.status==="revoked" || this.over && this.status!=="conflict")) return;
+    const {journal,outbox}=this;
+    if(!this.lapsed) console.debug("live.outbox.discard",{reason:"revoked",queued:outbox.length});
     this.dispose();
     Object.assign(this,{status:"revoked",model:null,outline:null,notes:[],beside:[],outbox:[],branch:null});
-    this.journal.clear().catch(()=>{});
+    if(!this.lapsed) journal.clear().catch(()=>{});
     this.emit({kind:"status",value:"revoked"});
+    if(this.lapsed) void this.retire(journal,outbox);
   }
+  /** The document is closed already. What was not sent goes only if the right to send it is gone.
+      After a mere sign-out it stays, encrypted, for when the same account is back. */
+  async retire(journal,outbox) {
+    await this.writing;
+    const why=await this.lapsed().catch(()=>"unknown");
+    console.debug("live.outbox.retire",{why:why||"revoked",queued:outbox.length+this.outbox.length});
+    if(!why) await journal.clear().catch(()=>{});
+    // Without a generation the journal is only the memory of this page.
+    const kept=!!why && !!journal.generation && await journal.hasPending().catch(()=>false);
+    const lost=why?[...outbox,...this.outbox].filter(({key})=>!journal.generation || key===undefined):[];
+    this.emit({kind:"ended",why,kept,lost});
+  }
+  /** After a revocation nothing more is written. After a sign-out what was typed before it is. */
+  get dropped(){ return this.status==="revoked" && !this.lapsed; }
   /** Freeze the transport now, but let every edit already accepted reach the journal. */
   async sealConflict(reason) {
     if(this.frozen) return;
@@ -535,18 +555,18 @@ export class Session {
     this.unsaved++;
     this.tell();
     return this.writing=this.writing.then(async()=>{
-      if(this.status==="revoked") return;
+      if(this.dropped) return;
       for(const item of await make()) {
-        if(this.status==="revoked") return;
+        if(this.dropped) return;
         let key;
         try { key=await this.journal.add({...item,actor:this.actor}); }
         catch {
-          if(this.status==="revoked") return;
+          if(this.dropped) return;
           this.reason="journal";
           // Do not await a seal here: it must wait for this write and those queued after it.
           this.sealConflict("journal");
         }
-        if(this.status==="revoked") return key!==undefined?this.journal.remove(key):undefined;
+        if(this.dropped) return key!==undefined?this.journal.remove(key):undefined;
         this.outbox.push({...item,key,fresh:!!model && this.model===model});
       }
       this.unsaved--;

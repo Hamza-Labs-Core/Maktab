@@ -48,7 +48,15 @@ export async function host(out:string) {
   const incoming=(req:any,body?:Buffer)=>new Request(origin+req.url,{method:req.method,body:body?.length?body:undefined,
     headers:Object.entries(req.headers).filter(([name])=>!/^(connection|keep-alive|transfer-encoding|content-length|host)$/.test(name))
       .map(([name,value])=>[name,name==="cookie"?String(value).replaceAll("live_","__Host-live_"):String(value)] as [string,string])});
-  const account=async(req:Request)=>{ const sub=/(?:^|; )who=([a-z]+)/.exec(req.headers.get("cookie")??"")?.[1]; return sub?{sub,digest:"d-"+sub,expires:Date.now()+3600000}:null; };
+  // As with the real ones, the end of a session also ends what was opened with it: a room that
+  // asks the database again finds that its digest is no longer signed in.
+  const turns=new Map<string,number>(), ended=new Set<string>();
+  const digest=(sub:string)=>"d-"+sub+"-"+(turns.get(sub)??0);
+  const account=async(req:Request)=>{ const sub=/(?:^|; )who=([a-z]+)/.exec(req.headers.get("cookie")??"")?.[1]; return sub && !ended.has(sub)?{sub,digest:digest(sub),expires:Date.now()+3600000}:null; };
+  function endSession(sub:string) {
+    for(const {store} of rooms.values()) store.signedOut.add(digest(sub));
+    turns.set(sub,(turns.get(sub)??0)+1);
+  }
   function open(id:string,store:MemoryStore) {
     const storage=new Map<string,any>(), sockets=new Set<any>();
     const room=new Room({id,loro,store:store as any,origin,allows,account,sockets:()=>[...sockets] as any,
@@ -88,7 +96,9 @@ export async function host(out:string) {
         reply=respond({id},201);
       } catch(error) { reply=fault(error); }
     } else if(url.pathname==="/v1/live/logout") {
-      reply=req.method!=="POST" || request.headers.get("origin")!==origin?denied():
+      const allowed=req.method==="POST" && request.headers.get("origin")===origin;
+      if(allowed && name) endSession(name);
+      reply=!allowed?denied():
         new Response(null,{status:204,headers:{"Set-Cookie":"who=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0"}});
     } else if(url.pathname==="/v1/live/organization") {
       const company=name?companies.get(name):undefined, handle=url.searchParams.get("handle"), asked=req.method==="POST" || handle!==null;
@@ -126,6 +136,9 @@ export async function host(out:string) {
     grant(id:string,sub:string,role:string){ rooms.get(id).store.row.policy.grants[sub]={role,expires:Date.now()+3600000}; },
     offline(name:string){ away.add(name); for(const {sockets} of rooms.values()) for(const end of sockets) if(end.who===name) end.ws.terminate(); },
     online(name:string){ away.delete(name); },
+    /** A sign-out whose answer never reached the browser: its cookie is still there, and worth nothing. */
+    signOut(name:string){ endSession(name); ended.add(name); },
+    signIn(name:string){ ended.delete(name); },
     /** The document as the database has it: the first version and every change after it. */
     stored(id:string) {
       const {store}=rooms.get(id), model=new Model(loro,{id,peer:7,bytes:store.blobs.get(0)});
