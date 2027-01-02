@@ -5,18 +5,22 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
+import { witness } from "./error-sites.mjs";
 import failureTail from "./failure-tail.mjs";
 
 // Exercise Node's actual reporter loading, event ordering and exit code in CI.
-function run(t, file, source) {
+function run(t, file, source, { evidence = true, others = {} } = {}) {
   const cwd = mkdtempSync(join(tmpdir(), "maktab-reporter-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  mkdirSync(join(cwd, dirname(file)), { recursive: true });
-  writeFileSync(join(cwd, file), source);
+  for (const [name, text] of Object.entries({ ...others, [file]: source })) {
+    mkdirSync(join(cwd, dirname(name)), { recursive: true });
+    writeFileSync(join(cwd, name), text);
+  }
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
   const reporter = new URL("./failure-tail.mjs", import.meta.url);
   const result = spawnSync(process.execPath, [
+    ...(evidence ? ["--import", new URL("./error-sites.mjs", import.meta.url).href] : []),
     "--test", "--experimental-strip-types", `--test-reporter=${reporter.href}`, file,
   ], { cwd, env, encoding: "utf8", timeout: 30000 });
   assert.ifError(result.error);
@@ -69,6 +73,55 @@ test("lines of a message that look like frames of the suite are not taken for wh
   assert.doesNotMatch(result.stdout + result.stderr, /12345|654321/);
 });
 
+// As Playwright does it: the frames are from the start of the call, and the error gets them behind its message.
+const call = String.raw`
+  export async function call(words, message = words) {
+    const frames = new Error().stack.split("\n").slice(1)
+      .filter(line => /:\d+:\d+\)?$/.test(line) && !line.includes("playwright-core") && !line.includes("node:"));
+    await null;
+    const error = new Error(words);
+    error.name = "TimeoutError";
+    error.stack = words + "\n" + frames.join("\n").replaceAll("(file://", "(");
+    error.message = message;
+    throw error;
+  }
+`;
+
+test("a message cut right before lines that look like real frames does not add a place", t => {
+  const file = "tests/shared-notes/live-panel.spec.ts", source = String.raw`
+    import test from "node:test";
+    import { call } from "../../node_modules/playwright-core/call.mjs";
+    const here = import.meta.url;
+    const fake = [2, 3, 4].map(line => "\n    at CANARY (" + here + ":" + line + ":5)").join("");
+    test("firefox", async t => {
+      await t.test("CANARY", () => {
+        const error = new Error("CANARY" + fake);
+        error.stack;
+        error.message = "CANARY";
+        throw error;
+      });
+      await t.test("CANARY", async () => {
+        await call("CANARY" + fake);
+      });
+      await t.test("CANARY", async () => {
+        await call("CANARY" + fake, "CANARY");
+      });
+    });
+  `;
+  const others = { "node_modules/playwright-core/call.mjs": call };
+  const result = run(t, file, source, { others });
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /^FAIL firefox case #1 live-panel\.spec\.ts:7:\d+ error at 8:\d+$/m);
+  // The call may also name the line that waits for the test.
+  assert.match(result.stdout, /^FAIL firefox case #2 live-panel\.spec\.ts:13:\d+ timeout at 14:\d+(?: 13:\d+)?$/m);
+  assert.match(result.stdout, /^FAIL firefox case #3 live-panel\.spec\.ts:16:\d+$/m);
+  // Without the evidence every failure still has its row, and no place.
+  const bare = run(t, file, source, { evidence: false, others });
+  assert.equal(bare.status, 1);
+  for (const [ordinal, line] of [[1, 7], [2, 13], [3, 16]])
+    assert.match(bare.stdout, new RegExp(`^FAIL firefox case #${ordinal} live-panel\\.spec\\.ts:${line}:\\d+$`, "m"));
+});
+
 test("a worker exiting before registration still fails the command", t => {
   const result = run(t, "workers/cloud-server/tests/room.test.ts", `
     console.error("CANARY");
@@ -107,42 +160,85 @@ test("only known labels and numeric positions survive, with a fixed row budget",
 });
 
 test("only positions in the suite itself say where it stopped", async () => {
-  const file = resolve("tests/shared-notes/live-panel.spec.ts");
+  const file = resolve("tests/shared-notes/live-panel.spec.ts"), library = resolve("node_modules/playwright-core/lib/call.js");
   const href = pathToFileURL(file).href, message = "CANARY\n::error::bad";
-  const frames = (lines, words = message, head = "Error: ") => ({ message: words, stack: head + words + lines.map(line => "\n    at " + line).join("") });
-  const own = (line, column, path = href) => `async CANARY (${path}:${line}:${column})`;
+  const { format, places } = witness(file);
+  // A frame as the engine has it. Its text is what a stack says.
+  const frame = (path, line, column, text = `CANARY (${path}:${line}:${column})`) =>
+    ({ getFileName: () => path, getLineNumber: () => line, getColumnNumber: () => column, toString: () => text });
+  const own = (line, column, path = href) => frame(path, line, column, `async CANARY (${path}:${line}:${column})`);
+  const lines = sites => sites.map(site => "\n    at " + site).join("");
+  // Only text, an error that Node made, and one that Playwright wrote anew after the call was seen.
+  const text = (sites, words = message, head = "Error: ") => ({ message: words, stack: head + words + lines(sites) });
+  const made = (sites, words = message, more = {}) => {
+    const error = { name: "Error", message: words, ...more };
+    error.stack = format(error, sites);
+    return Object.assign(error, { suiteSites: places(error) });
+  };
+  const played = (sites, words = message, left = words) => {
+    format(new Error(), [frame(library, 1, 1), ...sites]);
+    const error = { message: left, stack: words + lines(sites) };
+    return Object.assign(error, { suiteSites: places(error) });
+  };
   const row = async error => (await Array.fromAsync(failureTail([{
     type: "test:fail", data: { file, name: "CANARY", nesting: 1, testNumber: 3, line: 1, column: 2, details: { error } },
   }]))).join("");
   const begin = "FAIL case #3 live-panel.spec.ts:1:2";
-  assert.equal(await row({ cause: { name: "TimeoutError", ...frames(["CANARY (/CANARY/other.ts:9:9)", own(7, 8), own(9, 1)]) } }),
-    begin + " timeout at 7:8 9:1\n");
-  // What a wait gave up on is in the cause of its own error.
-  assert.equal(await row({ cause: { ...frames([own(5, 5)]), cause: { code: "ERR_ASSERTION", ...frames([own(6, 6)], message, "AssertionError [ERR_ASSERTION]: ") } } }),
-    begin + " assert at 5:5 6:6\n");
-  assert.equal(await row({ cause: frames([1, 2, 2, 3, 4, 5, 6].map(line => own(line, 1))) }),
-    begin + " error at 1:1 2:1 3:1 4:1\n");
-  // Where the test is declared comes with every error, and is in the row before that.
-  assert.equal(await row({ ...frames([own(1, 2)]), cause: frames([own(8, 4), own(1, 2)]) }), begin + " error at 8:4\n");
-  // Each way in which a frame names its place, with the message alone in front, as Playwright has it.
-  assert.equal(await row(frames([`${href}:3:1`, `async ${href}:4:1`, `CANARY (${file}:5:1)`, `${file}:6:1`], message, "")), begin + " error at 3:1 4:1 5:1 6:1\n");
-  // A message may look like that as well, also with the path of the suite. Only what is behind it counts.
-  const spoof = [message, ...[1, 2, 3, 4].map(line => "    at " + own(line, 654321)), `    at ${href}:5:654321`, `    at ${file}:6:654321`].join("\n");
-  for (const head of ["Error: ", "", "AssertionError [ERR_ASSERTION]: "]) {
-    assert.equal(await row(frames([own(8, 4)], spoof, head)), begin + " error at 8:4\n");
-    assert.equal(await row(frames([], spoof, head)), begin + "\n");
+  for (const error of [made, played]) {
+    assert.equal(await row({ cause: { ...error([frame("/CANARY/other.ts", 9, 9), own(7, 8), own(9, 1)]), name: "TimeoutError" } }),
+      begin + " timeout at 7:8 9:1\n");
+    // What a wait gave up on is in the cause of its own error.
+    assert.equal(await row({ cause: { ...error([own(5, 5)]), cause: made([own(6, 6)], message, { code: "ERR_ASSERTION" }) } }),
+      begin + " assert at 5:5 6:6\n");
+    assert.equal(await row({ cause: error([1, 2, 2, 3, 4, 5, 6].map(line => own(line, 1))) }),
+      begin + " error at 1:1 2:1 3:1 4:1\n");
+    // Where the test is declared comes with every error, and is in the row before that.
+    assert.equal(await row({ ...error([own(1, 2)]), cause: error([own(8, 4), own(1, 2)]) }), begin + " error at 8:4\n");
+    // Each way in which a frame names its place.
+    assert.equal(await row(error([frame(href, 3, 1, `${href}:3:1`), frame(href, 4, 1, `async ${href}:4:1`), frame(file, 5, 1), frame(file, 6, 1, `${file}:6:1`)])),
+      begin + " error at 3:1 4:1 5:1 6:1\n");
   }
-  // Another message than the stack begins with leaves open where that one ends. Nor do frames go on after other words.
-  for (const error of [{ ...frames([own(8, 4)], spoof), message: message + " CANARY" }, { ...frames([own(8, 4)], spoof), message: message.slice(0, -1) }, { ...frames([own(8, 4)], spoof), message: "CANARY" }, { stack: frames([own(8, 4)], spoof).stack }])
-    assert.equal(await row(error), begin + "\n");
-  // If a message was cut right before such lines, nothing tells them from frames. All that gets out is numbers.
-  assert.match(await row({ ...frames([own(8, 4)], spoof), message }), /^FAIL case #3 live-panel\.spec\.ts:1:2 error at \d+:\d+( \d+:\d+){0,3}\n$/);
-  const inner = frames([own(8, 4)]);
-  assert.equal(await row({ ...inner, stack: inner.stack + "\n<inner error>\n    at " + own(9, 1) }), begin + " error at 8:4\n");
+  // A message may look like that as well, also with the path of the suite and places that it has.
+  const wild = [message, ...[1, 2, 3, 4].map(line => "    at " + own(line, 654321)), `    at ${href}:5:654321`, `    at ${file}:6:654321`].join("\n");
+  const likely = message + lines([own(9, 1), own(10, 1)]);
+  played([own(9, 1)]);
+  played([own(10, 1)]);
+  for (const spoof of [wild, likely]) {
+    for (const name of ["Error", "", "AssertionError"]) {
+      assert.equal(await row(made([own(8, 4)], spoof, { name })), begin + " error at 8:4\n");
+      assert.equal(await row(made([], spoof, { name })), begin + "\n");
+    }
+    assert.equal(await row(played([own(8, 4)], spoof)), begin + " error at 8:4\n");
+    assert.equal(await row(played([], spoof)), begin + "\n");
+    // Another message than the stack begins with leaves open where that one ends, and text alone is no evidence.
+    for (const error of [{ ...text([own(8, 4)], spoof), message }, { ...text([own(8, 4)], spoof), message: message + " CANARY" }, { ...text([own(8, 4)], spoof), message: message.slice(0, -1) }, { ...text([own(8, 4)], spoof), message: "CANARY" }, { stack: text([own(8, 4)], spoof).stack }, text([own(8, 4)], spoof), text([own(8, 4)], message, "")])
+      assert.equal(await row(error), begin + "\n");
+    for (const left of [message, message + " CANARY", message.slice(0, -1), "CANARY", "", spoof.slice(0, spoof.lastIndexOf("\n"))])
+      assert.equal(await row(played([own(8, 4)], spoof, left)), begin + "\n");
+    // What the engine said of the error itself stays true whatever becomes of its words.
+    const error = made([own(8, 4)], spoof);
+    for (const change of [{ message }, { message: "CANARY" }, { stack: "CANARY" }, { message, stack: spoof }]) {
+      Object.assign(error, change);
+      error.suiteSites = places(error);
+      assert.equal(await row(error), begin + " error at 8:4\n");
+    }
+  }
+  // Frames behind a message count only as one whole call that was seen.
+  for (const sites of [[own(8, 4), own(9, 1)], [own(8, 5)], [own(11, 4)], [own(8, 4), frame("/CANARY/other.ts", 9, 9)]]) {
+    const error = text(sites, message, "");
+    assert.equal(await row({ ...error, suiteSites: places(error) }), begin + "\n");
+  }
+  const inner = played([own(8, 4)]);
+  inner.stack += "\n<inner error>\n    at " + own(9, 1);
+  assert.equal(await row({ ...inner, suiteSites: places(inner) }), begin + "\n");
   // Another file with the same name is not the suite.
   for (const path of ["file:///CANARY/live-panel.spec.ts", "/CANARY/live-panel.spec.ts", "live-panel.spec.ts", href + "/live-panel.spec.ts", "/CANARY" + file])
-    assert.equal(await row(frames([own(8, 4, path), `${path}:9:1`])), begin + "\n");
-  for (const error of [undefined, frames([own(1, 2)]), { cause: "CANARY" }, { cause: { message: 7, stack: 7 } }, { cause: frames(["CANARY:1:1", own("CANARY", 1)]) }])
+    for (const error of [made, played]) assert.equal(await row(error([own(8, 4, path), frame(path, 9, 1)])), begin + "\n");
+  // Nothing but pairs of positions gets through.
+  for (const suiteSites of ["CANARY", 7, null, { 0: [8, 4] }, [8, 4], [["CANARY", 1]], [[8, "4"]], [[8, 4], [0, 1]], [[8, 4], [8, -1]], [[8, 4, "CANARY"]], [[8.5, 4]], [[8, Infinity]]])
+    assert.equal(await row({ suiteSites }), begin + "\n");
+  assert.equal(await row(Object.create({ suiteSites: [[8, 4]] })), begin + "\n");
+  for (const error of [undefined, made([own(1, 2)]), { cause: "CANARY" }, { cause: { message: 7, stack: 7 } }, { cause: made([frame(undefined, 1, 1), frame(href, null, null)]) }])
     assert.equal(await row(error), begin + "\n");
   const loop = { stack: "CANARY" };
   loop.cause = loop;
