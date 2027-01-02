@@ -32,6 +32,27 @@ const sources:Record<string,any>={
     {ref:"a0",kind:"page",attrs:{name:"1"}},
     {ref:"b1",kind:"page",attrs:{name:"2"}}]},
 };
+test("a screen that shows one version can go on with another one",async()=>{
+  for(const app of Object.keys(sources)) {
+    const room=await Model.create(loro,id,sources[app]), model=new Model(loro,{id,peer:100,bytes:room.snapshot()}), [first,second]=model.list();
+    if(app==="jadawel") {
+      model.set(first.id,{"c:0:0":"11","c:0:1":null,"c:5:5":"new"});
+      model.create("sheet",{attrs:{name:"Extra"}});
+      model.remove(second.id);
+    } else if(app==="nosos") {
+      model.edit(first.id,"other words");
+      model.format(second.id,0,5,"bold",true);
+      model.move(second.id,{after:null});
+      model.create("paragraph",{after:first.id,text:"between"});
+    } else if(app!=="wathaeq") { model.edit(model.list()[1].id,"other words"); model.remove(model.list().at(-1)!.id); }
+    for(const [from,to] of [[room,model],[model,room]]) {
+      const shown=new Outline(app,undefined);
+      shown.apply(from.outline.whole());
+      shown.apply(to.outline.since(from.outline));
+      assert.deepEqual(shown.whole().upserts.map((n:any)=>({...n,parent:n.parent??null})),to.outline.whole().upserts.map((n:any)=>({...n,parent:n.parent??null})),app);
+    }
+  }
+});
 async function open(app:string,count=3):Promise<Peers> {
   const room=await Model.create(loro,id,sources[app]);
   const bytes=room.snapshot();

@@ -76,8 +76,14 @@ function local(db,room,name,key) {
   /** Notes that this has been decided, in the same step that takes it out. A copy of the journal that was on
       its way to the server meanwhile can get there last and have it still, also from a tab that is closed by
       then. Locks between the tabs prevent that, and not every browser has them. These notes say nothing but
-      the number, and go once no copy can be on its way any more. */
-  const bury=(tx,ids)=>{ for(const id of ids) tx.objectStore("meta").put({name,branchId:GONE+id,gone:Date.now()}); };
+      numbers, and go once no copy can be on its way any more. A tab that still has the edit itself goes by
+      them as well: `there` if the room has it. If not, `from` is what it was, and `into` what it was
+      replaced with, if with anything. Each is a writer, the number of the first operation and that after
+      the last one. */
+  const bury=(tx,ids)=>{ for(const one of ids) {
+    const {id,...note}=typeof one==="string"?{id:one}:one;
+    tx.objectStore("meta").put({...note,name,branchId:GONE+id,gone:Date.now()});
+  } };
   return {
     encrypt,decrypt,
     close:()=>db.close(),
@@ -128,6 +134,36 @@ function local(db,room,name,key) {
         };
         await kept(store.transaction);
         if(same) return next;
+      }
+    },
+    /** Changes several rows in one step, by what all of them say at that moment. `turn` gets the rows and the
+        notes of what was decided, by its number, and gives the changes: for a `key` the `value` that the row
+        has from now on, or none if it goes, and for an `id` the `note` that stays of it. If another tab has
+        changed or taken out any of the rows meanwhile, it is asked again. */
+    async exchange(turn) {
+      for(;;) {
+        const tx=db.transaction(["edits","meta"]), index=store=>tx.objectStore(store).index("name");
+        const [keys,raw,marks]=await Promise.all([done(index("edits").getAllKeys(name)),done(index("edits").getAll(name)),done(index("meta").getAll(name))]);
+        const rows=await Promise.all(raw.map(async(row,i)=>({key:keys[i],value:await decrypt(row,"edit")})));
+        const notes=new Map(marks.filter(({gone})=>gone).map(({name:_,branchId,gone:__,...note})=>[branchId.slice(GONE.length),note]));
+        const changes=await turn(rows,notes);
+        if(!changes.length) return;
+        const made=await Promise.all(changes.map(async change=>({...change,row:change.value && await encrypt(change.value,"edit")})));
+        const write=db.transaction(["edits","meta"],"readwrite"), store=write.objectStore("edits");
+        const ids=store.index("name").getAllKeys(name), now=store.index("name").getAll(name);
+        let same=false;
+        now.onsuccess=()=>{
+          const by=new Map(ids.result.map((key,i)=>[key,now.result[i].iv.join()]));
+          // What another tab has added since does not matter here.
+          same=raw.every(({iv},i)=>by.get(keys[i])===iv.join());
+          if(!same) return;
+          for(const {key,row,id,note} of made) {
+            if(key!==undefined) { if(row) store.put(row,key); else store.delete(key); }
+            if(id) bury(write,[{...note,id}]);
+          }
+        };
+        await kept(write);
+        if(same) return;
       }
     },
     /** Adds what the server's copy has, unless it was decided here, also if that was just now. True if it
@@ -210,8 +246,8 @@ function local(db,room,name,key) {
 export const finished=({op,arrived,over})=>!!op && !!arrived && !!over && !over.length;
 export const spot=({target,cell})=>JSON.stringify([target,cell]);
 /** Whether nothing of a row is left: it is finished, or its writer has dismissed all of it and it writes
-    nothing else. `gone` has the cells that were dismissed. What puts right what came with such an edit has
-    `mends`, and is needed as long as the room does not have it: see `mend` in the session. */
+    nothing else. `gone` has the cells that were dismissed. What puts right an edit that was on its way
+    already has `mends`, and is needed as long as the room does not have it: see `mend` in the session. */
 export function spent(value) {
   const {op,over,gone,mends}=value;
   if(finished(value)) return true;
@@ -221,6 +257,7 @@ export function spent(value) {
 }
 // An edit that the device could not take may not have its number yet. It is of one place all the same.
 const identity=({op,note})=>op?op.op_id??op.peer+":"+op.counter:note?.id;
+const decided=value=>({id:identity(value),there:!!value.arrived});
 const indexName=room=>"maktab-live-index-"+room;
 const options={credentials:"same-origin",cache:"no-store",redirect:"error"};
 // Which rows this tab wrote last, and as whom: one entry, so that the two cannot come apart. A
@@ -359,6 +396,16 @@ async function together(store,hold) {
       const next=turn(hold.pending.get(key));
       hold.pending.set(key,next);
       return next;
+    },
+    async exchange(turn) {
+      let here=[];
+      await store.exchange(async(rows,notes)=>{
+        for(const [key,value] of hold.pending) place(rows,{key,value});
+        const changes=await turn(rows,notes);
+        here=changes.filter(({key})=>hold.pending.has(key));
+        return [...changes.filter(change=>!here.includes(change)),...here.filter(({id})=>id).map(({id,note})=>({id,note}))];
+      });
+      for(const {key,value} of here) if(value) hold.pending.set(key,value); else hold.pending.delete(key);
     },
     async list() {
       const rows=await store.list();
@@ -526,7 +573,7 @@ async function checkpoints(store,path,generation,name,actor,bound) {
     // Without locks another tab may have changed the rows meanwhile, and this copy got there after its own.
     const moved=await store.stamp()!==before;
     // The server's copy has let go of these, so nothing can bring them back.
-    for(const {key,value} of over) await store.remove(key,[identity(value)]);
+    for(const {key,value} of over) await store.remove(key,[decided(value)]);
     if(moved) schedule();
   }
   // Never put the network on the path from typing to the local commit.
@@ -581,7 +628,7 @@ async function checkpoints(store,path,generation,name,actor,bound) {
     ...store,generation,schedule,name,actor,
     async add(value){ const id=await store.add(value); schedule(); return id; },
     async remove(id,value) {
-      await store.remove(id,value?.over || value?.gone?[identity(value)]:[]);
+      await store.remove(id,value?.over || value?.gone?[decided(value)]:[]);
       if(value) dealt.add(identity(value));
       schedule();
     },
@@ -591,11 +638,21 @@ async function checkpoints(store,path,generation,name,actor,bound) {
       await lock(async()=>{
         if(stopped) return;
         await syncQueue([value]);
-        await store.remove(id,[identity(value)]);
+        await store.remove(id,[decided(value)]);
       });
     },
     async change(id,value){ await store.change(id,value); schedule(); },
     async update(id,turn){ const now=await store.update(id,turn); schedule(); return now; },
+    async exchange(turn) {
+      let ids=[];
+      await store.exchange(async(rows,notes)=>{
+        const changes=await turn(rows,notes);
+        ids=changes.map(({id})=>id).filter(Boolean);
+        return changes;
+      });
+      for(const id of ids) dealt.add(id);
+      schedule();
+    },
     async sealBranch(branch) {
       const row=await store.sealBranch(branch);
       if(!row || stopped) return;

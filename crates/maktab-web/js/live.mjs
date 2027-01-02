@@ -52,6 +52,7 @@ const WRONG={
   413:["This document is too large to share.","هذا المستند أكبر من أن تتم مشاركته."],
   429:["You have reached your limit for shared documents.","وصلت إلى الحد الأقصى للمستندات المشتركة."],
   budget_exceeded:["The shared document is full. This change was not made.","المستند المشترك ممتلئ. لم يتم هذا التغيير."],
+  dismissed:["Some edits depend on a value that you dismissed, so they were not sent.","تعتمد بعض التعديلات على قيمة تجاهلتها، لذلك لم تُرسل."],
   invalid:["This value is not possible here.","هذه القيمة غير ممكنة هنا."],
   unreadable:["This file could not be read.","تعذّرت قراءة هذا الملف."],
   unsupported:["This kind of file cannot be shared yet.","لا يمكن مشاركة هذا النوع من الملفات بعد."],
@@ -615,7 +616,8 @@ export function mount({loro,wasm,recovery},launch) {
     lock.append(svg("rect",{x:5,y:11,width:14,height:10,rx:2}),svg("path",{d:"M8 11V7a4 4 0 0 1 8 0v4"}));
     heading.append(lock,el("span",tr("Unsent edits found","عُثر على تعديلات لم تُرسل")));
     top.append(heading);
-    const aside=reason==="aside", desc=el("p",aside?tr("You set these edits aside. Save a copy or discard them.","نحّيت هذه التعديلات جانبًا. احفظ نسخة منها أو تجاهلها."):tr("Your edits conflict with the shared version. The original will stay unchanged.",
+    const aside=reason==="aside", desc=el("p",aside?tr("You set these edits aside. Save a copy or discard them.","نحّيت هذه التعديلات جانبًا. احفظ نسخة منها أو تجاهلها."):
+      reason==="dismissed"?tr(...WRONG.dismissed)+" "+tr("This copy can still show the dismissed value. Save a copy or discard it.","قد تظهر القيمة التي تجاهلتها في هذه النسخة. احفظ نسخة منها أو تجاهلها."):tr("Your edits conflict with the shared version. The original will stay unchanged.",
       "تتعارض تعديلاتك مع النسخة المشتركة. ستبقى النسخة الأصلية دون تغيير."),"recovery-desc");
     const diff=el("div",null,"recovery-diff"), preview=el("span"), marker=el("span","+","diff-marker");
     marker.setAttribute("aria-hidden","true");

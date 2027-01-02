@@ -5794,6 +5794,49 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(page);
   });
 
+  for(const lang of ["en","ar"]) for(const how of ["sends","loses the right"]) await t.test("nobody else ever sees a dismissed value when the rest of the edits "+(how==="sends"?"go out":"cannot go out")+", in "+lang,{timeout:90000},async t=>{
+    const {server,person,share,well}=await setup(t,browser);
+    const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store}=server.rooms.get(id);
+    await first.close();
+    for(const name of ["dave","bob"]) server.grant(id,name,"editor");
+    const page=await person("dave",lang,"jadawel","#live/"+id), bob=await person("bob",lang,"jadawel","#live/"+id), target=server.stored(id).list().find((n:any)=>n.kind==="sheet").id;
+    for(const p of [page,bob]) await saved(p);
+    const cell=(p:Page,at:string)=>p.locator('[data-cell="'+at+'"]'), {rev}=store.row, was=await cell(bob,"6,8").textContent();
+    // Whatever Bob is shown is noted, however short.
+    await bob.evaluate(()=>{
+      const state=globalThis as any;
+      state.shown=0;
+      new MutationObserver(()=>{ if(document.body.textContent!.includes("=7+9")) state.shown++; }).observe(document.body,{childList:true,subtree:true,characterData:true});
+    });
+    server.offline("dave");
+    await page.locator('output[data-state="offline"]').waitFor();
+    for(const [at,text] of [["6,8","=7+9"],["7,8","built on it"]]) { await cell(page,at).click(); await page.keyboard.type(text); await page.keyboard.press("Enter"); }
+    await t.waitFor(async()=>assert.equal((await kept(page)).length,2),{timeout:20000});
+    const path=await page.evaluate(()=>performance.getEntriesByType("resource").find(e=>e.name.includes("/live-journal."))!.name);
+    // The document is closed here, and the first one of them is dismissed before it is opened again.
+    await page.goto(server.origin+"/"+lang+"/jadawel?closed");
+    server.online("dave");
+    await page.evaluate(async({id,target,path})=>{
+      const {provision}=await import(path), info=await (await fetch("/v1/live/"+id+"/room")).json(), store=await provision(id,info);
+      const [{key}]=await store.list();
+      await store.update(key,(value:any)=>({...value,over:[],gone:[JSON.stringify([target,"c:6:8"])]}));
+      store.close();
+    },{id,target,path});
+    if(how!=="sends") server.grant(id,"dave","viewer");
+    await page.goto(server.origin+"/"+lang+"/jadawel?again#live/"+id);
+    if(how==="sends") {
+      await saved(page);
+      await t.waitFor(()=>assert.equal(store.row.rev,rev+1),{timeout:20000});
+      for(const p of [page,bob]) await cell(p,"7,8").getByText("built on it",{exact:true}).waitFor();
+    }
+    await t.waitFor(async()=>assert.deepEqual(await kept(page),[]),{timeout:20000});
+    await saved(bob);
+    assert.deepEqual([store.row.rev,await cell(bob,"6,8").textContent(),await bob.evaluate(()=>(globalThis as any).shown)],[how==="sends"?rev+1:rev,was,0]);
+    assert.notEqual(server.stored(id).get(target).attrs["c:6:8"],"=7+9");
+    assert.ok(!store.entries.some(({update}:any)=>Buffer.from(update).toString("latin1").includes("7+9")));
+    await well(bob);
+  });
+
   for(const lang of ["en","ar"]) await t.test("what one tab asks for again stays so when another one dismisses the rest, in "+lang,{timeout:90000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
     const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx"));
