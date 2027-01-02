@@ -28,6 +28,8 @@ export type Commit = Entry & {subject:string,digest?:string,kind:string,peer:num
   conflicts?:Conflict[],restored?:Restored[],thread?:string,mentions?:string[],editorOnly?:boolean,restoredFrom?:number,
   /** It put the other value of a conflict back into its cell. Only such a change can be undone by its number. */
   putBack?:boolean,
+  /** It undid such a change, or went on top of that. Only on top of these a recovered value may go. */
+  undone?:boolean,
   /** The recovery generation that it was written under. Without it nothing is written. */
   grant?:string};
 export interface Store {
@@ -41,7 +43,7 @@ export interface Store {
   source():Promise<Uint8Array>;
   base(rev:number):Promise<Uint8Array>;
   since(rev:number,limit:number):Promise<Entry[]>;
-  find(id:string):Promise<{rev:number,subject:string,update:Uint8Array,peer:number,counter:number,putBack:boolean}|null>;
+  find(id:string):Promise<{rev:number,subject:string,update:Uint8Array,peer:number,counter:number,putBack:boolean,undone:boolean}|null>;
   writer(peer:number):Promise<string|null>;
   /** Refuses with MK401 when this person may no longer write this. Gives the policy of the moment
       of writing and who of `mentions` could read then, or null if nothing was written. */
@@ -688,14 +690,15 @@ export class Room {
       if(error?.message==="budget_exceeded") throw Object.assign(Error("size"),{code:"MK413"});
       throw error;
     }
-    const rev=await this.write(row,person,before,{id,kind:"settle",update:back.update,restored:this.revived(back.patch),editorOnly:true},{kind:"settle",id},back.patch);
+    const rev=await this.write(row,person,before,{id,kind:"settle",update:back.update,restored:this.revived(back.patch),editorOnly:true,undone:true},{kind:"settle",id},back.patch);
     console.info("live.cell.undone");
     return respond({rev,by:{peer:GENESIS_PEER,counter:before.counter}});
   }
   /** Put on top of an undoing what the same person wrote in that cell without having seen it, and what
-      lost to it only by the clock. `over` names the changes that it may go on top of, and the cell has
-      to have its value from one of them, which this person asked for. Anybody's later write keeps it,
-      also one of the same words: it is another change. `grant` is the recovery generation that it was
+      lost to it only by the clock. `over` names the changes that it may go on top of: the undoing, and
+      what went on top of it in this way. The cell has to have its value from one of them, which this
+      person asked for. What else `over` names counts for nothing. Anybody's later write keeps it, also
+      one of the same words: it is another change. `grant` is the recovery generation that it was
       written under. All requests and edits go one after the other, and the database looks at the grant
       once more when it writes. */
   private async recover(row:Row,person:Person,{id,over,target,cell,value,grant,...rest}:any) {
@@ -707,7 +710,8 @@ export class Room {
     const model=await this.load(row), [op]=model.get(target)?model.wrote([{target,cell}]):[];
     if(op?.peer!==GENESIS_PEER) return changed();
     const [now]=await store.revisions([op]), made=await Promise.all(over.map((one:string)=>store.find(one)));
-    if(!made.some(one=>one && one.subject===person.sub && one.rev===now)) return changed();
+    // The number of an undoing that failed can be that of another change by now.
+    if(!made.some(one=>one?.undone && one.subject===person.sub && one.rev===now)) return changed();
     // The cell reads like that already, and nobody has written there since.
     if((model.get(target).attrs[cell]??null)===value) return respond({rev:row.rev});
     const before=this.stand();
@@ -719,7 +723,7 @@ export class Room {
       if(error?.message==="invalid") return respond({error:"invalid"},400);
       throw error;
     }
-    const rev=await this.write(row,person,before,{id,kind:"settle",update:put.update,restored:this.revived(put.patch),editorOnly:true,grant},{kind:"settle",id},put.patch);
+    const rev=await this.write(row,person,before,{id,kind:"settle",update:put.update,restored:this.revived(put.patch),editorOnly:true,undone:true,grant},{kind:"settle",id},put.patch);
     console.info("live.cell.recovered");
     return respond({rev});
   }

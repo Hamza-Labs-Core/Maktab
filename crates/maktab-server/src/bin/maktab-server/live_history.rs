@@ -84,9 +84,9 @@ struct Restoring {
     at: u64,
 }
 
-/// A change that puts the other value of a conflict back. It is noted before it is written, and
-/// that may fail. Its number can be used again then, for a change of any kind. `peer` cannot: only
-/// what this attempt has written is from that writer.
+/// A change that puts the other value of a conflict back, or one that undoes that or goes on top of
+/// it. It is noted before it is written, and that may fail. Its number can be used again then, for a
+/// change of any kind. `peer` cannot: only what this attempt has written is from that writer.
 #[derive(Clone, Deserialize, Serialize)]
 struct PutBack {
     op: Uuid,
@@ -134,6 +134,10 @@ pub(super) struct History {
     /// for. Only such a change can be undone by its number.
     #[serde(deserialize_with = "put_back")]
     put_back: Vec<PutBack>,
+    /// The changes that undid one of those, and what went on top of them. A recovered value may go
+    /// on top of these only.
+    #[serde(deserialize_with = "put_back")]
+    undone: Vec<PutBack>,
 }
 
 impl History {
@@ -195,8 +199,10 @@ impl History {
             surplus += 1;
         }
         self.clashes.drain(..surplus);
-        let surplus = self.put_back.len().saturating_sub(PUT_BACK);
-        self.put_back.drain(..surplus);
+        for noted in [&mut self.put_back, &mut self.undone] {
+            let surplus = noted.len().saturating_sub(PUT_BACK);
+            noted.drain(..surplus);
+        }
     }
 
     /// The cells that somebody still has to decide, the newest first.
@@ -274,6 +280,15 @@ impl Store {
             let value = change(&mut history)?;
             self.retain(tx, id, &mut history)?;
             Ok(value)
+        })
+    }
+
+    /// Before an undoing, or what goes on top of one, is written: its number and its writer.
+    fn undoing(&self, id: Uuid, op: Uuid, peer: PeerId) -> Result<()> {
+        self.note(id, |history| {
+            history.undone.retain(|held| held.op != op);
+            history.undone.push(PutBack { op, peer });
+            Ok(())
         })
     }
 
@@ -770,6 +785,7 @@ impl Room {
         let was = cell(&self.actor.past(earlier)?, target, key).map(str::to_owned);
         let session = who.session(&self.actor, uuid()?, PeerId(2))?;
         let peer = mint_random_peer_id().map_err(|_| BUSY)?;
+        store.undoing(id, op, peer)?;
         let next = self.actor.write_attribute(
             session,
             OperationId(op),
@@ -782,10 +798,11 @@ impl Room {
     }
 
     /// Put on top of an undoing what the same person wrote in that cell without having seen it, and
-    /// what lost to it only by the clock. `over` names the changes that it may go on top of, and the
-    /// cell has to have its value from one of them. Anybody's later write keeps it, also one of the
-    /// same words: it is another change. `grant` is the recovery generation that it was written
-    /// under.
+    /// what lost to it only by the clock. `over` names the changes that it may go on top of: the
+    /// undoing, and what went on top of it in this way. The cell has to have its value from one of
+    /// them, which this person asked for. What else `over` names counts for nothing. Anybody's later
+    /// write keeps it, also one of the same words: it is another change. `grant` is the recovery
+    /// generation that it was written under.
     ///
     /// All requests and edits go one after the other. The access of the room is read before the
     /// grant, and the log takes the change only while that is still the same: whoever ends a grant
@@ -822,14 +839,20 @@ impl Room {
             return Err(CHANGED);
         }
         let session = who.session(&self.actor, uuid()?, PeerId(2))?;
-        // What the server writes has a writer of its own each time, so that names the change.
         let Some(writer) = self.actor.attribute_writer(target, key)? else {
             return Err(CHANGED);
         };
+        // Somebody's connection is the writer of all that they sent over it, so to have the same
+        // writer says little. An undoing has one of its own, and the record says which. The number
+        // alone says nothing either: if the undoing failed, another change can have it by now.
+        let undone = store.history(id)?.undone;
         let mut mine = false;
         for made in over {
-            if let Some(rev) = self.made(made, who)? {
-                mine |= self.actor.writer(rev)? == writer;
+            if !undone.iter().any(|it| it.op == made && it.peer == writer) {
+                continue;
+            }
+            if let Some((actor, rev)) = self.actor.receipt(OperationId(made))? {
+                mine |= actor == account.actor && self.actor.writer(rev)? == writer;
             }
         }
         let doc = self.actor.project()?;
@@ -841,6 +864,7 @@ impl Room {
             return Ok(json_reply(200, json!({"rev":self.actor.room().head_lsn})));
         }
         let peer = mint_random_peer_id().map_err(|_| BUSY)?;
+        store.undoing(id, op, peer)?;
         let rev = self.actor.write_attribute(
             session,
             OperationId(op),
@@ -938,5 +962,7 @@ mod tests {
         }
         let older: History = serde_json::from_value(plain).unwrap();
         assert!(older.put_back.is_empty() && older.versions.len() == 1);
+        // Nor does such a record say that anything was undone.
+        assert!(older.undone.is_empty() && history.undone.is_empty());
     }
 }

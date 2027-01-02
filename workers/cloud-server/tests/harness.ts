@@ -41,7 +41,7 @@ export class MemoryStore {
   async base(rev:number){ return this.blobs.get(rev)!.slice(); }
   async source(){ return this.original!.slice(); }
   async since(rev:number,limit:number){ return this.entries.filter(e=>e.rev>rev).slice(0,limit); }
-  async find(id:string){ const e=this.entries.find(e=>e.id===id); return e?{rev:e.rev,subject:e.subject,update:e.update,peer:e.peer,counter:e.counter,putBack:!!e.putBack}:null; }
+  async find(id:string){ const e=this.entries.find(e=>e.id===id); return e?{rev:e.rev,subject:e.subject,update:e.update,peer:e.peer,counter:e.counter,putBack:!!e.putBack,undone:!!e.undone}:null; }
   async writer(peer:number){ return this.entries.find(e=>e.peer===peer)?.subject??null; }
   async commit(entry:any){
     this.trip("commit");
@@ -184,6 +184,11 @@ export class Net {
   grant(sub:string,role:string|null){ if(role) this.store.row.policy.grants[sub]={role,expires:Date.now()+3600000}; else delete this.store.row.policy.grants[sub]; }
   async http(who:string,path:string,body?:any,actor?:string) {
     if(this.down.has(who)) throw TypeError("network");
+    return this.arrives(who,path,body,actor);
+  }
+  /** A request that reaches the room although the session of this person hears nothing, as when only
+      the socket is late. */
+  async arrives(who:string,path:string,body?:any,actor?:string) {
     return this.room.fetch(new Request(origin+path,{method:body?"POST":"GET",body:body && JSON.stringify(body),
       headers:{"content-type":"application/json",origin,"x-who":who,...actor && {"live-actor":actor}}}));
   }
