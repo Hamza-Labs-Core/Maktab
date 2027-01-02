@@ -34,6 +34,9 @@ mod write_guard;
 #[cfg(unix)]
 #[path = "identity_restore/writer.rs"]
 mod writer;
+#[cfg(unix)]
+#[path = "identity_restore/writer_exit.rs"]
+mod writer_exit;
 
 #[cfg(unix)]
 use inventory::FixtureInventories;
