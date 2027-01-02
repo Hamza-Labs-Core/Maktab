@@ -609,7 +609,17 @@ fn failed_restart_cannot_acknowledge_replay_but_can_download_lossless_bundle() {
     assert!(!sup.mark_session_recovered(sup.state().generation));
     let bundle = sup.prepare_recovery_copy().unwrap();
     let mut parts = bundle.splitn(2, |b| *b == b'\n');
-    let header: serde_json::Value = serde_json::from_slice(parts.next().unwrap()).unwrap();
+    let raw = parts.next().unwrap();
+    let previous = serde_json::json!({
+        "draftBytes": 10,
+        "format": "plain_text",
+        "originalBytes": 8,
+        "release": maktab_protocol::web::frame::WEB_RELEASE,
+        "revision": sup.state().rev,
+        "version": 1,
+    });
+    assert_eq!(raw, previous.to_string().as_bytes());
+    let header: serde_json::Value = serde_json::from_slice(raw).unwrap();
     assert_eq!(header["originalBytes"], 8);
     assert_eq!(header["draftBytes"], 10);
     assert_eq!(parts.next().unwrap(), b"originaldraft\ntext");

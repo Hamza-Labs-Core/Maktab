@@ -1390,6 +1390,17 @@ fn the_recovery_bundle_is_length_delimited_and_holds_original_and_operations() {
     let bundle = recovery_bundle(&source, &journal, std::slice::from_ref(&draft));
 
     let split = bundle.iter().position(|byte| *byte == b'\n').unwrap();
+    let previous = serde_json::json!({
+        "acknowledged": 1,
+        "format": "plain_text",
+        "originalBytes": 8,
+        "pending": 1,
+        "release": maktab_protocol::web::frame::WEB_RELEASE,
+        "rtl": false,
+        "version": 2,
+        "worker": "",
+    });
+    assert_eq!(&bundle[..split], previous.to_string().as_bytes());
     let header: serde_json::Value = serde_json::from_slice(&bundle[..split]).unwrap();
     assert_eq!(header["version"], 2);
     assert_eq!(header["release"], maktab_protocol::web::frame::WEB_RELEASE);
