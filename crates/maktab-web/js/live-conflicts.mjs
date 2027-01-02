@@ -230,8 +230,10 @@ export function conflicts({panel,ctx,run}) {
   const refusals=el("section",null,"juice refused-changes");
   refusals.setAttribute("aria-label",tr("Changes that were not applied","تغييرات لم تُطبَّق"));
   let told="";
+  const acting=new WeakSet();
   /** A refusal for its size does not say what is too large: the change or the whole document. */
-  function notice({again,target,cell,value:mine,refused}) {
+  function notice(item) {
+    const {again,target,cell,value:mine,refused}=item;
     const box=el("div",null,"refused-change"), name=cellName(...spot(cell)), buttons=el("div",null,"conflict-actions"), {session}=ctx;
     const said=el("p",tr("Your change to "+name+" was not applied. ","لم يُطبَّق تغييرك في "+name+". ")+(refused==="size"?
       mine===null?tr("The document may be full. The shared value was kept. Make room in it, then try again.","قد يكون المستند ممتلئًا. أُبقيت القيمة المشتركة. أفسح مجالًا فيه ثم أعد المحاولة."):
@@ -240,25 +242,42 @@ export function conflicts({panel,ctx,run}) {
       tr("The shared value was kept.","أُبقيت القيمة المشتركة.")),"conflict-desc");
     said.setAttribute("role","status");
     box.append(said);
+    // This card may be about something that is decided by now, and somebody else may be looking at it.
+    const still=()=>session===ctx.session && session.refused.get(again)===item && item.refused===refused && may();
+    /** Only its writer decides, and one thing at a time. */
+    const act=fn=>run(async()=>{
+      if(acting.has(item)) return;
+      acting.add(item);
+      try { await ctx.confirm(still); await fn(); }
+      finally { acting.delete(item); }
+    });
     if(mine!==null) {
       const pill=el("p",mine,"formula-pill");
       pill.dir="auto";
       box.append(pill);
       buttons.append(press("btn-keep",mine.startsWith("=")?tr("Copy my formula","نسخ صيغتي"):tr("Copy my value","نسخ قيمتي"),run(async()=>{
-        try { await navigator.clipboard.writeText(mine); }
-        catch {
+        // Some browsers only copy in the moment of the press. So that begins at once, and gets the
+        // words when it is known that their writer is here, or never.
+        const sure=ctx.confirm(still), words=sure.then(()=>new Blob([mine],{type:"text/plain"}));
+        words.catch(()=>{});
+        try {
+          if(navigator.clipboard.write && globalThis.ClipboardItem) await navigator.clipboard.write([new ClipboardItem({"text/plain":words})]);
+          else { await sure; await navigator.clipboard.writeText(mine); }
+        } catch {
+          (await sure)();
+          if(!pill.isConnected) throw Error("409");
           getSelection().selectAllChildren(pill);
           return void toast(panel,tr("It is selected. Copy it with the keyboard.","النص محدّد. انسخه بلوحة المفاتيح."));
         }
         toast(panel,tr("Copied","تم النسخ"));
       })));
-    } else if(ctx.node(target)) buttons.append(press("btn-keep",tr("Review my clear","مراجعة إفراغي للخلية"),()=>{
+    } else if(ctx.node(target)) buttons.append(press("btn-keep",tr("Review my clear","مراجعة إفراغي للخلية"),act(()=>{
       const at=cellNumber(...spot(cell));
       ctx.shown?.show({target,start:at,end:at});
-    }));
+    })));
     // Over somebody else's newer value it is never put by itself.
-    if(refused!=="changed") buttons.append(press("btn-other",tr("Try again","إعادة المحاولة"),run(async()=>{ await session.askAgain(again); draw(); })));
-    buttons.append(press("btn-dismiss",tr("Dismiss","تجاهل"),run(async()=>{ await session.dismiss(again); draw(); })));
+    if(refused!=="changed") buttons.append(press("btn-other",tr("Try again","إعادة المحاولة"),act(async()=>{ await session.askAgain(again); draw(); })));
+    buttons.append(press("btn-dismiss",tr("Dismiss","تجاهل"),act(async()=>{ await session.dismiss(again); draw(); })));
     box.append(buttons);
     return box;
   }
@@ -270,6 +289,7 @@ export function conflicts({panel,ctx,run}) {
     if(now===told) return;
     told=now;
     refusals.replaceChildren(...items.map(notice));
+    if(items.length) ctx.unsure();
   }
 
   function draw() {

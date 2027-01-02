@@ -150,6 +150,47 @@ function indexed(room) {
   try { const index=JSON.parse(raw); if(typeof index?.name==="string") return index; } catch { /* Older tabs kept the name alone. */ }
   return {name:raw};
 }
+// An editor's entry also has the `generation` that the rows were kept under. Behind it, in `older`, are
+// those of other accounts and grants that this tab wrote for before, until it is known what they are.
+const pointers=index=>index?[index,...index.older??[]].filter(({name,actor,generation})=>name && actor && generation).map(({name,actor,generation})=>({name,actor,generation})):[];
+function point(room,list) {
+  const [first,...older]=list, now=first && JSON.stringify({...first,...older.length && {older:older.slice(0,8)}});
+  if(!first) sessionStorage.removeItem(indexName(room)); else if(now!==sessionStorage.getItem(indexName(room))) sessionStorage.setItem(indexName(room),now);
+}
+/** Deletes what `old` rights have left on this device. Nobody can open it any more: the server gives
+    the other half of a key only for the grant that holds. True if there was something. What cannot be
+    deleted now keeps its entry, for the next time. */
+async function clearAfter(room,old) {
+  let found=false;
+  if(!old.length) return found;
+  const gone=new Set();
+  try {
+    const db=await database();
+    try {
+      for(const {name} of old) {
+        const store=local(db,room,name);
+        if(await store.hasPending()) { found=true; await store.clear(); }
+        gone.add(name);
+      }
+    } finally { db.close(); }
+  } catch { console.debug("live.journal.stale"); }
+  try {
+    const index=indexed(room), older=pointers(index).filter(({name})=>!gone.has(name));
+    // One that names no account or no grant proves nothing, and stays as it is.
+    if(index && !(index.actor && index.generation)) sessionStorage.setItem(indexName(room),JSON.stringify({...index,older}));
+    else point(room,older);
+  } catch { /* It is looked at again the next time. */ }
+  return found;
+}
+/** The same for somebody who may not edit any more. `ended` asks the server anew, and is true only if it
+    names this very account and says so. That is asked after the entries were read, so none of them can
+    be from a grant that is newer than the answer. Otherwise everything stays. */
+export async function clearEnded(room,bound,ended) {
+  let old=[];
+  try { old=pointers(indexed(room)).filter(({actor})=>!!bound && actor===bound); } catch { return false; }
+  if(!old.length || !await ended().catch(()=>false)) return false;
+  return clearAfter(room,old);
+}
 /** Whose rows this tab wrote last. Only a refusal that names the same account may purge them. */
 export const writerOf=room=>{ try { return indexed(room)?.actor; } catch { return undefined; } };
 
@@ -271,6 +312,10 @@ export const generationOf=async(room,actor,bound)=>(await envelopeOf(room,actor,
 /** One authenticated account on one device. Neither input alone opens a draft. */
 export async function provision(room,info,current) {
   const {actor}=info, bound=info.bound||undefined;
+  // Read before the server is asked. If its answer has another number, the grant of these has ended.
+  // The name of the rows alone says nothing: it is also another one on another device.
+  let before=[];
+  try { before=pointers(indexed(room)).filter(one=>!!bound && one.actor===bound); } catch { /* Nothing is known of them. */ }
   const path="/v1/live/"+room+"/recovery", envelope=await envelopeOf(room,actor,bound);
   const {generation,material}=envelope;
   if(current?.generation) {
@@ -286,8 +331,15 @@ export async function provision(room,info,current) {
   // Those rows know their writer only by a name. Unless the server says that nobody else has it,
   // they stay where they are.
   if(envelope.sole===true) await migrate(room,actor,store);
-  try { const last=indexed(room); if(last?.name!==name || last.actor!==bound) sessionStorage.setItem(indexName(room),JSON.stringify({name,actor:bound})); } catch { /* Optional sign-in hint only. */ }
-  return together(await checkpoints(store,path,generation,name,actor,bound),held(room,info,{page:current?.page,generation}));
+  try {
+    const last=indexed(room);
+    if(bound) point(room,[{name,actor:bound,generation},...pointers(last).filter(one=>one.name!==name)]);
+    else if(last?.name!==name || last.actor) sessionStorage.setItem(indexName(room),JSON.stringify({name,...last && {older:pointers(last)}}));
+  } catch { /* Optional sign-in hint only. */ }
+  const made=await together(await checkpoints(store,path,generation,name,actor,bound),held(room,info,{page:current?.page,generation}));
+  // Nothing of it goes into this grant. Whoever opens the document has to hear of it.
+  made.stale=await clearAfter(room,before.filter(one=>one.generation!==generation));
+  return made;
 }
 
 // Projections have no right to the writer's key. Comments can queue in the
