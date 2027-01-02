@@ -280,7 +280,7 @@ export function sortFunctions(wasm, warn = console.warn, large = false) {
     const candidate = checkedOrder(wasm, order), now = packed(candidate);
     if (now < size) [best, size] = [candidate, now];
   };
-  for (const order of large ? alikeOrders(wasm, [0.6, 0.5, 0.75]) : [alikeOrder(wasm)]) {
+  for (const order of large ? alikeOrders(wasm, [0.6, 0.5, 0.75, 0.4, 0.9]) : [alikeOrder(wasm)]) {
     consider(order);
     const short = large && shortCallOrder(wasm, order);
     if (short) consider(short);
