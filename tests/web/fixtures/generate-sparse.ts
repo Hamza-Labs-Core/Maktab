@@ -337,6 +337,20 @@ export function buildSparseWorkloadXlsx(maxRow = 500_000): Buffer {
   });
 }
 
+/** What another program saved: B1 needs a function that is not known here, and C1 reads B1. */
+export function buildMysteryXlsx(): Buffer {
+  return buildXlsx({
+    sheets: [{
+      name: "Mystery",
+      cells: [
+        { ref: "A1", value: 5 },
+        { ref: "B1", formula: "MYSTERY(A1)", value: 10 },
+        { ref: "C1", formula: "B1+1", value: 11 },
+      ],
+    }],
+  });
+}
+
 /** Keyboard-navigation fixture: A1:A50 filled (past viewport), vertical merge C2:C4, C5/C6 below. */
 export function buildKeyboardNavXlsx(): Buffer {
   const cells: XlsxCell[] = [];

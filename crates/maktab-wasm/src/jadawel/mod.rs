@@ -1557,17 +1557,15 @@ impl EngineSession for JadawelSession {
         let sheet = &wb.sheets[sheet_idx];
         let dl = layout.build_display_list(wb, sheet, &core_vp, self.renderer.shaper());
         Ok(project_grid_patch(
-            wb,
+            sess,
+            &self.sheet_ids,
             vp.sheet,
             sheet_idx,
             &layout,
             &dl,
             vp.active_row.0,
             vp.active_col.0,
-            sess.recalc_report(),
             self.shows_cached(),
-            sess.can_undo(),
-            sess.can_redo(),
             fp,
             vp.nav_epoch,
             vp.nav_seq,
@@ -1664,14 +1662,14 @@ impl EngineSession for JadawelSession {
         let sheet = &wb.sheets[sheet_idx];
         let layout = build_layout(sheet, self.editable);
         Ok(hit_test_grid(
-            wb,
+            sess,
+            &self.sheet_ids,
             vp.sheet,
             sheet_idx,
             &layout,
             vp,
             x_px,
             y_px,
-            sess.recalc_report(),
             self.shows_cached(),
         ))
     }
@@ -1773,13 +1771,13 @@ impl EngineSession for JadawelSession {
         let sheet = &wb.sheets[sheet_idx];
         let layout = build_layout(sheet, self.editable);
         Ok(cell_detail_at(
-            wb,
+            sess,
+            &self.sheet_ids,
             at.sheet,
             sheet_idx,
             &layout,
             row,
             col,
-            sess.recalc_report(),
             self.shows_cached(),
         ))
     }

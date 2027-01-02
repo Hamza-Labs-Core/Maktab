@@ -6,9 +6,10 @@ use crate::jadawel::queue::Dropped;
 use crate::locale::{format_localized_count, isolate_bidi_text, Locale, LocaleStrings};
 use crate::small::put_in_order;
 use maktab_protocol::web::sheet::{
-    CellRef, CellSummary, CellValueState, GridEdit, GridPatch, RecalcStatus, SheetTabSummary,
+    CellRef, CellSummary, CellValueState, GridEdit, GridPatch, RecalcStatus, SheetId,
+    SheetTabSummary, StaleReason,
 };
-use maktab_protocol::web::WebErrorCode;
+use maktab_protocol::web::{LocalFormat, WebErrorCode};
 
 /// Stable DOM element ID for a projected grid cell (`grid-cell-r{row}-c{col}`).
 pub fn cell_dom_id(row: u32, col: u32) -> String {
@@ -124,7 +125,7 @@ pub fn project_accessible_rows_with_selection(
 }
 
 /// Bilingual label for a cell's value provenance so calculated vs cached vs unsupported
-/// vs circular vs limit states are always distinguishable.
+/// vs circular vs limit vs out-of-date states are always distinguishable.
 pub fn cell_state_label(locale: Locale, state: CellValueState) -> &'static str {
     match (locale, state) {
         (Locale::En, CellValueState::Literal) => "Value",
@@ -141,22 +142,72 @@ pub fn cell_state_label(locale: Locale, state: CellValueState) -> &'static str {
         (Locale::Ar, CellValueState::Limit) => "تم بلوغ حد الحساب",
         (Locale::En, CellValueState::Error) => "Formula error",
         (Locale::Ar, CellValueState::Error) => "خطأ في الصيغة",
+        (Locale::En, CellValueState::Stale) => "May be out of date",
+        (Locale::Ar, CellValueState::Stale) => "قد تكون قديمة",
     }
 }
 
-/// Concise bilingual polite live announcement when the active cell changes.
+/// Why the result of a cell on the sheet `here` may be out of date, as one sentence.
+pub fn stale_reason_text(
+    locale: Locale,
+    reason: &StaleReason,
+    here: SheetId,
+    sheets: &[SheetTabSummary],
+) -> String {
+    let name = match reason {
+        StaleReason::Function(name) | StaleReason::Name(name) => isolate_bidi_text(name),
+        // The sheet is named only if it is another one.
+        StaleReason::Reads(at) if at.sheet == here => cell_and_sheet(*at, &[]),
+        StaleReason::Reads(at) => cell_and_sheet(*at, sheets),
+        _ => String::new(),
+    };
+    match (locale, reason) {
+        (Locale::En, StaleReason::Function(_)) => {
+            format!("The function {name} is not available here.")
+        }
+        (Locale::Ar, StaleReason::Function(_)) => format!("الدالة {name} غير متاحة هنا."),
+        (Locale::En, StaleReason::Name(_)) => format!("The name {name} is not known here."),
+        (Locale::Ar, StaleReason::Name(_)) => format!("الاسم {name} غير معروف هنا."),
+        (Locale::En, StaleReason::OtherFile) => {
+            "It reads another file, which is not opened here.".into()
+        }
+        (Locale::Ar, StaleReason::OtherFile) => "تقرأ الصيغة من ملف آخر، ولا يُفتح هنا.".into(),
+        (Locale::En, StaleReason::TooLarge) => "The formula takes too long to calculate.".into(),
+        (Locale::Ar, StaleReason::TooLarge) => "يستغرق حساب الصيغة وقتًا أطول من المسموح.".into(),
+        (Locale::En, StaleReason::Formula) => {
+            "Part of the formula cannot be calculated here.".into()
+        }
+        (Locale::Ar, StaleReason::Formula) => "لا يمكن حساب جزء من الصيغة هنا.".into(),
+        (Locale::En, StaleReason::Reads(_)) => {
+            format!("It depends on {name}, which has no new result.")
+        }
+        (Locale::Ar, StaleReason::Reads(_)) => {
+            format!("تعتمد على {name}، وليس لها نتيجة جديدة.")
+        }
+    }
+}
+
+/// Concise bilingual polite live announcement when the active cell changes. `reason` is why
+/// its value may be out of date, from [`stale_reason_text`], or empty.
 pub fn announce_active_cell(
     locale: Locale,
     row: u32,
     col: u32,
     display: &str,
     state: CellValueState,
+    reason: &str,
 ) -> String {
     let addr = a1_address(row, col);
-    let badge = cell_state_label(locale, state);
+    let mut badge = cell_state_label(locale, state).to_owned();
+    if !reason.is_empty() {
+        badge = format!("{badge}. {reason}");
+    }
+    let is_stale = state == CellValueState::Stale;
     match locale {
         Locale::En => {
-            if display.is_empty() {
+            if display.is_empty() && is_stale {
+                format!("{addr}, empty ({badge})")
+            } else if display.is_empty() {
                 format!("{addr}, empty")
             } else if state == CellValueState::Literal {
                 format!("{addr}: {display}")
@@ -165,7 +216,9 @@ pub fn announce_active_cell(
             }
         }
         Locale::Ar => {
-            if display.is_empty() {
+            if display.is_empty() && is_stale {
+                format!("{addr}، فارغة ({badge})")
+            } else if display.is_empty() {
                 format!("{addr}، فارغة")
             } else if state == CellValueState::Literal {
                 format!("{addr}: {display}")
@@ -178,6 +231,20 @@ pub fn announce_active_cell(
 
 /// Concise bilingual recalculation status banner / live announcement.
 pub fn announce_recalc_status(locale: Locale, status: RecalcStatus) -> String {
+    if status.stale {
+        let stale = match locale {
+            Locale::En => "Some results may be out of date",
+            Locale::Ar => "قد تكون بعض النتائج قديمة",
+        };
+        if !status.incomplete && !status.cache_only {
+            return stale.into();
+        }
+        let fresh = RecalcStatus {
+            stale: false,
+            ..status
+        };
+        return format!("{} · {stale}", announce_recalc_status(locale, fresh));
+    }
     if status.incomplete {
         return match locale {
             Locale::En => {
@@ -317,6 +384,17 @@ pub fn sheet_leave_out(
     }
     s.sheet_leave_out_body
         .replace("{cells}", &named.join(list_separator(locale)))
+}
+
+/// The warning before a save or an export that has results that may be out of date. Only an
+/// Excel file keeps what Maktab notes about them.
+pub fn sheet_stale_save(s: &LocaleStrings, format: LocalFormat) -> String {
+    match format {
+        LocalFormat::Xlsx => s.sheet_stale_keeps.clone(),
+        _ => s
+            .sheet_stale_loses
+            .replace("{format}", &format.extension().to_ascii_uppercase()),
+    }
 }
 
 /// Why a sheet edit was refused, in the user's language.

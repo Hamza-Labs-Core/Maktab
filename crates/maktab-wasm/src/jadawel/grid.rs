@@ -4,11 +4,13 @@
 use jadawel_core::formula::RecalcReport;
 use jadawel_core::layout::{DisplayList, GridLayout, SelectionRange, Viewport as CoreViewport};
 use jadawel_core::model::{CellError, CellValue, Sheet, Workbook, MAX_EXCEL_COLS, MAX_EXCEL_ROWS};
+use jadawel_core::{EditSession, OldResult};
 use maktab_protocol::web::frame::Viewport as WireViewport;
 use maktab_protocol::web::sheet::{
     CellDetail, CellRef, CellSpan, CellSummary, CellValueState, ColId, GridHit, GridNavDirection,
-    GridPatch, GridRange, GridViewport, RecalcStatus, RowId, SheetId, SheetTabSummary,
+    GridPatch, GridRange, GridViewport, RecalcStatus, RowId, SheetId, SheetTabSummary, StaleReason,
     MAX_CELL_SUMMARY_TEXT_BYTES, MAX_GRID_PATCH_CELLS, MAX_SHEETS_SUMMARY, MAX_SHEET_NAME_BYTES,
+    MAX_STALE_NAME_BYTES,
 };
 use maktab_protocol::web::WebErrorCode;
 use std::collections::BTreeSet;
@@ -102,16 +104,80 @@ pub fn cell_raw_input(wb: &Workbook, sheet: &Sheet, row: u32, col: u32) -> Strin
     }
 }
 
-/// Determine whether a cell's value is literal, freshly calculated, cached, unsupported,
-/// circular, limit-hit, or another error.
-pub fn cell_value_state(
+/// The cell with the formula whose result may be out of date here, and why. The cells that
+/// this formula fills are included, and so is what a saved file says about its results.
+fn old_result(
+    edit: &EditSession,
     sheet_idx: usize,
     row: u32,
     col: u32,
-    sheet: &Sheet,
-    recalc: &RecalcReport,
+) -> Option<((usize, u32, u32), &OldResult)> {
+    let old = &edit.recalc_report().old_results;
+    if old.is_empty() {
+        return None;
+    }
+    let cell = edit.workbook().sheets.get(sheet_idx)?.get_cell(row, col)?;
+    if cell.formula.is_some() {
+        // No other formula fills this cell. The engine would look for one all the same, and
+        // go through every formula above it.
+        let at = (sheet_idx, row, col);
+        return old.get(&at).map(|why| (at, why));
+    }
+    edit.old_result(sheet_idx, row, col)
+}
+
+/// Why a result may be out of date, for the user. Nothing of a hidden formula is told.
+fn stale_reason(
+    edit: &EditSession,
+    ids: &SheetIdMap,
+    sheet_idx: usize,
+    row: u32,
+    col: u32,
+) -> Option<StaleReason> {
+    let (at, why) = old_result(edit, sheet_idx, row, col)?;
+    let wb = edit.workbook();
+    let is_hidden = wb.sheets.get(at.0).is_some_and(|sheet| {
+        sheet
+            .get_cell(at.1, at.2)
+            .is_some_and(|cell| sheet.hides_formula(wb, cell))
+    });
+    if is_hidden {
+        return Some(StaleReason::Formula);
+    }
+    let named = |name: &str| truncate_utf8(name.to_owned(), MAX_STALE_NAME_BYTES);
+    Some(match why {
+        // The name without what a file puts before newer functions.
+        OldResult::Function(name) => {
+            let name = name.strip_prefix("_xlfn.").unwrap_or(name);
+            StaleReason::Function(named(name.strip_prefix("_xlws.").unwrap_or(name)))
+        }
+        OldResult::Name(name) => StaleReason::Name(named(name)),
+        OldResult::OtherFile => StaleReason::OtherFile,
+        OldResult::TooLarge => StaleReason::TooLarge,
+        OldResult::Reads((sheet, row, col)) => match ids.id_of(*sheet) {
+            Some(SheetId(sheet)) => StaleReason::Reads(CellRef::new(sheet, *row, *col)),
+            None => StaleReason::Formula,
+        },
+        _ => StaleReason::Formula,
+    })
+}
+
+/// Determine whether a cell's value is out of date, literal, freshly calculated, cached,
+/// unsupported, circular, limit-hit, or another error.
+fn cell_value_state(
+    edit: &EditSession,
+    sheet_idx: usize,
+    row: u32,
+    col: u32,
     cache_only: bool,
 ) -> CellValueState {
+    // First of all: such a value can also be a fresh result of an old one, or have no
+    // formula of its own.
+    if old_result(edit, sheet_idx, row, col).is_some() {
+        return CellValueState::Stale;
+    }
+    let sheet = &edit.workbook().sheets[sheet_idx];
+    let recalc = edit.recalc_report();
     let Some(cell) = sheet.get_cell(row, col) else {
         return CellValueState::Literal;
     };
@@ -166,6 +232,7 @@ pub fn recalc_status(report: &RecalcReport, cache_only: bool) -> RecalcStatus {
         timed_out: report.timed_out,
         incomplete: report.incomplete(),
         cache_only,
+        stale: !report.old_results.is_empty(),
     }
 }
 
@@ -245,16 +312,17 @@ pub fn all_sheet_summaries(
 /// as display-list generation, resolving merged cells to their top-left anchor.
 #[allow(clippy::too_many_arguments)]
 pub fn hit_test_grid(
-    wb: &Workbook,
+    edit: &EditSession,
+    ids: &SheetIdMap,
     sheet_id: SheetId,
     sheet_idx: usize,
     layout: &GridLayout,
     vp: &GridViewport,
     x_px: i32,
     y_px: i32,
-    recalc: &RecalcReport,
     cache_only: bool,
 ) -> GridHit {
+    let wb = edit.workbook();
     let sheet = &wb.sheets[sheet_idx];
     let core_vp = to_core_viewport(vp);
     let Some((row, col)) = layout.hit_test(x_px as f32, y_px as f32, &core_vp) else {
@@ -267,6 +335,7 @@ pub fn hit_test_grid(
             display: String::new(),
             is_formula: false,
             state: CellValueState::Literal,
+            stale: None,
             in_frozen_row: false,
             in_frozen_col: false,
         };
@@ -294,7 +363,8 @@ pub fn hit_test_grid(
         raw: cell_raw_input(wb, sheet, row, col),
         display,
         is_formula,
-        state: cell_value_state(sheet_idx, row, col, sheet, recalc, cache_only),
+        state: cell_value_state(edit, sheet_idx, row, col, cache_only),
+        stale: stale_reason(edit, ids, sheet_idx, row, col),
         in_frozen_row: row < sheet.freeze_panes.frozen_rows,
         in_frozen_col: col < sheet.freeze_panes.frozen_cols,
     }
@@ -303,15 +373,16 @@ pub fn hit_test_grid(
 /// Inspect one cell for formula bar hydration, resolving merged followers to their anchor.
 #[allow(clippy::too_many_arguments)]
 pub fn cell_detail_at(
-    wb: &Workbook,
+    edit: &EditSession,
+    ids: &SheetIdMap,
     sheet_id: SheetId,
     sheet_idx: usize,
     layout: &GridLayout,
     row: u32,
     col: u32,
-    recalc: &RecalcReport,
     cache_only: bool,
 ) -> CellDetail {
+    let wb = edit.workbook();
     let sheet = &wb.sheets[sheet_idx];
     let (r, c) = layout
         .merged_range_at(row, col)
@@ -334,7 +405,8 @@ pub fn cell_detail_at(
         raw: cell_raw_input(wb, sheet, r, c),
         display,
         is_formula,
-        state: cell_value_state(sheet_idx, r, c, sheet, recalc, cache_only),
+        state: cell_value_state(edit, sheet_idx, r, c, cache_only),
+        stale: stale_reason(edit, ids, sheet_idx, r, c),
         protected: sheet.protected,
         merge: merge_span_at(layout, r, c),
     }
@@ -345,22 +417,22 @@ pub fn cell_detail_at(
 /// [`MAX_GRID_PATCH_CELLS`].
 #[allow(clippy::too_many_arguments)]
 pub fn project_grid_patch(
-    wb: &Workbook,
+    edit: &EditSession,
+    ids: &SheetIdMap,
     sheet_id: SheetId,
     sheet_idx: usize,
     layout: &GridLayout,
     dl: &DisplayList,
     active_row: u32,
     active_col: u32,
-    recalc: &RecalcReport,
     cache_only: bool,
-    can_undo: bool,
-    can_redo: bool,
     fingerprint: [u8; 32],
     nav_epoch: u32,
     nav_seq: u64,
     selection: GridRange,
 ) -> GridPatch {
+    let wb = edit.workbook();
+    let recalc = edit.recalc_report();
     let sheet = &wb.sheets[sheet_idx];
     let max_row = layout.extent_rows().saturating_sub(1);
     let max_col = layout.extent_cols().saturating_sub(1);
@@ -453,7 +525,7 @@ pub fn project_grid_patch(
                 active_included = true;
             }
             cells.push(make_cell_summary(
-                wb, sheet_id, sheet_idx, ar, ac, merge, recalc, cache_only,
+                edit, sheet_id, sheet_idx, ar, ac, merge, cache_only,
             ));
         }
     }
@@ -461,7 +533,7 @@ pub fn project_grid_patch(
     if !active_included {
         let merge = merge_span_at(layout, active_r, active_c);
         cells.push(make_cell_summary(
-            wb, sheet_id, sheet_idx, active_r, active_c, merge, recalc, cache_only,
+            edit, sheet_id, sheet_idx, active_r, active_c, merge, cache_only,
         ));
     }
 
@@ -487,7 +559,8 @@ pub fn project_grid_patch(
         active_raw: cell_raw_input(wb, sheet, active_r, active_c),
         active_display,
         active_is_formula,
-        active_state: cell_value_state(sheet_idx, active_r, active_c, sheet, recalc, cache_only),
+        active_state: cell_value_state(edit, sheet_idx, active_r, active_c, cache_only),
+        active_stale: stale_reason(edit, ids, sheet_idx, active_r, active_c),
         active_merge: merge_span_at(layout, active_r, active_c),
         visible_row_start: vis_r0,
         visible_row_end: vis_r1,
@@ -501,14 +574,19 @@ pub fn project_grid_patch(
         total_height_px: layout.total_height().clamp(0.0, f64::from(u32::MAX)) as u32,
         cells,
         recalc: recalc_status(recalc, cache_only),
-        can_undo,
-        can_redo,
+        can_undo: edit.can_undo(),
+        can_redo: edit.can_redo(),
         cells_truncated: truncated,
         fingerprint,
         nav_epoch,
         nav_seq,
         selection,
         has_merges: !sheet.merged_cells.is_empty(),
+        stale_here: recalc
+            .old_results
+            .range((sheet_idx, 0, 0)..(sheet_idx + 1, 0, 0))
+            .next()
+            .is_some(),
     }
 }
 
@@ -707,17 +785,16 @@ pub fn find_data_edge(
     anchor_of(r, c)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn make_cell_summary(
-    wb: &Workbook,
+    edit: &EditSession,
     sheet_id: SheetId,
     sheet_idx: usize,
     row: u32,
     col: u32,
     merge: Option<CellSpan>,
-    recalc: &RecalcReport,
     cache_only: bool,
 ) -> CellSummary {
+    let wb = edit.workbook();
     let sheet = &wb.sheets[sheet_idx];
     let display = truncate_utf8(
         sheet.formatted_cell_text(row, col, wb),
@@ -743,7 +820,7 @@ fn make_cell_summary(
         col_index: col,
         display,
         is_formula,
-        state: cell_value_state(sheet_idx, row, col, sheet, recalc, cache_only),
+        state: cell_value_state(edit, sheet_idx, row, col, cache_only),
         rtl,
         merge,
     }

@@ -10,7 +10,7 @@ use crate::jadawel::grid::JadawelGridState;
 use crate::jadawel::queue::{is_cell_block, RefusedWhy, SheetEffect, SheetInput, SheetKey};
 use crate::jadawel::semantics::{
     cell_dom_id, cell_state_label, project_accessible_rows_with_selection, sheet_leave_out,
-    sheet_not_saved,
+    sheet_not_saved, sheet_stale_save, stale_reason_text,
 };
 use crate::jadawel::{a1_address, local_civil_date, parse_a1_jump};
 use crate::locale::{format_localized_count, Locale, LocaleStrings};
@@ -179,6 +179,15 @@ fn set_flag(el: &Element, name: &str, on: bool) {
         let _ = el.set_attribute(name, "");
     } else {
         let _ = el.remove_attribute(name);
+    }
+}
+
+fn set_or_remove(el: &Element, k: &str, v: Option<&str>) {
+    match v {
+        Some(v) => attr(el, k, v),
+        None => {
+            let _ = el.remove_attribute(k);
+        }
     }
 }
 
@@ -551,11 +560,20 @@ pub fn JadawelWorkspaceView(
             "sheetIncompleteBanner",
             "status",
         );
+        // Also there when nothing is incomplete: a saved file can say it about its results.
+        let (b_stale, s_stale) =
+            mk_simple_banner("pdf-banner pdf-banner-warn", "sheetStaleBanner", "note");
         // The first edit exchanges the one for the other. They lie on one place, which is as
-        // high as the higher of them from the start, so the sheet below does not move.
+        // high as the highest of them from the start, so the sheet below does not move.
         let values_notice = mk(&d, "div", "sheet-values-notice", "");
         let _ = values_notice.append_child(&b_cache);
         let _ = values_notice.append_child(&b_incomp);
+        let _ = values_notice.append_child(&b_stale);
+        // Reads the notice out once, on opening or after the edit that brings it up. What is
+        // in the notice itself is there before it is seen, so nobody would hear it.
+        let stale_live = mk(&d, "div", "visually-hidden", "sheetStaleLive");
+        attr(&stale_live, "aria-live", "polite");
+        let _ = ws.append_child(&stale_live);
         let (b_prot, s_prot) = mk_simple_banner("pdf-banner", "sheetProtectedBanner", "status");
         let (b_trunc, s_trunc) = mk_simple_banner(
             "pdf-banner pdf-banner-error",
@@ -1251,6 +1269,7 @@ pub fn JadawelWorkspaceView(
                     attr(&dismiss, "aria-label", dismiss_label);
                     set_text(&s_cache, &s.sheet_cache_only_banner);
                     set_text(&s_incomp, &s.sheet_incomplete_banner);
+                    set_text(&s_stale, &s.sheet_stale_banner);
                     set_text(&s_prot, &s.sheet_protected_banner);
                     set_text(&s_trunc, &s.sheet_truncated_banner);
                     set_text(&s_ext, &s.sheet_external_refs_banner);
@@ -1260,7 +1279,6 @@ pub fn JadawelWorkspaceView(
                     set_text(&edit_ref_btn, &s.sheet_edit_refused);
                     set_text(&dismiss_ref_btn, &s.sheet_dismiss_refused);
                     attr(&seen_btn, "aria-label", dismiss_label);
-                    set_text(&leave_title, &s.sheet_leave_out_title);
                     set_text(&leave_cancel, &s.pdf_password_cancel);
                     set_text(&leave_confirm, &s.sheet_leave_out_btn);
                     set_text(&csv_title, &s.sheet_csv_confirm_title);
@@ -1363,6 +1381,7 @@ pub fn JadawelWorkspaceView(
                     let zoom = g.zoom_percent();
                     let cache_only = g.patch.as_ref().is_some_and(|p| p.recalc.cache_only);
                     let incomplete = g.patch.as_ref().is_some_and(|p| p.recalc.incomplete);
+                    let stale = g.patch.as_ref().is_some_and(|p| p.recalc.stale);
                     let active_state = g
                         .patch
                         .as_ref()
@@ -1401,6 +1420,11 @@ pub fn JadawelWorkspaceView(
                         "data-sheet-incomplete",
                         if incomplete { "true" } else { "false" },
                     );
+                    attr(
+                        &ws,
+                        "data-sheet-stale",
+                        if stale { "true" } else { "false" },
+                    );
                     attr(&ws, "data-sheet-active-state", active_state.as_str());
                     attr(
                         &ws,
@@ -1435,16 +1459,41 @@ pub fn JadawelWorkspaceView(
                     );
                     set_flag(&formula_input, "readonly", !editable);
                     set_text(&state_badge, cell_state_label(loc, active_state));
+                    attr(&state_badge, "data-cell-state", active_state.as_str());
+                    let active_reason = g.patch.as_ref().and_then(|p| {
+                        let sheets = g.summary.as_ref().map_or(&[][..], |s| s.sheets.as_slice());
+                        let why = p.active_stale.as_ref()?;
+                        Some(stale_reason_text(loc, why, p.sheet, sheets))
+                    });
+                    set_or_remove(&state_badge, "title", active_reason.as_deref());
+                    // What is read out with a cell whose value may be out of date.
+                    let describe = |el: &Element, state: CellValueState, active: bool| {
+                        let label = cell_state_label(loc, state);
+                        let text = match &active_reason {
+                            _ if state != CellValueState::Stale => None,
+                            Some(reason) if active => Some(format!("{label}. {reason}")),
+                            _ => Some(label.to_owned()),
+                        };
+                        set_or_remove(el, "aria-description", text.as_deref());
+                    };
 
                     // The first edit ends this notice. Its room stays for a while.
                     let has_room = cache_only && !g.cache_banner_dismissed || g.keeps_notice_room();
                     set_flag(&b_cache, "hidden", !has_room);
                     let _ = b_cache
                         .class_list()
-                        .toggle_with_force("past", !cache_only || incomplete);
-                    let _ = b_incomp.class_list().toggle_with_force("past", !incomplete);
+                        .toggle_with_force("past", !cache_only || incomplete || stale);
+                    let _ = b_incomp
+                        .class_list()
+                        .toggle_with_force("past", !incomplete || stale);
+                    let _ = b_stale.class_list().toggle_with_force("past", !stale);
+                    if stale {
+                        strings.with(|s| set_text(&stale_live, &s.sheet_stale_banner));
+                    } else {
+                        set_text(&stale_live, "");
+                    }
                     // Always the first of the notices.
-                    if !(has_room || incomplete) {
+                    if !(has_room || incomplete || stale) {
                         values_notice.remove();
                     } else if values_notice.parent_element().is_none() {
                         let _ =
@@ -1498,7 +1547,8 @@ pub fn JadawelWorkspaceView(
                     sync_attached(&banners, &b_not_saved, not_saved.is_some());
 
                     let left_out = g.asks_to_leave_out();
-                    let asks = !left_out.is_empty();
+                    let stale_file = g.asks_about_stale();
+                    let asks = !left_out.is_empty() || stale_file.is_some();
                     if g.saves_asked() != saves.replace(g.saves_asked()) {
                         moved_on.set(false);
                     }
@@ -1507,9 +1557,20 @@ pub fn JadawelWorkspaceView(
                     // The question, and how to get to it for whoever is somewhere else.
                     let (question, from_afar) = if asks {
                         strings.with(|s| {
-                            let body = sheet_leave_out(s, loc, &left_out, sheets);
+                            let mut body = Vec::new();
+                            let mut title = &s.sheet_stale_title;
+                            if !left_out.is_empty() {
+                                title = &s.sheet_leave_out_title;
+                                body.push(sheet_leave_out(s, loc, &left_out, sheets));
+                            }
+                            if let Some(format) = stale_file {
+                                body.push(sheet_stale_save(s, format));
+                            }
+                            // One under the other: the first is a list of cells.
+                            let body = body.join("\n");
+                            set_text(&leave_title, title);
                             set_text(&leave_body, &body);
-                            let question = format!("{} {body}", s.sheet_leave_out_title);
+                            let question = format!("{title} {body}");
                             let keys = if is_mac() { "Cmd+S" } else { "Ctrl+S" };
                             let how = s.sheet_leave_out_how.replace("{keys}", keys);
                             let from_afar = format!("{question}. {how}");
@@ -1612,6 +1673,7 @@ pub fn JadawelWorkspaceView(
                                                 if cell.selected { "true" } else { "false" },
                                             );
                                             attr(cell_el, "data-cell-state", cell.state.as_str());
+                                            describe(cell_el, cell.state, cell.active);
                                             set_text(cell_el, &cell.display);
                                         }
                                         idx += 1;
@@ -1653,6 +1715,7 @@ pub fn JadawelWorkspaceView(
                                     );
                                     attr(&cell_el, "data-cell-addr", &cell.address);
                                     attr(&cell_el, "data-cell-state", cell.state.as_str());
+                                    describe(&cell_el, cell.state, cell.active);
                                     attr(&cell_el, "data-row", &cell.row_index.to_string());
                                     attr(&cell_el, "data-col", &cell.col_index.to_string());
                                     cell_el.set_text_content(Some(&cell.display));

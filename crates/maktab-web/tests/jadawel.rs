@@ -10,7 +10,7 @@ use maktab_protocol::web::pack::{PackId, PackRef};
 use maktab_protocol::web::sheet::{
     CellRef, CellSpan, CellSummary, CellValueState, CivilDate, ColId, GridEdge, GridEdit,
     GridFillDirection, GridNavDirection, GridPatch, GridRange, RecalcStatus, RowId, SheetId,
-    SheetTabSummary, WorkbookSummary,
+    SheetTabSummary, StaleReason, WorkbookSummary,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_web::jadawel::formula_bar::{FormulaBarState, FormulaCommitAction};
@@ -22,7 +22,8 @@ use maktab_web::jadawel::queue::{
 use maktab_web::jadawel::semantics::{
     announce_active_cell, announce_recalc_status, cell_dom_id, cell_state_label,
     project_accessible_rows, project_accessible_rows_with_selection, sheet_dropped,
-    sheet_edit_refusal, sheet_leave_out, sheet_not_saved, sheet_save_refusal,
+    sheet_edit_refusal, sheet_leave_out, sheet_not_saved, sheet_save_refusal, sheet_stale_save,
+    stale_reason_text,
 };
 use maktab_web::jadawel::{
     a1_address, normalize_numeric_control, normalize_rtl_scroll, parse_a1_jump,
@@ -87,6 +88,7 @@ fn sample_summary(rtl: bool, editable: bool, protected: bool) -> WorkbookSummary
             timed_out: false,
             incomplete: false,
             cache_only: true,
+            stale: false,
         },
         fingerprint: [1; 32],
     }
@@ -260,6 +262,7 @@ fn accessible_grid_projection_and_bilingual_strings_meet_s01_05_spec() {
         active_display: "42".into(),
         active_is_formula: true,
         active_state: CellValueState::Cached,
+        active_stale: None,
         active_merge: Some(CellSpan {
             row_span: 2,
             col_span: 3,
@@ -294,6 +297,7 @@ fn accessible_grid_projection_and_bilingual_strings_meet_s01_05_spec() {
             timed_out: false,
             incomplete: true,
             cache_only: false,
+            stale: false,
         },
         can_undo: false,
         can_redo: false,
@@ -303,6 +307,7 @@ fn accessible_grid_projection_and_bilingual_strings_meet_s01_05_spec() {
         nav_seq: 1,
         selection: GridRange::default(),
         has_merges: false,
+        stale_here: false,
     };
 
     let rows = project_accessible_rows(&patch);
@@ -321,7 +326,7 @@ fn accessible_grid_projection_and_bilingual_strings_meet_s01_05_spec() {
     );
     assert!(announce_recalc_status(Locale::Ar, patch.recalc).contains("لم تكتمل إعادة الحساب"));
     assert!(
-        announce_active_cell(Locale::En, 1, 1, "42", CellValueState::Cached).contains("Cached")
+        announce_active_cell(Locale::En, 1, 1, "42", CellValueState::Cached, "").contains("Cached")
     );
 }
 
@@ -353,6 +358,7 @@ fn merged_cell_navigation_stale_patch_guard_range_aria_paste_and_ctrl_end_nav() 
         active_display: "Merged".into(),
         active_is_formula: false,
         active_state: CellValueState::Literal,
+        active_stale: None,
         active_merge: Some(CellSpan {
             row_span: 1,
             col_span: 3,
@@ -390,6 +396,7 @@ fn merged_cell_navigation_stale_patch_guard_range_aria_paste_and_ctrl_end_nav() 
         nav_seq: 0,
         selection: GridRange::default(),
         has_merges: false,
+        stale_here: false,
     };
     assert!(grid.on_patch(patch.clone()));
 
@@ -518,6 +525,7 @@ fn merged_cell_navigation_stale_patch_guard_range_aria_paste_and_ctrl_end_nav() 
         active_display: "Below".into(),
         active_is_formula: false,
         active_state: CellValueState::Literal,
+        active_stale: None,
         active_merge: None,
         visible_row_start: 0,
         visible_row_end: 10,
@@ -550,6 +558,7 @@ fn merged_cell_navigation_stale_patch_guard_range_aria_paste_and_ctrl_end_nav() 
         nav_seq: 0,
         selection: GridRange::default(),
         has_merges: false,
+        stale_here: false,
     };
     assert!(vmerge_grid.on_patch(vmerge_patch));
     assert_eq!((vmerge_grid.active_row, vmerge_grid.active_col), (4, 0));
@@ -798,6 +807,7 @@ impl Keyboard {
             active_display: raw.into(),
             active_is_formula: false,
             active_state: CellValueState::Literal,
+            active_stale: None,
             active_merge: None,
             visible_row_start: 0,
             visible_row_end: 100,
@@ -819,6 +829,7 @@ impl Keyboard {
             nav_seq: vp.nav_seq,
             selection: selection.unwrap_or(GridRange::spanning((r0, c0), (r1, c1))),
             has_merges: self.merges,
+            stale_here: false,
         }));
         self.grid.show_contents(&mut self.formula, raw);
         let out = self.grid.run(&mut self.formula, self.date);
@@ -1374,6 +1385,182 @@ fn a_save_asks_before_it_leaves_out_an_entry() {
         k.grid.agree_to_leave_out(&mut k.formula, k.date),
         [SheetEffect::ExportCsv(SheetId(1))]
     );
+}
+
+impl Keyboard {
+    /// The worker says whether some results are old, in the workbook and on this sheet.
+    fn stale(&mut self, here: bool, stale: bool) {
+        let patch = self.grid.patch.as_mut().unwrap();
+        patch.recalc.stale = stale;
+        patch.stale_here = here;
+        self.grid.summary.as_mut().unwrap().dirty = true;
+    }
+}
+
+#[test]
+fn a_save_asks_before_it_writes_results_that_may_be_out_of_date() {
+    use SheetEffect::{ExportCsv, FocusGrid, Held, Save, Sync};
+    let save = SheetInput::Save;
+    for format in [LocalFormat::Xlsx, LocalFormat::Ods, LocalFormat::Csv] {
+        let mut k = Keyboard::at(0, 0, false);
+        k.stale(true, true);
+        assert_eq!(k.send(save(format)), [Held]);
+        assert_eq!(k.grid.asks_about_stale(), Some(format));
+        assert_eq!(k.grid.asks_to_leave_out(), []);
+        // No: nothing is saved, nothing failed, and the next save asks again.
+        k.grid.do_not_save();
+        assert_eq!(k.grid.asks_about_stale(), None);
+        assert_eq!(k.grid.agree_to_leave_out(&mut k.formula, k.date), []);
+        assert_eq!(k.grid.not_saved(), None);
+        assert_eq!(k.send(save(format)), [Held]);
+        // Yes: saved once.
+        assert_eq!(
+            k.grid.agree_to_leave_out(&mut k.formula, k.date),
+            [Save(format)]
+        );
+        assert_eq!(k.grid.asks_about_stale(), None);
+        assert_eq!(k.send(save(format)), [Held]);
+    }
+
+    // The bytes of an untouched file are given back as they came. Another format is a new file.
+    let mut k = Keyboard::at(0, 0, false);
+    k.stale(true, true);
+    k.grid.summary.as_mut().unwrap().dirty = false;
+    assert_eq!(k.send(save(LocalFormat::Xlsx)), [Save(LocalFormat::Xlsx)]);
+    assert_eq!(k.send(save(LocalFormat::Ods)), [Held]);
+    // Another question takes its place. That is no save that failed.
+    assert_eq!(k.send(SheetInput::ExportCsv(SheetId(1))), [Held]);
+    assert_eq!(k.grid.asks_about_stale(), Some(LocalFormat::Csv));
+    assert_eq!(k.grid.not_saved(), None);
+
+    // A CSV file has one sheet. Nobody knows here whether another one has old results.
+    let mut k = Keyboard::at(0, 0, false);
+    k.stale(false, true);
+    let (here, other) = (SheetId(1), SheetId(2));
+    assert_eq!(k.send(SheetInput::ExportCsv(here)), [ExportCsv(here)]);
+    assert_eq!(k.send(SheetInput::ExportCsv(other)), [Held]);
+    assert_eq!(
+        k.grid.agree_to_leave_out(&mut k.formula, k.date),
+        [ExportCsv(other)]
+    );
+
+    // Results that are only saved ones, or new, need no question.
+    let mut k = Keyboard::at(0, 0, false);
+    k.stale(false, false);
+    assert_eq!(k.send(save(LocalFormat::Xlsx)), [Save(LocalFormat::Xlsx)]);
+
+    // The edit before the save is what makes them old: the answer is about the sheet after it.
+    let mut k = Keyboard::at(0, 0, false);
+    k.typ("5");
+    assert_eq!(k.press(key("Enter")), [FocusGrid, k.set(0, 0, "5"), Sync]);
+    assert_eq!(k.acked(), [Sync]);
+    assert_eq!(k.show("5", None), []);
+    k.stale(true, true);
+    assert_eq!(k.send(save(LocalFormat::Xlsx)), [Held]);
+    assert!(
+        k.grid.cancel_saves(),
+        "a worker that stops ends the question"
+    );
+    assert_eq!(k.grid.asks_about_stale(), None);
+}
+
+#[test]
+fn both_reasons_to_ask_are_in_one_question() {
+    use SheetEffect::{Held, Save};
+    let at = CellRef::new(1, 4, 0);
+    let save = SheetInput::Save(LocalFormat::Xlsx);
+    let mut k = set_aside();
+    k.stale(true, true);
+    assert_eq!(k.send(save.clone()), [Held]);
+    assert_eq!(k.grid.asks_to_leave_out(), [at]);
+    assert_eq!(k.grid.asks_about_stale(), Some(LocalFormat::Xlsx));
+    // Without the entry the other one is still a question.
+    k.grid.dismiss_refused();
+    assert_eq!(k.grid.asks_to_leave_out(), []);
+    assert_eq!(k.grid.asks_about_stale(), Some(LocalFormat::Xlsx));
+    assert_eq!(k.grid.not_saved(), None);
+    assert_eq!(
+        k.grid.agree_to_leave_out(&mut k.formula, k.date),
+        [Save(LocalFormat::Xlsx)]
+    );
+
+    // They agreed to leave out A5, and were not asked about the old results there are now.
+    let mut k = set_aside();
+    assert_eq!(k.send(save), [Held]);
+    assert_eq!(k.grid.asks_about_stale(), None);
+    k.stale(true, true);
+    let before = k.grid.questions_asked();
+    assert_eq!(k.grid.agree_to_leave_out(&mut k.formula, k.date), [Held]);
+    assert_eq!(k.grid.questions_asked(), before + 1);
+    assert_eq!(k.grid.asks_about_stale(), Some(LocalFormat::Xlsx));
+    assert_eq!(
+        k.grid.agree_to_leave_out(&mut k.formula, k.date),
+        [Save(LocalFormat::Xlsx)]
+    );
+}
+
+#[test]
+fn old_results_are_explained_in_both_languages() {
+    let tabs = sample_summary(false, true, false).sheets;
+    let here = SheetId(1);
+    let (b1, far) = (CellRef::new(1, 0, 1), CellRef::new(2, 0, 1));
+    for locale in [Locale::En, Locale::Ar] {
+        let s = LocaleStrings::load(locale);
+        let text = |reason: StaleReason| stale_reason_text(locale, &reason, here, &tabs);
+        let all = [
+            text(StaleReason::Function("MYSTERY".into())),
+            text(StaleReason::Name("MYSTERY".into())),
+            text(StaleReason::OtherFile),
+            text(StaleReason::TooLarge),
+            text(StaleReason::Formula),
+            text(StaleReason::Reads(b1)),
+        ];
+        let different: std::collections::BTreeSet<&String> = all.iter().collect();
+        assert_eq!(different.len(), all.len(), "{all:?}");
+        assert!(all[0].contains("MYSTERY") && all[1].contains("MYSTERY"));
+        assert!(
+            all[5].contains("B1") && !all[5].contains("Sheet1"),
+            "{}",
+            all[5]
+        );
+        assert!(text(StaleReason::Reads(far)).contains("Sheet2"));
+
+        // Read out with the cell, also when it shows nothing.
+        let label = cell_state_label(locale, CellValueState::Stale);
+        for display in ["10", ""] {
+            let said = announce_active_cell(locale, 0, 2, display, CellValueState::Stale, &all[5]);
+            assert!(said.contains(label) && said.contains(&all[5]), "{said}");
+        }
+
+        // A file that is opened again says it although nothing is incomplete.
+        let fresh = RecalcStatus {
+            cache_only: true,
+            ..RecalcStatus::default()
+        };
+        let stale = RecalcStatus {
+            stale: true,
+            ..fresh
+        };
+        let said = announce_recalc_status(locale, stale);
+        assert!(said.starts_with(&announce_recalc_status(locale, fresh)));
+        assert!(said.len() > announce_recalc_status(locale, fresh).len());
+        let calculated = RecalcStatus {
+            cache_only: false,
+            ..stale
+        };
+        assert!(said.ends_with(&announce_recalc_status(locale, calculated)));
+
+        // Only an Excel file keeps the marks. The others are named.
+        assert_eq!(sheet_stale_save(&s, LocalFormat::Xlsx), s.sheet_stale_keeps);
+        for (format, name) in [
+            (LocalFormat::Csv, "CSV"),
+            (LocalFormat::Tsv, "TSV"),
+            (LocalFormat::Ods, "ODS"),
+        ] {
+            let text = sheet_stale_save(&s, format);
+            assert!(text.contains(name) && !text.contains('{'), "{text}");
+        }
+    }
 }
 
 #[test]
@@ -2349,6 +2536,7 @@ fn moving_past_bottom_then_ctrl_home_before_patch_lands_resets_scroll_y() {
         active_display: String::new(),
         active_is_formula: false,
         active_state: CellValueState::Literal,
+        active_stale: None,
         active_merge: None,
         visible_row_start: 0,
         visible_row_end: 5,
@@ -2375,6 +2563,7 @@ fn moving_past_bottom_then_ctrl_home_before_patch_lands_resets_scroll_y() {
             end_col: 0,
         },
         has_merges: false,
+        stale_here: false,
     };
     assert!(g.on_patch(patch.clone()));
     // Move to row 6 (past visible_row_end = 5): scroll_y advances to 24.

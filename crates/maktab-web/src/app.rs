@@ -24,7 +24,7 @@ use crate::jadawel::grid::JadawelGridState;
 use crate::jadawel::queue::{Dropped, SheetEffect, SheetInput};
 use crate::jadawel::semantics::{
     announce_active_cell, announce_recalc_status, sheet_dropped, sheet_edit_refusal,
-    sheet_save_refusal,
+    sheet_save_refusal, stale_reason_text,
 };
 use crate::jadawel::views::{
     focus_by_id, input_by_id, sheet_key, JadawelWorkspaceView, SheetViewActions,
@@ -1233,12 +1233,19 @@ pub fn AppShell() -> impl IntoView {
             SheetHostEvent::Grid(patch) => {
                 let loc = locale.get_untracked();
                 let active_raw = patch.active_raw.clone();
+                let reason = patch.active_stale.as_ref().map_or_else(String::new, |why| {
+                    sheet_grid.with_untracked(|g| {
+                        let sheets = g.summary.as_ref().map_or(&[][..], |s| s.sheets.as_slice());
+                        stale_reason_text(loc, why, patch.sheet, sheets)
+                    })
+                });
                 let announcement = announce_active_cell(
                     loc,
                     patch.active_row_index,
                     patch.active_col_index,
                     &patch.active_display,
                     patch.active_state,
+                    &reason,
                 );
                 let addr = a1_address(patch.active_row_index, patch.active_col_index);
                 let again = sheet_grid

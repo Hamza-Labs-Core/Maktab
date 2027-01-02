@@ -147,8 +147,11 @@ pub enum SheetInput {
     Save(LocalFormat),
     ExportCsv(SheetId),
     /// The save or export that was asked about, after the user agreed to leave out the
-    /// entries that were not made.
-    Agreed(Box<SheetInput>),
+    /// entries that were not made, and (if `stale`) to save results that may be out of date.
+    Agreed {
+        save: Box<SheetInput>,
+        stale: bool,
+    },
 }
 
 impl SheetInput {
@@ -157,7 +160,7 @@ impl SheetInput {
         match self {
             Self::Save(format) => Some(*format),
             Self::ExportCsv(_) => Some(LocalFormat::Csv),
-            Self::Agreed(save) => save.saves(),
+            Self::Agreed { save, .. } => save.saves(),
             _ => None,
         }
     }
@@ -379,8 +382,9 @@ pub struct SheetQueue {
     view_again: bool,
     /// Entries that were not made, kept for the user to correct.
     refused: VecDeque<((CellRef, String), RefusedWhy)>,
-    /// The save or export that waits for the user's answer: it would leave out entries.
-    asked_save: Option<SheetInput>,
+    /// The save or export that waits for the user's answer: it would leave out entries, or
+    /// (if the second is true) write results that may be out of date.
+    asked_save: Option<(SheetInput, bool)>,
     /// How many saves and exports were asked for, and how often one led to the question.
     saves: u32,
     questions: u32,
@@ -470,7 +474,7 @@ impl JadawelGridState {
                 SheetInput::Sheet(_) | SheetInput::Click { .. } => true,
                 SheetInput::Paste(_) => self.can_step() && self.may_send(),
                 SheetInput::Copy(_) => self.is_known(),
-                SheetInput::Save(_) | SheetInput::ExportCsv(_) | SheetInput::Agreed(_) => {
+                SheetInput::Save(_) | SheetInput::ExportCsv(_) | SheetInput::Agreed { .. } => {
                     self.is_known() && !self.queue.stalled
                 }
             },
@@ -966,22 +970,66 @@ impl JadawelGridState {
             SheetInput::Paste(text) => self.paste(text, date, out),
             SheetInput::Copy(id) => out.push(SheetEffect::Copy(id)),
             SheetInput::Save(_) | SheetInput::ExportCsv(_) => {
-                if self.left_out(&input).is_empty() {
+                let stale = self.holds_stale(&input);
+                if self.left_out(&input).is_empty() && !stale {
                     save_now(&input, out);
                 } else {
-                    // Nothing the user typed is left out before they agree to it. There is
-                    // one question at a time.
-                    if self.queue.asked_save.as_ref() != Some(&input) {
-                        self.end_question(self.asks_to_leave_out().first().copied());
-                    }
-                    self.queue.asked_save = Some(input);
-                    self.queue.questions = self.queue.questions.wrapping_add(1);
+                    // Nothing the user typed is left out, and no result that may be out of
+                    // date is written, before they agree to it.
+                    self.ask_about(input, stale);
                 }
             }
-            SheetInput::Agreed(save) => save_now(&save, out),
+            SheetInput::Agreed { save, stale } => {
+                // An edit that was made since they agreed can have left old results.
+                if !stale && self.holds_stale(&save) {
+                    self.ask_about(*save, true);
+                } else {
+                    save_now(&save, out);
+                }
+            }
             // A click is queued as its own step.
             SheetInput::Click { .. } => {}
         }
+    }
+
+    /// Ask the user about a save. There is one question at a time.
+    fn ask_about(&mut self, save: SheetInput, stale: bool) {
+        if self
+            .queue
+            .asked_save
+            .as_ref()
+            .is_some_and(|(asked, _)| *asked != save)
+        {
+            // Without such an entry nothing failed: the new question just takes its place.
+            if let Some(entry) = self.asks_to_leave_out().first().copied() {
+                self.end_question(Some(entry));
+            }
+        }
+        self.queue.asked_save = Some((save, stale));
+        self.queue.questions = self.queue.questions.wrapping_add(1);
+    }
+
+    /// Whether the file this input makes has results that may be out of date. The bytes of an
+    /// untouched file are given back as they came, so they need no question.
+    fn holds_stale(&self, save: &SheetInput) -> bool {
+        let summary = self.summary.as_ref();
+        if let SheetInput::Save(format) = save {
+            if summary.is_some_and(|s| !s.dirty && s.source_format == *format) {
+                return false;
+            }
+        }
+        // Without a current view the last one and the summary are all there is to go by.
+        let stale = self.patch.as_ref().is_some_and(|p| p.recalc.stale)
+            || !self.is_current() && summary.is_some_and(|s| s.recalc.stale);
+        stale
+            && match save {
+                // A CSV file has only its own sheet.
+                SheetInput::ExportCsv(sheet) => self
+                    .patch
+                    .as_ref()
+                    .is_none_or(|p| p.stale_here || p.sheet != *sheet),
+                _ => true,
+            }
     }
 
     pub fn moving(&self) -> bool {
@@ -1298,7 +1346,12 @@ impl JadawelGridState {
 
     /// The question ends without an answer: the save it was about was not made.
     fn end_question(&mut self, entry: Option<CellRef>) {
-        if let Some(format) = self.queue.asked_save.take().and_then(|save| save.saves()) {
+        if let Some(format) = self
+            .queue
+            .asked_save
+            .take()
+            .and_then(|(save, _)| save.saves())
+        {
             self.tell_not_saved(entry, format);
         }
     }
@@ -1344,7 +1397,14 @@ impl JadawelGridState {
         self.queue
             .asked_save
             .as_ref()
-            .map_or_else(Vec::new, |save| self.left_out(save))
+            .map_or_else(Vec::new, |(save, _)| self.left_out(save))
+    }
+
+    /// The format of the file the question is about, if results that may be out of date
+    /// would be in it. Nothing if there is no such question.
+    pub fn asks_about_stale(&self) -> Option<LocalFormat> {
+        let (save, stale) = self.queue.asked_save.as_ref()?;
+        stale.then(|| save.saves()).flatten()
     }
 
     /// Changes with every save or export the user asks for.
@@ -1357,20 +1417,24 @@ impl JadawelGridState {
         self.queue.questions
     }
 
-    /// The user agreed to save without them. An entry that is refused after this stops the
-    /// save again.
+    /// The user agreed to save all the same. An entry that is refused after this stops the
+    /// save again, and so do old results they were not asked about.
     pub fn agree_to_leave_out(
         &mut self,
         formula: &mut FormulaBarState,
         date: CivilDate,
     ) -> Vec<SheetEffect> {
-        let Some(save) = self.queue.asked_save.clone() else {
+        let Some((save, stale)) = self.queue.asked_save.take() else {
             return Vec::new();
         };
-        let out = self.input(formula, SheetInput::Agreed(Box::new(save)), date);
+        let agreed = SheetInput::Agreed {
+            save: Box::new(save.clone()),
+            stale,
+        };
+        let out = self.input(formula, agreed, date);
         // The question stays if the save was not taken.
-        if !out.contains(&SheetEffect::FinishFirst) && !out.contains(&SheetEffect::Busy) {
-            self.queue.asked_save = None;
+        if out.contains(&SheetEffect::FinishFirst) || out.contains(&SheetEffect::Busy) {
+            self.queue.asked_save.get_or_insert((save, stale));
         }
         out
     }
@@ -1414,7 +1478,7 @@ impl JadawelGridState {
     pub fn dismiss_refused(&mut self) {
         let entry = self.refused_entry().map(|(at, _)| *at);
         self.queue.refused.pop_front();
-        if self.asks_to_leave_out().is_empty() {
+        if self.asks_to_leave_out().is_empty() && self.asks_about_stale().is_none() {
             self.end_question(entry);
         }
         if let Some(missed) = &mut self.queue.not_saved {

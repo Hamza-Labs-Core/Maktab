@@ -12,7 +12,7 @@ use maktab_protocol::web::frame::{
 };
 use maktab_protocol::web::sheet::{
     CellRef, CellValueState, CivilDate, ColId, GridEdit, GridFillDirection, RowId, SheetId,
-    SheetReply, SheetRequest,
+    SheetReply, SheetRequest, StaleReason,
 };
 use maktab_protocol::web::{LocalFormat, WebEngine, WebErrorCode};
 use maktab_wasm::dispatch::{Dispatcher, Inbound};
@@ -361,7 +361,10 @@ fn deadline_exhaustion_in_graph_and_evaluation_preserves_cache_and_flags_incompl
         other => panic!("unexpected {other:?}"),
     };
     assert_eq!(cell.display, "777");
-    assert_eq!(cell.state, CellValueState::Cached);
+    // There was no time for it, so nobody knows whether the saved result is still right.
+    assert!(summary.recalc.stale);
+    assert_eq!(cell.state, CellValueState::Stale);
+    assert_eq!(cell.stale, Some(StaleReason::TooLarge));
 }
 
 #[test]
