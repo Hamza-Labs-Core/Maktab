@@ -29,6 +29,12 @@ use web_sys::{
 
 type ListenerEntry = (EventTarget, &'static str, Closure<dyn FnMut(Event)>, bool);
 
+// Keep each subscription independent, but share the compiled Leptos effect
+// loop across the grid and table dialog. Box only once, at registration.
+fn sheet_effect(run: impl FnMut() + 'static) {
+    Effect::new(Box::new(run) as Box<dyn FnMut()>);
+}
+
 #[derive(Default)]
 struct Listeners {
     entries: Vec<ListenerEntry>,
@@ -227,18 +233,24 @@ fn sync_before(parent: &Element, child: &Element, anchor: &Element, show: bool) 
     }
 }
 
+// Use the same notifying guards as Signal::update, without specializing
+// nested update callbacks for each command. Release the formula bar first.
+pub(crate) fn try_sheet_step<T>(
+    grid: RwSignal<JadawelGridState>,
+    formula: RwSignal<FormulaBarState>,
+    f: impl FnOnce(&mut JadawelGridState, &mut FormulaBarState) -> T,
+) -> Option<T> {
+    let mut grid = grid.try_write()?;
+    let mut formula = formula.try_write()?;
+    Some(f(&mut grid, &mut formula))
+}
+
 pub(super) fn sheet_step<T>(
     grid: RwSignal<JadawelGridState>,
     formula: RwSignal<FormulaBarState>,
     f: impl FnOnce(&mut JadawelGridState, &mut FormulaBarState) -> T,
 ) -> T {
-    let mut result = None;
-    grid.update(|g| {
-        formula.update(|bar| {
-            result = Some(f(g, bar));
-        });
-    });
-    result.expect("sheet signals stay alive while a sheet is open")
+    try_sheet_step(grid, formula, f).expect("sheet signals stay alive while a sheet is open")
 }
 
 /// The selection asked for by a press or click on a cell of the accessible grid.
@@ -382,7 +394,7 @@ fn table_dialog(
             }
         }
     });
-    Effect::new(move |_| {
+    sheet_effect(move || {
         if let Some(selected) = pending.get() {
             if grid.with(|g| formula.with(|f| g.table_selection(f))) != Some(selected) {
                 close();
@@ -390,7 +402,7 @@ fn table_dialog(
         }
     });
     let button = button.clone();
-    Effect::new(move |_| {
+    sheet_effect(move || {
         let one_row = pending.get().is_some_and(|selected| {
             let r = selected.source.range;
             r.start_row == r.end_row
@@ -441,7 +453,7 @@ pub fn JadawelWorkspaceView(
     let show_draft = move |caret_end: bool| actions.show_draft.with_value(|f| f(caret_end));
 
     // Build static DOM structure once on mount, then wire reactive Effects to keep it in sync.
-    Effect::new(move |_| {
+    sheet_effect(move || {
         let Some(ws_node) = host_ref.get() else {
             return;
         };
@@ -1211,7 +1223,7 @@ pub fn JadawelWorkspaceView(
             let grid_el = grid_el.clone();
             let inline_input = inline_input.clone();
             let tabs_row = tabs_row.clone();
-            Effect::new(move |_| {
+            sheet_effect(move || {
                 strings.with(|s| {
                     attr(&ws, "aria-label", &s.sheet_workspace_label);
                     attr(&toolbar, "aria-label", &s.sheet_toolbar_label);
@@ -1277,21 +1289,21 @@ pub fn JadawelWorkspaceView(
         // --- Reactive Effect 2: Name Box, Zoom Box & live status text ---
         {
             let name_input = name_input.clone();
-            Effect::new(move |_| {
+            sheet_effect(move || {
                 let v = sheet_name_input.get();
                 set_input_value(&name_input, &v);
             });
         }
         {
             let zoom_input = zoom_input.clone();
-            Effect::new(move |_| {
+            sheet_effect(move || {
                 let v = sheet_zoom_input.get();
                 set_input_value(&zoom_input, &v);
             });
         }
         {
             let live_chip = live_chip.clone();
-            Effect::new(move |_| {
+            sheet_effect(move || {
                 let v = sheet_live.get();
                 set_text(&live_chip, &v);
             });
@@ -1304,7 +1316,7 @@ pub fn JadawelWorkspaceView(
             let inline_input = inline_input.clone();
             let banners = banners.clone();
             let b_draft = b_draft.clone();
-            Effect::new(move |_| {
+            sheet_effect(move || {
                 let rtl = sheet_grid.with(JadawelGridState::is_rtl);
                 let (dir, is_formula, draft, inline_open, composing, has_candidate) = sheet_formula
                     .with(|f| {
@@ -1349,7 +1361,7 @@ pub fn JadawelWorkspaceView(
             // The saves and questions seen so far, and the question as it was read out.
             let (saves, questions) = (Cell::new(0), Cell::new(0));
             let told = RefCell::new(String::new());
-            Effect::new(move |_| {
+            sheet_effect(move || {
                 let loc = locale.get();
                 let Some(d) = doc() else {
                     return;

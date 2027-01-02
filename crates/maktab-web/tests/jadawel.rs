@@ -1377,6 +1377,32 @@ fn a_save_asks_before_it_leaves_out_an_entry() {
 }
 
 #[test]
+fn save_lists_each_refused_cell_once_in_first_refusal_order() {
+    let mut k = Keyboard::at(0, 0, false);
+    let first = CellRef::new(1, 4, 0);
+    let other = CellRef::new(2, 4, 0);
+    let last = CellRef::new(1, 0, 0);
+    for at in [first, other, first, last, other] {
+        k.grid.on_refused(vec![GridEdit::SetInput {
+            at,
+            raw: "=SUM(".into(),
+            date: k.date,
+        }]);
+    }
+    assert_eq!(
+        k.send(SheetInput::Save(LocalFormat::Xlsx)),
+        [SheetEffect::Held]
+    );
+    assert_eq!(k.grid.asks_to_leave_out(), [first, other, last]);
+    assert_eq!(
+        k.send(SheetInput::ExportCsv(SheetId(1))),
+        [SheetEffect::Held]
+    );
+    assert_eq!(k.grid.asks_to_leave_out(), [first, last]);
+    assert_eq!(k.grid.refused_count(), 5);
+}
+
+#[test]
 fn a_question_that_ends_without_an_answer_says_that_nothing_was_saved() {
     use SheetEffect::Held;
     let at = CellRef::new(1, 4, 0);

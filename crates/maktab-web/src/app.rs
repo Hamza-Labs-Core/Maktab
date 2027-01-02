@@ -5776,9 +5776,7 @@ fn sheet_step(
     formula: RwSignal<FormulaBarState>,
     step: impl FnOnce(&mut JadawelGridState, &mut FormulaBarState) -> Vec<SheetEffect>,
 ) -> Vec<SheetEffect> {
-    grid.try_update(|g| formula.try_update(|f| step(g, f)))
-        .flatten()
-        .unwrap_or_default()
+    crate::jadawel::views::try_sheet_step(grid, formula, step).unwrap_or_default()
 }
 
 /// How long the sheet waits for any answer from its worker before it asks again.

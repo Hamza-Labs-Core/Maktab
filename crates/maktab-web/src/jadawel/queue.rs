@@ -18,7 +18,7 @@ use maktab_protocol::web::sheet::{
     SheetId, SheetRange,
 };
 use maktab_protocol::web::LocalFormat;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 
 /// More steps than this are refused, and the user is told. Nothing is dropped silently.
 pub const MAX_QUEUED_STEPS: usize = 4096;
@@ -1328,7 +1328,8 @@ impl JadawelGridState {
     /// The cells whose entries were not made and are not in the file this input saves, each
     /// once. A CSV file has only its own sheet.
     fn left_out(&self, save: &SheetInput) -> Vec<CellRef> {
-        let mut seen = BTreeSet::new();
+        // Only membership matters. The queue supplies the first-refusal order.
+        let mut seen = HashSet::new();
         self.queue
             .refused
             .iter()
