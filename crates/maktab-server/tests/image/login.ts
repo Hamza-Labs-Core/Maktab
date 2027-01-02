@@ -28,6 +28,9 @@ const file = (name: string) => readFileSync(join(certs, name));
 
 /** An error whose words are written in this file, with nothing of a request or an answer in them. */
 class Told extends Error {}
+/** The same as the message of an assertion. Node throws it as it is. To words alone it adds what was
+    compared, and still says that it did not write the message. So every assertion gets its words here. */
+const told = (words: string) => new Told(words);
 
 /** What the tests were given or saw on the way, by kind: cookies, codes, what goes with them and
     who signed in. None of it may be in an output of the server, and none of it is printed here. */
@@ -66,9 +69,8 @@ const leaks = (output: string, seen: Seen) =>
     says where it was going, so only words written in this file, the kind of error and the place
     are kept. */
 function safe(error: unknown) {
-  const { name = "Error", message = "", stack = "", generatedMessage } = (error ?? {}) as Error & { generatedMessage?: boolean };
-  const ours = error instanceof Told || name === "AssertionError" && generatedMessage === false;
-  const words = ours ? message : name === "AssertionError" ? "an assertion failed" : `${/^[\w.]{1,40}$/.test(name) ? name : "Error"}, details withheld`;
+  const { name = "Error", message = "", stack = "" } = (error ?? {}) as Error;
+  const words = error instanceof Told ? message : name === "AssertionError" ? "an assertion failed" : `${/^[\w.]{1,40}$/.test(name) ? name : "Error"}, details withheld`;
   const places = stack.split("\n").flatMap(line => /^\s+at .*\blogin\.ts:(\d+:\d+)\)?$/.exec(line)?.[1] ?? []);
   const clean = new Error(words);
   clean.stack = [words, ...places.map(place => "    at login.ts:" + place)].join("\n");
@@ -142,8 +144,8 @@ function wire(url: string, cookie?: string, method = "GET", headers: Record<stri
 /** What a browser would send back of a cookie that it was just given. */
 function given(answer: Answer, name: string) {
   const set = answer.cookies.filter(cookie => cookie.startsWith(name + "="));
-  assert.equal(set.length, 1, name);
-  assert.ok(/^[\w-]+=[\w-]{43}; Secure; HttpOnly; Path=\/; SameSite=Lax$/.test(set[0]), name + " has another form");
+  assert.equal(set.length, 1, told(name));
+  assert.ok(/^[\w-]+=[\w-]{43}; Secure; HttpOnly; Path=\/; SameSite=Lax$/.test(set[0]), told(name + " has another form"));
   return set[0].split(";")[0];
 }
 const expired = (name: string) => `${name}=; Secure; HttpOnly; Path=/; SameSite=Lax; Max-Age=0`;
@@ -151,29 +153,29 @@ const expired = (name: string) => `${name}=; Secure; HttpOnly; Path=/; SameSite=
 /** As far as the way back from the issuer, which nobody has gone yet. */
 async function begin(choice: string) {
   const start = await wire(LOGIN);
-  assert.equal(start.status, 302, `the sign-in began with ${start.status}`);
+  assert.equal(start.status, 302, told(`the sign-in began with ${start.status}`));
   const flow = given(start, FLOW_COOKIE), to = start.headers.location!;
-  assert.ok(to.startsWith(ISSUER + "/authorize?"), "the server sends people to another address than the issuer's");
+  assert.ok(to.startsWith(ISSUER + "/authorize?"), told("the server sends people to another address than the issuer's"));
   const page = await wire(to);
-  assert.equal(page.status, 200, "the issuer takes what the server asks");
+  assert.equal(page.status, 200, told("the issuer takes what the server asks"));
   const path = new RegExp(`href="([^"]+)">${choice}<`).exec(page.body)?.[1];
-  assert.ok(path, "the issuer's page has no such choice");
+  assert.ok(path, told("the issuer's page has no such choice"));
   const chosen = await wire(ISSUER + path);
-  assert.equal(chosen.status, 302, `the issuer answered the choice with ${chosen.status}`);
-  assert.ok(chosen.headers.location!.startsWith(CALLBACK + "?"), "the issuer sends people to another address than the server's");
+  assert.equal(chosen.status, 302, told(`the issuer answered the choice with ${chosen.status}`));
+  assert.ok(chosen.headers.location!.startsWith(CALLBACK + "?"), told("the issuer sends people to another address than the server's"));
   return { flow, back: chosen.headers.location! };
 }
 /** Refused, with no session, and the sign-in that was under way is over. */
 function refused(answer: Answer, status: number) {
-  assert.equal(answer.status, status, `expected a refusal with ${status} and got ${answer.status}`);
-  assert.deepEqual(answer.cookies, [expired(FLOW_COOKIE)], "a refusal has to end the sign-in, and to set no other cookie");
+  assert.equal(answer.status, status, told(`expected a refusal with ${status} and got ${answer.status}`));
+  assert.deepEqual(answer.cookies, [expired(FLOW_COOKIE)], told("a refusal has to end the sign-in, and to set no other cookie"));
 }
 const account = (session?: string) => wire(ORIGIN + "/v1/live", session);
 
 test("no failure shows what was asked or answered", async () => {
   const marker = "marker" + randomBytes(16).toString("hex");
-  const hidden = (error: unknown) => {
-    assert.ok(!inspect(error, { depth: null, showHidden: true }).includes(marker), "an error shows what it is about");
+  const hidden = (error: unknown, id: string) => {
+    assert.ok(!inspect(error, { depth: null, showHidden: true }).includes(marker), told(`${id}: an error shows what it is about`));
   };
   let reply: (res: ServerResponse) => void = res => res.destroy();
   const site = createSite({ key: file("front.key"), cert: file("front.crt") }, (_, res) => reply(res));
@@ -182,18 +184,18 @@ test("no failure shows what was asked or answered", async () => {
   const real = ports[HOST];
   ports[HOST] = (site.address() as AddressInfo).port;
   try {
-    for (const [words, answer] of [
-      ["an address cannot be read", res => res.writeHead(302, { location: `https://[${marker}?code=${marker}` }).end(marker)],
-      ["a request got no whole answer", res => { res.writeHead(200, { "content-length": "1000" }); res.write(marker, () => res.destroy()); }],
-      ["a request got no whole answer", res => res.destroy()],
-    ] as [string, (res: ServerResponse) => void][]) {
+    for (const [id, words, answer] of [
+      ["broken-address", "an address cannot be read", res => res.writeHead(302, { location: `https://[${marker}?code=${marker}` }).end(marker)],
+      ["cut-answer", "a request got no whole answer", res => { res.writeHead(200, { "content-length": "1000" }); res.write(marker, () => res.destroy()); }],
+      ["no-answer", "a request got no whole answer", res => res.destroy()],
+    ] as [string, string, (res: ServerResponse) => void][]) {
       reply = answer;
       const error = await wire(`${ORIGIN}/${marker}?state=${marker}`, "marker=" + marker)
-        .then(() => assert.fail("a broken answer was taken"), (error: unknown) => error);
-      assert.ok(error instanceof Told && error.message === words, "a broken answer fails in another way");
-      hidden(error);
-      hidden(safe(error));
-      assert.equal(safe(error).message, words);
+        .then(() => assert.fail(told(`${id}: a broken answer was taken`)), (error: unknown) => error);
+      assert.ok(error instanceof Told && error.message === words, told(`${id}: a broken answer fails in another way`));
+      hidden(error, id);
+      hidden(safe(error), id);
+      assert.ok(safe(error).message === words, told(`${id}: a broken answer is printed in another way`));
     }
   } finally {
     ports[HOST] = real;
@@ -202,17 +204,24 @@ test("no failure shows what was asked or answered", async () => {
   }
 
   const thrown = (fn: () => void) => { try { fn(); } catch (error) { return error; } };
-  for (const [words, error] of [
-    ["an assertion failed", thrown(() => assert.equal(marker, "another"))],
-    ["an assertion failed", thrown(() => assert.deepEqual({ [marker]: marker }, {}))],
-    ["the words of a test", thrown(() => assert.equal(marker, "another", "the words of a test"))],
-    ["TypeError, details withheld", thrown(() => new URL(`https://[${marker}`))],
-    ["Error, details withheld", Object.assign(Error(marker, { cause: Error(marker) }), { input: marker })],
-    ["Error, details withheld", marker],
-    ["Error, details withheld", undefined],
-  ] as [string, unknown][]) {
-    assert.ok(safe(error).message === words, "an error is printed in another way");
-    hidden(safe(error));
+  const cases: [string, string, unknown][] = [
+    ["equal-generated", "an assertion failed", thrown(() => assert.equal(marker, "another"))],
+    ["deep-generated", "an assertion failed", thrown(() => assert.deepEqual({ [marker]: marker }, {}))],
+    // Node adds the values to these words.
+    ["equal-custom", "an assertion failed", thrown(() => assert.equal(marker, "another", "the words of a test"))],
+    ["deep-custom", "an assertion failed", thrown(() => assert.deepEqual({ [marker]: marker }, {}, "the words of a test"))],
+    ["equal-told", "the words of a test", thrown(() => assert.equal(marker, "another", told("the words of a test")))],
+    ["deep-told", "the words of a test", thrown(() => assert.deepEqual({ [marker]: marker }, {}, told("the words of a test")))],
+    ["invalid-url", "TypeError, details withheld", thrown(() => new URL(`https://[${marker}`))],
+    ["error-cause-input", "Error, details withheld", Object.assign(Error(marker, { cause: Error(marker) }), { input: marker })],
+    ["thrown-string", "Error, details withheld", marker],
+    ["thrown-undefined", "Error, details withheld", undefined],
+  ];
+  for (const [id, words, error] of cases) {
+    const shown = safe(error);
+    assert.ok(shown.message === words, told(`${id}: an error is printed in another way`));
+    assert.ok(shown.stack!.split("\n").every((line, i) => i ? /^ {4}at login\.ts:\d+:\d+$/.test(line) : line === words), told(`${id}: an error is printed with more than its place`));
+    hidden(shown, id);
   }
 });
 
@@ -221,23 +230,23 @@ test("the search of the logs misses no kind of value", async () => {
   const sample = (): Seen => new Map(Object.entries(COVERAGE).map(([kind, count]) =>
     [kind, new Set(Array.from({ length: count }, () => randomBytes(32).toString("base64url")))]));
   const whole = sample(), all = [...whole.values()].flatMap(values => [...values]);
-  assert.deepEqual(gaps(whole), [], "the whole sample has gaps");
-  assert.deepEqual(leaks('{"event":"live.oidc.login","status":302}', whole), [], "a clean line is refused");
+  assert.deepEqual(gaps(whole), [], told("the whole sample has gaps"));
+  assert.deepEqual(leaks('{"event":"live.oidc.login","status":302}', whole), [], told("a clean line is refused"));
   for (const [kind, values] of whole) {
-    for (const value of values) assert.deepEqual(leaks(`before ${value} after`, whole), [kind], `${kind} is not found`);
+    for (const value of values) assert.deepEqual(leaks(`before ${value} after`, whole), [kind], told(`${kind} is not found`));
     // As many values as before, but none of this kind.
     const moved = new Map(whole), other = [...whole.keys()].find(name => name !== kind)!;
     moved.delete(kind);
     moved.set(other, new Set([...whole.get(other)!, ...values]));
     assert.equal([...moved.values()].reduce((sum, { size }) => sum + size, 0), all.length);
-    assert.ok(gaps(moved).includes(`${kind}: 0 of ${values.size}`), `nobody notices that ${kind} is missing`);
+    assert.ok(gaps(moved).includes(`${kind}: 0 of ${values.size}`), told(`nobody notices that ${kind} is missing`));
   }
   // Everybody whom the issuer and the database know.
   const people = (name: string, line: RegExp) => [...readFileSync(new URL(name, import.meta.url), "utf8").matchAll(line)].map(([, sub]) => sub);
   const known = people("login-issuer.ts", /\bsub: "([^"]+)"/g), seeded = people("login-seed.sql", /'https:\/\/auth\.qa\.hamzalabs\.dev','([^']+)'/g);
-  assert.ok(seeded.length > 0 && seeded.every(sub => known.includes(sub)), "the database and the issuer know different people");
-  assert.deepEqual([...new Set(known)].sort(), SUBJECTS, "somebody is missing among those who are searched for");
-  assert.deepEqual(SUBJECTS.filter(sub => !leaks(`for ${sub} here`, secrets).includes("subject")), [], "somebody is not found");
+  assert.ok(seeded.length > 0 && seeded.every(sub => known.includes(sub)), told("the database and the issuer know different people"));
+  assert.deepEqual([...new Set(known)].sort(), SUBJECTS, told("somebody is missing among those who are searched for"));
+  assert.deepEqual(SUBJECTS.filter(sub => !leaks(`for ${sub} here`, secrets).includes("subject")), [], told("somebody is not found"));
 });
 
 test("a sign-in belongs to the browser that began it, and works once", async () => {
@@ -247,15 +256,15 @@ test("a sign-in belongs to the browser that began it, and works once", async () 
   assert.equal(sessions(), had);
 
   const signedIn = await wire(back, flow);
-  assert.equal(signedIn.status, 302, `the way back ended with ${signedIn.status}`);
-  assert.equal(signedIn.headers.location, ORIGIN + "/", "the way back leads to another address than the editor's");
+  assert.equal(signedIn.status, 302, told(`the way back ended with ${signedIn.status}`));
+  assert.equal(signedIn.headers.location, ORIGIN + "/", told("the way back leads to another address than the editor's"));
   assert.equal(signedIn.headers["cache-control"], "no-store");
-  assert.ok(signedIn.cookies.includes(expired(FLOW_COOKIE)), "the finished sign-in kept its cookie");
+  assert.ok(signedIn.cookies.includes(expired(FLOW_COOKIE)), told("the finished sign-in kept its cookie"));
   const session = given(signedIn, SESSION_COOKIE);
   assert.equal(sessions(), had + 1);
   const me = await account(session);
   assert.equal(me.status, 200);
-  assert.equal(JSON.parse(me.body).subject, "alice", "the session is somebody else's");
+  assert.equal(JSON.parse(me.body).subject, "alice", told("the session is somebody else's"));
   refused(await wire(back, flow), 400);
   assert.equal(sessions(), had + 1);
 
@@ -267,7 +276,7 @@ test("a sign-in belongs to the browser that began it, and works once", async () 
   assert.equal((await account(session)).status, 200);
   const signedOut = await wire(logout, session, "POST", { origin: ORIGIN });
   assert.equal(signedOut.status, 204);
-  assert.deepEqual(signedOut.cookies, [expired(SESSION_COOKIE)], "signing out has to end the session's cookie, and nothing else");
+  assert.deepEqual(signedOut.cookies, [expired(SESSION_COOKIE)], told("signing out has to end the session's cookie, and nothing else"));
   assert.equal((await account(session)).status, 401);
   assert.equal((await account()).status, 401);
 });
@@ -292,8 +301,8 @@ test("an organization of another region cannot sign in here", async () => {
   try {
     const start = await wire(LOGIN);
     assert.equal(start.status, 403);
-    assert.equal(start.headers.location, undefined, "a refused sign-in led somewhere");
-    assert.deepEqual(start.cookies, [], "a refused sign-in set a cookie");
+    assert.equal(start.headers.location, undefined, told("a refused sign-in led somewhere"));
+    assert.deepEqual(start.cookies, [], told("a refused sign-in set a cookie"));
     // Nor can somebody who was on the way when it moved.
     refused(await wire(back, flow), 403);
     assert.equal(sessions(), had);
@@ -356,27 +365,27 @@ test("chromium: people sign in from the editor, write together, lose their membe
     await page.waitForURL(url => url.origin === ISSUER && url.pathname === "/authorize");
     secretsOf(page.url(), "browser");
     const flow = (await context.cookies(ORIGIN)).filter(cookie => cookie.name === FLOW_COOKIE);
-    assert.equal(flow.length, 1, "the browser has no cookie of the sign-in that is under way");
+    assert.equal(flow.length, 1, told("the browser has no cookie of the sign-in that is under way"));
     cookieSeen(FLOW_COOKIE, flow[0].value, "browser");
   };
   /** From the panel, over the issuer's page, to the editor in the tab that this opened. */
   const signIn = async (context: BrowserContext, name: string) => {
     const page = await visit(context);
     assert.equal(await status(page, "/v1/live"), 401);
-    assert.equal(await session(context), undefined, "there is a session before the sign-in");
+    assert.equal(await session(context), undefined, told("there is a session before the sign-in"));
     await panel(page);
     const [tab] = await Promise.all([context.waitForEvent("page"), page.getByRole("link", { name: "Sign in", exact: true }).click()]);
     await underway(context, tab);
     await tab.getByRole("link", { name, exact: true }).click();
     await tab.locator("#main-workspace").waitFor();
-    assert.equal(tab.url(), ORIGIN + "/", "the sign-in ended at another address than the editor's");
+    assert.equal(tab.url(), ORIGIN + "/", told("the sign-in ended at another address than the editor's"));
     const cookie = await session(context);
-    assert.ok(cookie, "the sign-in left no session");
+    assert.ok(cookie, told("the sign-in left no session"));
     assert.deepEqual([cookie.domain, cookie.path, cookie.secure, cookie.httpOnly, cookie.sameSite], [HOST, "/", true, true, "Lax"],
-      "the session's cookie has other limits");
-    assert.ok(!(await context.cookies(ORIGIN)).some(left => left.name === FLOW_COOKIE), "the finished sign-in kept its cookie");
-    assert.equal(await tab.evaluate(() => document.cookie), "", "a page can read a cookie");
-    assert.equal(await tab.evaluate(async () => (await (await fetch("/v1/live")).json()).subject), name, "the session is somebody else's");
+      told("the session's cookie has other limits"));
+    assert.ok(!(await context.cookies(ORIGIN)).some(left => left.name === FLOW_COOKIE), told("the finished sign-in kept its cookie"));
+    assert.equal(await tab.evaluate(() => document.cookie), "", told("a page can read a cookie"));
+    assert.equal(await tab.evaluate(async () => (await (await fetch("/v1/live")).json()).subject), name, told("the session is somebody else's"));
     await page.close();
     return tab;
   };
@@ -418,7 +427,7 @@ test("chromium: people sign in from the editor, write together, lose their membe
   ]);
   assert.equal(denied.status(), 403);
   assert.equal(sessions(), had);
-  assert.equal(await status(alice, "/v1/live"), 200, "nobody else is out");
+  assert.equal(await status(alice, "/v1/live"), 200, told("nobody else is out"));
 
   // Signing out takes the handle from the browser, and a copy of it is worth nothing.
   const kept = (await session(aliceBrowser))!;
@@ -433,9 +442,9 @@ test("chromium: people sign in from the editor, write together, lose their membe
   const [ended] = await Promise.all([alice.waitForResponse(ORIGIN + "/v1/live/logout"), signOut.click()]);
   assert.equal(ended.status(), 204);
   await alice.getByText("You are signed out of Maktab in this browser. You may still be signed in with your identity provider.").waitFor();
-  assert.equal(new URL(alice.url()).hash, "", "the address still names the document");
+  assert.equal(new URL(alice.url()).hash, "", told("the address still names the document"));
   assert.equal(await fields(alice).count(), 0);
-  assert.equal(await session(aliceBrowser), undefined, "the browser still has the session's cookie");
+  assert.equal(await session(aliceBrowser), undefined, told("the browser still has the session's cookie"));
   await alice.close();
   assert.equal((await account(`${SESSION_COOKIE}=${kept.value}`)).status, 401);
   const out = await visit(aliceBrowser);
@@ -452,7 +461,7 @@ test("chromium: people sign in from the editor, write together, lose their membe
   const again = await visit(aliceBrowser, "/#live/" + id);
   await saved(again);
   await shows(again, ["canary from bob", "canary two"]);
-  assert.equal(wrong.length, 0, `went wrong in the browser: ${wrong.join(", ")}`);
+  assert.equal(wrong.length, 0, told(`went wrong in the browser: ${wrong.join(", ")}`));
 });
 
 /** How often the tests above sign in, come back and sign out, by what the server answers. */
@@ -466,7 +475,7 @@ test("the server's logs say that people came and went, and nothing about them", 
   // The structured log is in memory that only the server's own account in its container can read.
   const read = (what: string, ...args: string[]) => {
     const { status, stdout, stderr } = spawnSync("docker", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 30000 });
-    assert.equal(status, 0, `could not read the ${what}`);
+    assert.equal(status, 0, told(`could not read the ${what}`));
     return stdout + stderr;
   };
   const text = read("console", "logs", "maktab-login");
@@ -476,25 +485,25 @@ test("the server's logs say that people came and went, and nothing about them", 
   let started = 0;
   for (const line of structured.split("\n").filter(Boolean)) {
     let entry: Record<string, unknown> = {};
-    try { entry = JSON.parse(line); } catch { assert.fail("a line of the structured log is not JSON"); }
+    try { entry = JSON.parse(line); } catch { assert.fail(told("a line of the structured log is not JSON")); }
     const { event, status, accepted, level, timestamp_ms } = entry;
     if (event === "telemetry.started") started++;
     if (typeof event !== "string" || !event.startsWith("live.oidc.")) continue;
-    assert.ok(/^live\.oidc\.(login|callback|logout)$/.test(event) && typeof status === "number", "an unknown sign-in event");
-    assert.deepEqual(Object.keys(entry).sort(), ["accepted", "event", "level", "status", "timestamp_ms"], event + " has other fields");
-    assert.ok(accepted === status < 400 && level === "INFO" && Number.isSafeInteger(timestamp_ms), event + " has a wrong value");
+    assert.ok(/^live\.oidc\.(login|callback|logout)$/.test(event) && typeof status === "number", told("an unknown sign-in event"));
+    assert.deepEqual(Object.keys(entry).sort(), ["accepted", "event", "level", "status", "timestamp_ms"], told(event + " has other fields"));
+    assert.ok(accepted === status < 400 && level === "INFO" && Number.isSafeInteger(timestamp_ms), told(event + " has a wrong value"));
     seen[`${event} ${status}`] = (seen[`${event} ${status}`] ?? 0) + 1;
   }
-  assert.equal(started, 1, "the structured log did not begin once");
+  assert.equal(started, 1, told("the structured log did not begin once"));
   for (const key of new Set([...Object.keys(OUTCOMES), ...Object.keys(seen)])) {
-    assert.equal(seen[key] ?? 0, OUTCOMES[key] ?? 0, `${key}: logged ${seen[key] ?? 0} times, expected ${OUTCOMES[key] ?? 0}`);
+    assert.equal(seen[key] ?? 0, OUTCOMES[key] ?? 0, told(`${key}: logged ${seen[key] ?? 0} times, expected ${OUTCOMES[key] ?? 0}`));
   }
 
-  assert.ok(text.includes("listening on port"), "the console is not the server's");
+  assert.ok(text.includes("listening on port"), told("the console is not the server's"));
   const missed = gaps(secrets);
-  assert.equal(missed.length, 0, `not the values that were expected: ${missed.join("; ")}`);
+  assert.equal(missed.length, 0, told(`not the values that were expected: ${missed.join("; ")}`));
   for (const [name, output] of [["console", text], ["structured log", structured]]) {
     const found = leaks(output, secrets);
-    assert.equal(found.length, 0, `the ${name} has values of a sign-in: ${found.join("; ")}`);
+    assert.equal(found.length, 0, told(`the ${name} has values of a sign-in: ${found.join("; ")}`));
   }
 });
