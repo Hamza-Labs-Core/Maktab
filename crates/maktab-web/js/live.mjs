@@ -1803,8 +1803,7 @@ export function mount({loro,wasm,recovery},launch) {
     // What nobody here can decide about stays in the tab, behind its count.
     if(session.known?writer?.refused.size || session.withheld.length:session.sendable().length) return "copy";
     if(shown?.pending()) return "entry";
-    if(session.unsaved || session.outbox.length) return "unsent";
-    if(cells.waiting()) return "409";
+    if(session.unsaved || session.outbox.length || cells.waiting()) return "unsent";
     if(drafts().some(field=>comments.contains(field))) return "draft";
   }
   /** The way on for somebody who cannot show that the work of the open document is theirs. */
@@ -1923,7 +1922,8 @@ export function mount({loro,wasm,recovery},launch) {
       if(whose==="owner") return say(wrong(whose),behind(room));
       if(whose==="unproven") more.push(behind(room));
     }
-    if(why==="unsent") {
+    // There is nothing to put aside if the room has all of it and only has to settle it.
+    if(why==="unsent" && (room.unsaved || room.outbox.length)) {
       const ready=asked=>{
         // Meanwhile all of it may have arrived.
         if(room!==session || room.over || !room.unsaved && !room.outbox.length) return false;

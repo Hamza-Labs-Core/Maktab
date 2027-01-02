@@ -4799,6 +4799,8 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       await (answered?pending:said("That did not work. Try again.","تعذّر إكمال الطلب. أعد المحاولة.")).waitFor();
       await reads(bob,at,won);
       if(text===null) { await cell(page,at).click(); await page.keyboard.press("Delete"); } else await put(page,at,text);
+      // To try it again is not offered over something newer.
+      if(!answered) await t.waitFor(async()=>assert.equal(await undo.count(),0),{timeout:5000});
       // The room has it, and the undoing has won: its clock is far ahead.
       await t.waitFor(()=>assert.equal(store.row.rev,rev+5),{timeout:20000});
       await reads(bob,at,won);
@@ -4813,6 +4815,31 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       // It was put there once more, and nothing was undone a second time.
       assert.equal(store.row.rev,rev+6);
       await t.waitFor(async()=>assert.equal(await undo.count(),0),{timeout:20000});
+    }
+    // She writes there while the undoing is asked for, and that fails afterwards. What she wrote is
+    // newer, so nobody offers her to try again.
+    {
+      await restored("9,8","=1+9","=2+9",false);
+      const {rev}=store.row;
+      let fail!:()=>void, go!:()=>void, asked=0;
+      const failing=new Promise<void>(resolve=>fail=resolve), going=new Promise<void>(resolve=>go=resolve);
+      await page.route("**/settle",async route=>{
+        if(!asked++) { await failing; return route.abort(); }
+        await going;
+        await route.continue();
+      });
+      await undo.click();
+      await pending.waitFor();
+      await put(page,"9,8","=7+9");
+      await t.waitFor(()=>assert.equal(store.row.rev,rev+1));
+      fail();
+      await pending.waitFor({state:"detached"});
+      await page.waitForTimeout(300);
+      assert.deepEqual([await undo.count(),await said("That did not work. Try again.","تعذّر إكمال الطلب. أعد المحاولة.").count()],[0,0]);
+      go();
+      await both("9,8","=7+9");
+      assert.equal(store.row.rev,rev+1);
+      await page.unroute("**/settle");
     }
     // An older server does not say how to undo it. Then it is not offered.
     {
@@ -4944,6 +4971,50 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       assert.equal(await cell(page,at).textContent(),"");
       arrive();
       await settled(at,same?won:"=9+9",all);
+    }
+
+    // The room has put it on top, and neither the answer nor that change gets to Dave. He cannot sign out
+    // then. The page is loaded again and gets an older copy first. He writes before the rest is here, and
+    // that loses to what was put on top. It is his own, so the last of his words counts, however often
+    // this happens.
+    for(const [row,...words] of [[12,"=7+9","=8+8"],[13,"=7+9",null,"=9+8"]] as [number,...(string|null)[]][]) {
+      const {at,won,rev,arrive}=await undone(row);
+      let come=arrive, last=rev;
+      for(const [n,text] of words.entries()) {
+        await put(page,at,text);
+        await t.waitFor(async()=>assert.equal((await kept(page)).length,n+1),{timeout:20000});
+        if(n===words.length-1) break;
+        let held=false;
+        await page.route("**/settle",async route=>{
+          if(!held) { held=true; late(sockets,"dave"); }
+          await route.fetch().catch(()=>{});
+          await route.abort().catch(()=>{});
+        });
+        come();
+        last+=2;
+        await t.waitFor(()=>assert.equal(store.row.rev,last),{timeout:20000});
+        await has(bob,at,text??"");
+        await button(page,ar?"تسجيل الخروج":"Sign out").click();
+        await page.locator(".live-message").filter({hasText:ar?"لم يكتمل حفظ المستند بعد.":"The document is not fully saved yet."}).waitFor();
+        assert.deepEqual([await cell(page,at).textContent(),(await kept(page)).length],[n?words[n-1]??"":won,n+1]);
+        // The next connection gets the copy, and what came after it when the test says so.
+        const say=room.say.bind(room), copied=new Promise<()=>void>(resolve=>{
+          room.say=(socket:any,kind:string,...rest:any[])=>{
+            say(socket,kind,...rest);
+            if(kind!=="snapshot" || socket.who!=="dave") return;
+            delete room.say;
+            resolve(late(sockets,"dave"));
+          };
+        });
+        assert.ok(store.row.checkpoint.rev<=rev);
+        await page.reload();
+        come=await copied;
+        await page.unroute("**/settle");
+        await cell(page,at).waitFor();
+        assert.equal(store.row.rev,last);
+      }
+      come();
+      await settled(at,words.at(-1)??"",last+2);
     }
 
     // All places are taken when Dave comes back. He watches until there is one. What he wrote waits on
@@ -5934,6 +6005,123 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await page.locator(".live-message").filter({hasText:ar?"سُجّل خروجك من مكتب":"You are signed out of Maktab"}).waitFor();
     assert.deepEqual(await writing(page),[]);
     await well(page);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("nobody stops sharing or signs out before an undoing and what was written over it are settled, in "+lang,{timeout:240000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store,sockets}=server.rooms.get(id);
+    await first.close();
+    server.grant(id,"bob","editor");
+    const [page,bob]=[await person("alice",lang,"jadawel","#live/"+id),await person("bob",lang,"jadawel","#live/"+id)];
+    await saved(page); await saved(bob);
+    await allowDownloads(page);
+    // The way back is there for twelve seconds. Here it stays as long as the test needs it.
+    await page.evaluate(()=>{ const real=globalThis.setTimeout; globalThis.setTimeout=((fn:any,ms=0,...rest:any[])=>ms===12000?0:real(fn,ms,...rest)) as any; });
+    const cell=(p:Page,at:string)=>p.locator('[data-cell="'+at+'"]'), reads=(p:Page,at:string,text:string)=>cell(p,at).getByText(text,{exact:true}).waitFor();
+    const put=async(p:Page,at:string,text:string)=>{ await cell(p,at).click(); await p.keyboard.type(text); await p.keyboard.press("Enter"); };
+    const undo=page.locator(".juice-toast").getByRole("button",{name:ar?"تراجع":"Undo",exact:true}), pending=page.locator(".juice-toast").getByText(ar?"سيتم التراجع فور وصول التغيير…":"Undoing as soon as the change is here…",{exact:true});
+    const said=(p:Page,en:string,arabic:string)=>p.locator(".live-message").filter({hasText:ar?arabic:en}).waitFor();
+    const press=async(p:Page)=>{ await tab(p,ar?"الغرفة":"Room").click(); await button(p,ar?"حفظ وإيقاف المشاركة":"Save and stop sharing").click(); };
+    const sure=(p:Page)=>button(p,ar?"لديّ الملف. أوقف المشاركة":"I have the file. Stop sharing"), signOut=(p:Page)=>button(p,ar?"تسجيل الخروج":"Sign out").click();
+    const tabs=(p:Page)=>said(p,"Another tab of this browser has edits","في علامة تبويب أخرى من هذا المتصفح تعديلات");
+    /** Nothing has ended, and this tab may not end anything yet. */
+    const waits=async()=>{
+      await press(page);
+      await said(page,"The document changed meanwhile. Try again.","تغيّر المستند في هذه الأثناء. أعد المحاولة.");
+      await signOut(page);
+      await said(page,"The document is not fully saved yet.","لم يكتمل حفظ المستند بعد.");
+      goesOn();
+    };
+    const goesOn=()=>assert.deepEqual([!!store.row.policy.stopped,!!store.trash],[false,false]);
+    const open=async()=>{
+      const second=await page.context().newPage();
+      second.setDefaultTimeout(15000);
+      await second.goto(server.origin+"/"+lang+"/jadawel#live/"+id);
+      await saved(second);
+      await allowDownloads(second);
+      return second;
+    };
+    /** Two formulas for one cell, and Alice puts the one back that lost. Gives the one that had won. */
+    const restored=async(at:string,his:string,hers:string,held:boolean)=>{
+      server.offline("bob");
+      await bob.locator('output[data-state="offline"]').waitFor();
+      await put(bob,at,his);
+      await page.waitForTimeout(5);
+      await put(page,at,hers);
+      await saved(page);
+      server.online("bob");
+      await bob.evaluate(()=>{ window.dispatchEvent(new Event("online")); });
+      await saved(bob);
+      await cell(page,at).and(page.locator(".sheet-cell-conflict")).waitFor();
+      await saved(page);
+      const won=(await cell(page,at).textContent())!, lost=won===his?hers:his;
+      await cell(page,at).click();
+      const arrive=held?late(sockets,"alice"):()=>{};
+      await page.getByRole("button",{name:ar?"استعادة الصيغة الأخرى":"Restore other formula",exact:true}).click();
+      await undo.waitFor();
+      await reads(bob,at,lost);
+      if(!held) { await reads(page,at,lost); await saved(page); }
+      return {won,arrive};
+    };
+
+    // An undoing is asked for and has not got to the room. The other tab was about to stop sharing, and
+    // neither the document nor the device says anything of it.
+    {
+      const {won}=await restored("2,8","=1+1","=2+2",false), second=await open(), {rev}=store.row;
+      await press(second);
+      await sure(second).waitFor();
+      let go!:()=>void;
+      const held=new Promise<void>(resolve=>go=resolve);
+      await page.route("**/settle",async route=>{ await held; await route.continue(); });
+      await undo.click();
+      await pending.waitFor();
+      await waits();
+      await sure(second).click();
+      await tabs(second);
+      goesOn();
+      assert.deepEqual([store.row.rev,(await kept(page)).length],[rev,0]);
+      go();
+      for(const p of [page,second,bob]) { await reads(p,"2,8",won); await saved(p); }
+      await page.unroute("**/settle");
+      await second.close();
+    }
+
+    // It was undone, and what Alice wrote meanwhile has lost to that. The room has all of it and nothing
+    // is left to send, but it cannot be asked to put her words on top.
+    const {won,arrive}=await restored("3,8","=3+3","=4+4",true);
+    for(const text of ["a","b","c"]) await put(bob,"3,9",text);
+    await saved(bob);
+    await undo.click();
+    await pending.waitFor();
+    await reads(bob,"3,8",won);
+    const {rev}=store.row;
+    let asked=0;
+    await page.route("**/settle",async route=>{ asked++; await route.abort(); });
+    await put(page,"3,8","=7+9");
+    await t.waitFor(()=>assert.equal(store.row.rev,rev+1),{timeout:20000});
+    arrive();
+    await t.waitFor(()=>assert.ok(asked),{timeout:20000});
+    await reads(page,"3,8",won);
+    await waits();
+    const second=await open();
+    await press(second);
+    await tabs(second);
+    await signOut(second);
+    await said(second,"A shared document is open in another tab.","يوجد مستند مشترك مفتوح في علامة تبويب أخرى.");
+    goesOn();
+    assert.deepEqual([store.row.rev,(await kept(page)).length],[rev+1,1]);
+
+    // The room can be asked again. Then nothing waits any more, and the other tab stops sharing.
+    await page.unroute("**/settle");
+    for(const p of [page,second,bob]) await t.waitFor(async()=>assert.equal(await cell(p,"3,8").textContent(),"=7+9"),{timeout:40000});
+    for(const p of [page,second,bob]) await saved(p);
+    await t.waitFor(async()=>assert.deepEqual(await kept(page),[]),{timeout:20000});
+    assert.equal(store.row.rev,rev+2);
+    await press(second);
+    await sure(second).click();
+    for(const p of [second,page]) await p.locator('output[data-state="revoked"]').waitFor();
+    assert.deepEqual([store.row.policy.stopped,store.trash],[true,true]);
+    await well(page,bob,second);
   });
 
   for(const lang of ["en","ar"]) await t.test("nothing is undone while the end of sharing has no answer, in "+lang,{timeout:180000},async t=>{
