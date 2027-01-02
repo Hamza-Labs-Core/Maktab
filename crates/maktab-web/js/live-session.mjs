@@ -105,7 +105,7 @@ export class Session {
     Object.assign(this,{id,journal,refresh,load,request,open,emit,lapsed,later,path:"/v1/live/"+id+"/",status:"pending",reason:null,
       role:null,waiting:false,app:null,actor:null,rev:-1,head:0,model:null,outline:null,notes:[],outbox:[],withheld:[],owed:[],claims:new Map(),refused:new Map(),bound:undefined,unsaved:0,
       others:new Map(),socket:null,own:null,peer:null,synced:false,lost:false,frozen:false,over:false,attempt:0,turn:0,at:null,
-      chain:Promise.resolve(),writing:Promise.resolve(),had:new Map(),lost:new Map(),late:new Map(),tainted:false,blocked:null,asking:null,marks:new WeakMap(),line:null,lines:new WeakMap(),link:null,links:new WeakMap(),waited:new WeakSet(),shed:false,parting:false,unsent:false,gate:null,holds:new Set(),told:new Set(),named:null,beside:[],gathering:0});
+      chain:Promise.resolve(),writing:Promise.resolve(),had:new Map(),voided:new Map(),late:new Map(),tainted:false,blocked:null,asking:null,marks:new WeakMap(),line:null,lines:new WeakMap(),link:null,links:new WeakMap(),waited:new WeakSet(),shed:false,parting:false,unsent:false,gate:null,holds:new Set(),told:new Set(),named:null,beside:[],gathering:0});
   }
   /** Gives an edit what the room knows it by. It is the same each time, so an edit that had to be kept
       without it is no other one later. */
@@ -970,7 +970,7 @@ export class Session {
     if(waits.some(({over,gone})=>over || gone)) return true;
     const fresh=waits.filter(item=>!item.fresh);
     if(!this.tainted && !fresh.length) return false;
-    const seen=this.model.doc.oplogVersion().toJSON(), lost=[...this.lost.values()].filter(({from:[peer,counter]})=>!this.there({peer,counter}));
+    const seen=this.model.doc.oplogVersion().toJSON(), lost=[...this.voided.values()].filter(({from:[peer,counter]})=>!this.there({peer,counter}));
     for(const {op,fresh} of waits) {
       const base=this.version(op.base.vector);
       if(lost.some(({from})=>within(base,from))) return true;
@@ -1019,10 +1019,10 @@ export class Session {
       // If one gets there all the same, from a connection of before, its value is put right.
       for(const one of plan.late) this.late.set(one.op.op_id,one);
       this.outbox=this.outbox.filter(item=>!plan.out.has(item));
-      this.lost=plan.lost;
+      this.voided=plan.lost;
       if(plan.late.length) console.debug("live.dismissed.out",{out:plan.out.size,queued:this.outbox.length});
       const seen=this.model?.doc.oplogVersion().toJSON();
-      this.tainted=!!seen && [...this.lost.values()].some(({from})=>within(seen,from) && !within(this.had,from));
+      this.tainted=!!seen && [...this.voided.values()].some(({from})=>within(seen,from) && !within(this.had,from));
     });
     void settled.then(async()=>{
       if(this.asking===turn) this.asking=null;
@@ -1053,8 +1053,8 @@ export class Session {
       kept as a copy. `wait` if what it goes on top of is not here yet. */
   async replan(rows,notes) {
     const {loro,model}=this, key=({peer,counter})=>peer+":"+counter;
-    const none=()=>({changes:[],turned:new Map(),out:new Set(),arrived:[],late:[],lost:this.lost,sealed:null,wait:false});
-    const plan={...none(),lost:new Map(this.lost)}, {lost}=plan, waits=[], coming=new Map(this.had), sent=new Set();
+    const none=()=>({changes:[],turned:new Map(),out:new Set(),arrived:[],late:[],lost:this.voided,sealed:null,wait:false});
+    const plan={...none(),lost:new Map(this.voided)}, {lost}=plan, waits=[], coming=new Map(this.had), sent=new Set();
     const arrives=op=>{ const [peer,,end]=this.span(op); coming.set(String(peer),Math.max(end,coming.get(String(peer))??0)); plan.arrived.push(op.op_id); };
     const stop=sealed=>({...none(),sealed,gone:waits.map(({item,next})=>[item,next.gone])});
     for(const {from,into,there} of notes.values()) if(from && !there) this.lose(lost,from,into);
@@ -1166,7 +1166,7 @@ export class Session {
       from here on can build on it. The screen changes only where that shows. */
   cleanModel() {
     const old=this.model, seen=old.doc.oplogVersion().toJSON(), own=String(old.peer), end=seen.get(own);
-    for(const {from} of this.lost.values()) if(!within(this.had,from) && within(seen,from)) { if(from[1]>0) seen.set(String(from[0]),from[1]); else seen.delete(String(from[0])); }
+    for(const {from} of this.voided.values()) if(!within(this.had,from) && within(seen,from)) { if(from[1]>0) seen.set(String(from[0]),from[1]); else seen.delete(String(from[0])); }
     // The numbers that it has used are not given to anything else.
     const model=new Model(this.loro,{id:this.id,peer:seen.get(own)===end?old.peer:writer(),doc:old.doc.forkAt(old.doc.vvToFrontiers(new this.loro.VersionVector(seen)))});
     for(const item of this.outbox) if(item.op) {
