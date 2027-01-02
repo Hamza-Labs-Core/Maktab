@@ -92,6 +92,7 @@ function local(db,room,name,key) {
       return at;
     },
     async remove(at) { const store=edits("readwrite"); store.delete(at); await kept(store.transaction); },
+    async erase(at){ await this.remove(at); },
     /** Another tab may have sent or removed it by now. Then it does not come back. */
     async change(at,value) {
       const row=await encrypt(value,"edit"), store=edits("readwrite"), request=store.get(at);
@@ -257,6 +258,7 @@ async function together(store,hold) {
     },
     hold(items){ for(const {key,fresh,sent,...value} of items) hold.pending.set(identity(value),value); },
     async remove(key){ if(!hold.pending.delete(key)) await store.remove(key); },
+    async erase(key,value){ if(!hold.pending.delete(key)) await store.erase(key,value); },
     async sealBranch(branch) {
       await store.sealBranch(branch);
       for(const {key} of branch.entries) hold.pending.delete(key);
@@ -446,6 +448,15 @@ async function checkpoints(store,path,generation,name,actor,bound) {
     ...store,generation,schedule,name,actor,
     async add(value){ const id=await store.add(value); schedule(); return id; },
     async remove(id){ await store.remove(id); schedule(); },
+    /** Takes out what must not come back. The server's copy goes first: a visit before the next upload, or
+        after one that failed, would bring it back from there. */
+    async erase(id,value) {
+      await lock(async()=>{
+        if(stopped) return;
+        await syncQueue([value]);
+        await store.remove(id);
+      });
+    },
     async change(id,value){ await store.change(id,value); schedule(); },
     async sealBranch(branch) {
       const row=await store.sealBranch(branch);

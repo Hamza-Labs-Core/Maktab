@@ -698,9 +698,11 @@ export class Room {
       lost to it only by the clock. `over` names the changes that it may go on top of: the undoing, and
       what went on top of it in this way. The cell has to have its value from one of them, which this
       person asked for. What else `over` names counts for nothing. Anybody's later write keeps it, also
-      one of the same words: it is another change. `grant` is the recovery generation that it was
-      written under. All requests and edits go one after the other, and the database looks at the grant
-      once more when it writes. A refusal names the revision that it is about: once that is there, its
+      one of the same words: it is another change. So if the cell reads like that already and has it from
+      one of these, it is written all the same: an older request of this person that is still on its way
+      would go on top of it otherwise. If it has it from anybody else, there is nothing to do. `grant`
+      is the recovery generation that it was written under. All requests and edits go one after the
+      other, and the database looks at the grant once more when it writes. A refusal names the revision that it is about: once that is there, its
       writer sees what was kept. */
   private async recover(row:Row,person:Person,{id,over,target,cell,value,grant,...rest}:any) {
     if(!isUuid(id) || !isUuid(grant) || Object.keys(rest).length || !Array.isArray(over) || !over.length || over.length>OVER || !over.every(one=>isUuid(one)) ||
@@ -709,13 +711,13 @@ export class Room {
     if(prior) return prior.subject===person.sub?respond({rev:prior.rev}):denied();
     if(grant!==await store.recoveryGeneration(person.sub!)) return changed();
     const model=await this.load(row), refused=(status:number,error:string)=>respond({error,rev:row.rev},status);
-    // It reads like that already, whoever wrote it. Then there is nothing to do.
-    if((model.get(target)?.attrs[cell]??null)===value) return respond({rev:row.rev});
+    // Nothing goes over what another change put there. If it reads like that already, all is well.
+    const kept=()=>(model.get(target)?.attrs[cell]??null)===value?respond({rev:row.rev}):refused(409,"changed");
     const [op]=model.get(target)?model.wrote([{target,cell}]):[];
-    if(op?.peer!==GENESIS_PEER) return refused(409,"changed");
+    if(op?.peer!==GENESIS_PEER) return kept();
     const [now]=await store.revisions([op]), made=await Promise.all(over.map((one:string)=>store.find(one)));
     // The number of an undoing that failed can be that of another change by now.
-    if(!made.some(one=>one?.undone && one.subject===person.sub && one.rev===now)) return refused(409,"changed");
+    if(!made.some(one=>one?.undone && one.subject===person.sub && one.rev===now)) return kept();
     const before=this.stand();
     let put;
     try { put=model.settle(id,{target,cell,value}); }

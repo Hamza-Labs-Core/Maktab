@@ -161,6 +161,7 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
     /// Write one attribute in the name of somebody and return the new revision. `peer` is a
     /// fresh writer number. Nothing else is ever written under it, so [`Self::writer`] of a
     /// revision tells whether it was this very attempt, also if `op_id` was used for another one.
+    /// What the attribute has already is written too, and then it has it from this change.
     pub fn write_attribute(
         &mut self,
         session: AuthenticatedSession,
@@ -181,10 +182,18 @@ impl<W: RoomWalStore, B: CheckpointBlobStore, P: RoomPolicyGuard> RoomActor<W, B
             source: ActionSource::UserEdit,
             role: DocumentRole::Editor,
         };
-        let intent = Intent::SetAttr {
+        let set = |value: Option<&str>| Intent::SetAttr {
             id,
             key: key.to_owned(),
             value: value.map(str::to_owned),
+        };
+        let doc = engine.project().map_err(code)?;
+        let now = doc.nodes.get(&id).and_then(|node| node.attrs.get(key));
+        // The engine leaves out a value that is there, but never an emptying.
+        let intent = if value.is_some() && now.map(String::as_str) == value {
+            Intent::Compound(vec![set(None), set(value)])
+        } else {
+            set(value)
         };
         let batch = engine.transact(origin, intent).map_err(code)?;
         self.commit_as(session, peer, op_id, vec![batch], rng)

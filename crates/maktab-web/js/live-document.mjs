@@ -513,7 +513,8 @@ export class Model {
         for(const [name,words] of Object.entries(attrs)){ value(node_kind,name,words); bytes+=size(words); }
       } else if(kind==="set_attr" && i.value!==null) {
         value(this.get(id)?.kind??made.get(id),key,i.value);
-        bytes+=size(i.value);
+        // What is there already takes no more room when it is written once more: see `set`.
+        if(this.get(id)?.attrs[key]!==i.value) bytes+=size(i.value);
         if(CELL.test(key) && this.get(id)?.attrs[key]===undefined) cells++;
       } else if(kind==="text_insert") bytes+=size(text);
     }
@@ -583,11 +584,16 @@ export class Model {
     return this.run([value===false?{kind:"text_unmark",target:id,start,end,key}
       :{kind:"text_mark",target:id,start,end,key,value:String(value)}]);
   }
-  set(id,attrs) {
+  /** With `anew` also what stands there already is written, so that the cell has it from this change
+      and not from the one before. Loro leaves out a value that is there, but never an emptying. */
+  set(id,attrs,anew=false) {
     const now=this.get(id)?.attrs;
     need(now);
-    return this.run(Object.entries(attrs).filter(([key,value])=>(now[key]??null)!==value)
-      .map(([key,value])=>({kind:"set_attr",id,key,value})));
+    return this.run(Object.entries(attrs).flatMap(([key,value])=>{
+      const write={kind:"set_attr",id,key,value};
+      if((now[key]??null)!==value) return [write];
+      return !anew?[]:value===null?[write]:[{...write,value:null},write];
+    }));
   }
   place(parent,after) {
     const list=this.outline.children.get(parent??"")??[];
@@ -709,10 +715,10 @@ export class Model {
     return {patch,update:this.doc.export({mode:"update",from:before})};
   }
   /** That somebody looked at a conflict and kept the cell as it is, only so that everybody hears.
-      With a `value`, that is what stands in the cell now. */
+      With a `value`, that is what stands in the cell now, and it has it from this change. */
   settle(id,{target,cell,value}) {
     const before=this.doc.oplogVersion();
-    const upserts=value===undefined?[]:this.set(target,{[cell]:value}).flatMap(op=>op.changes.upserts);
+    const upserts=value===undefined?[]:this.set(target,{[cell]:value},true).flatMap(op=>op.changes.upserts);
     this.doc.getMap("settled_cells").set(target+" "+cell,id);
     this.doc.commit();
     this.changes();

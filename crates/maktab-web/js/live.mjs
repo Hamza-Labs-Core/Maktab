@@ -299,6 +299,7 @@ export function mount({loro,wasm,recovery},launch) {
       return same;
     },
     unsure:()=>unsure(),
+    outlasts:(...write)=>cells.outlasts(...write),
     look(anchor) {
       // Also if it is selected again later: the question was about what was there when it was asked.
       if(JSON.stringify(anchor)!==JSON.stringify(session.at)) lapse();

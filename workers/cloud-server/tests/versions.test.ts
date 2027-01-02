@@ -461,6 +461,51 @@ test("what another tab has recovered is replaced by something newer that names i
   await net.settle(()=>[a,b].every(s=>s.rev===10));
   assert.deepEqual([a,b].map(value),[undefined,undefined]);
 });
+for(const newest of ["the value of the undoing","what is there already","nothing twice"]) test("what its writer deliberately writes again is newer than a request that is late, with "+newest,async t=>{
+  const {net,a,b,target,cell,kept,put,over,recover}=await lostToUndoing(t), [late,first,last]=Array.from({length:3},()=>crypto.randomUUID());
+  const reads=(s:any)=>s.view.get(target).attrs[cell]??null, want=newest==="the value of the undoing"?kept:newest==="nothing twice"?null:"=7+7";
+  let rev=8;
+  // Otherwise the same value went on top before, under another number.
+  if(want!==kept) assert.deepEqual(await recover("alice",{id:first,value:want}),{status:200,rev:++rev});
+  // Nothing grows, so there is room for it also in a full document.
+  if(want!==null) ((await (net as any).room.load(net.store.row)) as any).bytes=LIMITS.bytes;
+  const again=()=>recover("alice",{id:last,value:want,over:want===kept?[over,late]:[over,first,late]});
+  assert.deepEqual(await again(),{status:200,rev:++rev});
+  // Each of them arrives twice, and the late one cannot know of the last.
+  const older=()=>recover("alice",{id:late,value:"=8+8",over:want===kept?[over]:[over,first]});
+  for(let turn=0;turn<2;turn++) {
+    assert.deepEqual(await older(),{status:409,error:"changed",rev});
+    assert.deepEqual(await again(),{status:200,rev});
+    net.wake();
+  }
+  await net.settle(()=>[a,b].every(s=>s.rev===rev && s.status==="saved"));
+  assert.deepEqual([net.store.row.rev,...[a,b].map(reads)],[rev,want,want]);
+  // Bob writes the same words. These are his, and nothing goes on top of them.
+  put(b,"=9+9");
+  if(want===null) b.edit((m:any)=>m.set(target,{[cell]:null})); else put(b,want);
+  await net.settle(()=>[a,b].every(s=>s.rev===rev+2 && s.status==="saved"));
+  const {subject}=net.store.entries.at(-1)!;
+  assert.equal(subject,"bob");
+  assert.deepEqual(await recover("alice",{value:want,over:[over,last]}),{status:200,rev:rev+2});
+  assert.deepEqual(await recover("alice",{value:"=8+8",over:[over,last]}),{status:409,error:"changed",rev:rev+2});
+  assert.deepEqual([net.store.row.rev,...[a,b].map(reads)],[rev+2,want,want]);
+});
+test("a cell that is written again as it is has its value from that change",async t=>{
+  const net=await grid(); t.after(()=>net.close());
+  net.grant("bob","editor");
+  const a=net.join("alice"), b=net.join("bob");
+  await net.settle();
+  const target=at(a,"s"), write=(s:any,cell:string,value:string|null,anew?:boolean)=>s.edit((m:any)=>m.set(target,{[cell]:value},anew)).length;
+  assert.deepEqual([write(b,"c:0:0","1"),write(b,"c:3:3",null)],[0,0]);
+  for(const [cell,value] of [["c:0:0","1"],["c:3:3",null]] as [string,string|null][]) {
+    assert.equal(write(b,cell,value,true),1);
+    await net.settle(()=>[a,b].every(s=>s.rev===net.store.row.rev && s.status==="saved"));
+    assert.deepEqual([a,b].map(s=>s.view.get(target).attrs[cell]??null),[value,value]);
+    assert.deepEqual(a.model.wrote([{target,cell}]).map(({peer}:any)=>peer),[b.own]);
+  }
+  assert.equal(net.store.row.rev,2);
+  assert.deepEqual(await a.cellConflicts(),[]);
+});
 test("a value that does not fit in the document any more is refused for good, until there is room",async t=>{
   const {net,a,b,kept,value,recover}=await lostToUndoing(t), id=crypto.randomUUID();
   ((net as any).room.model as any).bytes=LIMITS.bytes;
