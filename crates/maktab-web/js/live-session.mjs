@@ -812,7 +812,7 @@ export class Session {
       also if the page is loaded again or waits for a place among those who edit. `claims` has each
       undoing with the last of these values, and `owed` the edits that the room has. This one is
       settled, and what has to go on top of it was written. */
-  async release(id) {
+  async settleClaim(id) {
     const claim=this.claims.get(id);
     if(claim) claim.settled=true;
     // First the journal has to have what went on top.

@@ -102,7 +102,7 @@ export function conflicts({panel,ctx,run}) {
       catch(error) {
         if(error.reason==="changed" || ["400","404"].includes(error.message)) {
           // It was never undone, and never will be under this number.
-          void session.release(mine.id);
+          void session.settleClaim(mine.id);
           break;
         }
         wait=Math.min(wait*2,30000);
@@ -123,7 +123,7 @@ export function conflicts({panel,ctx,run}) {
     if(on(mine) && !mine.done) {
       mine.done=true;
       // What could not be written stays in the journal, for the next time that the document is opened.
-      if(onTop(mine,by)!==false) void session.release(mine.id);
+      if(onTop(mine,by)!==false) void session.settleClaim(mine.id);
     }
     // It was done although the answer got lost.
     if(!mine.wanted) drop(mine);
@@ -142,7 +142,7 @@ export function conflicts({panel,ctx,run}) {
   }
   async function back(mine,note) {
     const {session,item}=mine, end=words=>{
-      void session.release(mine.id);
+      void session.settleClaim(mine.id);
       drop(mine);
       note.remove();
       if(words) toast(panel,words);
