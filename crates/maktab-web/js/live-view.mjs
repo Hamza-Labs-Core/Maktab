@@ -223,7 +223,7 @@ function text(ctx) {
 // ---- Sheets ----
 const ROWS=60, COLS=20;
 export const cellName=(row,col)=>letters(col)+(row+1);
-function sheet(ctx) {
+function sheet(ctx,busy) {
   const root=el("div",null,"live-doc live-sheet"), tabs=el("div",null,"live-tabs"), tools=el("div",null,"live-tools"), grid=el("table",null,"live-grid");
   tabs.setAttribute("role","tablist");
   grid.setAttribute("role","grid");
@@ -309,7 +309,7 @@ function sheet(ctx) {
     // Not under the hands of somebody who writes where to go.
     if(document.activeElement!==where) where.value=cellName(row,col);
     if(!typing) value.value=at(row,col);
-    if(document.activeElement!==name) name.value=cells().name??"";
+    if(!busy(name)) name.value=cells().name??"";
     value.readOnly=!ctx.edits();
     ctx.marks();
   }
@@ -334,7 +334,7 @@ function sheet(ctx) {
 // ---- Slides, diagrams and PDF pages ----
 const near=n=>String(Math.round(n*100)/100);
 const SVG="http://www.w3.org/2000/svg";
-function stage(ctx) {
+function stage(ctx,busy) {
   const {app}=ctx.view(), root=el("div",null,"live-doc"), pages=el("div",null,"live-tabs"), tools=el("div",null,"live-tools"), page=el("div",null,"live-stage"), side=el("div",null,"live-side");
   pages.setAttribute("role","tablist");
   tools.setAttribute("role","toolbar");
@@ -464,7 +464,7 @@ function stage(ctx) {
     field.update();
     for(const box of side.querySelectorAll("input")) {
       box.disabled=!ctx.edits();
-      if(document.activeElement!==box) box.value=box.type==="color"?node.attrs[box.name]??"#ffffff":near(values(node,box.name)[box.part]);
+      if(!busy(box)) box.value=box.type==="color"?node.attrs[box.name]??"#ffffff":near(values(node,box.name)[box.part]);
     }
     side.querySelector("button").disabled=!ctx.edits();
   }
@@ -553,20 +553,31 @@ function stage(ctx) {
 
 /** The view of an application. */
 export function view(ctx) {
-  const {editing,all,own=[],typed,enter,...out}=({nosos:text,jadawel:sheet}[ctx.view().app]??stage)(ctx), {root}=out;
   // A field of one line counts when it is left, and a word that is composed when it is complete.
-  // The fields in `own` are looked after by their view.
-  let draft=null;
+  // The fields in `own` are looked after by their view. `before` is what such a field began with.
+  let draft=null, before="";
+  const busy=field=>document.activeElement===field || draft===field;
+  const {editing,all,own=[],typed,enter,...out}=({nosos:text,jadawel:sheet}[ctx.view().app]??stage)(ctx,busy), {root}=out;
   const single=field=>field.localName==="input" && !own.includes(field);
   root.addEventListener("compositionstart",({target})=>{ draft=target; });
   root.addEventListener("compositionend",({target})=>{ if(!single(target)) draft=null; });
   root.addEventListener("input",({target})=>{ if(single(target)) draft=target; });
-  for(const event of ["change","focusout"]) root.addEventListener(event,()=>{ draft=null; });
+  // Before the field itself hears of it, which may draw it again.
+  root.addEventListener("change",({target})=>{ draft=null; before=target.value; },true);
+  /** A browser that took the focus away in between may not report a change any more. */
+  const settle=()=>{
+    const field=draft;
+    if(field?.isConnected && single(field) && field.value!==before && ctx.edits()) field.dispatchEvent(new Event("change",{bubbles:true}));
+    draft=null;
+  };
+  root.addEventListener("focusin",({target})=>{ if(draft===target) return; settle(); before=target.value; });
+  // While the page is paused the focus goes, and nobody has left the field.
+  root.addEventListener("focusout",({target})=>{ if(!(draft===target && single(target) && target.closest("[inert]"))) settle(); });
   return {...out,freeze:()=>freeze(root),
     /** The field where something was typed that is not in the document yet, or null. */
     pending:()=>draft?.isConnected?draft:typed?.()??null,
     /** Takes that into the document, as if the field had been left. */
-    enter(){ draft?.blur(); enter?.(); },
+    enter(){ draft?.blur(); settle(); enter?.(); },
     /** What this person may do has changed. */
     role(){ for(const part of editing) part.hidden=!ctx.edits(); all(); }};
 }
