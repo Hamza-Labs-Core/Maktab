@@ -247,6 +247,8 @@ test("chromium: people sign in from the editor, write together, lose their membe
 
   const aliceBrowser = await person(), alice = await signIn(aliceBrowser, "alice");
   await panel(alice);
+  // From here on the panel knows whom a document is for.
+  await alice.getByText(/Only visible content is uploaded\.$/).waitFor();
   await alice.locator('dialog input[type="file"]').setInputFiles(upload);
   await saved(alice);
   await shows(alice, ["canary one", "canary two"]);

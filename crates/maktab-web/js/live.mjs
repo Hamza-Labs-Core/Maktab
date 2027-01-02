@@ -63,6 +63,11 @@ const WRONG={
   noOriginal:["The original file cannot be shared here. Nothing was uploaded.","لا يمكن مشاركة الملف الأصلي هنا. لم يُرفع أي شيء."],
   offerChanged:["Your account or sharing options changed. Nothing was uploaded. Review the options and try again.",
     "تغيّر حسابك أو تغيّرت خيارات المشاركة. لم يُرفع أي شيء. راجع الخيارات وأعد المحاولة."],
+  accountChanged:["Another account is signed in now. Nothing was shared. Check the account, then try again.",
+    "سُجّل الدخول الآن بحساب آخر. لم تتم مشاركة أي شيء. تحقق من الحساب ثم أعد المحاولة."],
+  whose:["Your account was still being checked. Nothing was shared. Try again.","كان حسابك لا يزال قيد التحقق. لم تتم مشاركة أي شيء. أعد المحاولة."],
+  reopened:["The panel was opened again meanwhile. Nothing was shared. Try again.","فُتحت اللوحة من جديد في هذه الأثناء. لم تتم مشاركة أي شيء. أعد المحاولة."],
+  turned:["The sign-in changed meanwhile. Try again.","تغيّر تسجيل الدخول في هذه الأثناء. أعد المحاولة."],
   unsent:["The document is not fully saved yet. Wait until it says “Saved”, then sign out.","لم يكتمل حفظ المستند بعد. انتظر حتى تظهر «تم الحفظ» ثم سجّل الخروج."],
   copy:["Save or discard your unsent edits first, then sign out.","احفظ تعديلاتك التي لم تُرسل أو تجاهلها أولًا، ثم سجّل الخروج."],
   draft:["Send or clear the comment you are writing, then sign out.","أرسل التعليق الذي تكتبه أو امسحه، ثم سجّل الخروج."],
@@ -169,8 +174,9 @@ export function mount({loro,wasm,recovery},launch) {
   details.append(el("h3"),access,el("p",historyNotice(),"live-disclosure"));
   peoplePane.append(el("h3",tr("In this room","في هذه الغرفة")),self,people,revoke);
   invitePane.append(admin);
-  const top=el("div",null,"live-top"), heldBox=el("div",null,"live-held");
-  top.append(message,heldBox);
+  const top=el("div",null,"live-top"), heldBox=el("div",null,"live-held"), others=el("div",null,"live-others");
+  others.setAttribute("role","status");
+  top.append(message,others,heldBox);
   panel.append(head,top,content,side);
   document.body.append(panel);
   // The application under the panel has shortcuts of its own. Here they mean nothing.
@@ -325,8 +331,7 @@ export function mount({loro,wasm,recovery},launch) {
     try { say(); await fn(tried); }
     catch(error) {
       if(silent(error)) return;
-      const {message:code}=error;
-      if(code==="401") signed(false);
+      const code=codeOf(error);
       if(code!=="403") return say(wrong(code),...code==="401"?[signin]:[]);
       const {who}=tried, moved=look!==looks || visit.over, words=wrong(code), line=document.createTextNode(moved?"":words);
       // Nobody knows whom this was about, and somebody else may be here. The document has not changed either.
@@ -418,12 +423,111 @@ export function mount({loro,wasm,recovery},launch) {
     if(companyRow) companyRow.hidden=now;
     equip();
   }
+  // Several may ask at once who is here. What was asked first says nothing any more once a later
+  // question has its answer, in whatever order they arrive, also if the panel was opened again since.
+  let question=0, settled=0;
+  const latest=mine=>mine>=settled && !!(settled=mine);
+  /** A request of an opening that tells who is here as well. Its refusal keeps its place among the questions. */
+  async function numbered(fn) {
+    const asked=++question;
+    try { return await fn(); }
+    catch(error) { throw Object.assign(error,{asked}); }
+  }
+  /** Which document was asked for last. Opening one takes several answers, and meanwhile the panel can be
+      opened again and another one asked for. That is not the same as who was heard of last: see `numbered`.
+      Each opening has its own, with the `id` once there is one. */
+  let aim={}, waits=[], turns=0;
+  const decided=()=>{ turns++; for(const go of waits.splice(0)) go(); };
+  /** `trial` if it is to be created first: without an `id` nobody knows yet whether there will be one. */
+  const aimAt=(id,trial=false)=>{
+    aim={id,trial,who:here,era,ends,look:looks,visit:turn.visit,before:aim};
+    decided();
+    return aim;
+  };
+  /** Nothing came of it, so what was asked for before may still open. */
+  const giveUp=goal=>{
+    goal.dead=true;
+    while(aim.dead) aim=aim.before;
+    decided();
+  };
+  const superseded=()=>new Superseded();
+  /** Resolves when this is the one that was asked for last. All that came after it may still come to nothing.
+      If one of them is there, or the browser was signed out, it is not opened any more. */
+  async function turnOf(goal) {
+    while(goal!==aim) {
+      let one=aim;
+      while(one && one!==goal && (one.dead || one.trial && !one.id)) one=one.before;
+      if(one!==goal) throw superseded();
+      await new Promise(go=>waits.push(go));
+    }
+  }
+  // The number of a document is only for the account that it was for. `here` is the one that was heard of
+  // last, also while nobody is signed in. `era` is another one each time that somebody else came, for what
+  // was opened before anybody knew who is here. `ends` counts the sign-outs: nothing from before comes back.
+  let here, era=0, ends=0;
+  /** Documents that were not opened here, and the one in the address whose opening failed. */
+  const ways=[];
+  let trail=null;
+  const theirs=({who,era:then})=>who?sameAccount(who,here):then===era;
+  const noAddress=()=>history.replaceState(null,"",location.pathname+location.search);
+  /** Shows what is for whoever is here. The rest stays in this page for when they are back. */
+  function scope() {
+    arrange(others,ways.filter(theirs).map(({row})=>row));
+    if(!trail || session) return;
+    const path="#live/"+trail.id;
+    if(!theirs(trail)) { if(location.hash===path) noAddress(); }
+    else if(!location.hash) history.replaceState(null,"",path);
+  }
+  function seen(now) {
+    if(!now) return;
+    if(here && !sameAccount(now,here)) era++;
+    here=now;
+    scope();
+  }
+  /** Where no page for sharing asks who is here, this does, as long as there is something to hide or show. */
+  async function survey() {
+    if(leaving || !ways.length && !trail) return;
+    const mine=++question, look=looks, answer=await api("/v1/live").catch(()=>null);
+    // If the window got the focus meanwhile, it is asked again.
+    if(answer && look===looks && !leaving && latest(mine)) seen(accountOf(answer));
+  }
+  /** A document that is not opened here any more. What is open by now stays, with all that is said about
+      it, so this has a place and a link of its own. It is for the account that it was for, and ends with a
+      sign-out. */
+  function beside({id,made,who,era,ends:then}) {
+    if(!id || then!==ends || id===aim.id || ways.some(way=>way.id===id)) return;
+    const row=el("p",made?tr("The other document was shared as well.","تمت مشاركة المستند الآخر أيضًا."):tr("The other document was not opened here.","لم يُفتح المستند الآخر هنا.")), link=el("a",tr("Open it in a new tab","فتحه في علامة تبويب جديدة"));
+    Object.assign(link,{href:location.pathname+"#live/"+id,target:"_blank",rel:"noopener"});
+    row.append(" ",link);
+    ways.push({id,who,era,row});
+    scope();
+  }
+  /** Runs an opening. Whatever becomes of one that is not the last any more, it says nothing where the last
+      one may have said something. */
+  async function towards(goal,fn) {
+    try { return await fn(); }
+    catch(error) {
+      if(goal===aim) throw error;
+      beside(goal);
+      throw superseded();
+    }
+  }
+  /** What the page for sharing does when nobody is signed in any more: see `begin`. */
+  let withdrawOffer=()=>{};
+  /** What went wrong. With a 401 nobody is signed in, unless whoever asked later has heard otherwise. */
+  function codeOf({message:code,asked}) {
+    if(code!=="401") return code;
+    if(asked!==undefined && !latest(asked)) return "turned";
+    signed(false);
+    withdrawOffer();
+    return code;
+  }
   /** While the panel is `locked`, nothing else may begin. The button itself keeps the focus. A document
       that is covered cannot be used either, nor the tools that show it. */
   function hush() {
     const shut=locked();
     content.inert=side.inert=shut || !!shrouded;
-    heldBox.inert=curtain.inert=shut;
+    heldBox.inert=others.inert=curtain.inert=shut;
     for(const tool of headTools.children) tool.inert=(shut || !!shrouded) && tool!==signOutTool;
     signOutTool.setAttribute("aria-disabled",String(shut));
   }
@@ -1428,6 +1532,9 @@ export function mount({loro,wasm,recovery},launch) {
     title.textContent=label();
     content.replaceChildren();
     bare();
+    era++;
+    here=undefined;
+    scope();
   }
   /** Whether what was kept belongs to the account that this answer of the room is about. A server
       that cannot tell accounts apart gives each editor a generation of their own. Of anybody else it
@@ -1497,6 +1604,7 @@ export function mount({loro,wasm,recovery},launch) {
     void recheck(asked);
     void lift(true,covers?asked:undefined);
   });
+  window.addEventListener("focus",()=>{ if(!panel.open || !content.querySelector(".live-begin")) void survey(); });
   /** Whoever opens the panel again may be somebody else. What is not sent is only shown to its writer,
       and that has to be proven then, also if nobody was refused before. */
   const cover=()=>{
@@ -1547,33 +1655,9 @@ export function mount({loro,wasm,recovery},launch) {
   }
   /** Gives the lock up if nothing here needs it. */
   function rest(){ if(!opening && !handing && (!session || session.over && kept)) void vacate(); }
-  // Each opening has its number from the moment that somebody asked for it. `opened` is that of the document
-  // that is there, and `going` has those that are not through.
-  let begun=0, opened=0;
-  const going=new Set(), superseded=()=>new Superseded();
-  function begins() {
-    const goal={n:++begun};
-    goal.done=new Promise(go=>{ goal.end=go; });
-    going.add(goal);
-    return goal;
-  }
-  const after=goal=>[...going].find(({n})=>n>goal.n);
-  /** Resolves when nothing that was asked for later is still on its way, and is true if it had to wait for that.
-      If one of those is there, this one is not opened any more. */
-  async function turnOf(goal) {
-    for(let waited=false;;waited=true) {
-      if(opened>goal.n) throw superseded();
-      const next=after(goal);
-      if(!next) return waited;
-      await next.done;
-    }
-  }
   /** Opening a document, with all that is asked before it. It waits for a sign-out in another tab,
-      and a sign-out waits for it. `goal` if it is a part of one that has begun. One that comes too late says
-      nothing where another document is by now. */
-  async function inside(fn,goal) {
-    const whole=!goal;
-    goal??=begins();
+      and a sign-out waits for it. */
+  async function inside(fn) {
     opening++;
     let told=false;
     const slow=setTimeout(()=>{ told=true; say(tr("Another tab is signing out. Waiting for it…","تسجيل الخروج جارٍ في علامة تبويب أخرى. في الانتظار…")); },500);
@@ -1581,16 +1665,10 @@ export function mount({loro,wasm,recovery},launch) {
       await occupy();
       clearTimeout(slow);
       if(told) say();
-      return await fn(goal);
-    } catch(error) {
-      throw opened>goal.n?superseded():error;
+      return await fn();
     } finally {
       clearTimeout(slow);
       opening--;
-      if(whole) {
-        going.delete(goal);
-        goal.end();
-      }
       rest();
     }
   }
@@ -1613,27 +1691,44 @@ export function mount({loro,wasm,recovery},launch) {
       return response.status===401?null:response.ok?response.headers.get("live-session")??"":undefined;
     } catch { return undefined; }
   };
-  const join=(id,info,before,part)=>inside(async goal=>{
-    let store;
+  /** `goal` is the opening that this is part of. If another one was begun since, it waits until that one is
+      there, and ends without a trace, or until nothing came of it. Then it asks anew who is here, since that
+      may be why, and goes on only for the account that it began with. The same if the other one has come and
+      gone while an answer was on its way, or if the page has heard of somebody else since, or if somebody may
+      have come: the window got the focus, or the panel was closed. */
+  const join=(id,info,before,goal=aimAt(id))=>towards(goal,()=>inside(async()=>{
+    let store, first;
     const refresh=(info,current)=>edits(info.role) || info.waiting?provision(id,info,current):projectionJournal(id,info,current);
-    for(;;) {
-      // What was known before another one came to nothing is old.
-      if(await turnOf(goal)) info=before=undefined;
-      // Only for what is said and shown when somebody else signs in later.
-      before??=whoami();
-      info??=await roomInfo(id);
-      try { store=await refresh(info); }
-      catch(error) {
-        if(["401","403"].includes(error.message)) throw error;
-        throw Error("journal");
+    try {
+      for(;;) {
+        await turnOf(goal);
+        // Only for what is said and shown when somebody else signs in later.
+        before??=whoami();
+        const began=[turns,era], look=looks, {visit}=turn, left=()=>look!==looks || visit!==turn.visit;
+        const passed=()=>turns!==began[0] || era!==began[1] || left();
+        try {
+          info??=await numbered(()=>roomInfo(id,first?.bound));
+          if(first && !isOf(info,first)) throw Error("412");
+          first??=info;
+          if(goal===aim) store=await numbered(()=>refresh(info,store)).catch(error=>{ throw ["401","403"].includes(error.message)?error:Error("journal"); });
+          if(goal===aim && !passed()) break;
+        } catch(error) {
+          // The device is not to blame if the keys were refused because somebody else is here.
+          // And a refusal from before that says nothing about who is here now.
+          if(goal===aim && !(error.message==="journal"?passed():left())) throw first && error.message==="412"?Error("403"):error;
+        }
+        info=undefined;
+        // Nobody has been let in yet, so it is for whoever is here now.
+        if(!first) before=undefined;
       }
-      // Nothing is waited for from here until this document has taken the place of the one before.
-      if(opened<goal.n && !after(goal)) break;
-      store.close?.();
-      info=before=undefined;
+    } catch(error) {
+      // What is on the device stays there for the next time.
+      store?.close?.();
+      throw error;
     }
-    opened=goal.n;
     handOver(store.page);
+    for(let i=ways.length;i--;) if(ways[i].id===id) ways.splice(i,1);
+    trail=null;
     // That was a proof as well.
     unmask();
     shown=last=paused=null;
@@ -1645,11 +1740,12 @@ export function mount({loro,wasm,recovery},launch) {
     api("/v1/live/organization").then(found=>{ if(mine!==session) return; company=found.handle?found:null; equip(); }).catch(()=>{});
     // The id alone opens nothing. It brings this tab back here after a reload.
     history.replaceState(null,"","#live/"+id);
+    scope();
+    void survey();
     content.replaceChildren(el("p",tr("Opening…","جارٍ الفتح…")));
     state("pending");
     await session.start(info);
-    if(mine!==session) throw superseded();
-  },part);
+  }));
   /** What a refusal meant. A connection may be older than the sign-in that this browser has now, and
       a server refuses people who are not signed in with the same number. So it is a revocation only
       if the answer of this moment names the account that it refuses, and it is the one of here. */
@@ -1678,24 +1774,31 @@ export function mount({loro,wasm,recovery},launch) {
       return now===null?"out":now && mine.subject && now!==mine.subject?"other":code==="412"?"unproven":"unknown";
     }
   }
+  /** The last way back that was offered. */
+  let way=null;
   /** What is on the screen stays there to be read. The way back first asks who is signed in, and
       the words stay until it is open. */
   function again(id,...words) {
     let busy=false;
-    say(...words,signin,action(tr("Open the document again","فتح المستند من جديد"),async()=>{
+    way=action(tr("Open the document again","فتح المستند من جديد"),async()=>{
       if(busy || leaving) return;
       busy=true;
+      const goal=aimAt(id);
+      if(trail?.id===id) Object.assign(goal,{who:trail.who,era:trail.era});
       try {
-        await inside(async goal=>{
-          if(await whoami()===null) throw Error("401");
+        await towards(goal,()=>inside(async()=>{
+          await numbered(async()=>{ if(await whoami()===null) throw Error("401"); });
           await join(id,undefined,undefined,goal);
-        });
+        }));
       } catch(error) {
-        if(error instanceof Superseded) return;
-        if(error.message==="401") signed(false);
-        again(id,wrong(error.message));
-      } finally { busy=false; }
-    }));
+        if(goal!==aim) return;
+        const code=codeOf(error);
+        again(id,wrong(code));
+        if(code==="403") void survey();
+      }
+      finally { busy=false; }
+    });
+    say(...words,signin,way);
   }
   /** What was typed for the discussion and not sent. The words that a suggestion starts with are not. */
   const drafts=()=>[fresh,...[...entries.values()].map(answerOf)].filter(field=>field.value.trim()).concat(suggesting()?[change]:[]);
@@ -1972,8 +2075,9 @@ export function mount({loro,wasm,recovery},launch) {
       if(!live || wait) return ()=>paused?again(paused,words):say(words);
       return async()=>{
         say(words);
-        try { await join(back); }
-        catch(error) { if(error instanceof Superseded) return; /* Otherwise it is said below, with the way back. */ }
+        const goal=aimAt(back);
+        try { await join(back,undefined,undefined,goal); } catch { /* Said below, with the way back. */ }
+        if(goal!==aim) return;
         if(session===room) again(back,words); else say(words);
       };
     }
@@ -1983,8 +2087,18 @@ export function mount({loro,wasm,recovery},launch) {
     marked=[];
     handOver(null);
     bare();
+    // No answer to what was asked before this counts any more, and nothing that it was about comes back.
+    settled=++question;
+    ends++;
+    era++;
+    here=undefined;
+    trail=way=null;
+    ways.length=0;
+    aim={};
+    decided();
+    scope();
     shelve();
-    if(room) history.replaceState(null,"",location.pathname+location.search);
+    if(/^#live\//.test(location.hash)) noAddress();
     status.textContent="";
     delete status.dataset.state;
     delete side.dataset.app;
@@ -2033,20 +2147,30 @@ export function mount({loro,wasm,recovery},launch) {
   }
   // Older hosts only return the account. Never infer upload support from the page or a room.
   const nativeExtensions=Object.values(nativeFormats);
-  const originalUploads=async()=>{
+  /** Whom an answer is about. `name` is of one account, also if others have the same subject. Older
+      servers do not give it. */
+  const accountOf=answer=>{
+    const {subject,account:name}=answer??{};
+    return typeof subject==="string" && subject.trim()?{subject,name:typeof name==="string" && name || undefined}:null;
+  };
+  // An answer with a name and one without cannot be compared, so that counts as a change.
+  const sameAccount=(a,b)=>!!a && !!b && a.subject===b.subject && a.name===b.name;
+  /** The account of this browser with the name of the sign-in: see `signedAs`. */
+  async function aboutAccount() {
     const response=await request("/v1/live");
     if(!response.ok) throw Error(String(response.status));
-    return offered({...await response.json(),sitting:response.headers.get("live-session")??""});
-  };
-  /** Two accounts can have one subject, so an offer is also about the sign-in that it was made to: see `signedAs`.
-      A server that gives it no name cannot say whether the one who agreed is still here. So it gets no originals. */
+    return {...await response.json(),sitting:response.headers.get("live-session")??""};
+  }
+  /** An offer is also about the sign-in that it was made to. Older servers do not tell accounts with one subject apart.
+      A server that gives the sign-in no name cannot say whether the one who agreed is still here. So it gets no originals. */
   function offered(account) {
     const {subject,sitting="",originalUploadFormats:allowed}=account??{};
     if(typeof subject!=="string" || !subject.trim() || !sitting || !Array.isArray(allowed) || !allowed.length ||
       allowed.length>nativeExtensions.length || new Set(allowed).size!==allowed.length ||
       !allowed.every(ext=>nativeExtensions.includes(ext))) return null;
-    return {subject,sitting,allowed};
+    return {sitting,allowed};
   }
+  const sameOffer=(a,b)=>!!a && !!b && a.sitting===b.sitting && a.allowed.length===b.allowed.length && a.allowed.every(ext=>b.allowed.includes(ext));
   async function prepareOriginal({bytes,ending},offer) {
     if(!bytes || !nativeExtensions.includes(ending)) throw Error("unsupported");
     if(!offer?.allowed.includes(ending)) throw Error("noOriginal");
@@ -2055,13 +2179,76 @@ export function mount({loro,wasm,recovery},launch) {
       throw error;
     });
   }
-  async function shareVisible(found,goal) {
+  /** `who` began this, and it is created for nobody else. `confirm` throws if what the server says
+      now, or the page, no longer allows it. Nothing may be waited for between that and the upload.
+      `asks` is called right before each request that tells who is here, and throws if the panel was
+      opened again since. `heard` is false if whoever asked later has an answer already. `goal` is the
+      opening of what is created. */
+  async function create(upload,who,confirm,asks,heard,goal) {
+    const page=content.querySelector(".live-begin");
+    // An older server takes no name. Then this is as close as it gets.
+    if(confirm || !who.name) {
+      let answer;
+      // Somebody else may have come with the window getting the focus, or the panel has heard of them
+      // since. Then it is asked again.
+      for(;;) {
+        const look=looks;
+        asks();
+        try { answer=await aboutAccount(); }
+        catch(error) {
+          if(look===looks) throw error;
+          continue;
+        }
+        if(look===looks && (confirm || heard(answer))) break;
+      }
+      if(confirm) confirm(answer);
+      else if(!sameAccount(accountOf(answer),who)) throw Error("accountChanged");
+    }
+    asks();
+    const res=await fetch("/v1/live",{...upload,method:"POST",headers:{...upload.headers,...who.name && {"live-actor":who.name}},
+      credentials:"same-origin",cache:"no-store",redirect:"error"});
+    if(res.status===412) {
+      // The same account may have signed in again. It has not agreed to send an original by that.
+      const again=(await res.json().catch(()=>null))?.error==="session";
+      throw Object.assign(Error(again?"offerChanged":"accountChanged"),{refused:true});
+    }
+    if(!res.ok) throw Error(String(res.status));
+    const {id}=await res.json();
+    Object.assign(goal,{id,made:true});
+    decided();
+    // The panel was opened again meanwhile, and another document was asked for in it. That one stays, if
+    // there is one.
+    try { await turnOf(goal); } catch { return beside(goal); }
+    // It exists from here on. Whatever happens now, there is a way to it, for whoever it belongs to.
+    trail={id,who:goal.who,era:goal.era,ends:goal.ends,made:true};
+    // Somebody else may be here since the window got the focus or the panel was opened again. Then the address
+    // waits until it is known who that is.
+    const sure=goal.look===looks && goal.visit===turn.visit;
+    if(sure && theirs(trail)) history.replaceState(null,"","#live/"+id); else noAddress();
+    if(!sure) void survey();
+    try { await join(id,undefined,undefined,goal); }
+    catch(error) {
+      if(goal!==aim) return;
+      // Nothing is on its way any more that could say where it is: see `sharing`.
+      if(trail?.id===id) trail.failed=true;
+      const code=codeOf(error), foreign=["403","404"].includes(code), now=content.querySelector(".live-begin");
+      // It may be somebody else, of whom nobody here has heard yet.
+      if(foreign) { signin.hidden=false; void survey(); }
+      // If the panel was opened again meanwhile, what it offers now belongs to who is here.
+      if(!now || now===page) content.replaceChildren();
+      again(id,foreign?tr("The document was shared, but the account that is signed in now cannot open it. Sign in with the account that shared it.",
+        "تمت مشاركة المستند، لكن الحساب المسجّل الآن لا يستطيع فتحه. سجّل الدخول بالحساب الذي شاركه."):
+        code==="turned"?tr("The document was shared, but the sign-in changed while it was being opened. Open it again with the account that shared it.",
+          "تمت مشاركة المستند، لكن تسجيل الدخول تغيّر أثناء فتحه. افتحه من جديد بالحساب الذي شاركه."):wrong(code));
+    }
+  }
+  async function shareVisible(found,who,asks,heard,goal) {
     let made;
     if(found.nodes) made=found;
     else try { made=await read(found.bytes,found.ending); }
     catch(error){ throw Error(error.message==="budget_exceeded"?"413":"unsupported"); }
     const {threads,...visible}=made;
-    await join((await api("/v1/live",visible)).id,undefined,undefined,goal);
+    await create({headers:{"content-type":"application/json"},body:JSON.stringify(visible)},who,undefined,asks,heard,goal);
   }
   function localDownloads(app) {
     downloads.replaceChildren();
@@ -2086,7 +2273,8 @@ export function mount({loro,wasm,recovery},launch) {
     const byDefault=historyNotice()+" "+tr("By default only visible content is uploaded.","افتراضيًا يُرفع المحتوى المرئي فقط.");
     const start=el("div",null,"live-begin"), notice=el("p",byDefault), review=el("label"), original=el("input");
     original.type="checkbox";
-    let offer, loading=false;
+    // `owner` is the account that was last seen here, also while nobody is signed in.
+    let offer, owner, loading=false;
     function showOffer(found) {
       offer=found;
       original.checked=false;
@@ -2097,73 +2285,157 @@ export function mount({loro,wasm,recovery},launch) {
       if(offer.allowed.length<nativeExtensions.length) review.append(" ("+offer.allowed.join(", ").toUpperCase()+")");
       if(!review.isConnected) notice.after(review);
     }
+    // Consent ends with the account that gave it, whichever request hears first that nobody is here.
+    withdrawOffer=()=>{ if(start.isConnected) showOffer(null); };
+    /** What the answer to question `mine` says: who is here and what they may share, or with `out` that
+        nobody is signed in. False if a later question has its answer already, or if the panel was opened
+        again, and then nothing changes.
+        Consent stays only with the account and the sign-in that gave it, and with what was offered. */
+    function learn(mine,answer,out=false) {
+      if(!start.isConnected || !latest(mine)) return false;
+      if(leaving) return true;
+      const now=accountOf(answer), fresh=offered(answer);
+      if(out || !sameAccount(now,owner) || !sameOffer(fresh,offer)) showOffer(fresh);
+      owner=now??owner;
+      seen(now);
+      if(out || now) signed(!out);
+      return true;
+    }
     // Passive discovery can fail closed. Retry on returning from sign-in in another tab.
     async function discover() {
       if(!start.isConnected) return window.removeEventListener("focus",discover);
       if(loading || leaving || !panel.open) return;
       loading=true;
-      let account, look;
+      let out, account, mine, look;
       do {
+        mine=++question;
         look=looks;
         const who=signedAs();
         met={look,who};
-        account=await who;
+        const answer=await who;
+        out=answer.subject===null;
+        account=!out && "sitting" in answer?answer:undefined;
       // The window got the focus meanwhile, and somebody else may be here with it.
       } while(look!==looks && start.isConnected && panel.open && !leaving);
-      const out=account.subject===null;
       loading=false;
+      const now=accountOf(account), moved=!!owner && !!now && !sameAccount(now,owner), before=signedIn;
+      // This page is gone, but the way back to what was shared still depends on who is here.
+      if(!start.isConnected && !session && !leaving && (out || now) && latest(mine)) { seen(now); signed(!out); }
       if(!start.isConnected || !panel.open || leaving) return;
-      // Consent stays with the account and the sign-in that gave it, also when this asks again.
-      if(!offer || out || "sitting" in account && (account.subject!==offer.subject || account.sitting!==offer.sitting)) showOffer(offered(account));
-      if(!out && !account.subject) return;
-      // What was said about the account before is no longer true.
-      if(signedIn===out) say();
-      signed(!out);
+      if(!out && !account) {
+        if(mine>=settled && !offer) showOffer(null);
+        return;
+      }
+      if(!learn(mine,account,out) || !out && !now) return;
+      // What was said about the account before is no longer true. A way back to a document stays.
+      const back=way?.isConnected?[way]:[];
+      if(before===out) say("",...back);
+      if(moved) say(tr("Another account is signed in now. What you share from here on belongs to it.","سُجّل الدخول الآن بحساب آخر. ما تشاركه من الآن سيكون تابعًا له."),...back);
     }
-    const sharing=fn=>run(()=>inside(fn),look=>met?.look===look?met.who:null);
-    const share=source=>sharing(async goal=>{
-      const requested=original.checked, expected=offer;
-      const found=await source();
-      if(!found) return;
-      if(!requested) return shareVisible(found,goal);
-      const upload=await prepareOriginal(found,expected);
-      // Recheck consent and the complete offer after reading the file. Only passive discovery
-      // swallows request errors. A failed upload check must still prompt sign-in or retry.
-      let fresh, look;
-      do {
-        look=looks;
-        fresh=await originalUploads().catch(error=>{
-          if(error.message==="401" && expected===offer) showOffer(null);
+    /** What is said about an upload of a page that is gone. What there is to read or to press by now stays. */
+    function apart(words,goal=aim) {
+      if(goal===aim && !session && !message.querySelector("a,button")) return Error(words);
+      toast(panel,wrong(words));
+      return superseded();
+    }
+    /** Somebody began to share before the panel knew who they are. This finds out, and no more. */
+    async function meet() {
+      const mine=++question, answer=await aboutAccount().catch(error=>{
+        // Nothing was begun, and this page is gone.
+        if(!start.isConnected) throw superseded();
+        // Whoever asked later has heard otherwise.
+        if(error.message==="401" && !learn(mine,null,true)) throw Error("whose");
+        throw error;
+      }), now=accountOf(answer);
+      if(!now) throw Error("unavailable");
+      if(!start.isConnected || leaving) return;
+      learn(mine,answer);
+      throw Error("whose");
+    }
+    /** Whoever is known here when it begins is whom it is for, however long it takes. If nobody
+        is, the next try is a decision about the account that was found. Each request of it that tells
+        who is here has its own place among the questions, whatever is shared: a refusal counts only if
+        nobody has heard otherwise since. */
+    const sharing=fn=>()=>{
+      const who=owner, had=offer, same=()=>offer===had && sameAccount(owner,who);
+      let last;
+      return run(who?()=>inside(async()=>{
+        const goal=Object.assign(aimAt(undefined,true),{who});
+        // What could not be opened before had its way back in the words that are gone now, and the address is
+        // for the next one.
+        if(trail?.failed) beside(trail);
+        /** Whoever opened the panel again has a page of their own, and nothing here is about them. The same
+            if something newer was begun: what that one says stays. */
+        const passed=code=>{
+          if(!start.isConnected) throw apart(["401","accountChanged"].includes(code)?"reopened":code,goal);
+          if(goal!==aim) throw apart(code,goal);
+        };
+        try {
+          return await fn(who,()=>{
+            if(!start.isConnected) throw Error("reopened");
+            last=++question;
+          },answer=>learn(last,answer),goal);
+        } catch(error) {
+          const {message:code}=error;
+          if(silent(error)) throw error;
+          if(!start.isConnected || code!=="401" && code!=="accountChanged" && !error.refused) { passed(code); throw error; }
+          if(code==="401" && learn(last,null,true)) { passed(code); throw error; }
+          // They are told, and the next try is a new decision. What somebody has agreed to since, for
+          // another account or offer, is theirs.
+          if(same()) original.checked=false;
+          if(code==="401") { passed("whose"); throw Error("whose"); }
+          const mine=++question;
+          let out=false;
+          const answer=await aboutAccount().catch(({message})=>{ out=message==="401"; });
+          // That took a while. All that is there by now belongs to whoever opened the panel again.
+          if(!start.isConnected) passed(code);
+          if(out || accountOf(answer)) {
+            if(learn(mine,answer,out) && out) { passed("401"); throw Error("401"); }
+          } else if(same() && latest(mine)) {
+            // Nobody can tell. Then the next try finds out first.
+            owner=undefined;
+            showOffer(null);
+          }
+          passed(code);
           throw error;
-        });
-      // The answer was about whoever was here before the window got the focus.
-      } while(look!==looks);
-      if(!panel.open || !start.isConnected || !original.checked || expected!==offer) throw Error("noOriginal");
-      if(!fresh || fresh.subject!==expected.subject || fresh.sitting!==expected.sitting || fresh.allowed.length!==expected.allowed.length ||
-        !expected.allowed.every(ext=>fresh.allowed.includes(ext))) {
-        showOffer(fresh);
-        throw Error(fresh?"offerChanged":"noOriginal");
-      }
-      // Somebody else can come after that answer as well. The server takes it only for the sign-in that agreed.
-      const res=await fetch("/v1/live",{...upload,headers:{...upload.headers,"live-session":expected.sitting},credentials:"same-origin",cache:"no-store",redirect:"error"});
-      if(res.status===401) showOffer(null);
-      if(res.status===412) {
-        showOffer(null);
-        void discover();
-        throw Error("offerChanged");
-      }
-      if(!res.ok) throw Error(String(res.status));
-      await join((await res.json()).id,undefined,undefined,goal);
-    });
+        } finally { if(!goal.id) giveUp(goal); }
+      }):meet,look=>met?.look===look?met.who:null)();
+    };
+    const share=source=>given=>{
+      // What was agreed to when this began, and for which offer.
+      const requested=original.checked, expected=offer;
+      return sharing(async(who,asks,heard,goal)=>{
+        const found=await source(given);
+        if(!found) return;
+        if(!requested) return shareVisible(found,who,asks,heard,goal);
+        const upload=await prepareOriginal(found,expected);
+        // Somebody else can come after the last answer as well. The server takes it only for the sign-in that agreed.
+        upload.headers={...upload.headers,"live-session":expected.sitting};
+        // Recheck consent and the complete offer after everything else. Only passive discovery
+        // swallows request errors. A failed upload check must still prompt sign-in or retry.
+        await create(upload,who,answer=>{
+          const fresh=offered(answer), now=accountOf(answer);
+          heard(answer);
+          if(!fresh || !sameAccount(now,who) || !sameOffer(fresh,expected) || expected!==offer) {
+            // What was agreed to since then, for another offer, stays.
+            if(expected===offer) original.checked=false;
+            throw Error(fresh?"offerChanged":"noOriginal");
+          }
+          if(!panel.open || !start.isConnected || !original.checked) throw Error("noOriginal");
+        },asks,undefined,goal);
+      })();
+    };
     title.textContent=label();
     localDownloads(app);
     file.type="file";
     file.accept=".docx,.xlsx,.pptx,.vsdx,.pdf,.csv,.tsv,.txt,.md,.odt,.ods,.odp,.odg,.svg,.drawio,.mktb,.json";
-    file.onchange=share(async()=>{
+    const shareFile=share(async chosen=>({bytes:new Uint8Array(await chosen.arrayBuffer()),ending:chosen.name.split(".").at(-1).toLowerCase()}));
+    file.onchange=()=>{
       const [chosen]=file.files;
-      file.value=""; // Selecting the same file after a refusal must fire change again.
-      return chosen && {bytes:new Uint8Array(await chosen.arrayBuffer()),ending:chosen.name.split(".").at(-1).toLowerCase()};
-    });
+      // Before anything can fail: selecting the same file after a refusal must fire change again.
+      file.value="";
+      if(chosen) return shareFile(chosen);
+    };
     pick.append(file);
     content.replaceChildren(start);
     start.append(
@@ -2171,7 +2443,7 @@ export function mount({loro,wasm,recovery},launch) {
         "تتم مشاركة نصوص المستند كله وخلاياه وأشكاله وملاحظاته. يمكن لكل من يحق له التعديل عرض سجله أيضًا.")),
       notice,
       ...globalThis.maktabLocalCopy?[action(tr("Share the open document","مشاركة المستند المفتوح"),share(current))]:[],
-      pick,...["nosos","jadawel","shara2e7","rosoom"].includes(app)?[action(tr("Start an empty one","بدء مستند فارغ"),sharing(goal=>shareVisible(blank(app),goal)))]:[],signin,companyRow=companyLogin());
+      pick,...["nosos","jadawel","shara2e7","rosoom"].includes(app)?[action(tr("Start an empty one","بدء مستند فارغ"),sharing((who,asks,heard,goal)=>shareVisible(blank(app),who,asks,heard,goal)))]:[],signin,companyRow=companyLogin());
     companyRow.hidden=!!signedIn;
     discover();
     window.addEventListener("focus",discover);
@@ -2209,6 +2481,7 @@ export function mount({loro,wasm,recovery},launch) {
     }
     if(!session && !leaving) begin();
     if(closed) void identify();
+    if(closed && session) void survey();
   }
   launch.onclick=open;
   /** For who signs in with their organization: its name decides where they are sent. */
@@ -2227,39 +2500,40 @@ export function mount({loro,wasm,recovery},launch) {
     return row;
   }
   const link=/^#s\/([a-f0-9]{96})$/.exec(location.hash), invited=/^#live\/([a-f0-9-]{36})$/.exec(location.hash);
+  /** Opens what this page was called for. */
+  const arriving=(fn,id)=>run(tried=>{ const goal=aimAt(id); return towards(goal,()=>inside(()=>fn(goal,tried))); });
   if(link) {
     // The secret must not stay in the address or in the history.
     history.replaceState(null,"","/");
     show();
     title.textContent=label();
     const pass=input(tr("Passcode, if you were given one","رمز المرور إن أُعطيت واحدًا"),"password");
-    content.append(pass,action(tr("Open the shared document","فتح المستند المشترك"),run(()=>inside(async goal=>{
-      const {id,offered:more}=await api("/s/"+link[1],{password:pass.value});
+    content.append(pass,action(tr("Open the shared document","فتح المستند المشترك"),arriving(async goal=>{
+      const {id,offered:more}=await numbered(()=>api("/s/"+link[1],{password:pass.value}));
+      goal.id=id;
       pass.value="";
       await join(id,undefined,undefined,goal);
-      if(more) say(more==="editor"?tr("To edit, sign in and open the link again.","للتعديل، سجّل الدخول ثم افتح الرابط من جديد."):
+      if(more && goal===aim) say(more==="editor"?tr("To edit, sign in and open the link again.","للتعديل، سجّل الدخول ثم افتح الرابط من جديد."):
         tr("To comment, sign in and open the link again.","للتعليق، سجّل الدخول ثم افتح الرابط من جديد."),signin);
-    }))));
+    })));
   } else if(invited) {
     show();
     title.textContent=label();
-    const enter=run(tried=>inside(async goal=>{
+    const enter=arriving(async (goal,tried)=>{
       // Nothing is asked while another tab signs out. Each try has its own answer.
-      const id=invited[1], asker=tried.who=signedAs(), before=asker.then(({subject})=>subject);
+      const id=invited[1], look=looks, {visit}=turn, asker=tried.who=signedAs();
+      let before=asker.then(({subject})=>subject);
       let store, pending=false;
       try {
         store=await previous(id);
         pending=await store?.hasPending();
       } catch { /* Unavailable storage must not hide the room's access response. */ }
-      const recoverLogin=()=>{
-        if(opened>goal.n) throw superseded();
-        say(tr("Sign in to recover your edits","سجّل الدخول لاسترداد تعديلاتك"),signin);
-      };
+      const recoverLogin=()=>goal===aim?say(tr("Sign in to recover your edits","سجّل الدخول لاسترداد تعديلاتك"),signin):beside(goal);
       // The room also returns 403 for anonymous requests. Check for an expired cookie first.
       let info;
       try {
         if(pending && await before===null) return recoverLogin();
-        info=await roomInfo(id);
+        info=await numbered(()=>roomInfo(id));
       }
       catch(error) {
         if(error.message==="401" && pending) return recoverLogin();
@@ -2273,8 +2547,10 @@ export function mount({loro,wasm,recovery},launch) {
         throw error;
       }
       finally { store?.close(); }
+      // Somebody else may be here since, so neither answer counts any more.
+      if(look!==looks || visit!==turn.visit) info=before=undefined;
       await join(id,info,before,goal);
-    }));
+    },invited[1]);
     content.append(action(tr("Try again","إعادة المحاولة"),enter));
     enter();
   } else open();

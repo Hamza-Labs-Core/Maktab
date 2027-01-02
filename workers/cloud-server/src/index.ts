@@ -3,9 +3,9 @@ import * as loro from "loro-crdt";
 import { append, page } from "./audit.ts";
 import { account, auth, organization, signOut } from "./auth.ts";
 import { configure, settings } from "./organization.ts";
-import { SESSION, nameOf } from "./live.ts";
+import { SESSION, identify, nameOf } from "./live.ts";
 import { allows } from "./policy.ts";
-import { Room, TOKEN, denied, fault, respond, roomOf } from "./room.ts";
+import { ACTOR, Room, TOKEN, denied, fault, respond, roomOf } from "./room.ts";
 import { connect, database, share, sweep } from "./store.ts";
 import { genesis } from "./genesis.ts";
 import { nativeFormats } from "../../../crates/maktab-web/js/live-files.mjs";
@@ -23,6 +23,9 @@ export interface Env {
   LIVE_OPERATORS?:string;
   ORIGIN:string;
 }
+
+/** In place of a document, for the name of an account where there is none yet. */
+const NOWHERE="00000000-0000-0000-0000-000000000000";
 
 /** The audit log of somebody's organization, for its admins. */
 async function audit(req:Request,env:Env,url:URL) {
@@ -60,19 +63,26 @@ export default {
       if(url.pathname==="/v1/live" && ["GET","POST"].includes(req.method)) {
         const owner=await account(req,env);
         if(!owner) return respond({error:"login"},401);
-        // Whoever wants to be invited has to know what to tell the owner.
-        if(req.method==="GET") {
-          const answer=respond({subject:owner.sub,originalUploadFormats:Object.values(nativeFormats)});
+        const name=(await identify(NOWHERE+owner.sub)).slice(0,12), meant=req.headers.get(ACTOR);
+        const create=async()=>{
+          const {id,app,model,copy,source}=await genesis(req,loro);
+          await share(connect(env.DATABASE_URL),env.BLOBS,id,owner.sub,app,model.bytes,copy,await Room.mark(model,0,copy),source);
+          console.info("live.create.ok");
+          return respond({id},201);
+        };
+        // Whoever wants to be invited has to know what to tell the owner: that is the subject.
+        const known=async()=>{
+          const answer=respond({subject:owner.sub,account:name,originalUploadFormats:Object.values(nativeFormats)});
           answer.headers.set(SESSION,await nameOf(owner.digest));
           return answer;
-        }
-        // Consent to send an original is of one sign-in. Nothing is read for another one.
-        const meant=req.headers.get(SESSION);
-        if(meant!==null && meant!==await nameOf(owner.digest)) return respond({error:"session"},412);
-        const {id,app,model,copy,source}=await genesis(req,loro);
-        await share(connect(env.DATABASE_URL),env.BLOBS,id,owner.sub,app,model.bytes,copy,await Room.mark(model,0,copy),source);
-        console.info("live.create.ok");
-        return respond({id},201);
+        };
+        // A new document is of the account that began it, or of nobody. And consent to send an original is of
+        // one sign-in. Nothing is read before that.
+        const sitting=req.method==="POST"?req.headers.get(SESSION):null;
+        const other=meant!==null && meant!==name?"actor":sitting!==null && sitting!==await nameOf(owner.digest)?"session":"";
+        const answer=other?respond({error:other},412):req.method==="POST"?await create().catch(fault):await known();
+        answer.headers.set(ACTOR,name);
+        return answer;
       }
       // The secret goes on in the fragment, which no server and no log gets to see.
       if(TOKEN.test(url.pathname) && req.method==="GET") return new Response(null,{status:303,headers:{

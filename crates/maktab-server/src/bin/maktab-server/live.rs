@@ -724,14 +724,21 @@ impl RoomRegistry {
                     AUDIT | AUDIT_LIVE => return store.audit(&head),
                     _ => return store.oidc(&head),
                 }
+                // The name of the account here belongs to no document. Two accounts can have
+                // the same `subject`, and a new document is of the one that began it.
                 let account = store.account(&head)?.ok_or(LOGIN)?;
-                if post {
-                    store.create(account.actor, &data)
-                } else {
-                    let session = store.session_name(&head)?.ok_or(LOGIN)?;
-                    let known = json!({"subject":account.subject,"originalUploadFormats":[]});
-                    header(json_reply(200, known), auth::SESSION, &session)
-                }
+                let name = policy::name_of(Uuid::nil(), &account);
+                let answer = match policy::meant(&head)? {
+                    Some(meant) if meant != name => Err(OTHER),
+                    _ if post => store.create(account.actor, &data),
+                    _ => {
+                        let session = store.session_name(&head)?.ok_or(LOGIN)?;
+                        let known = json!({"subject":account.subject,"account":name,
+                            "originalUploadFormats":[]});
+                        header(json_reply(200, known), auth::SESSION, &session)
+                    }
+                };
+                header(answer.unwrap_or_else(error), ACTOR, &name)
             })
             .await
             .map_err(|_| BUSY)?;

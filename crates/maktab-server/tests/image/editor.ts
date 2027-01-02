@@ -242,16 +242,19 @@ test("chromium: the editor of a region, its API and its sockets are one origin",
   await open(alice, "/");
   const uploads: string[] = [];
   alice.on("request", req => {
-    if (req.url() === ORIGIN + "/v1/live" && req.method() === "POST") uploads.push(req.headers()["content-type"]);
+    if (req.url() === ORIGIN + "/v1/live" && req.method() === "POST") uploads.push(req.headers()["content-type"] + " " + req.headers()["live-actor"]);
   });
   const response = await openShare(alice, t);
   assert.equal(response.headers()["cache-control"], "no-store");
-  assert.deepEqual(await response.json(), { subject: "alice", originalUploadFormats: [] });
+  const { account: name, ...known } = await response.json();
+  assert.deepEqual(known, { subject: "alice", originalUploadFormats: [] });
+  assert.match(name, /^[0-9a-f]{12}$/);
+  assert.equal(response.headers()["live-actor"], name);
   await alice.getByText(/Only visible content is uploaded\.$/).waitFor();
   assert.equal(await alice.getByRole("checkbox", { name: /original file/i }).count(), 0);
   await alice.locator('dialog input[type="file"]').setInputFiles({ name: "canary.txt", mimeType: "text/plain", buffer: Buffer.from("canary one\ncanary two") });
   await saved(alice);
-  assert.deepEqual(uploads, ["application/json"]);
+  assert.deepEqual(uploads, ["application/json " + name]);
   await shows(alice, ["canary one", "canary two"]);
   const id = /#live\/(.*)/.exec(alice.url())![1];
   const expires = Date.now() + 3600000;

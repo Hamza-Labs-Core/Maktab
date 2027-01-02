@@ -172,12 +172,38 @@ test("expired links, stopped rooms, downgraded users, wrong origin and protocol 
 test("only signed-in accounts see their invitation ID and the supported original uploads",async()=>{
   const {env,calls}=await fixture();
   const res=await host.fetch(request("/v1/live",undefined,"bob"),env);
+  const account=(await identify("00000000-0000-0000-0000-000000000000bob")).slice(0,12);
+  assert.equal(res.headers.get("live-actor"),account);
   assert.deepEqual([res.status,await res.json(),res.headers.get("cache-control")],
-    [200,{subject:"bob",originalUploadFormats:["docx","xlsx","pptx","vsdx","pdf"]},"no-store"]);
+    [200,{subject:"bob",account,originalUploadFormats:["docx","xlsx","pptx","vsdx","pdf"]},"no-store"]);
   const guest=await host.fetch(request("/v1/live",undefined,""),env);
   assert.deepEqual([guest.status,await guest.json()],[401,{error:"login"}]);
   assert.equal((await host.fetch(new Request(origin+"/v1/live",{method:"DELETE",headers:{origin}}),env)).status,404);
   assert.equal(calls.length,0);
+});
+
+test("a document is created for the account that began it, or not at all",async()=>{
+  const f=await fixture(), body={app:"nosos",nodes};
+  const {account}=await (await host.fetch(request("/v1/live"),f.env)).json();
+  const send=(who:string,headers={},data:any=body)=>host.fetch(request("/v1/live",data,who,headers),f.env);
+  // Not even looked at: this body is refused if somebody reads it.
+  for(const data of [body,{app:"unknown"}]) {
+    const other=await send("bob",{"live-actor":account},data);
+    assert.deepEqual([other.status,await other.json()],[412,{error:"actor"}]);
+    assert.notEqual(other.headers.get("live-actor"),account);
+  }
+  const nobody=await send("",{"live-actor":account});
+  assert.deepEqual([nobody.status,nobody.headers.get("live-actor")],[401,null]);
+  assert.deepEqual([f.calls.length,f.blobs.size],[0,0]);
+  const made=await send("alice",{"live-actor":account});
+  assert.deepEqual([made.status,made.headers.get("live-actor")],[201,account]);
+  assert.equal(f.row.policy.owner,"alice");
+  const invalid=await send("alice",{"live-actor":account},{app:"unknown"});
+  assert.deepEqual([invalid.status,invalid.headers.get("live-actor")],[400,account]);
+  // A client from before this says nothing, and creates as it always did.
+  const older=await fixture();
+  assert.equal((await host.fetch(request("/v1/live",body,"bob"),older.env)).status,201);
+  assert.equal(older.row.policy.owner,"bob");
 });
 
 test("native review seals a separate source, unavailable to readers and link tickets",async()=>{

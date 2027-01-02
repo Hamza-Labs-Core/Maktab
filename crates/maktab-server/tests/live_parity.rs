@@ -516,6 +516,58 @@ fn namesakes_are_separate(addr: &Server, owner: &mut Client, keys: &RegionalKeyr
         )
         .unwrap();
 
+    // A new document is of the account that began it. Both are called the same, and only the
+    // name that goes with the provider tells them apart.
+    let start = |actor: u8, body: Option<Value>, meant: Option<&str>| {
+        let (status, head, mut io) = talk_as(addr, actor, "/v1/live", body, "", meant);
+        let named = head
+            .lines()
+            .find_map(|line| line.strip_prefix("live-actor: "))
+            .map(str::to_owned);
+        let mut bytes = Vec::new();
+        io.read_to_end(&mut bytes).unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        (status, named, body)
+    };
+    let text =
+        || Some(json!({"app":"nosos","nodes":[{"ref":"p","kind":"paragraph","text":"canary"}]}));
+    let account = |actor: u8| {
+        let (status, named, about) = start(actor, None, None);
+        assert_eq!(status, 200);
+        assert_eq!(about["subject"], format!("user{COMMENTER}"));
+        assert_eq!(about["account"], json!(named));
+        // Nothing of the provider or the number of the account is in it.
+        let said = about.to_string();
+        assert!(!said.contains(PROVIDER));
+        assert!(!said.contains(&Uuid::from_u128(u128::from(actor)).to_string()));
+        named.unwrap()
+    };
+    let (operator, namesake) = (account(COMMENTER), account(NAMESAKE));
+    assert_ne!(operator, namesake);
+    let documents = |owner: &mut Client, person: u8| -> i64 {
+        let sql = "SELECT count(*) FROM drive_items i JOIN live_documents d ON d.doc_id=i.item_id
+                   WHERE i.owner_id=$1";
+        let person = Uuid::from_u128(u128::from(person));
+        owner.query_one(sql, &[&person]).unwrap().get(0)
+    };
+    let before = [COMMENTER, NAMESAKE].map(|person| documents(owner, person));
+    for (actor, wrong) in [(COMMENTER, &namesake), (NAMESAKE, &operator)] {
+        let (status, named, answer) = start(actor, text(), Some(wrong));
+        assert_eq!((status, &answer["error"]), (412, &json!("actor")));
+        assert_ne!(named.as_ref(), Some(wrong));
+    }
+    assert_eq!(start(NOBODY, text(), Some(&operator)).0, 401);
+    let after = [COMMENTER, NAMESAKE].map(|person| documents(owner, person));
+    assert_eq!(after, before);
+    for (actor, name) in [(COMMENTER, &operator), (NAMESAKE, &namesake)] {
+        let (status, named, _) = start(actor, text(), Some(name));
+        assert_eq!((status, named.as_ref()), (201, Some(name)));
+    }
+    // A browser from before says nothing, and creates as it always did.
+    assert_eq!(start(NAMESAKE, text(), None).0, 201);
+    let after = [COMMENTER, NAMESAKE].map(|person| documents(owner, person));
+    assert_eq!(after, [before[0] + 1, before[1] + 2]);
+
     // With a provider of the organization, only the operator is left of our accounts.
     let create = json!({"app":"nosos","nodes":[{"ref":"p","kind":"paragraph","text":"canary"}]});
     let created = http(addr, COMMENTER, "/v1/live", Some(create), 201);
