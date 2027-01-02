@@ -307,6 +307,131 @@ fn a_formula_that_would_be_hidden_is_edited_while_nothing_protects_the_sheet() {
     assert_eq!(session.edit_blocks(1, 50).unwrap(), blocks[1..]);
 }
 
+/// A protected sheet whose `A1` is a percentage and whose `A2` is an empty text, both of hidden
+/// formulas; the formula of `A3` is not hidden. Then a sheet that nothing protects, with a value
+/// and a formula of it, which has the hidden style.
+fn hidden_formulas_beside_an_open_sheet(rtl: bool) -> Vec<u8> {
+    let mut workbook = Workbook::new("W", SourceFormat::Xlsx);
+    let mut style = workbook.styles[0].clone();
+    // `0%`
+    style.num_fmt_id = 9;
+    style.num_fmt_code = None;
+    let percent = workbook.add_style(style.clone());
+    style.hidden_formula = true;
+    let hidden_percent = workbook.add_style(style.clone());
+    style.num_fmt_id = 0;
+    let hidden = workbook.add_style(style);
+    let cell = |value, formula: Option<&str>, style_id| Cell {
+        value,
+        formula: formula.map(Into::into),
+        style_id,
+        ..Default::default()
+    };
+    let quarter = CellValue::Number(0.25);
+    let mut locked = Sheet::new("Locked");
+    locked.protected = true;
+    locked.right_to_left = rtl;
+    locked.set_cell(0, 0, cell(quarter.clone(), Some("1/4"), hidden_percent));
+    locked.set_cell(1, 0, cell(CellValue::Text("".into()), Some("\"\""), hidden));
+    locked.set_cell(2, 0, cell(quarter, Some("1/4"), percent));
+    let mut open = Sheet::new("Open");
+    open.set_cell(0, 0, cell(CellValue::Number(7.0), None, 0));
+    open.set_cell(1, 0, cell(CellValue::Number(28.0), Some("A1*4"), hidden));
+    workbook.sheets.extend([locked, open]);
+    write_xlsx(&workbook).unwrap()
+}
+
+#[test]
+fn an_edit_beside_a_protected_sheet_is_exported_with_its_hidden_formulas() {
+    let host = Host::new(true);
+    let at = |sheet, row| EditTarget::Cell { sheet, row, col: 0 };
+    for rtl in [false, true] {
+        let original = hidden_formulas_beside_an_open_sheet(rtl);
+        let staged = host.stage(&original);
+        let session = host.open_staged(&staged).unwrap();
+        settled(&session);
+        let check = |session: &MobileSession, typed: &str| {
+            // The percentage is there as the sheet shows it. The empty result is not in the list.
+            let blocks = session.edit_blocks(0, 50).unwrap();
+            let listed: Vec<_> = blocks
+                .iter()
+                .map(|block| (block.target, block.text.as_str(), block.rtl))
+                .collect();
+            assert_eq!(
+                listed,
+                [
+                    (at(0, 0), "25%", false),
+                    (at(0, 2), "=1/4", false),
+                    (at(1, 0), typed, false),
+                    (at(1, 1), "=A1*4", false),
+                ]
+            );
+            for block in &blocks {
+                assert_eq!(&session.edit_block(block.target).unwrap(), block);
+            }
+            // Asked for alone it is blank, and has the direction of its sheet.
+            let blank = session.edit_block(at(0, 1)).unwrap();
+            assert_eq!(
+                (blank.target, blank.text.as_str(), blank.rtl),
+                (at(0, 1), "", rtl)
+            );
+            [blocks[0].clone(), blank]
+        };
+        for block in check(&session, "7") {
+            assert_eq!(
+                session
+                    .apply_edit(replace(&block, 0, 0, length(&block.text), "42"))
+                    .unwrap_err(),
+                MobileError::Unsupported
+            );
+        }
+        // Nothing has changed, so the file leaves as it came.
+        let same = session.export_document().unwrap();
+        assert!(host.staged(&same.id) == original);
+
+        let seven = session.edit_block(at(1, 0)).unwrap();
+        let receipt = session.apply_edit(replace(&seven, 0, 0, 1, "9")).unwrap();
+        assert_eq!((receipt.revision, receipt.block.text.as_str()), (1, "9"));
+        check(&session, "9");
+
+        // Now the workbook is written anew.
+        let copy = session.export_document().unwrap();
+        let bytes = host.staged(&copy.id);
+        assert!(bytes != original);
+        let book = parse_bytes(&bytes, Some("copy.xlsx"), &SecurityLimits::default()).unwrap();
+        let [locked, open] = &book.sheets[..] else {
+            panic!("{} sheets", book.sheets.len());
+        };
+        assert_eq!((locked.protected, locked.right_to_left), (true, rtl));
+        assert!(!open.protected);
+        for (row, formula, shown, hides) in [
+            (0, "1/4", "25%", true),
+            (1, "\"\"", "", true),
+            (2, "1/4", "25%", false),
+        ] {
+            let cell = locked.get_cell(row, 0).unwrap();
+            assert_eq!(cell.formula.as_deref(), Some(formula));
+            assert_eq!(book.format_cell_value(&cell.value, cell.style_id), shown);
+            assert_eq!(locked.hides_formula(&book, cell), hides);
+        }
+        let typed = open.get_cell(0, 0).unwrap();
+        assert_eq!(
+            (&typed.value, &typed.formula),
+            (&CellValue::Number(9.0), &None)
+        );
+        let product = open.get_cell(1, 0).unwrap();
+        assert_eq!(product.formula.as_deref(), Some("A1*4"));
+        assert_eq!(product.value, CellValue::Number(36.0));
+        assert!(!open.hides_formula(&book, product));
+
+        session.close();
+        drop(session);
+        let reopened = host.open_staged(&copy.id).unwrap();
+        settled(&reopened);
+        check(&reopened, "9");
+    }
+}
+
 #[test]
 fn nothing_can_be_changed_without_the_device_key() {
     let folder = tempfile::tempdir().unwrap();
