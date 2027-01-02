@@ -59,6 +59,8 @@ const WRONG={
   unsent:["The document is not fully saved yet. Wait until it says “Saved”, then sign out.","لم يكتمل حفظ المستند بعد. انتظر حتى تظهر «تم الحفظ» ثم سجّل الخروج."],
   copy:["Save or discard your unsent edits first, then sign out.","احفظ تعديلاتك التي لم تُرسل أو تجاهلها أولًا، ثم سجّل الخروج."],
   draft:["Send or clear the comment you are writing, then sign out.","أرسل التعليق الذي تكتبه أو امسحه، ثم سجّل الخروج."],
+  entry:["Something that you typed in this document was not entered yet. Press Enter there to keep it, or Escape to leave the cell as it was, then sign out.",
+    "كتبت شيئًا في هذا المستند ولم تُدخله بعد. اضغط Enter هناك للاحتفاظ به، أو Escape لتبقى الخلية كما كانت، ثم سجّل الخروج."],
   tabs:["A shared document is open in another tab. There, wait until it says “Saved” and send or clear your comments. Then close the whole tab, not only this panel, and sign out here.",
     "يوجد مستند مشترك مفتوح في علامة تبويب أخرى. انتظر هناك حتى تظهر «تم الحفظ» وأرسل تعليقاتك أو امسحها. ثم أغلق علامة التبويب كلها، لا هذه اللوحة فقط، وسجّل الخروج من هنا."],
   opening:["A document is still opening. Wait until it is open, then sign out.","ما زال مستند قيد الفتح. انتظر حتى يُفتح ثم سجّل الخروج."],
@@ -234,7 +236,7 @@ export function mount({loro,wasm,recovery},launch) {
     if(!prompt) return;
     const {button}=prompt;
     prompt=null;
-    change.hidden=!suggest.checked;
+    change.hidden=veiled();
     if(button.isConnected) message.replaceChildren();
   }
   function lapse(closed=false) {
@@ -673,23 +675,49 @@ export function mount({loro,wasm,recovery},launch) {
   choice.append(suggest,tr("Suggest other words","اقتراح كلمات أخرى"));
   // `offeredWords` is what a suggestion began with. `spot` is the text that it is about, and what
   // the whole of it was: it stays when the selection goes, and the words may have moved since.
-  let offeredWords="", spot=null;
+  // `covered` is the last time that somebody wanted to see a suggestion again which was hidden, while
+  // it is not known who that is. `sight` is when it was shown last.
+  let offeredWords="", spot=null, covered=null, sight={};
   const suggesting=()=>change.value!==offeredWords && (suggest.checked || !!change.value);
+  const veiled=()=>prompt?.field!==change && (!!covered || !suggest.checked);
   function forget() {
+    covered=null;
     change.value=offeredWords="";
-    change.hidden=!(suggest.checked=false);
+    suggest.checked=false;
+    change.hidden=true;
     spot=null;
   }
   // The same words typed again are another draft.
   comments.addEventListener("input",({target})=>{ if(target===prompt?.field) prompt.edited=true; });
   suggest.onchange=()=>{
     withdraw();
-    change.hidden=!suggest.checked;
-    if(suggest.checked && !suggesting()) change.value=offeredWords=quote(session.at);
+    covered=null;
+    if(suggest.checked) {
+      if(!suggesting()) change.value=offeredWords=quote(session.at);
+      // Its words were written by somebody who may have left since they were on the screen.
+      else if(change.value && !(sight.room===session && sight.writer===writer && sight.visit===turn.visit && sight.looks===looks && sight.failures===failures)) return void reveal();
+      sight={room:session,writer,visit:turn.visit,looks,failures};
+    }
+    change.hidden=veiled();
   };
+  /** Shows a suggestion again that was hidden, if its writer is here. Until that is known nothing of it
+      is on the screen, and it is not sent. */
+  async function reveal() {
+    const mine=covered={}, room=session, page=writer, {link}=room, {visit}=turn;
+    change.hidden=veiled();
+    let why=await doubt(room);
+    if(covered!==mine) return;
+    covered=null;
+    if(!why && (room!==session || room.over || page!==writer || link!==room.link || visit.over || leaving)) why="409";
+    if(why) suggest.checked=false; else sight={room,writer,visit,looks,failures};
+    change.hidden=veiled();
+    if(why && room===session && !room.over && !visit.over && !leaving) say(wrong(why),...foreign(why)?[behind(room)]:[]);
+  }
   const send=run(async()=>{
     const raw=fresh.value, text=raw.trim(), suggestion=suggest.checked?change.value:undefined;
     if(!text) return fresh.focus();
+    // It is not known yet whether whoever is here wrote the suggestion.
+    if(covered) throw Error("409");
     const at=suggestion===undefined?session.at:spot?.at;
     // Never without the suggestion, and never about other words than those that were meant.
     if(suggestion!==undefined && (!at || ctx.node(at.target)?.text!==spot.words)) throw Error("place");
@@ -713,7 +741,7 @@ export function mount({loro,wasm,recovery},launch) {
     place.textContent=meant?tr("About: ","حول: ")+quote(meant):tr("Select something to comment on it.","حدّد شيئًا للتعليق عليه.");
     choice.hidden=!words && !written;
     if(prompt && (prompt.link!==session.link || prompt.about!==place.textContent)) withdraw();
-    change.hidden=!suggest.checked && prompt?.field!==change;
+    change.hidden=veiled();
   }
   // ---- What is being written ----
   // `writer` is who the fields belong to. Replies wait in `replies` until their thread is shown.
@@ -1159,7 +1187,8 @@ export function mount({loro,wasm,recovery},launch) {
       "identity" if nobody can tell now. Then the work stays as it is.
       Every card and button asks here. When one of them gets no proof, the words of all go from the
       screen, and an answer to what was asked before that proves nothing any more ("409"). Nor does
-      one from before the window got the focus, a yes or a no: then it is asked again. */
+      one from before the window got the focus, a yes or a no: then it is asked again. If another
+      check has failed as well by then, the one who asked has to begin anew. */
   let failures=0, looks=0;
   async function owned(work,copy=true) {
     for(let asked=failures;;) {
@@ -1173,7 +1202,7 @@ export function mount({loro,wasm,recovery},launch) {
         veil?.hide();
         withdraw();
       }
-      if(asked!==failures) throw failed??Error("409");
+      if(asked!==failures) throw look===looks && failed || Error("409");
       if(look!==looks) continue;
       if(failed) throw failed;
       return info;
@@ -1345,6 +1374,7 @@ export function mount({loro,wasm,recovery},launch) {
     if(!session || session.over) return;
     // What nobody here can decide about stays in the tab, behind its count.
     if(session.known?writer?.refused.size || session.withheld.length:session.sendable().length) return "copy";
+    if(shown?.pending()) return "entry";
     if(session.unsaved || session.outbox.length) return "unsent";
     if(drafts().some(field=>comments.contains(field))) return "draft";
   }
@@ -1358,6 +1388,8 @@ export function mount({loro,wasm,recovery},launch) {
       const why=blocked();
       if(why) return refuse(why,asked);
     } else {
+      // Also what was typed and not entered goes to its writer.
+      shown?.enter();
       await room.leaveBehind();
       if(room!==session) return;
       // Its fields go to what is kept for its writer.
@@ -1386,7 +1418,7 @@ export function mount({loro,wasm,recovery},launch) {
   /** Says so, and offers the way on. A draft is only shown if the user is still where they `asked`. */
   async function refuse(why,asked=turn) {
     const room=session, page=writer, link=room?.link, more=[];
-    if(why==="copy" || why==="draft") {
+    if(why==="copy" || why==="draft" || why==="entry") {
       const whose=room?await doubt(room):"";
       if(room!==session) return;
       // A draft is shown to be judged, and only to somebody who is known to have written it.
@@ -1404,6 +1436,8 @@ export function mount({loro,wasm,recovery},launch) {
       const ready=asked=>{
         // Meanwhile all of it may have arrived.
         if(room!==session || room.over || !room.unsaved && !room.outbox.length) return false;
+        // It would not be in the copy.
+        if(shown?.pending()) return void refuse("entry",asked);
         if(!drafts().some(field=>comments.contains(field))) return true;
         void refuse("draft",asked);
       };
@@ -1453,7 +1487,10 @@ export function mount({loro,wasm,recovery},launch) {
       if(field===change) choice.hidden=change.hidden=false;
       return field.focus();
     }
+    const entry=why==="entry" && shown?.pending();
+    if(why==="entry" && !entry) return say(wrong("409"));
     say(wrong(why),...more);
+    if(entry && panel.open) entry.focus();
   }
   /** Asks the server to end the session. "in" if it refused, and "unsure" if a request may still be
       on its way: it can take effect long after this browser stopped waiting for the answer. */
