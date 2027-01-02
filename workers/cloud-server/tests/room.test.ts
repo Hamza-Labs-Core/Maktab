@@ -292,6 +292,8 @@ test("an edit of a checkpoint whose acknowledgment was lost is offered once more
   const writer=first.model.peer, [{value:{op}}]=await journal.list();
   first.stop();
   net.sessions.length=0;
+  // The room makes a checkpoint of its own when the last one leaves. It must not come between the two below.
+  await net.settle();
   // The edit is part of the checkpoint by now, so no offer of the room tells that it arrived.
   const model=new Model(loro,{id:net.id,peer:7,bytes:net.store.blobs.get(0)!});
   model.take(net.store.entries[0].update);
