@@ -14,7 +14,7 @@ use std::sync::Barrier;
 
 const DENIED: StoreError = StoreError::Unavailable;
 
-fn key(region: HomeRegion, kind: HistoryKind) -> InventoryScope {
+pub(super) fn key(region: HomeRegion, kind: HistoryKind) -> InventoryScope {
     InventoryScope {
         environment: AuthEnvironment::Qa,
         region,
@@ -182,7 +182,7 @@ fn even_identical_identity_successors_require_the_exact_reserved_predecessor() {
     assert!(store.current(scope).unwrap().unwrap().inventory == next);
 }
 
-fn identity_dirs(root: &Path) {
+pub(super) fn identity_dirs(root: &Path) {
     for name in ["identity-revocations", "regional-binding-removals"] {
         fs::create_dir(root.join(name)).unwrap();
     }
