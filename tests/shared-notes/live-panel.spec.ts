@@ -1405,6 +1405,8 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await t.waitFor(()=>assert.deepEqual(threads().map(({text,actor}:any)=>[text,actor]),[["canary comment",createHash("sha256").update(id+"dave").digest("hex").slice(0,12)]]));
     assert.equal(server.posts(),posts+1);
     await comment.fill("");
+    // The room has it before this page hears of that.
+    await saved(page);
     assert.equal(await warns(page),false);
     await well(alice,page);
   });
@@ -1485,6 +1487,8 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await t.waitFor(()=>assert.deepEqual(threads().map(({text,actor}:any)=>[text,actor]),[["canary comment",createHash("sha256").update(id+"dave").digest("hex").slice(0,12)]]));
     assert.equal(server.posts(),posts+1);
     await comment.fill("");
+    // The room has it before this page hears of that.
+    await saved(page);
     assert.equal(await warns(page),false);
     await well(alice,page);
   });
@@ -4196,8 +4200,10 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
     const {page:owner,id}=await share("nosos",fixture("Loom Yard.docx")), room="**/v1/live/"+id+"/room";
     server.grant(id,"carol","editor");
+    // Erin has the same subject with another provider.
+    server.namesakes("dave","erin");
     const refusal=ar?"لا تملك صلاحية الوصول إلى هذا المستند.":"You have no access to this document.";
-    for(const how of ["window","panel"]) for(const next of ["carol","dave"]) {
+    for(const how of ["window","panel"]) for(const next of ["carol","dave","erin"]) {
       const page=await person("",lang), line=page.locator(".live-message"), named=line.locator("code"), again=button(page,ar?"إعادة المحاولة":"Try again");
       const become=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
       await become("dave");
@@ -4229,7 +4235,7 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
         await page.waitForTimeout(300);
         assert.deepEqual([await page.evaluate(()=>(globalThis as any).told),await named.count()],[0,0]);
         // Carol may open it.
-        if(how==="window") {
+        if(how==="window" && next==="carol") {
           await page.unroute(room);
           await again.click();
           await saved(page);
@@ -4238,6 +4244,117 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
       await page.context().close();
     }
     await well(owner);
+  });
+
+  for(const lang of ["en","ar"]) await t.test("a refusal is hidden until the one who was refused is known to be here, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:owner,id}=await share("nosos",fixture("Loom Yard.docx"));
+    const refusal=ar?"لا تملك صلاحية الوصول إلى هذا المستند.":"You have no access to this document.";
+    for(const how of ["window","panel"]) {
+      const page=await person("dave",lang,"nosos","#live/"+id), line=page.locator(".live-message"), named=line.locator("code");
+      const seen=async()=>[(await line.textContent())!.includes(refusal),await named.count()];
+      const back=()=>how==="panel"?page.locator("#liveShare").click():page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+      const leave=async()=>{ if(how==="panel") await page.evaluate(()=>{ document.querySelector(".live-content")!.closest("dialog")!.close(); }); };
+      /** Every question about who is here waits for the test, and fails then if it says so. */
+      const hold=async(fails=false)=>{
+        const asked=Promise.withResolvers<void>(), gate=Promise.withResolvers<void>();
+        const turn=async(route:Route)=>{ asked.resolve(); await gate.promise; await (fails?route.fulfill({status:503,json:{error:"unavailable"}}):route.fallback()); };
+        await page.route("**/v1/live",turn);
+        return {asked:asked.promise,now:()=>gate.resolve(),end:()=>page.unroute("**/v1/live",turn)};
+      };
+      const his=async()=>{
+        await line.filter({hasText:refusal}).waitFor();
+        await named.waitFor();
+        assert.equal(await named.textContent(),"dave",how);
+      };
+      await his();
+
+      // Dave is still here, but nobody knows that yet. Then he has it back.
+      await leave();
+      if(how==="panel") assert.deepEqual(await seen(),[false,0]);
+      const slow=await hold();
+      await back();
+      await slow.asked;
+      assert.deepEqual(await seen(),[false,0],how);
+      slow.now();
+      await his();
+      await slow.end();
+
+      // Nobody can tell. That proves nothing, and the next time does.
+      await leave();
+      const failed=await hold(true);
+      await back();
+      await failed.asked;
+      failed.now();
+      await page.waitForTimeout(300);
+      assert.deepEqual(await seen(),[false,0],how);
+      await failed.end();
+      await leave();
+      await back();
+      await his();
+
+      // Erin has the same subject with another provider, and is not him.
+      server.namesakes("dave","erin");
+      await leave();
+      await page.context().addCookies([{name:"who",value:"erin",url:server.origin}]);
+      await page.evaluate(words=>{
+        const state=globalThis as any, line=document.querySelector(".live-message")!;
+        state.told=0;
+        new MutationObserver(()=>{ if(line.textContent!.includes(words) || line.querySelector("code")) state.told++; }).observe(line,{childList:true,subtree:true,characterData:true});
+      },refusal);
+      const other=await hold();
+      await back();
+      await other.asked;
+      assert.deepEqual(await seen(),[false,0],how);
+      other.now();
+      await page.waitForTimeout(300);
+      assert.deepEqual([await seen(),await page.evaluate(()=>(globalThis as any).told)],[[false,0],0],how);
+      server.namesakes();
+      await page.context().close();
+    }
+    await well(owner);
+  });
+
+  for(const lang of ["en","ar"]) for(const how of ["unknown","another","unnamed"]) await t.test("a refusal is never given to an account that only answered after it: "+how+", in "+lang,{timeout:60000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:owner,id}=await share("nosos",fixture("Loom Yard.docx")), room="**/v1/live/"+id+"/room";
+    const refusal=ar?"لا تملك صلاحية الوصول إلى هذا المستند.":"You have no access to this document.";
+    const page=await person("",lang), line=page.locator(".live-message"), named=line.locator("code");
+    const become=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const gone=()=>page.waitForFunction(words=>!document.querySelector(".live-message")!.textContent!.includes(words),refusal);
+    await become("dave");
+    // A server from before sign-ins had names cannot tell two of one subject apart.
+    if(how==="unnamed") server.unnamed(true);
+    const answered=Promise.withResolvers<void>(), go=Promise.withResolvers<void>();
+    await page.route(room,async route=>{ const response=await route.fetch(); answered.resolve(); await go.promise; await route.fulfill({response}); });
+    // Nobody could tell who was here when this was tried.
+    const failed=Promise.withResolvers<void>();
+    if(how==="unknown") await page.route("**/v1/live",async route=>{ await route.fulfill({status:503,json:{error:"unavailable"}}); failed.resolve(); });
+    await anew(page,server.origin+"/"+lang+"/nosos#live/"+id);
+    await answered.promise;
+    if(how==="unknown") {
+      await failed.promise;
+      await page.unroute("**/v1/live");
+    }
+    // The browser changes hands in another window, and this one does not get the focus.
+    if(how!=="unnamed") await become("carol");
+    await holdAnswer(page,"/v1/live");
+    go.resolve();
+    await answerHeld(page);
+    assert.equal(await named.count(),0);
+    await giveAnswer(page);
+    if(how==="another") await gone();
+    else {
+      await page.waitForTimeout(300);
+      assert.ok((await line.textContent())!.includes(refusal));
+      assert.equal(await named.count(),0);
+      // From here on somebody else may look at it.
+      await page.evaluate(()=>{ window.dispatchEvent(new Event("focus")); });
+      assert.ok(!(await line.textContent())!.includes(refusal));
+      await page.waitForTimeout(300);
+    }
+    assert.deepEqual([(await line.textContent())!.includes(refusal),await named.count()],[false,0]);
+    await well(owner,page);
   });
 
   await t.test("the panel follows the account, and nothing else begins while it signs out",{timeout:60000},async t=>{
