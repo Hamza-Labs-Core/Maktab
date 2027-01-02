@@ -292,6 +292,10 @@ pub enum WebErrorCode {
     ResultsUnclear,
     /// A move would disturb a table or filter header, totals row or whole table.
     MoveHeader,
+    /// Creating table headers would replace stored cell content.
+    TableHeader,
+    /// A table would include hidden or filtered cells.
+    TableHidden,
 }
 
 impl WebErrorCode {
@@ -315,6 +319,8 @@ impl WebErrorCode {
             Self::MoveResults => "move_results",
             Self::ResultsUnclear => "results_unclear",
             Self::MoveHeader => "move_header",
+            Self::TableHeader => "table_header",
+            Self::TableHidden => "table_hidden",
         }
     }
 }

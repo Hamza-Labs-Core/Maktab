@@ -530,7 +530,7 @@ pub fn paste_range(at: CellRef, text: &str) -> Result<GridRange, WebErrorCode> {
     Ok(range)
 }
 
-/// A bounded, inclusive source for a clipboard read or a workbook move.
+/// A bounded, inclusive source for a clipboard read, workbook move or table.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SheetRange {
     pub sheet: SheetId,
@@ -611,6 +611,13 @@ pub enum GridEdit {
         before: [u8; 32],
         date: CivilDate,
     },
+    /// Make a regular worksheet table of the range confirmed in this workbook.
+    CreateTable {
+        source: SheetRange,
+        header_row: bool,
+        before: [u8; 32],
+        date: CivilDate,
+    },
     /// Explicitly recalculate all formulas in the workbook on the carried civil date.
     Recalculate { date: CivilDate },
     /// Undo the previous spreadsheet mutation.
@@ -650,6 +657,7 @@ impl GridEdit {
             Self::MoveRange {
                 source, at, date, ..
             } => date.is_valid() && source.destination(*at).is_some(),
+            Self::CreateTable { source, date, .. } => date.is_valid() && source.is_valid(),
             Self::Recalculate { date } => date.is_valid(),
             Self::Undo => true,
             Self::Redo { date } => date.is_none_or(CivilDate::is_valid),
@@ -680,6 +688,18 @@ impl GridEdit {
                 w.u8(8);
                 source.write(w);
                 at.write(w);
+                w.raw(before);
+                date.write(w);
+            }
+            Self::CreateTable {
+                source,
+                header_row,
+                before,
+                date,
+            } => {
+                w.u8(9);
+                source.write(w);
+                w.bool(*header_row);
                 w.raw(before);
                 date.write(w);
             }
@@ -757,6 +777,12 @@ impl GridEdit {
                     date: CivilDate::read(r)?,
                 }
             }
+            9 => Self::CreateTable {
+                source: SheetRange::read(r)?,
+                header_row: r.bool()?,
+                before: r.array()?,
+                date: CivilDate::read(r)?,
+            },
             2 => Self::Recalculate {
                 date: CivilDate::read(r)?,
             },
@@ -1673,7 +1699,7 @@ mod paste_tests {
     }
 
     #[test]
-    fn clipboard_bounds_apply_to_reads_replies_and_move_replay() {
+    fn range_bounds_apply_to_clipboard_reads_replies_moves_and_tables() {
         let source = SheetRange {
             sheet: SheetId(1),
             range: GridRange::spanning((0, 0), (99, 999)),
@@ -1705,6 +1731,21 @@ mod paste_tests {
             assert_eq!(decoded.is_ok(), valid);
             if valid {
                 assert_eq!(decoded.unwrap(), request);
+            }
+            let edit = GridEdit::CreateTable {
+                source: area,
+                header_row: false,
+                before: [17; 32],
+                date: CivilDate::new(2026, 6, 15).unwrap(),
+            };
+            assert_eq!(edit.is_within_limits(), valid);
+            let mut bytes = Writer::new();
+            edit.write(&mut bytes);
+            assert_eq!(bytes.0[0], 9);
+            let decoded = GridEdit::read(&mut Reader::new(&bytes.0));
+            assert_eq!(decoded.is_ok(), valid);
+            if valid {
+                assert_eq!(decoded.unwrap(), edit);
             }
         }
         for (source, at, valid) in [

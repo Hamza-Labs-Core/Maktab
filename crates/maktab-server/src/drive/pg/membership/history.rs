@@ -186,6 +186,33 @@ impl MembershipLedger {
         Self::configured(root, scope, history, Some(writer))?.reopen(head)
     }
 
+    /// Recover after losing the local head or a publication reply. Only a
+    /// fresh, complete answer for the pinned history can supply the digest.
+    /// Verify the whole directory before returning. SQL still needs replay.
+    pub fn recover_with_inventory(
+        root: &Path,
+        scope: DriveScope,
+        history: Uuid,
+        writer: InventoryWriter,
+    ) -> Result<Self, DriveError> {
+        let mut ledger = Self::configured(root, scope, history, Some(writer))?;
+        let _lock = ledger.lock()?;
+        let active = ledger.current()?.ok_or(UNAVAILABLE)?;
+        active.validate().map_err(unavailable)?;
+        if active.history_id != history || active.manifest_sha256 != ledger.head {
+            return Err(UNAVAILABLE);
+        }
+        ledger.head = active
+            .files
+            .last_key_value()
+            .map_or(active.manifest_sha256, |(_, hash)| *hash);
+        ledger.scan_inventory(Some(&active))?;
+        if ledger.current()?.as_ref() != Some(&active) {
+            return Err(UNAVAILABLE);
+        }
+        Ok(ledger)
+    }
+
     fn reopen(mut self, head: [u8; 32]) -> Result<Self, DriveError> {
         self.head = head;
         let _lock = self.lock()?;
