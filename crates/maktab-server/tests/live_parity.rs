@@ -734,47 +734,6 @@ fn namesakes_are_separate(addr: &Server, owner: &mut Client, keys: &RegionalKeyr
     );
     assert_eq!((status, answer), (200, json!({"rev":rev+1})));
     assert_eq!(page().2["nodes"][0]["text"], "canary");
-    // Each session has a name of its own. The one that is named ends, and no other, although both
-    // accounts have the same subject.
-    let session = |actor: u8| {
-        let (status, head, mut io) = talk(addr, actor, "/v1/live", None, "");
-        let name = head
-            .lines()
-            .find_map(|line| line.strip_prefix("live-session: "))
-            .map(str::to_owned);
-        let mut bytes = Vec::new();
-        io.read_to_end(&mut bytes).unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
-        (status, name, body["subject"].clone())
-    };
-    let (one, two) = (session(COMMENTER), session(NAMESAKE));
-    assert_eq!((one.0, two.0), (200, 200));
-    assert_eq!(one.2, two.2);
-    let (stays, goes) = (one.1.unwrap(), two.1.unwrap());
-    assert_ne!(stays, goes);
-    // Nobody gets in with it, and nothing that the database keeps can be read from it.
-    assert_ne!(goes, base64url_encode(&[NAMESAKE; 32]));
-    assert_ne!(goes, base64url_encode(mac.as_bytes()));
-    for (cookie, name, refused) in [
-        (Some(NAMESAKE), None, 400),
-        (Some(NAMESAKE), Some("x"), 400),
-        (None, Some(goes.as_str()), 401),
-        (Some(COMMENTER), Some(goes.as_str()), 412),
-        (Some(NAMESAKE), Some(stays.as_str()), 412),
-    ] {
-        let (status, answer) = sign_out(addr, cookie, name);
-        assert_eq!(status, refused);
-        assert!(!answer.contains("set-cookie"));
-    }
-    assert_eq!((session(COMMENTER).0, session(NAMESAKE).0), (200, 200));
-    // Once or twice: the browser may not have heard the first answer. Its cookie is not touched,
-    // because a newer one may be there when this arrives.
-    for _ in 0..2 {
-        let (status, answer) = sign_out(addr, Some(NAMESAKE), Some(&goes));
-        assert_eq!(status, 204);
-        assert!(!answer.contains("set-cookie"));
-        assert_eq!((session(COMMENTER).0, session(NAMESAKE).0), (200, 401));
-    }
 
     // Who has access, and the end of sharing: for the owner that was meant, or not at all.
     let employee = format!("user{EMPLOYEE}");
@@ -831,6 +790,48 @@ fn namesakes_are_separate(addr: &Server, owner: &mut Client, keys: &RegionalKeyr
             "revoke" => assert_eq!(role(&access()), None),
             _ => assert_ne!(meant(COMMENTER, "room", None, Some(&ours)).0, 200),
         }
+    }
+
+    // Each session has a name of its own. The one that is named ends, and no other, although both
+    // accounts have the same subject.
+    let session = |actor: u8| {
+        let (status, head, mut io) = talk(addr, actor, "/v1/live", None, "");
+        let name = head
+            .lines()
+            .find_map(|line| line.strip_prefix("live-session: "))
+            .map(str::to_owned);
+        let mut bytes = Vec::new();
+        io.read_to_end(&mut bytes).unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        (status, name, body["subject"].clone())
+    };
+    let (one, two) = (session(COMMENTER), session(NAMESAKE));
+    assert_eq!((one.0, two.0), (200, 200));
+    assert_eq!(one.2, two.2);
+    let (stays, goes) = (one.1.unwrap(), two.1.unwrap());
+    assert_ne!(stays, goes);
+    // Nobody gets in with it, and nothing that the database keeps can be read from it.
+    assert_ne!(goes, base64url_encode(&[NAMESAKE; 32]));
+    assert_ne!(goes, base64url_encode(mac.as_bytes()));
+    for (cookie, name, refused) in [
+        (Some(NAMESAKE), None, 400),
+        (Some(NAMESAKE), Some("x"), 400),
+        (None, Some(goes.as_str()), 401),
+        (Some(COMMENTER), Some(goes.as_str()), 412),
+        (Some(NAMESAKE), Some(stays.as_str()), 412),
+    ] {
+        let (status, answer) = sign_out(addr, cookie, name);
+        assert_eq!(status, refused);
+        assert!(!answer.contains("set-cookie"));
+    }
+    assert_eq!((session(COMMENTER).0, session(NAMESAKE).0), (200, 200));
+    // Once or twice: the browser may not have heard the first answer. Its cookie is not touched,
+    // because a newer one may be there when this arrives.
+    for _ in 0..2 {
+        let (status, answer) = sign_out(addr, Some(NAMESAKE), Some(&goes));
+        assert_eq!(status, 204);
+        assert!(!answer.contains("set-cookie"));
+        assert_eq!((session(COMMENTER).0, session(NAMESAKE).0), (200, 401));
     }
 
     owner
