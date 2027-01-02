@@ -447,7 +447,7 @@ function local(db,room,name,key) {
 
 /** Whether a row waits for nothing any more: the room has the edit, and nothing that it is over is open. It
     only stays until the server's copy of the journal has let go of it. */
-export const finished=({op,arrived,over})=>!!op && !!arrived && !!over && !over.length;
+export const finished=({op,arrived,over})=>!!op && arrived===true && Array.isArray(over) && !over.length;
 export const spot=({target,cell})=>JSON.stringify([target,cell]);
 /** Whether nothing of a row is left: it is finished, or its writer has dismissed all of it and it writes
     nothing else. `gone` has the cells that were dismissed. What puts right an edit that was on its way
@@ -455,7 +455,7 @@ export const spot=({target,cell})=>JSON.stringify([target,cell]);
 export function spent(value) {
   const {op,over,gone,mends}=value;
   if(finished(value)) return true;
-  if(!op || over?.length || !gone || mends) return false;
+  if(!op || over?.length || !gone || mends || !isBytes(op.intent)) return false;
   const all=JSON.parse(new TextDecoder().decode(op.intent));
   return (all.intents??[all]).every(({kind,id,key})=>kind==="set_attr" && gone.includes(spot({target:id,cell:key})));
 }
@@ -463,23 +463,34 @@ export function spent(value) {
 const identity=({op,note})=>op?op.op_id??op.peer+":"+op.counter:note?.id;
 const isBytes=value=>value instanceof Uint8Array;
 const isText=value=>typeof value==="string" && !!value.trim();
-/** Whether a comment, a reply or a decision says all that the room needs of it. Where a comment is has had more than one
-    form, and only the room can tell whether that place is still there. */
-function says({kind,text,thread,resolved,anchor,suggestion}) {
-  if(kind==="comment") return isText(text) && (anchor===undefined || !!anchor && typeof anchor==="object") && (suggestion===undefined || typeof suggestion==="string");
-  return isText(thread) && (kind==="reply"?isText(text):kind==="resolve" && typeof resolved==="boolean");
+const isMaybe=(value,is)=>value===undefined || is(value);
+const isFlag=value=>isMaybe(value,one=>typeof one==="boolean");
+const isList=(value,is)=>isMaybe(value,all=>Array.isArray(all) && all.every(is));
+const isCount=value=>Number.isSafeInteger(value) && value>=0;
+/** Whether a comment, a reply or a decision says all that the room needs of it. The place of a comment has had more than
+    one form: the version in which somebody saw it, a cell, or the characters at its ends. All of them name the part of
+    the document that it is in, and without that the room takes none. Whether it is still there only the room can tell. */
+function says({kind,text,thread,resolved,accepted,anchor,suggestion}) {
+  if(kind==="comment") return isText(text) && !!anchor && typeof anchor==="object" && isText(anchor.target) &&
+    [anchor.start,anchor.end,anchor.cell].every(at=>isMaybe(at,isCount)) && isMaybe(anchor.rev,Number.isSafeInteger) &&
+    isMaybe(suggestion,one=>typeof one==="string");
+  return isText(thread) && (kind==="reply"?isText(text):kind==="resolve" && typeof resolved==="boolean" && isFlag(accepted));
 }
+/** Whether what is known of a row by now has the form that a tab gives it. What to do with the row goes by this, so if it
+    has another one nobody knows whether something is left to do. */
+const isKnown=({arrived,over,gone,was,mends})=>isFlag(arrived) && isList(gone,isText) && isList(was,isText) && isList(mends,Array.isArray) &&
+  isList(over,one=>!!one && [one.id,one.target,one.cell].every(isText) && isMaybe(one.again,isText) && isList(one.over,isText));
 /** Whether a row of the server's copy is one that a tab has written, so that nothing in it is passed over without
     a word. What the room has already is not sent again, and needs no more than its number. */
 function legible(value) {
   const {op,note,arrived}=value??{}, id=value && identity(value);
-  if(typeof id!=="string" || !id) return false;
+  if(typeof id!=="string" || !id || !isKnown(value)) return false;
   if(!op) return note.id===id && says(note);
-  return /^\d+$/.test(op.peer) && Number.isSafeInteger(op.counter) && op.counter>=0 &&
-    (!!arrived || [op.update,op.intent,op.base?.vector].every(part=>isBytes(part) && part.length>0));
+  return /^\d+$/.test(op.peer) && isCount(op.counter) &&
+    (arrived===true || [op.update,op.intent,op.base?.vector].every(part=>isBytes(part) && part.length>0));
 }
 /** Whether only the number is left of an edit, which the room has. */
-const bare=({op,arrived})=>!!op && !!arrived && !isBytes(op.update);
+const bare=({op,arrived})=>!!op && arrived===true && !isBytes(op.update);
 function alike(a,b) {
   if(isBytes(a) || isBytes(b)) return isBytes(a) && isBytes(b) && a.length===b.length && a.every((byte,i)=>byte===b[i]);
   if(!a || !b || typeof a!=="object" || typeof b!=="object") return a===b;
@@ -487,8 +498,17 @@ function alike(a,b) {
 }
 /** Whether two rows with one number are the same work, whatever else is known of it by now. */
 const agree=(a,b)=>bare(a) || bare(b) || (a.op && b.op?alike(a.op.update,b.op.update):!a.op && !b.op && alike(a.note,b.note));
+/** Whether `one` also has all that is still open of `value`, and all that was dismissed of it. */
+const minds=(one,value)=>["over","gone"].every(part=>(value[part]??[]).every(left=>one[part]?.some(its=>alike(its,left))));
 /** Whether nothing of `value` is lost if only `one` stays, which has the same number. */
-const covers=(one,value)=>bare(value) || !bare(one) && agree(one,value);
+const covers=(one,value)=>bare(value)?minds(one,value):!bare(one) && agree(one,value);
+/** The work of one edit, and what another row that has only its number knows of it. That the room has it is only what that
+    row says. Without that it is sent once more, and the room knows it by its number. */
+function complete({arrived:_,...number},whole) {
+  const gone=[...new Set([...number.gone??[],...whole.gone??[]])], open=[...whole.over??[]];
+  for(const one of number.over??[]) if(!open.some(its=>alike(its,one))) open.push(one);
+  return {...number,...whole,...(number.over || whole.over) && {over:open.filter(one=>!gone.includes(spot(one)))},...gone.length && {gone}};
+}
 /** These rows by their number, each once. Of two the one that has the work stays. If they say different things
     nobody knows which one counts, so the copy that they are from cannot be read. */
 function once(values) {
@@ -496,7 +516,8 @@ function once(values) {
   for(const value of values) {
     const id=identity(value), before=found.get(id);
     if(before && !(bare(before)!==bare(value) || alike(before,value))) throw Error("unread");
-    if(!before || bare(before)) found.set(id,value);
+    if(!before) found.set(id,value);
+    else if(bare(before)!==bare(value)) found.set(id,bare(before)?complete(before,value):complete(value,before));
   }
   return found;
 }
@@ -835,10 +856,11 @@ async function checkpoints(store,path,generation,name,actor,bound) {
     return next;
   };
   // `restored` once everything of the server's copy is here as well. Until then nothing goes over it: it may
-  // have something that this device has lost. `dealt` are the edits that this tab took out meanwhile, and `known` tells
-  // what the room has and nobody has to do anything about: another tab may have taken that out.
+  // have something that this device has lost. `dealt` are the edits that this tab took out meanwhile, and the comments
+  // with what they say: other words under the same number are not dealt with. `known` tells what the room has and nobody
+  // has to do anything about: another tab may have taken that out.
   let uploaded=false, restored=null, reading=0, known=()=>false;
-  const dealt=new Set();
+  const dealt=new Map(), dealtWith=(id,{note})=>dealt.has(id) && (!note || alike(dealt.get(id),note));
   /** That this tab has read the copy says nothing any more once another one could not. So `restored` has the mark that
       all tabs share, as it was before this one began to read. Whoever fails changes that, and then each tab reads
       anew before it writes. It also does if the device has lost the mark, for then it can have lost more. */
@@ -888,7 +910,8 @@ async function checkpoints(store,path,generation,name,actor,bound) {
       before=await store.stamp();
       const rows=await store.list();
       over=rows.filter(({value})=>finished(value));
-      items=rows.filter(({value})=>!finished(value) && !removed.has(identity(value))).map(row=>row.value);
+      // What nobody could read there stays here alone. It would keep all the others from being read as well.
+      items=rows.filter(({value})=>!finished(value) && !removed.has(identity(value)) && legible(value)).map(row=>row.value);
       row=items.length?await store.encrypt(items,"queue",queue):null;
       // Without locks another tab may have failed to read the copy meanwhile.
     } while(await store.mark()!==restored);
@@ -954,24 +977,36 @@ async function checkpoints(store,path,generation,name,actor,bound) {
     // That goes by what a copy says and not only by the number, so nothing goes that the copy does not have.
     const aside=branches.flatMap(b=>b.entries), here=new Map();
     for(const {key,value} of await store.list()) {
-      const id=identity(value);
-      if([...aside.filter(one=>identity(one)===id),...here.has(id)?[here.get(id)]:[]].some(one=>covers(one,value))) await store.remove(key);
-      else here.set(id,value);
+      const id=identity(value), before=here.get(id);
+      if([...aside.filter(one=>identity(one)===id),...before?[before.value]:[]].some(one=>covers(one,value))) { await store.remove(key); continue; }
+      if(before && bare(before.value) && covers(value,before.value)) await store.remove(before.key);
+      here.set(id,{key,value});
     }
     if(uploaded) {
-      const back=new Map();
+      const back=new Map(), whole=[];
       // It has the name of this device. If it is anything else than its rows, nobody knows what was in it.
       const there=await read(queue);
       if(!Array.isArray(there) || !there.every(value=>legible(value) && value.actor===actor)) throw Error("unread");
       for(const [id,value] of once(there)) {
         past.add(id);
-        if(dealt.has(id) || gone.has(id) || finished(value) || known(value)) continue;
+        if(dealtWith(id,value) || gone.has(id) || finished(value) || known(value)) continue;
         const mine=here.get(id);
         // What this device has says more of it by now. But if that is other work, neither may go over the other.
-        if(mine) { if(!agree(mine,value)) throw Error("unread"); continue; }
+        if(mine) {
+          if(!agree(mine.value,value)) throw Error("unread");
+          // This device has only the number of it. The next upload would leave nothing else on the server either.
+          if(bare(mine.value) && !bare(value) && !finished(mine.value)) whole.push([mine.key,now=>bare(now)?complete(now,value):now]);
+          // The other way around that number can still say what was dismissed of it.
+          else if(!bare(mine.value) && bare(value) && !minds(mine.value,{gone:value.gone})) {
+            const {over:_,...number}=value;
+            whole.push([mine.key,now=>bare(now)?now:complete(number,now)]);
+          }
+          continue;
+        }
         if(!aside.some(one=>identity(one)===id && covers(one,value))) back.set(id,value);
       }
-      if(early && back.size) return false;
+      if(early && back.size+whole.length) return false;
+      for(const [key,turn] of whole) await store.update(key,turn);
       await store.revive([...back.values()]);
       schedule();
     }
@@ -1000,7 +1035,7 @@ async function checkpoints(store,path,generation,name,actor,bound) {
     async add(value){ const id=await store.add(value); schedule(); return id; },
     async remove(id,value) {
       await store.remove(id,value?.over || value?.gone?[decided(value)]:[]);
-      if(value) dealt.add(identity(value));
+      if(value) dealt.set(identity(value),value.note);
       schedule();
     },
     /** Takes out what must not come back. The server's copy goes first: a visit before the next upload, or
@@ -1021,7 +1056,7 @@ async function checkpoints(store,path,generation,name,actor,bound) {
         ids=changes.map(({id})=>id).filter(Boolean);
         return changes;
       });
-      for(const id of ids) dealt.add(id);
+      for(const id of ids) dealt.set(id);
       schedule();
       return added;
     },

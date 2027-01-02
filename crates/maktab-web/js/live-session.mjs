@@ -733,8 +733,7 @@ export class Session {
   /** A comment whose answer was lost may be in the room all the same. Then nobody is asked. */
   recognize() {
     if(!this.withheld.length) return;
-    const here=new Set(this.threads.flatMap(({id,replies})=>[id,...replies.map(reply=>reply.id)]));
-    for(const {note} of [...this.withheld]) if(here.has(note.id)) void this.confirm(note.id);
+    for(const {note} of [...this.withheld]) if(note.kind!=="resolve" && this.holds(note)) void this.confirm(note.id);
   }
   /** What whoever is here may send on their word. Where nobody can tell whose work it is, only what
       was written on this very connection: with another one somebody else may have come. */
@@ -959,9 +958,31 @@ export class Session {
   there({peer,counter}){ return within(this.had,[peer,counter]); }
   /** Whether nothing of a row of the journal is left to do: the room has the comment, or the edit, and nothing of that
       is open. */
-  done({op,note,over,gone}) {
-    if(note) return this.threads.some(({id,replies})=>id===note.id || replies.some(reply=>reply.id===note.id));
-    return !!op && !over?.length && !gone?.length && this.there(op);
+  done({op,note,over,gone,mends}) {
+    try { return note?!!this.holds(note):!!op && !over?.length && !gone?.length && this.there(op) && (!mends || !!op.update && this.proven(op)); }
+    catch { return false; }
+  }
+  /** Whether the room has just what this says, and not only its number. False if it has something else under that number,
+      and nothing if it does not have that at all. A thread does not say which decision has settled it, so a decision
+      counts as done if the thread is as it wants it. */
+  holds({id,kind,text,suggestion,anchor,thread,resolved,accepted}) {
+    const {threads}=this;
+    if(kind==="resolve") {
+      const about=threads.find(one=>one.id===thread);
+      return about && !!about.resolved===resolved && !!about.accepted===!!accepted;
+    }
+    const own=threads.find(one=>one.id===id);
+    if(own) return kind==="comment" && own.text===text && (own.suggestion??undefined)===suggestion && this.placed(anchor,own);
+    const under=threads.find(({replies})=>replies.some(reply=>reply.id===id));
+    return under && kind==="reply" && under.id===thread && under.replies.some(reply=>reply.id===id && reply.text===text);
+  }
+  /** Whether a thread is where this anchor leads to by now. The place that somebody saw in an older version has moved
+      with the words, and then only the part of the document that it is in can be compared. */
+  placed(anchor,{anchor:its,beside}) {
+    if(!anchor || !its || its.target!==anchor.target) return false;
+    if(!beside && (!this.model || "rev" in anchor)) return true;
+    const {start,end}=beside?anchor:this.model.locate(anchor);
+    return its.start===start && its.end===end;
   }
   /** Whether what the document has under the number of this edit is this edit. Another device could have taken the
       same one for something else: see `renumber`. */
@@ -1682,7 +1703,7 @@ export class Session {
     let status=0;
     try { status=(await this.request(this.path+"comments",item.note,undefined,this.bound)).status; } catch {}
     const queued=this.outbox.includes(item) || this.withheld.includes(item);
-    if(status===200 && !queued) return this.emit({kind:"written",id:item.note.id});
+    if(status===200 && !queued) return this.clashes(item)?undefined:this.emit({kind:"written",id:item.note.id});
     // A refusal over an earlier connection says nothing about who is here now. That one goes by the
     // rules for what was queued before it, and the room is asked again who this is.
     if(status!==200 && (!queued || link!==this.link || !this.synced && !this.frozen)) return;
@@ -1699,6 +1720,10 @@ export class Session {
       return;
     }
     await this.confirm(item.note.id);
+  }
+  /** Whether the room has other words under the number of this comment. It says yes to that number, whatever comes with it. */
+  clashes({note}) {
+    try { return !!note && note.kind!=="resolve" && this.holds(note)===false; } catch { return false; }
   }
   /** An edit may be `over` something that this person did not see when they wrote: the undoing of a
       formula, which they had asked for. It names it with the cell and what they wrote. If the room
@@ -1892,6 +1917,17 @@ export class Session {
       return this.overdue();
     }
     const [item]=list.splice(list.findIndex(is),1);
+    if(this.clashes(item)) {
+      // These words are nowhere else, and the room does not take them under this number. So they wait here for their
+      // writer, who can save or discard them.
+      Object.assign(item,{sent:false,unsure:true});
+      this.marks.set(item,this.mark(item));
+      this.waited.add(item);
+      this.withheld.push(item);
+      this.emit({kind:"withheld",count:this.withheld.length});
+      this.flush();
+      return this.tell();
+    }
     if(item.op) this.heed(item.op.update);
     if(list===this.withheld) this.emit({kind:"withheld",count:list.length});
     // Something of it may have been dismissed in another tab while it was on its way.
