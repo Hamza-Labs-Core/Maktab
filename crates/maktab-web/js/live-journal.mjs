@@ -1,6 +1,6 @@
 // IndexedDB holds a non-exportable device key. The other input to the document
 // key is available only to the current writer, for the lifetime of their grant.
-const encoder=new TextEncoder(), DAYS=30*864e5, GONE="gone:";
+const encoder=new TextEncoder(), DAYS=30*864e5, GONE="gone:", OPEN="open", OPENING=30000;
 const done=request=>new Promise((ok,fail)=>{ request.onsuccess=()=>ok(request.result); request.onerror=()=>fail(request.error); });
 const kept=transaction=>new Promise((ok,fail)=>{ transaction.oncomplete=()=>ok(); transaction.onabort=transaction.onerror=()=>fail(transaction.error); });
 const digest=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
@@ -27,6 +27,48 @@ async function device(db) {
   return request.result??candidate;
 }
 
+// Who opens a document says so to the other tabs of this browser, in the database: nothing else is there in
+// every browser, and the step that deletes can read it at that very moment.
+const waiting=async room=>"opening-"+await digest(encoder.encode(room));
+const soon=until=>until>Date.now() && until<=Date.now()+OPENING;
+/** Before the server is asked for the right to a journal. Until `enter` or `leave` no other tab deletes one of
+    this document: the answer may be on its way. `enter` notes the visit in the journal itself. It gives false
+    if this took so long that the others did not wait any more. Then the answer has to be asked for again. */
+async function arriving(room) {
+  const visit=crypto.randomUUID(), branchId=OPEN+":"+visit, name=await waiting(room);
+  const write=async fn=>{
+    const db=await database();
+    try { const tx=db.transaction("meta","readwrite"); fn(tx.objectStore("meta")); await kept(tx); } finally { db.close(); }
+  };
+  let noted=false, over=false;
+  try {
+    await write(store=>{
+      // What a tab has left that was closed in between.
+      store.index("name").openCursor(name).onsuccess=({target:{result:cursor}})=>{ if(cursor){ if(!soon(cursor.value.until)) cursor.delete(); cursor.continue(); } };
+      store.put({name,branchId,until:Date.now()+OPENING});
+    });
+    noted=true;
+  } catch { console.debug("live.journal.visit"); }
+  return {
+    async enter(journal) {
+      let intime=true;
+      try {
+        await write(store=>{
+          const mine=store.get([name,branchId]);
+          mine.onsuccess=()=>{
+            if(noted && !soon(mine.result?.until)) { intime=false; return; }
+            store.put({name:journal,branchId:OPEN,visit});
+            store.delete([name,branchId]);
+          };
+        });
+        over=intime;
+      } catch { console.debug("live.journal.visit"); }
+      return intime;
+    },
+    async leave(){ if(noted && !over) await write(store=>store.delete([name,branchId])).catch(()=>{}); },
+  };
+}
+
 // A tab can count or purge its own rows after a refused room request. This
 // opaque index name is not sufficient to decrypt them.
 export async function previous(room) {
@@ -46,6 +88,38 @@ function local(db,room,name,key) {
   const stores=["edits","branches","meta"];
   // Invalidate seals still encrypting when access ends, before they can open a transaction.
   let generation=0;
+  // What this tab itself has written. Each time that a row is written it gets another number.
+  const wrote=new Set(), put=row=>{ wrote.add(row.iv.join()); return row; };
+  /** What a journal is at this moment: who has opened it last, and all work in it. A finished row is none. */
+  const sight=(tx,tag)=>{
+    const at=store=>tx.objectStore(store).index("name"), rows=[at("edits").getAll(name),at("branches").getAll(name)];
+    const mark=tx.objectStore("meta").get([name,OPEN]), last=at("meta").getAll(tag);
+    // They are answered in their order, so with `last` all are there.
+    return {last,read:()=>({visit:mark.result?.visit,opening:last.result.some(({until})=>soon(until)),
+      rows:new Set(rows.flatMap(({result})=>result).filter(({idle})=>!idle).map(({iv})=>iv.join()))})};
+  };
+  /** Takes everything out. With `seen`, which `observe` has given, only if it is still that: no tab has opened it
+      since or is about to, and there is nothing but what was there then or this tab has written. That is looked
+      at in the very step that deletes, so nothing can come in between, with or without locks. Otherwise all
+      of it stays as it is, and `stays` says so. */
+  async function empty({activeOnly=false,seen}={}) {
+    const tag=seen && await waiting(room);
+    generation++;
+    const scope=activeOnly?["edits"]:stores, tx=db.transaction(seen?stores:scope,"readwrite"), at=store=>tx.objectStore(store).index("name");
+    const found=scope.filter(store=>store!=="meta").map(store=>at(store).getAll(name));
+    const go=()=>{ for(const store of scope) at(store).openCursor(name).onsuccess=({target:{result:cursor}})=>{ if(cursor){ cursor.delete(); cursor.continue(); } }; };
+    let stays=false;
+    if(seen) {
+      const now=sight(tx,tag);
+      now.last.onsuccess=()=>{
+        const {visit,opening,rows}=now.read();
+        stays=opening || visit!==undefined && visit!==seen.visit || [...rows].some(iv=>!seen.rows.has(iv) && !wrote.has(iv));
+        if(!stays) go();
+      };
+    } else go();
+    await kept(tx);
+    return {stays,found};
+  }
   // Bytes stay bytes: JSON would make them four times as long.
   const pack=value=>{
     const parts=[], head=JSON.stringify(value,(_,v)=>v instanceof Uint8Array?{$:parts.push(v)-1,n:v.length}:v), text=encoder.encode(head);
@@ -99,7 +173,7 @@ function local(db,room,name,key) {
       return Promise.all(values.map(async(row,i)=>({key:keys[i],value:await decrypt(row,"edit")})));
     },
     async add(value) {
-      const row=await encrypt(value,"edit"), store=edits("readwrite");
+      const row=put(await encrypt(value,"edit")), store=edits("readwrite");
       const [at]=await Promise.all([done(store.add(row)),kept(store.transaction)]);
       return at;
     },
@@ -113,7 +187,7 @@ function local(db,room,name,key) {
     async erase(at){ await this.remove(at); },
     /** Another tab may have sent or removed it by now. Then it does not come back. */
     async change(at,value) {
-      const row=await encrypt(value,"edit"), store=edits("readwrite"), request=store.get(at);
+      const row=put(await encrypt(value,"edit")), store=edits("readwrite"), request=store.get(at);
       request.onsuccess=()=>{ if(request.result) store.put(row,at); };
       await kept(store.transaction);
     },
@@ -124,7 +198,7 @@ function local(db,room,name,key) {
       for(;;) {
         const row=await done(edits("readonly").get(at));
         if(!row) return;
-        const next=turn(await decrypt(row,"edit")), made=await encrypt(next,"edit");
+        const next=turn(await decrypt(row,"edit")), made=put(await encrypt(next,"edit"));
         const store=edits("readwrite"), request=store.get(at);
         let same=false;
         request.onsuccess=()=>{
@@ -148,7 +222,7 @@ function local(db,room,name,key) {
         const notes=new Map(marks.filter(({gone})=>gone).map(({name:_,branchId,gone:__,...note})=>[branchId.slice(GONE.length),note]));
         const changes=await turn(rows,notes);
         if(!changes.length) return;
-        const made=await Promise.all(changes.map(async change=>({...change,row:change.value && await encrypt(change.value,"edit")})));
+        const made=await Promise.all(changes.map(async change=>({...change,row:change.value && put(await encrypt(change.value,"edit"))})));
         const write=db.transaction(["edits","meta"],"readwrite"), store=write.objectStore("edits");
         const ids=store.index("name").getAllKeys(name), now=store.index("name").getAll(name);
         let same=false;
@@ -170,7 +244,7 @@ function local(db,room,name,key) {
         as a whole or not at all: an edit must not be here without the one that it was written on top of. */
     async revive(values) {
       if(!values.length) return;
-      const rows=await Promise.all(values.map(value=>encrypt(value,"edit"))), tx=db.transaction(["edits","meta"],"readwrite");
+      const rows=await Promise.all(values.map(async value=>put(await encrypt(value,"edit")))), tx=db.transaction(["edits","meta"],"readwrite");
       const notes=values.map(value=>tx.objectStore("meta").get([name,GONE+identity(value)]));
       // They are answered in their order, so with the last one all are there.
       notes.at(-1).onsuccess=()=>{ for(const [i,row] of rows.entries()) if(!notes[i].result) tx.objectStore("edits").add(row); };
@@ -193,7 +267,7 @@ function local(db,room,name,key) {
     },
     async sealBranch(branch,restoring=false) {
       const {branchId,entries,createdAt}=branch, turn=generation;
-      const row=await encrypt(branch,"branch",branchId);
+      const row=put(await encrypt(branch,"branch",branchId));
       if(turn!==generation) return;
       // No async work between opening the transaction and queuing all its requests.
       const tx=db.transaction(stores,"readwrite");
@@ -220,22 +294,21 @@ function local(db,room,name,key) {
       bury(tx,gone);
       await kept(tx);
     },
-    async clear({activeOnly=false}={}) {
-      generation++;
-      const scope=activeOnly?["edits"]:stores, tx=db.transaction(scope,"readwrite");
-      for(const store of scope) {
-        const index=tx.objectStore(store).index("name");
-        index.openCursor(name).onsuccess=({target:{result:cursor}})=>{ if(cursor){ cursor.delete(); cursor.continue(); } };
-      }
+    /** What is here before the server is asked whether it may go: see `empty`. */
+    async observe() {
+      const tag=await waiting(room), tx=db.transaction(stores), now=sight(tx,tag);
       await kept(tx);
+      return now.read();
     },
-    /** The same, and gives what was there, also from other tabs. Nothing can come in between. */
-    async drain({activeOnly=false}={}) {
-      generation++;
-      const scope=activeOnly?["edits"]:stores, tx=db.transaction(scope,"readwrite"), at=store=>tx.objectStore(store).index("name");
-      const found=scope.filter(store=>store!=="meta").map(store=>at(store).getAll(name));
-      for(const store of scope) at(store).openCursor(name).onsuccess=({target:{result:cursor}})=>{ if(cursor){ cursor.delete(); cursor.continue(); } };
-      await kept(tx);
+    /** `pending` if there was work in it. */
+    async clear(options) {
+      const {stays,found}=await empty(options);
+      return {stays,pending:found.some(({result},i)=>result.some(({idle})=>i>0 || !idle))};
+    },
+    /** The same, and gives what was there, also from other tabs. Nothing if it stays. */
+    async drain(options) {
+      const {stays,found}=await empty(options);
+      if(stays) return null;
       const read=(rows,kind)=>Promise.all((rows?.result??[]).map(row=>decrypt(row,kind).catch(()=>null)));
       const [active,sealed]=[await read(found[0],"edit"),await read(found[1],"branch")];
       return [...active,...sealed.flatMap(branch=>branch?.entries??[])].filter(Boolean);
@@ -287,14 +360,24 @@ export function noted(room) {
   const at=opens;
   try { return {at,entries:entriesOf(indexed(room))}; } catch { return {at,entries:[]}; }
 }
+/** What the journals of these entries are before the server is asked about them, by their names. */
+async function observed(room,entries) {
+  const seen=new Map();
+  if(entries.length) try {
+    const db=await database();
+    try { for(const {name} of entries) seen.set(name,await local(db,room,name).observe()); } finally { db.close(); }
+  } catch { console.debug("live.journal.stale"); }
+  return seen;
+}
 /** Deletes what `old` rights have left on this device. Nobody can open it any more: the server gives
     the other half of a key only for the grant that holds. True if there was something. What cannot be
     deleted now keeps its entry, for the next time. So does what was opened again after `at`, which is
-    when these were read: the same grant can hold again. */
-async function clearAfter(room,old,at) {
+    when these were read: the same grant can hold again. Another tab can do that as well, until the very
+    moment that it is deleted, so only what is still as it was `seen` goes: see `empty`. */
+async function clearAfter(room,old,at,seen) {
   let found=false;
   const again=name=>opened.get(name)>at;
-  old=old.filter(({name})=>!again(name));
+  old=old.filter(({name})=>seen.has(name) && !again(name));
   if(!old.length) return found;
   const gone=new Set();
   try {
@@ -302,9 +385,8 @@ async function clearAfter(room,old,at) {
     try {
       for(const {name} of old) {
         const store=local(db,room,name);
-        const pending=await store.hasPending();
-        if(again(name)) continue;
-        await store.clear();
+        const {stays,pending}=await store.clear({seen:seen.get(name)});
+        if(stays) { console.debug("live.journal.reopened"); continue; }
         if(pending) found=true;
         gone.add(name);
       }
@@ -323,8 +405,9 @@ async function clearAfter(room,old,at) {
     be from a grant that is newer than the answer. Otherwise everything stays. */
 export async function clearEnded(room,bound,ended) {
   const {at,entries}=noted(room), old=pointers({older:entries}).filter(({actor})=>!!bound && actor===bound);
-  if(!old.length || !await ended().catch(()=>false)) return false;
-  return clearAfter(room,old,at);
+  if(!old.length) return false;
+  const seen=await observed(room,old);
+  return await ended().catch(()=>false) && clearAfter(room,old,at,seen);
 }
 /** The same when the room has refused this very account by its name: then all its grants have ended, also
     those from before somebody else used this tab. `actor` is who the refusal names. `seen` is what was
@@ -333,8 +416,9 @@ export async function clearEnded(room,bound,ended) {
     the room anew, and is true only if it refuses the same account again. */
 export async function clearRevoked(room,actor,{at,entries},still) {
   const old=entries.filter(one=>!!actor && one.actor===actor && !(opened.get(one.name)>at));
-  if(!old.length || !await still().catch(()=>false)) return false;
-  return clearAfter(room,old,at);
+  if(!old.length) return false;
+  const seen=await observed(room,old);
+  return await still().catch(()=>false) && clearAfter(room,old,at,seen);
 }
 
 // What only this page has, for each writer of each document: comments of people who may not edit,
@@ -426,13 +510,16 @@ async function together(store,hold) {
       for(const {key} of entries) hold.pending.delete(key);
     },
     async clear(options) {
-      hold.pending.clear();
-      await store.clear(options);
+      const done=await store.clear(options);
+      if(!done.stays) hold.pending.clear();
+      return done;
     },
     async drain(options) {
+      const there=await store.drain(options);
+      if(!there) return null;
       const here=[...hold.pending.values()];
       hold.pending.clear();
-      return [...await store.drain(options),...here];
+      return [...there,...here];
     },
   };
 }
@@ -480,10 +567,18 @@ export async function provision(room,info,current) {
   // Read before the server is asked. If its answer has another number, the grant of these has ended.
   // The name of the rows alone says nothing: it is also another one on another device.
   const {at,entries}=noted(room), before=pointers({older:entries}).filter(one=>!!bound && one.actor===bound);
+  const seen=await observed(room,current?.generation?[]:before), visit=await arriving(room);
+  try { return await opening(room,info,current,{at,before,seen,visit}) ?? await provision(room,info,current); }
+  finally { await visit.leave(); }
+}
+/** Nothing if it has to be asked for again. */
+async function opening(room,info,current,{at,before,seen,visit}) {
+  const {actor}=info, bound=info.bound||undefined;
   const path="/v1/live/"+room+"/recovery", envelope=await envelopeOf(room,actor,bound);
   const {generation,material}=envelope;
   if(current?.generation) {
     if(current.generation!==generation) throw Error("403");
+    if(!await visit.enter(current.name)) return;
     current.schedule();
     return current;
   }
@@ -492,6 +587,7 @@ export async function provision(room,info,current) {
   const key=await crypto.subtle.deriveKey({name:"HKDF",hash:"SHA-256",salt:encoder.encode(material),info:label},
     root.key,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
   const name=await digest(label), store=local(db,room,name,key);
+  if(!await visit.enter(name)) { db.close(); return; }
   opened.set(name,++opens);
   // Those rows know their writer only by a name. Unless the server says that nobody else has it,
   // they stay where they are.
@@ -503,7 +599,7 @@ export async function provision(room,info,current) {
   } catch { /* Optional sign-in hint only. */ }
   const made=await together(await checkpoints(store,path,generation,name,actor,bound),held(room,info,{page:current?.page,generation}));
   // Nothing of it goes into this grant. Whoever opens the document has to hear of it.
-  made.stale=await clearAfter(room,before.filter(one=>one.generation!==generation),at);
+  made.stale=await clearAfter(room,before.filter(one=>one.generation!==generation),at,seen);
   return made;
 }
 
@@ -586,6 +682,8 @@ async function checkpoints(store,path,generation,name,actor,bound) {
     },350);
   }
 
+  // Nothing of it may come back while it goes. If it stays, its copy on the server does as well.
+  const halt=()=>{ stopped=true; clearTimeout(timer); timer=null; }, goOn=()=>{ stopped=false; schedule(); };
   async function restore() {
     const branches=await store.listBranches();
     const localIds=new Set(branches.map(b=>b.branchId));
@@ -682,14 +780,16 @@ async function checkpoints(store,path,generation,name,actor,bound) {
       });
     },
     async clear(options) {
-      stopped=true;
-      clearTimeout(timer);
-      await store.clear(options);
+      halt();
+      const done=await store.clear(options);
+      if(done.stays) goOn();
+      return done;
     },
     async drain(options) {
-      stopped=true;
-      clearTimeout(timer);
-      return store.drain(options);
+      halt();
+      const rows=await store.drain(options);
+      if(!rows) goOn();
+      return rows;
     },
   };
 }

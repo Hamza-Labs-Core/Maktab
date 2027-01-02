@@ -1402,6 +1402,8 @@ export function mount({loro,wasm,recovery},launch) {
         reduced:!lost?["You can no longer edit this document.","لم يعد بإمكانك تعديل هذا المستند."]:
           open?["You can no longer edit this document. Edits that were not sent or may not have been applied are deleted. Deleted now: "+lost+".","لم يعد بإمكانك تعديل هذا المستند. حُذفت التعديلات التي لم تُرسل أو ربما لم تُطبَّق. المحذوف الآن: "+lost+"."]:
           ["You can no longer edit this document. Edits that were not sent are deleted. Deleted now: "+lost+".","لم يعد بإمكانك تعديل هذا المستند. حُذفت التعديلات التي لم تُرسل. المحذوف الآن: "+lost+"."],
+        elsewhere:["Access ended for this tab. Another tab has opened or changed the document meanwhile, so nothing was deleted on this device.",
+          "انتهت الصلاحية في علامة التبويب هذه. فتحت علامة تبويب أخرى المستند أو غيّرته في هذه الأثناء، لذا لم يُحذف شيء من هذا الجهاز."],
         out:["You are signed out.","سُجّل خروجك."],
         other:["Another account is signed in now.","سُجّل الدخول الآن بحساب آخر."],
         unproven:["It cannot be confirmed that the account that is signed in now opened this document. Nothing was sent or deleted.",

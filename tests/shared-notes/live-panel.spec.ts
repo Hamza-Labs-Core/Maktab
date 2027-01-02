@@ -3878,7 +3878,8 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
 
     await draft(copy);
     const before=await counts();
-    assert.ok(sealed?before[1]===1 && before[2]===1:before[0]>0);
+    // Of a sealed branch there is also when to look at it again, and of each journal who has opened it last.
+    assert.ok(sealed?before[1]===1 && before[2]===2:before[0]>0 && before[2]===1);
     await deny(401);
     assert.match(await alert.innerText(),/Sign in to recover your edits/);
     assert.deepEqual(await counts(),before);
@@ -6136,6 +6137,126 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await writer.reload();
     await t.waitFor(()=>assert.equal(server.stored(id).get(target).attrs["c:1:1"],"later"),{timeout:20000});
     if(before) await refusal(writer,ar).box.getByText("=7+9",{exact:true}).waitFor();
+    await well(writer);
+  });
+
+  // The room has confirmed that the right is gone, and only then is it back. What is deleted after that answer is
+  // what was there before it was asked for, and nothing if another tab has come in between.
+  for(const [lang,locks] of [["en",true],["ar",false]] as const) for(const how of ["nobody","asks","opens","writes"]) await t.test("what an ended right has left goes only as it was when the room was asked, and "+how+" in another tab, "+(locks?"with":"without")+" locks, in "+lang,{timeout:90000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store}=server.rooms.get(id);
+    await first.close();
+    server.grant(id,"dave","editor");
+    const page=await person("dave",lang,"jadawel","#live/"+id), target=server.stored(id).list().find((n:any)=>n.kind==="sheet").id;
+    await saved(page);
+    await plant(page,id,target,[{cell:"c:6:8",value:"=7+9",refused:"changed"}]);
+    if(!locks) await page.context().addInitScript(()=>{ Object.defineProperty(Navigator.prototype,"locks",{configurable:true,value:undefined}); });
+    await page.addInitScript(()=>{ AbortSignal.timeout=()=>new AbortController().signal; });
+    const sure=Promise.withResolvers<void>(), gate=Promise.withResolvers<void>();
+    let asked=0;
+    await page.route("**/room",async route=>{
+      if(route.request().method()!=="GET" || ++asked!==2) return route.fallback();
+      const answer=await route.fetch();
+      assert.equal(answer.status(),403);
+      sure.resolve();
+      await gate.promise;
+      await route.fulfill({response:answer});
+    });
+    delete store.row.policy.grants.dave;
+    await page.goto(server.origin+"/"+lang+"/jadawel?1#live/"+id);
+    await sure.promise;
+    assert.equal((await kept(page)).length,1);
+
+    // The same grant holds again, with the same key.
+    server.grant(id,"dave","editor");
+    const writer=await page.context().newPage(), {box}=refusal(writer,ar), cell=writer.locator('[data-cell="1,1"]');
+    writer.setDefaultTimeout(15000);
+    const keyed=Promise.withResolvers<void>(), key=Promise.withResolvers<void>();
+    if(how!=="nobody") {
+      // The server has given the right to the journal, and the tab has not heard of it yet.
+      if(how==="asks") await writer.route("**/recovery/key",async route=>{
+        const answer=await route.fetch();
+        assert.ok(answer.ok());
+        keyed.resolve();
+        await key.promise;
+        await route.fulfill({response:answer});
+      },{times:1});
+      await writer.goto(server.origin+"/"+lang+"/jadawel#live/"+id);
+      if(how==="asks") await keyed.promise; else await box.getByText("=7+9",{exact:true}).waitFor();
+      assert.equal(await writer.evaluate(()=>!!navigator.locks),locks);
+    }
+    if(how==="writes") {
+      // It is only on the device.
+      await writer.evaluate(()=>{ WebSocket.prototype.send=()=>{}; });
+      await cell.click();
+      await writer.keyboard.type("later");
+      await writer.keyboard.press("Enter");
+      await t.waitFor(async()=>assert.equal((await kept(writer)).length,2),{timeout:20000});
+    }
+    gate.resolve();
+    await page.locator(".live-message").filter({hasText:ar?"لا تملك صلاحية الوصول إلى هذا المستند.":"You have no access to this document."}).waitFor();
+    assert.equal(asked,2);
+    assert.equal((await kept(page)).length,{nobody:0,asks:1,opens:1,writes:2}[how]);
+    if(how==="nobody") return void await well(page);
+    key.resolve();
+    await box.getByText("=7+9",{exact:true}).waitFor();
+    for(let turn=0;turn<2;turn++) {
+      await writer.reload();
+      await box.getByText("=7+9",{exact:true}).waitFor();
+      if(how==="writes") await t.waitFor(()=>assert.equal(server.stored(id).get(target).attrs["c:1:1"],"later"),{timeout:20000});
+      await t.waitFor(async()=>assert.equal((await kept(writer)).length,1),{timeout:20000});
+    }
+    await well(writer);
+  });
+
+  for(const [lang,locks] of [["en",true],["ar",false]] as const) for(const how of ["gone","reduced"]) await t.test("an open tab whose right is "+how+" leaves what another tab writes meanwhile, "+(locks?"with":"without")+" locks, in "+lang,{timeout:90000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store,sockets}=server.rooms.get(id);
+    await first.close();
+    server.grant(id,"dave","editor");
+    const page=await person("dave",lang,"jadawel","#live/"+id), target=server.stored(id).list().find((n:any)=>n.kind==="sheet").id;
+    await saved(page);
+    await plant(page,id,target,[{cell:"c:6:8",value:"=7+9",refused:"changed"}]);
+    if(!locks) await page.context().addInitScript(()=>{ Object.defineProperty(Navigator.prototype,"locks",{configurable:true,value:undefined}); });
+    await page.addInitScript(()=>{ AbortSignal.timeout=()=>new AbortController().signal; });
+    await page.reload();
+    await refusal(page,ar).box.getByText("=7+9",{exact:true}).waitFor();
+    const sure=Promise.withResolvers<void>(), gate=Promise.withResolvers<void>();
+    await page.route("**/room",async route=>{
+      const answer=await route.fetch();
+      assert.equal(answer.status(),how==="gone"?403:200);
+      sure.resolve();
+      await gate.promise;
+      await route.fulfill({response:answer});
+    },{times:1});
+    if(how==="gone") delete store.row.policy.grants.dave; else server.grant(id,"dave","commenter");
+    for(const end of [...sockets].filter((end:any)=>end.who==="dave")) end.ws.close(how==="gone"?4003:4001);
+    await sure.promise;
+
+    server.grant(id,"dave","editor");
+    const writer=await page.context().newPage(), {box}=refusal(writer,ar), cell=writer.locator('[data-cell="1,1"]');
+    writer.setDefaultTimeout(15000);
+    await writer.goto(server.origin+"/"+lang+"/jadawel#live/"+id);
+    await box.getByText("=7+9",{exact:true}).waitFor();
+    await writer.evaluate(()=>{ WebSocket.prototype.send=()=>{}; });
+    await cell.click();
+    await writer.keyboard.type("later");
+    await writer.keyboard.press("Enter");
+    await t.waitFor(async()=>assert.equal((await kept(writer)).length,2),{timeout:20000});
+    gate.resolve();
+    if(how==="gone") {
+      await page.locator(".live-message").filter({hasText:ar?"فتحت علامة تبويب أخرى المستند أو غيّرته":"Another tab has opened or changed the document meanwhile"}).waitFor();
+      assert.equal((await kept(writer)).length,2);
+    } else {
+      // It goes on with what the room says by now, and can send what waits there itself.
+      await page.waitForTimeout(600);
+      assert.ok((await kept(writer)).length>0);
+    }
+    await page.close();
+    await writer.reload();
+    await t.waitFor(()=>assert.equal(server.stored(id).get(target).attrs["c:1:1"],"later"),{timeout:20000});
+    await box.getByText("=7+9",{exact:true}).waitFor();
+    await t.waitFor(async()=>assert.equal((await kept(writer)).length,1),{timeout:20000});
     await well(writer);
   });
 

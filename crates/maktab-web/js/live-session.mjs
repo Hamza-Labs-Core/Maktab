@@ -71,11 +71,16 @@ function remains(rows,{items,owed,claims}) {
   for(const item of [...items,...rows]) if(item.note && !item.arrived && !notes.has(item.note.id)) notes.set(item.note.id,item);
   return {...losing(all.filter(item=>!has(item) && missed(item)),all.filter(item=>item.op && has(item)),open),notes:[...notes.values()]};
 }
-/** Takes everything out of a journal, and gives it. What cannot be read is not known. */
+/** What the journal is before the room is asked about a right, where it can tell. */
+const observe=journal=>journal.observe?.().catch(()=>({rows:new Set()}));
+/** Takes everything out of a journal, and gives it. What cannot be read is not known. Nothing if it stays:
+    another tab has opened the document or written since `seen`, see `observe`. */
 async function emptied(journal,actor,options) {
   let rows;
-  if(journal.drain) rows=await journal.drain(options).catch(()=>[]);
-  else {
+  if(journal.drain) {
+    rows=await journal.drain(options).catch(()=>[]);
+    if(!rows) return null;
+  } else {
     rows=(await journal.list().catch(()=>[])).map(({value})=>value);
     await journal.clear(options).catch(()=>{});
   }
@@ -186,8 +191,12 @@ export class Session {
   async connect(info) {
     if(this.frozen) return;
     const turn=++this.turn, current=()=>!this.frozen && turn===this.turn;
+    let seen;
     try {
       if(!info) {
+        // The answer can end a right, and then another tab may have it back already.
+        const look=observe(this.journal);
+        if(look) { seen=await look; if(!current()) return; }
         const res=await this.request(this.path+"room");
         if(!current()) return;
         if([401,403,404].includes(res.status)) return this.revoke();
@@ -278,7 +287,14 @@ export class Session {
         // Another tab that is closed by now may have left something here as well. It is counted and handed
         // over like the rest. A turn that comes meanwhile finds empty queues, so this one says it in any
         // case. The journal first lets go of what the page has.
-        parting=emptied(this.journal,this.actor,{activeOnly:!this.journal.generation}).then(rows=>remains(rows,mine));
+        // If that has gone on elsewhere, what the device has is neither deleted nor lost. Only what this tab has
+        // alone ends, and its comments are handed over all the same.
+        const {page}=this.journal, left=mine.items.filter(({key,note})=>note || key===undefined || page?.pending.has(key));
+        parting=emptied(this.journal,this.actor,{activeOnly:!this.journal.generation,seen}).then(rows=>{
+          if(rows) return remains(rows,mine);
+          page?.pending.clear();
+          return remains([],{items:left,owed:[],claims:[]});
+        });
       }
     }
     if(!collab && !waiting && this.journal.generation) {
@@ -366,11 +382,16 @@ export class Session {
       written it, and the refusal may have been meant for an older sign-in. */
   async retire(journal,outbox,{sealed,owed,claims}) {
     await this.writing;
-    const why=await this.lapsed().catch(()=>"unknown");
+    const seen=await observe(journal);
+    let why=await this.lapsed().catch(()=>"unknown");
     console.debug("live.outbox.retire",{why:why||"revoked",queued:outbox.length+this.outbox.length});
-    const items=[...outbox,...this.outbox], over=!why || why==="reduced";
+    const items=[...outbox,...this.outbox];
+    const rows=!why || why==="reduced"?await emptied(journal,this.actor,{seen}):null;
+    // Another tab has the document open again, or wrote there meanwhile. That is not this tab's to end.
+    if(!rows && (!why || why==="reduced")) why="elsewhere";
+    const over=!!rows;
     // What was set aside as a copy goes with the journal as well, and so does what other tabs have left.
-    const {lost,open,notes}=over?remains(await emptied(journal,this.actor),{items:[...items,...sealed],owed:[...owed,...this.owed],
+    const {lost,open,notes}=over?remains(rows,{items:[...items,...sealed],owed:[...owed,...this.owed],
       claims:[...claims,...this.claims.values(),...this.refused.values()]}):{lost:0,notes:[]};
     // What the device could not store stays in this page. So do the comments of somebody
     // who may not open the journal again.
