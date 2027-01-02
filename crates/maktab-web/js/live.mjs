@@ -617,11 +617,15 @@ export function mount({loro,wasm,recovery},launch) {
     writer=next;
     if(writer) unstash();
   }
-  /** The server did not take it, and will not take it again as it is. */
-  function returned(notes) {
+  /** Whether the server has shown that the one who is here wrote what was put away in this session. By
+      its name alone somebody else may have come back with the connection. */
+  const sure=()=>!!session.bound || !!session.journal.generation && !session.journal.page?.doubt;
+  /** The server did not take it, and will not take it again as it is. `hidden` if it is not shown to
+      whoever is here. */
+  function returned(notes,hidden=false) {
     // Somebody who only watches has no fields.
-    const watching=session.role==="viewer";
-    for(const item of notes) if((watching || !putBack(item.note)) && item.note.text) writer.refused.set(item.note.id,{note:item.note});
+    const shut=hidden || session.role==="viewer";
+    for(const item of notes) if((shut || !putBack(item.note)) && (item.note.text || item.note.suggestion!==undefined)) writer.refused.set(item.note.id,{note:item.note});
     if(session.view && !session.over) about();
     shelve();
   }
@@ -921,7 +925,7 @@ export function mount({loro,wasm,recovery},launch) {
     people:present,
     role() {
       title.textContent={nosos:"Nosos",jadawel:"Jadawel",shara2e7:"Shara2e7",rosoom:"Rosoom",wathaeq:"Wathaeq"}[session.app];
-      if(session.role==="viewer" && !session.waiting) stash(); else if(writer.drafts.length) unstash();
+      if(session.role==="viewer" && !session.waiting) stash(); else if(writer.drafts.length && sure()) unstash();
       say(session.waiting?tr("100 people are editing. You can watch until a place opens.","يحرّر ١٠٠ شخص الآن. يمكنك المشاهدة حتى يتاح مكان."):"");
       if(shown){ shown.role(); shown.sourceRole?.(); discuss(); }
       describeRoom();
@@ -959,8 +963,8 @@ export function mount({loro,wasm,recovery},launch) {
         "تعديلاتك التي لم تُرسل محفوظة على هذا الجهاز ومشفّرة. افتح المستند من جديد بالحساب نفسه لاستعادتها."));
       again(session.id,...words);
     },
-    refused({note,status}) {
-      returned([{note}]);
+    refused({note,status,waited}) {
+      returned([{note}],waited && !sure());
       say(tr(...status===409?["The text changed meanwhile. Select it again.","تغيّر النص في هذه الأثناء. حدّده من جديد."]:["This comment was not accepted.","لم يُقبل هذا التعليق."]));
     },
     withheld:()=>shelve(),
@@ -972,7 +976,7 @@ export function mount({loro,wasm,recovery},launch) {
       if(!session.history) past?.close();
     },
     unsent({count,notes=[]}) {
-      returned(notes);
+      returned(notes,!sure());
       if(count) say(tr(count+" changes were not sent: you can no longer edit this document.","لم يُرسل "+count+" من التغييرات: لم يعد بإمكانك تعديل هذا المستند."));
     },
   };

@@ -1621,6 +1621,115 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(alice,page);
   });
 
+  for(const lang of ["en","ar"]) for(const older of [true,false]) await t.test("drafts that a lost role put away come back only for the account that is known, on "+(older?"an older":"a current")+" server, in "+lang,{timeout:120000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
+    for(const name of ["dave","erin"]) server.grant(id,name,"commenter");
+    server.namesakes("dave","erin");
+    server.older(older);
+    const page=await person("dave",lang,"nosos","#live/"+id), threads=()=>server.stored(id).threads();
+    await same(server,id,[alice,page]);
+    const comment=page.getByPlaceholder(ar?"علّق على التحديد":"Comment on the selection",{exact:true}), open=button(page,ar?"فتح المستند من جديد":"Open the document again");
+    const card=page.getByRole("region",{name:ar?"عمل لم يُرسل في علامة التبويب هذه":"Unsent work in this tab"}), save=card.getByRole("button",{name:ar?"حفظ نسخة مستقلة":"Save a separate copy"});
+    const beCalled=(value:string)=>page.context().addCookies([{name:"who",value,url:server.origin}]);
+    const waits=(count:number)=>card.getByText(ar?"لم تُرسل: "+count+".":"were not sent: "+count+".").waitFor();
+    const hidden=async()=>assert.doesNotMatch(await page.locator("dialog.live-panel").evaluate(el=>el.textContent+[...el.querySelectorAll("input,textarea")].map(field=>(field as HTMLInputElement).value).join()),/canary/);
+    /** The server ends one connection, and the same page comes back with the next, as `to`. */
+    const turn=async(from:string,to:string,code=4001)=>{
+      await beCalled(to);
+      [...server.rooms.get(id).sockets].find((s:any)=>s.who===from).ws.close(code);
+    };
+    const arrived=(who:string)=>t.waitFor(()=>assert.ok([...server.rooms.get(id).sockets].some((s:any)=>s.who===who)));
+    const kept=async(count:number)=>{
+      await waits(count);
+      await hidden();
+      await save.click();
+      await card.locator('output[data-state="error"]').filter({hasText:older?ar?"لا يمكن التأكد من أن الحساب المسجّل دخوله الآن هو الذي كتب هذا":"It cannot be confirmed that the account that is signed in now wrote this":
+        ar?"سجّل الدخول بالحساب الذي كتب هذا":"Sign in with the account that wrote this"}).waitFor();
+      assert.equal(await warns(page),true);
+    };
+
+    let count=1;
+    if(older) {
+      // A comment that waited is refused. Nobody knows who is here by then, so it is not shown either.
+      server.comments("refused");
+      await fields(page).nth(1).evaluate((area:HTMLTextAreaElement)=>{ area.focus(); area.setSelectionRange(0,4); area.dispatchEvent(new Event("select")); });
+      await comment.fill("canary comment");
+      await button(page,ar?"تعليق":"Comment").click();
+      await card.getByText(ar?"في انتظار الإرسال: 1.":"Waiting to be sent: 1.").waitFor();
+      server.comments("");
+      await page.route("**/v1/live/"+id+"/comments",route=>route.fulfill({status:409,json:{error:"changed"}}),{times:1});
+      await card.getByRole("button",{name:ar?"إرسال الآن":"Send now"}).click();
+      await waits(1);
+      assert.equal(await comment.inputValue(),"");
+      await hidden();
+      count=2;
+    }
+    const posts=server.posts();
+    await comment.fill("canary draft");
+    server.grant(id,"dave","viewer");
+    await turn("dave","dave");
+    await comment.waitFor({state:"detached"});
+    await waits(count);
+    await hidden();
+
+    // Somebody else of that name comes back with the connection, and may comment.
+    await turn("dave","erin");
+    if(!older) {
+      await page.locator(".live-message").filter({hasText:ar?"سُجّل الدخول الآن بحساب آخر.":"Another account is signed in now."}).waitFor();
+      await open.click();
+    }
+    await arrived("erin");
+    await comment.waitFor();
+    await saved(page);
+    assert.equal(await comment.inputValue(),"");
+    await kept(count);
+    server.grant(id,"dave","commenter");
+    if(older) {
+      // The one who wrote it has the same name, which proves nothing. Nor does a role that changes.
+      for(const role of ["commenter","viewer","commenter"]) {
+        server.grant(id,"dave",role);
+        await turn(role==="commenter" && [...server.rooms.get(id).sockets].some((s:any)=>s.who==="erin")?"erin":"dave","dave");
+        await arrived("dave");
+        await comment.waitFor({state:role==="viewer"?"detached":"visible"});
+        await saved(page);
+        if(role==="commenter") assert.equal(await comment.inputValue(),"");
+        await kept(count);
+      }
+      // A server that knows the account, and that nobody else has the name.
+      server.older(false);
+      server.namesakes();
+      await turn("dave","dave");
+    } else {
+      await turn("erin","dave",4003);
+      await open.click();
+    }
+    await page.waitForFunction(name=>(document.querySelector('[placeholder="'+name+'"]') as HTMLInputElement|null)?.value==="canary draft",ar?"علّق على التحديد":"Comment on the selection");
+    await saved(page);
+    if(older) {
+      await waits(1);
+      await allowDownloads(page);
+      const saving=page.waitForEvent("download"), parts=[];
+      await save.click();
+      for await(const part of await (await saving).createReadStream()) parts.push(part);
+      assert.deepEqual(JSON.parse(Buffer.concat(parts).toString()).pending.map(({text}:any)=>text),["canary comment"]);
+      await card.getByRole("button",{name:ar?"لديّ النسخة":"I have the copy"}).click();
+    }
+    await card.waitFor({state:"detached"});
+    assert.deepEqual([server.posts(),threads().length],[posts,0]);
+    // For the account that is known, a role that goes and comes takes nothing away.
+    for(const role of ["viewer","commenter"]) {
+      server.grant(id,"dave",role);
+      await turn("dave","dave");
+      await comment.waitFor({state:role==="viewer"?"detached":"visible"});
+      await saved(page);
+    }
+    assert.equal(await comment.inputValue(),"canary draft");
+    await comment.fill("");
+    assert.equal(await warns(page),false);
+    await well(alice,page);
+  });
+
   await t.test("a comment from a journal without marks is not sent again by itself after a reload",{timeout:60000},async t=>{
     const {server,person,share,well}=await setup(t,browser);
     const {page:alice,id}=await share("nosos",fixture("Loom Yard.docx"));
