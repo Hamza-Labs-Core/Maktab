@@ -489,6 +489,11 @@ export class Model {
     }
     return names.map(name=>found.get(name)??null);
   }
+  /** Whether anybody wrote this cell after that place in the history, also if it does not show. */
+  rewritten(from,{target,cell}) {
+    const cid=this.tree.getNodeByID(this.places.get(target)).data.id;
+    return this.meanwhile(from,this.doc.frontiers(),new Set([cid])).has(cid+" attr:"+cell);
+  }
   /** Whether it has cells, which several people can write at once. */
   get grid(){ return Object.values(KINDS[this.app]).some(rule=>rule.cells); }
   get full(){ return this.places.size>LIMITS.nodes || this.cells>LIMITS.cells || this.bytes>LIMITS.bytes; }

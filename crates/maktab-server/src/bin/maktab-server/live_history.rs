@@ -516,14 +516,20 @@ impl Room {
         }
     }
 
-    /// The answer to a change that was made already. A request may be sent again.
-    fn answered(&self, op: Uuid, who: &Visitor) -> Result<Option<Response>> {
+    /// The revision that this person has made with this change, if it is there.
+    fn made(&self, op: Uuid, who: &Visitor) -> Result<Option<u64>> {
         let me = who.account.as_ref().ok_or(DENIED)?.actor;
         match self.actor.receipt(OperationId(op))? {
             None => Ok(None),
-            Some((actor, rev)) if actor == me => Ok(Some(json_reply(200, json!({"rev":rev})))),
+            Some((actor, rev)) if actor == me => Ok(Some(rev)),
             Some(_) => Err(DENIED),
         }
+    }
+
+    /// The answer to a change that was made already. A request may be sent again.
+    fn answered(&self, op: Uuid, who: &Visitor) -> Result<Option<Response>> {
+        let rev = self.made(op, who)?;
+        Ok(rev.map(|rev| json_reply(200, json!({ "rev": rev }))))
     }
 
     /// Give a version that was brought back its place in the list, if the document has it. Says
@@ -608,6 +614,9 @@ impl Room {
     /// other value there. Then nobody is asked again. `kept` is what the cell had on their
     /// screen, and `written` the change that this came with.
     fn settle(&mut self, store: &Store, id: Uuid, who: &Visitor, body: &Value) -> Result<Response> {
+        if body.get("undo").is_some() {
+            return self.unsettle(who, body);
+        }
         only(
             body,
             &["id", "target", "cell", "lost", "kept", "written", "restore"],
@@ -628,8 +637,16 @@ impl Room {
             _ => return Err(INVALID),
         };
         let written = body["written"].as_u64().ok_or(INVALID)?;
-        if let Some(answer) = self.answered(op, who)? {
-            return Ok(answer);
+        // What was put back can be undone by this number.
+        let done = |rev: u64| {
+            let mut out = json!({ "rev": rev });
+            if restore {
+                out["undo"] = json!(op);
+            }
+            json_reply(200, out)
+        };
+        if let Some(rev) = self.made(op, who)? {
+            return Ok(done(rev));
         }
         self.compare(store, id)?;
         let history = store.history(id)?;
@@ -670,7 +687,42 @@ impl Room {
         for peer in self.peers.values_mut() {
             peer.notices.push(json!({"kind":"conflicts"}));
         }
-        Ok(json_reply(200, json!({"rev":rev})))
+        Ok(done(rev))
+    }
+
+    /// Take back what the change `undo` put into a cell, for the one who made it, and only while
+    /// that is what the cell has from. Anybody's later write keeps it, even one of the same words
+    /// and one that lost to it. What the cell had before comes from the history and not from the
+    /// request. All requests and edits go one after the other, so nothing comes in between.
+    fn unsettle(&mut self, who: &Visitor, body: &Value) -> Result<Response> {
+        only(body, &["id", "undo", "target", "cell"])?;
+        let op = operation(&body["id"])?;
+        let undo = operation(&body["undo"])?;
+        let target = EntityId(operation(&body["target"])?);
+        let key = body["cell"].as_str().ok_or(INVALID)?;
+        if let Some(answer) = self.answered(op, who)? {
+            return Ok(answer);
+        }
+        let rev = self.made(undo, who)?.ok_or(CHANGED)?;
+        let earlier = rev.saturating_sub(1);
+        let cells = |name: &str| name.starts_with("c:") && name == key;
+        let written = self.actor.cells_written(earlier, cells)?;
+        let here = self.actor.project()?.nodes.contains_key(&target);
+        let writes = written.get(&(target, key.to_owned())).map(Vec::as_slice);
+        if !here || writes != Some(&[rev][..]) {
+            return Err(CHANGED);
+        }
+        let was = cell(&self.actor.past(earlier)?, target, key).map(str::to_owned);
+        let session = who.session(&self.actor, uuid()?, PeerId(2))?;
+        let next = self.actor.write_attribute(
+            session,
+            OperationId(op),
+            target,
+            key,
+            was.as_deref(),
+            &OsRandom,
+        )?;
+        Ok(json_reply(200, json!({ "rev": next })))
     }
 
     /// Tell those who are here that a comment names them.

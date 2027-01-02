@@ -3556,51 +3556,128 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(page);
   });
 
-  for(const lang of ["en","ar"]) await t.test("a formula is taken back also if it has not arrived yet, and nothing newer is, in "+lang,{timeout:180000},async t=>{
+  for(const lang of ["en","ar"]) await t.test("only the very change that put a formula back is undone, in "+lang,{timeout:240000},async t=>{
     const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
-    const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store,sockets}=server.rooms.get(id);
+    const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store,sockets,room}=server.rooms.get(id);
     await first.close();
     server.grant(id,"bob","editor");
     const [page,bob]=[await person("alice",lang,"jadawel","#live/"+id),await person("bob",lang,"jadawel","#live/"+id)];
     await saved(page); await saved(bob);
     const cell=(p:Page,at:string)=>p.locator('[data-cell="'+at+'"]');
     const put=async(p:Page,at:string,text:string)=>{ await cell(p,at).click(); await p.keyboard.type(text); await p.keyboard.press("Enter"); };
-    const undo=page.locator(".juice-toast").getByRole("button",{name:ar?"تراجع":"Undo",exact:true});
-    // By the time that Alice gets the formula nobody has written there, or Bob has, or he has put it back himself.
-    for(const [at,his,hers,then] of [["2,8","=1+1","=2+2",[]],["3,8","=3+3","=4+4",["=9+9"]],["5,8","=5+5","=6+6",["=9+9",""]]] as [string,string,string,string[]][]) {
+    const reads=(p:Page,at:string,text:string)=>cell(p,at).getByText(text,{exact:true}).waitFor();
+    const contested=(p:Page,at:string)=>cell(p,at).and(p.locator(".sheet-cell-conflict"));
+    const undo=page.locator(".juice-toast").getByRole("button",{name:ar?"تراجع":"Undo",exact:true}), said=(en:string,arabic:string)=>page.locator(".juice-toast").getByText(ar?arabic:en,{exact:true});
+    const pending=said("Undoing as soon as the change is here…","سيتم التراجع فور وصول التغيير…"), refused=said("This cell was changed meanwhile. Nothing was undone.","تغيّرت هذه الخلية في هذه الأثناء. لم يُتراجع عن شيء.");
+    const back=async(name:string)=>{ server.online(name); await (name==="bob"?bob:page).evaluate(()=>window.dispatchEvent(new Event("online"))); await saved(name==="bob"?bob:page); };
+    /** Two formulas for one cell, and Alice puts the one back that lost. With `held` nothing of the
+        room gets to her after that, until what this gives is called. */
+    const restored=async(at:string,his:string,hers:string,held:boolean)=>{
       server.offline("bob");
       await bob.locator('output[data-state="offline"]').waitFor();
       await put(bob,at,his);
       await page.waitForTimeout(5);
       await put(page,at,hers);
       await saved(page);
-      server.online("bob");
-      await bob.evaluate(()=>window.dispatchEvent(new Event("online")));
-      await saved(bob);
-      await cell(page,at).and(page.locator(".sheet-cell-conflict")).waitFor();
+      await back("bob");
+      await contested(page,at).waitFor();
       await saved(page);
       const won=(await cell(page,at).textContent())!, lost=won===his?hers:his;
       await cell(page,at).click();
-      const arrive=late(sockets,"alice");
+      const arrive=held?late(sockets,"alice"):()=>{};
       await page.getByRole("button",{name:ar?"استعادة الصيغة الأخرى":"Restore other formula",exact:true}).click();
-      await undo.waitFor();
-      await cell(bob,at).getByText(lost,{exact:true}).waitFor();
-      assert.equal(await cell(page,at).textContent(),won);
+      await said("Other formula restored","استُعيدت الصيغة الأخرى").waitFor();
+      await reads(bob,at,lost);
+      if(held) assert.equal(await cell(page,at).textContent(),won); else { await reads(page,at,lost); await saved(page); }
+      return {won,lost,arrive};
+    };
+    const both=async(at:string,text:string)=>{ for(const p of [page,bob]) { await reads(p,at,text); await saved(p); } };
+
+    // Nobody has written there. The room undoes it at once, and it is shown when that is here.
+    {
+      const {won,arrive}=await restored("2,8","=1+1","=2+2",true), {rev}=store.row;
+      await undo.click();
+      await pending.waitFor();
+      assert.equal(await undo.getAttribute("aria-disabled"),"true");
+      await reads(bob,"2,8",won);
+      assert.equal(store.row.rev,rev+1);
+      arrive();
+      await both("2,8",won);
+      await t.waitFor(async()=>assert.equal(await undo.count(),0));
+    }
+    // Before it is here Alice writes a third formula, and then the same one again herself.
+    {
+      const {lost,arrive}=await restored("3,8","=3+3","=4+4",true), {rev}=store.row;
+      await put(page,"3,8","=9+9");
+      await put(page,"3,8",lost);
+      await undo.click();
+      await refused.waitFor();
+      arrive();
+      await saved(page);
+      await t.waitFor(()=>assert.equal(store.row.rev,rev+2));
+      await both("3,8",lost);
+      await page.waitForTimeout(300);
+      assert.equal(store.row.rev,rev+2);
+    }
+    // It is here, and what Bob writes after it is not. Alice goes on in another cell.
+    for(const [at,his,hers,again] of [["4,8","=5+5","=6+6",false],["5,8","=7+7","=8+8",true]] as [string,string,string,boolean][]) {
+      const {lost}=await restored(at,his,hers,false), arrive=late(sockets,"alice");
+      await put(bob,at,"=9+9");
+      if(again) await put(bob,at,lost);
+      await saved(bob);
+      await put(page,at.replace("8","9"),"beside it");
+      await reads(bob,at.replace("8","9"),"beside it");
       const {rev}=store.row;
       await undo.click();
-      await page.getByText(ar?"سيتم التراجع فور وصول التغيير…":"Undoing as soon as the change is here…",{exact:true}).waitFor();
-      assert.equal(await undo.getAttribute("aria-disabled"),"true");
+      await refused.waitFor();
       assert.equal(store.row.rev,rev);
-      for(const text of then) { await put(bob,at,text || lost); await saved(bob); }
-      const newest=then.length?then.at(-1) || lost:won, count=store.row.rev;
       arrive();
-      if(then.length) {
-        await page.getByText(ar?"غيّر شخص آخر هذه الخلية في هذه الأثناء. لم يُتراجع عن شيء.":"Somebody changed this cell meanwhile. Nothing was undone.",{exact:true}).waitFor();
-        await page.waitForTimeout(300);
-        assert.equal(store.row.rev,count);
-      } else await t.waitFor(()=>assert.equal(store.row.rev,count+1));
-      for(const p of [page,bob]) { await cell(p,at).getByText(newest,{exact:true}).waitFor(); await saved(p); }
+      await both(at,again?lost:"=9+9");
+    }
+    // Alice writes there while it is being undone, and the room has gone far ahead of her clock.
+    {
+      const {won}=await restored("6,8","=1+2","=2+3",false), arrive=late(sockets,"alice");
+      for(const text of ["a","b","c"]) await put(bob,"6,9",text);
+      await saved(bob);
+      await undo.click();
+      await pending.waitFor();
+      await reads(bob,"6,8",won);
+      await put(page,"6,8","=7+8");
+      arrive();
+      await both("6,8","=7+8");
+      for(const p of [page,bob]) await t.waitFor(async()=>assert.equal(await contested(p,"6,8").count(),0));
+    }
+    // It cannot be asked without a connection. After that Alice begins at a newer copy, in which only
+    // another cell has changed.
+    {
+      const {won}=await restored("7,8","=3+4","=4+5",false);
+      server.offline("alice");
+      await page.locator('output[data-state="offline"]').waitFor();
+      await put(bob,"7,9","beside it");
+      await saved(bob);
+      await undo.click();
+      await said("That did not work. Try again.","تعذّر إكمال الطلب. أعد المحاولة.").waitFor();
+      await room.save(store.row);
+      const {since}=store, {rev}=store.row;
+      assert.equal(store.row.checkpoint.rev,rev);
+      store.since=(from:number,limit:number)=>limit===501?Array(501):since.call(store,from,limit);
+      await back("alice");
+      store.since=since;
+      await reads(page,"7,9","beside it");
+      await undo.click();
+      await both("7,8",won);
+      assert.equal(store.row.rev,rev+1);
+      await t.waitFor(async()=>assert.equal(await undo.count(),0));
+    }
+    // An older server does not say how to undo it. Then it is not offered.
+    {
+      await page.route("**/settle",async route=>{
+        const answer=await route.fetch(), {undo:_,...older}=await answer.json();
+        await route.fulfill({response:answer,json:older});
+      },{times:1});
+      const {lost}=await restored("8,8","=5+6","=6+7",false);
       assert.equal(await undo.count(),0);
+      await both("8,8",lost);
     }
     await well(page,bob);
   });

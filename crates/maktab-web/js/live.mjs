@@ -223,7 +223,11 @@ export function mount({loro,wasm,recovery},launch) {
       cells.draw();
     },
     write(change) {
-      try { return session.edit(change); }
+      try {
+        const ops=session.edit(change);
+        cells.edited(ops);
+        return ops;
+      }
       catch(error){ say(tr(...WRONG[error.message]??WRONG.invalid)); return false; }
     },
     /** Who else is where. */
@@ -1072,7 +1076,7 @@ export function mount({loro,wasm,recovery},launch) {
     bound({info}){ handOver(held(session.id,info,{page:writer})); shelve(); },
     mention:()=>void calls.refresh(),
     conflicts:()=>void cells.refresh(),
-    arrived:({rev})=>cells.arrived(rev),
+    arrived:cells.arrived,
     policy() {
       equip();
       if(!session.history) past?.close();

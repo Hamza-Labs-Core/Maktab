@@ -629,11 +629,15 @@ export class Room {
       value there. Then nobody is asked again. `kept` is what the cell had on their screen, and
       `written` the change that this came with. */
   private async settle(req:Request,row:Row,person:Person) {
-    const {id,target,cell,lost,kept,written,restore=false,...rest}=await payload(req,200000);
+    const body=await payload(req,200000);
+    if("undo" in body) return this.unsettle(row,person,body);
+    const {id,target,cell,lost,kept,written,restore=false,...rest}=body;
+    // What was put back can be undone by this number.
+    const done=(rev:number)=>respond({rev,...restore && {undo:id}});
     if(!isUuid(id) || Object.keys(rest).length || ![target,cell,lost].every(value=>typeof value==="string") || typeof restore!=="boolean" ||
       !Number.isSafeInteger(written) || !(kept===null || typeof kept==="string" || kept===undefined && !restore)) return respond({error:"invalid"},400);
     const prior=await this.o.store.find(id);
-    if(prior) return prior.subject===person.sub?respond({rev:prior.rev}):denied();
+    if(prior) return prior.subject===person.sub?done(prior.rev):denied();
     const clash=(await this.open(row)).find(c=>c.target===target && c.cell===cell && c.lost===lost);
     if(!clash) return respond({error:"settled"},409);
     const model=await this.load(row), now=model.get(target).attrs[cell]??null;
@@ -651,6 +655,31 @@ export class Room {
     }
     const rev=await this.write(row,person,before,{id,kind:"settle",update:made.update,restored:[{target,cell,lost}],editorOnly:true},{kind:"settle",id},made.patch);
     console.info("live.cell.settled",{restored:restore});
+    return done(rev);
+  }
+  /** Take back what the change `undo` put into a cell, for the one who made it, and only while that is
+      what the cell has from. Anybody's later write keeps it, even one of the same words and one that
+      lost to it. What the cell had before comes from the history and not from the request. All
+      requests and edits go one after the other, so nothing comes in between. */
+  private async unsettle(row:Row,person:Person,{id,undo,target,cell,...rest}:any) {
+    if(!isUuid(id) || !isUuid(undo) || Object.keys(rest).length || typeof target!=="string" || typeof cell!=="string") return respond({error:"invalid"},400);
+    const {store}=this.o, prior=await store.find(id);
+    if(prior) return prior.subject===person.sub?respond({rev:prior.rev}):denied();
+    const made=await store.find(undo), changed=()=>respond({error:"changed"},409);
+    if(!made) return changed();
+    if(made.subject!==person.sub) return denied();
+    const model=await this.load(row), [op]=model.get(target)?model.wrote([{target,cell}]):[];
+    if(!op || (await store.revisions([op]))[0]!==made.rev || model.rewritten(await this.then(row,made.rev),{target,cell})) return changed();
+    const was=model.at(await this.then(row,made.rev-1)).find((node:any)=>node.id===target)?.attrs?.[cell]??null, before=this.stand();
+    let back;
+    try { back=model.settle(id,{target,cell,value:was}); }
+    catch(error:any) {
+      this.model=null;
+      if(error?.message==="budget_exceeded") throw Object.assign(Error("size"),{code:"MK413"});
+      throw error;
+    }
+    const rev=await this.write(row,person,before,{id,kind:"settle",update:back.update,restored:this.revived(back.patch),editorOnly:true},{kind:"settle",id},back.patch);
+    console.info("live.cell.undone");
     return respond({rev});
   }
   /** Who may be here, by the names that a comment can call them with. */
