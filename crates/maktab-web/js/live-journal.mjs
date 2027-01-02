@@ -149,15 +149,25 @@ function local(db,room,name,key) {
   }
   /** Notes that this has been decided, in the same step that takes it out. A copy of the journal that was on
       its way to the server meanwhile can get there last and have it still, also from a tab that is closed by
-      then. Locks between the tabs prevent that, and not every browser has them. These notes say nothing but
-      numbers, and go once no copy can be on its way any more. A tab that still has the edit itself goes by
-      them as well: `there` if the room has it. If not, `from` is what it was, and `into` what it was
-      replaced with, if with anything. Each is a writer, the number of the first operation and that after
-      the last one. */
-  const bury=(tx,ids)=>{ for(const one of ids) {
-    const {id,...note}=typeof one==="string"?{id:one}:one;
-    tx.objectStore("meta").put({...note,name,branchId:GONE+id,gone:Date.now()});
-  } };
+      then. Locks between the tabs prevent that, and not every browser has them. What these notes say
+      without the key is nothing but numbers, and they go once no copy can be on its way any more. A tab that
+      still has the edit itself goes by them as well: `there` if the room has it. If not, `from` is what it
+      was, and `into` what it was replaced with, if with anything. Each is a writer, the number of the first
+      operation and that after the last one. `late` is what it takes to put right what was dismissed of it if
+      it gets to the room all the same. That names cells, so it is encrypted. `open` if it may be on its way:
+      then the note stays until that is done, also if no tab is there when it arrives. What does not know
+      `from` adds to what the note says already. */
+  const bury=(tx,ids)=>{
+    const store=tx.objectStore("meta");
+    for(const one of ids) {
+      const {id,...note}=typeof one==="string"?{id:one}:one, put=old=>store.put({...old,...note,name,branchId:GONE+id,gone:Date.now()});
+      if(note.from) { put(); continue; }
+      const before=store.get([name,GONE+id]);
+      before.onsuccess=()=>put(before.result);
+    }
+  };
+  /** Another text if anything in one of the notes has changed. */
+  const said=marks=>JSON.stringify(marks.filter(({gone})=>gone).map(({branchId,gone,from,into,there,open,late})=>[branchId,gone,from,into,there,open,late?.iv.join()]));
   return {
     encrypt,decrypt,
     close:()=>db.close(),
@@ -212,33 +222,47 @@ function local(db,room,name,key) {
     },
     /** Changes several rows in one step, by what all of them say at that moment. `turn` gets the rows and the
         notes of what was decided, by its number, and gives the changes: for a `key` the `value` that the row
-        has from now on, or none if it goes, and for an `id` the `note` that stays of it. If another tab has
-        changed or taken out any of the rows meanwhile, it is asked again. */
+        has from now on, or none if it goes, for an `id` the `note` that stays of it, and a `value` alone for a
+        new row. If another tab has changed or taken out any of the rows meanwhile, or noted anything, it is
+        asked again. That also holds if it changes nothing: whoever asks goes by what it was told. Gives the
+        keys of the new rows, in their order. */
     async exchange(turn) {
       for(;;) {
         const tx=db.transaction(["edits","meta"]), index=store=>tx.objectStore(store).index("name");
         const [keys,raw,marks]=await Promise.all([done(index("edits").getAllKeys(name)),done(index("edits").getAll(name)),done(index("meta").getAll(name))]);
         const rows=await Promise.all(raw.map(async(row,i)=>({key:keys[i],value:await decrypt(row,"edit")})));
-        const notes=new Map(marks.filter(({gone})=>gone).map(({name:_,branchId,gone:__,...note})=>[branchId.slice(GONE.length),note]));
-        const changes=await turn(rows,notes);
-        if(!changes.length) return;
-        const made=await Promise.all(changes.map(async change=>({...change,row:change.value && put(await encrypt(change.value,"edit"))})));
+        const notes=new Map(await Promise.all(marks.filter(({gone})=>gone).map(async({name:_,branchId,gone:__,late,...note})=>{
+          const id=branchId.slice(GONE.length);
+          return [id,{...note,...late && {late:await decrypt({...late,version:4,branchId:id},"late")}}];
+        })));
+        const made=await Promise.all((await turn(rows,notes)).map(async({key,value,id,note})=>{
+          const row=value && put(await encrypt(value,"edit"));
+          if(!note?.late) return {key,row,id,note};
+          const {iv,bytes}=await encrypt(note.late,"late",id);
+          return {key,row,id,note:{...note,late:{iv,bytes}}};
+        }));
         const write=db.transaction(["edits","meta"],"readwrite"), store=write.objectStore("edits");
-        const ids=store.index("name").getAllKeys(name), now=store.index("name").getAll(name);
+        const ids=store.index("name").getAllKeys(name), now=store.index("name").getAll(name), noted=write.objectStore("meta").index("name").getAll(name), added=[];
         let same=false;
-        now.onsuccess=()=>{
+        // They are answered in their order, so with the last one all are there.
+        noted.onsuccess=()=>{
           const by=new Map(ids.result.map((key,i)=>[key,now.result[i].iv.join()]));
-          // What another tab has added since does not matter here.
-          same=raw.every(({iv},i)=>by.get(keys[i])===iv.join());
+          // A row that another tab has added since does not matter here.
+          same=raw.every(({iv},i)=>by.get(keys[i])===iv.join()) && said(noted.result)===said(marks);
           if(!same) return;
           for(const {key,row,id,note} of made) {
-            if(key!==undefined) { if(row) store.put(row,key); else store.delete(key); }
+            if(key!==undefined) { if(row) store.put(row,key); else store.delete(key); } else if(row) added.push(store.add(row));
             if(id) bury(write,[{...note,id}]);
           }
         };
         await kept(write);
-        if(same) return;
+        if(same) return added.map(({result})=>result);
       }
+    },
+    /** What was dismissed and may still have to be put right, by its number: see `bury`. */
+    async late() {
+      const marks=await done(db.transaction("meta").objectStore("meta").index("name").getAll(name));
+      return new Map(marks.filter(({late})=>late).map(({branchId,from})=>[branchId.slice(GONE.length),from]));
     },
     /** Adds what the server's copy has, but for what was decided here, also if that was just now. It comes in
         as a whole or not at all: an edit must not be here without the one that it was written on top of. */
@@ -250,10 +274,11 @@ function local(db,room,name,key) {
       notes.at(-1).onsuccess=()=>{ for(const [i,row] of rows.entries()) if(!notes[i].result) tx.objectStore("edits").add(row); };
       await kept(tx);
     },
-    /** What was decided here, by its number, and when. `from` if something here can still be on top of it. */
+    /** What was decided here, by its number, and when. `from` if something here can still be on top of it,
+        and `open` if it may still arrive. */
     async buried() {
       const rows=await done(db.transaction("meta").objectStore("meta").index("name").getAll(name));
-      return new Map(rows.filter(({gone})=>gone).map(({branchId,gone,from})=>[branchId.slice(GONE.length),{gone,from}]));
+      return new Map(rows.filter(({gone})=>gone).map(({branchId,gone,from,open})=>[branchId.slice(GONE.length),{gone,from,open}]));
     },
     async forget(ids) {
       const tx=db.transaction("meta","readwrite");
@@ -322,7 +347,7 @@ export const finished=({op,arrived,over})=>!!op && !!arrived && !!over && !over.
 export const spot=({target,cell})=>JSON.stringify([target,cell]);
 /** Whether nothing of a row is left: it is finished, or its writer has dismissed all of it and it writes
     nothing else. `gone` has the cells that were dismissed. What puts right an edit that was on its way
-    already has `mends`, and is needed as long as the room does not have it: see `mend` in the session. */
+    already has `mends`, and is needed as long as the room does not have it: see `corrections` in the session. */
 export function spent(value) {
   const {op,over,gone,mends}=value;
   if(finished(value)) return true;
@@ -485,13 +510,14 @@ async function together(store,hold) {
     },
     async exchange(turn) {
       let here=[];
-      await store.exchange(async(rows,notes)=>{
+      const added=await store.exchange(async(rows,notes)=>{
         for(const [key,value] of hold.pending) place(rows,{key,value});
         const changes=await turn(rows,notes);
         here=changes.filter(({key})=>hold.pending.has(key));
         return [...changes.filter(change=>!here.includes(change)),...here.filter(({id})=>id).map(({id,note})=>({id,note}))];
       });
       for(const {key,value} of here) if(value) hold.pending.set(key,value); else hold.pending.delete(key);
+      return added;
     },
     async list() {
       const rows=await store.list();
@@ -715,9 +741,11 @@ async function checkpoints(store,path,generation,name,actor,bound) {
       await store.revive([...back.values()]);
       schedule();
     }
-    // What an edit here was written on top of says what becomes of that one, for as long as it waits.
-    const waits=(await store.list()).some(({value})=>value.op && !value.arrived);
-    const old=[...gone].filter(([id,{gone:when,from}])=>when<Date.now()-864e5 && !past.has(id) && !(from && waits)).map(([id])=>id);
+    // What an edit here was written on top of says what becomes of that one, for as long as it waits. So does
+    // what a row was before, for as long as that row is here. What may still arrive stays until it was put right.
+    const rows=await store.list(), waits=rows.some(({value})=>value.op && !value.arrived), was=new Set(rows.flatMap(({value})=>value.was??[]));
+    const old=[...gone].filter(([id,{gone:when,from,open}])=>when<Date.now()-864e5 && !past.has(id) && !open &&
+      !(from && (waits || was.has(from[0]+":"+from[1])))).map(([id])=>id);
     if(old.length) await store.forget(old);
     for(const branch of branches) if(!ids.includes(branch.branchId))
       await upload(branch.branchId,await store.encrypt(branch,"branch",branch.branchId));
@@ -750,13 +778,14 @@ async function checkpoints(store,path,generation,name,actor,bound) {
     async update(id,turn){ const now=await store.update(id,turn); schedule(); return now; },
     async exchange(turn) {
       let ids=[];
-      await store.exchange(async(rows,notes)=>{
+      const added=await store.exchange(async(rows,notes)=>{
         const changes=await turn(rows,notes);
         ids=changes.map(({id})=>id).filter(Boolean);
         return changes;
       });
       for(const id of ids) dealt.add(id);
       schedule();
+      return added;
     },
     async sealBranch(branch) {
       const row=await store.sealBranch(branch);

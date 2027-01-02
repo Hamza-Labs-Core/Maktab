@@ -239,7 +239,7 @@ export class MemoryJournal {
   entries=new Map<number,any>(); notes=new Map<string,any>(); next=1; fail=false;
   async list(){ return [...this.entries].map(([key,value])=>({key,value:structuredClone(value)})); }
   async add(value:any){ if(this.fail) throw Error("full"); this.entries.set(this.next,structuredClone(value)); return this.next++; }
-  async remove(key:number,value?:any){ this.entries.delete(key); if(value?.op && (value.over || value.gone)) this.notes.set(value.op.op_id,{there:!!value.arrived}); }
+  async remove(key:number,value?:any){ this.entries.delete(key); if(value?.op && (value.over || value.gone)) this.notes.set(value.op.op_id,{...this.notes.get(value.op.op_id),there:!!value.arrived}); }
   async change(key:number,value:any){ if(this.fail) throw Error("full"); if(this.entries.has(key)) this.entries.set(key,structuredClone(value)); }
   /** As it is at that moment: what two tabs take out of one row is out. */
   async update(key:number,turn:(value:any)=>any) {
@@ -248,18 +248,23 @@ export class MemoryJournal {
     await this.change(key,next);
     return next;
   }
-  /** Several rows in one step, by what they all say then. If one changes meanwhile, it is asked again. */
+  /** Several rows in one step, by what they all say then. If one or a note changes meanwhile, it is asked
+      again, also if it changes nothing. `device.ts` has the real one: what holds here is tested there too. */
   async exchange(turn:(rows:any[],notes:Map<string,any>)=>Promise<any[]>) {
     for(;;) {
-      const before=new Map(this.entries), changes=await turn(await this.list(),structuredClone(this.notes));
+      const before=new Map(this.entries), noted=new Map(this.notes), changes=await turn(await this.list(),structuredClone(this.notes));
       if([...before].some(([key,value])=>this.entries.get(key)!==value)) continue;
+      if(noted.size!==this.notes.size || [...noted].some(([id,note])=>this.notes.get(id)!==note)) continue;
       if(changes.length && this.fail) throw Error("full");
+      const added:number[]=[];
       for(const {key,value,id,note} of changes) {
         if(key!==undefined) { if(value) this.entries.set(key,structuredClone(value)); else this.entries.delete(key); }
+        else if(value) { this.entries.set(this.next,structuredClone(value)); added.push(this.next++); }
         if(id) this.notes.set(id,structuredClone(note));
       }
-      return;
+      return added;
     }
   }
+  async late(){ return new Map([...this.notes].filter(([,{late}])=>late).map(([id,{from}])=>[id,from])); }
   async clear(){ this.entries.clear(); }
 }

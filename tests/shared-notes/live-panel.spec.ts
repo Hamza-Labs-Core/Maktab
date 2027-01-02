@@ -5881,6 +5881,49 @@ for(const engine of engines) test(engine.name(),{concurrency:false},async t=>{
     await well(bob);
   });
 
+  for(const lang of ["en","ar"]) await t.test("if the device cannot note what was dismissed, nothing goes out, and the saved copy says what that was, in "+lang,{timeout:90000},async t=>{
+    const {server,person,share,well}=await setup(t,browser), ar=lang==="ar";
+    const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store}=server.rooms.get(id);
+    await first.close();
+    for(const name of ["dave","bob"]) server.grant(id,name,"editor");
+    const page=await person("dave",lang,"jadawel","#live/"+id), bob=await person("bob",lang,"jadawel","#live/"+id), target=server.stored(id).list().find((n:any)=>n.kind==="sheet").id;
+    for(const p of [page,bob]) await saved(p);
+    const cell=(p:Page,at:string)=>p.locator('[data-cell="'+at+'"]'), {rev}=store.row;
+    server.offline("dave");
+    await page.locator('output[data-state="offline"]').waitFor();
+    for(const [at,text] of [["6,8","=7+9"],["7,8","built on it"]]) { await cell(page,at).click(); await page.keyboard.type(text); await page.keyboard.press("Enter"); }
+    await t.waitFor(async()=>assert.equal((await kept(page)).length,2),{timeout:20000});
+    const path=await page.evaluate(()=>performance.getEntriesByType("resource").find(e=>e.name.includes("/live-journal."))!.name);
+    await page.goto(server.origin+"/"+lang+"/jadawel?closed");
+    server.online("dave");
+    await page.evaluate(async({id,target,path})=>{
+      const {provision}=await import(path), info=await (await fetch("/v1/live/"+id+"/room")).json(), store=await provision(id,info);
+      const [{key}]=await store.list();
+      await store.update(key,(value:any)=>({...value,over:[],gone:[JSON.stringify([target,"c:6:8"])]}));
+      store.close();
+    },{id,target,path});
+    // From here on the database takes back whatever would change a row.
+    await page.addInitScript(()=>{
+      const put=IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put=function(...args){
+        const asked=put.apply(this,args);
+        if(this.name==="edits") asked.addEventListener("success",()=>this.transaction.abort());
+        return asked;
+      };
+    });
+    await page.goto(server.origin+"/"+lang+"/jadawel?again#live/"+id);
+    await allowDownloads(page);
+    await button(page,ar?"فتح نسخة الاسترداد":"Open recovery copy").click();
+    const [copy]=await Promise.all([page.waitForEvent("download"),button(page,ar?"حفظ نسخة مستقلة":"Save a separate copy").click()]);
+    const {pending}=JSON.parse(readFileSync(await copy.path(),"utf8"));
+    assert.deepEqual(pending.map(({dismissed=null,...all}:any)=>[...(all.intents??[all]).map(({key,value}:any)=>[key,value]),dismissed]),
+      [[["c:6:8","=7+9"],[{target,cell:"c:6:8"}]],[["c:7:8","built on it"],null]]);
+    await saved(bob);
+    assert.equal(store.row.rev,rev);
+    assert.ok(!store.entries.some(({update}:any)=>/7\+9|built on it/.test(Buffer.from(update).toString("latin1"))));
+    await well(bob);
+  });
+
   for(const lang of ["en","ar"]) await t.test("edits come back from the server's copy all at once, and go out in the order in which they were written, in "+lang,{timeout:90000},async t=>{
     const {server,person,share,well}=await setup(t,browser);
     const {page:first,id}=await share("jadawel",fixture("sales-en-light.xlsx")), {store}=server.rooms.get(id);
