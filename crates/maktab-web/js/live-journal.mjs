@@ -176,23 +176,27 @@ function local(db,room,name,key) {
       what it takes to put right what was dismissed of it if it gets to the room all the same. That names cells, so it is encrypted. `open` if it may be on its way:
       then the note stays until that is done, also if no tab is there when it arrives. What does not know
       `from` adds to what the note says already. `sealed` if the edit itself is in a recovery copy: see
-      `sealBranch`. That ends with the copy. */
+      `sealBranch`. That ends with the copy. `told` has what was dismissed of it and is settled, encrypted as well: a tab
+      that has heard nothing of that can still set the edit aside in a copy, and has to say there what that was.
+      Nothing is ever put right by it, and it goes with the note. */
   const bury=(tx,ids)=>{
     const store=tx.objectStore("meta");
     for(const one of ids) {
-      const {id,...note}=typeof one==="string"?{id:one}:one, put=old=>store.put({...old,...note,sealed:note.from?note.sealed:undefined,name,branchId:GONE+id,gone:Date.now()});
+      const {id,...note}=typeof one==="string"?{id:one}:one, put=old=>{
+        const told=[...old?.told??[],...note.told??[]];
+        store.put({...old,...note,...told.length && {told},sealed:note.from?note.sealed:undefined,name,branchId:GONE+id,gone:Date.now()});
+      };
       if(note.from) { put(); continue; }
       const before=store.get([name,GONE+id]);
       before.onsuccess=()=>put(before.result);
     }
   };
   /** Another text if anything in one of the notes has changed. */
-  const said=marks=>JSON.stringify(marks.filter(({gone})=>gone).map(({branchId,gone,from,into,there,twin,open,sealed,late})=>[branchId,gone,from,into,there,twin,open,sealed,late?.iv.join()]));
+  const said=marks=>JSON.stringify(marks.filter(({gone})=>gone).map(({branchId,gone,from,into,there,twin,open,sealed,late,told})=>[branchId,gone,from,into,there,twin,open,sealed,late?.iv.join(),told?.map(({iv})=>iv.join())]));
   /** The same notes as they are stored: the cells that they are about cannot be read there. */
-  const covered=notes=>Promise.all(notes.map(async({late,...note})=>{
-    if(!late) return note;
-    const {iv,bytes}=await encrypt(late,"late",note.id);
-    return {...note,late:{iv,bytes}};
+  const covered=notes=>Promise.all(notes.map(async({late,told,...note})=>{
+    const sealed=async(value,kind)=>{ const {iv,bytes}=await encrypt(value,kind,note.id); return {iv,bytes}; };
+    return {...note,...late && {late:await sealed(late,"late")},...told && {told:[await sealed(told,"told")]}};
   }));
   /** What `exchange` does. `act` adds to the same step, which then covers `scope`. Nothing is done any more, and
       nothing given, once it does not hold (`holds`). What cannot be read ends it, unless it is only `asked`: a copy
@@ -203,9 +207,9 @@ function local(db,room,name,key) {
       const tx=db.transaction(["edits","meta"]), index=store=>tx.objectStore(store).index("name");
       const [keys,raw,marks]=await Promise.all([done(index("edits").getAllKeys(name)),done(index("edits").getAll(name)),done(index("meta").getAll(name))]);
       const rows=await Promise.all(raw.map(async(row,i)=>({key:keys[i],value:await open(row,"edit")})));
-      const notes=new Map(await Promise.all(marks.filter(({gone})=>gone).map(async({name:_,branchId,gone:__,late,...note})=>{
-        const id=branchId.slice(GONE.length);
-        return [id,{...note,...late && {late:await open({...late,version:4,branchId:id},"late")}}];
+      const notes=new Map(await Promise.all(marks.filter(({gone})=>gone).map(async({name:_,branchId,gone:__,late,told,...note})=>{
+        const id=branchId.slice(GONE.length), parts=(await Promise.all((told??[]).map(part=>open({...part,version:4,branchId:id},"told")))).filter(Boolean);
+        return [id,{...note,...late && {late:await open({...late,version:4,branchId:id},"late")},...parts.length && {told:history(...parts)}}];
       })));
       const made=await Promise.all((await turn(rows,notes)).map(async({key,value,id,note})=>({key,id,row:value && await encrypt(value,"edit"),note:id && (await covered([{...note,id}]))[0]})));
       if(!holds()) return;
@@ -249,9 +253,12 @@ function local(db,room,name,key) {
     },
     /** `gone` are the numbers of what must not come back from a copy on the server: see `bury`. */
     async remove(at,gone=[]) {
-      const tx=db.transaction(gone.length?["edits","meta"]:["edits"],"readwrite");
-      tx.objectStore("edits").delete(at);
-      bury(tx,gone);
+      const turn=generation, notes=gone.some(({told})=>told)?await covered(gone):gone;
+      const tx=db.transaction(gone.length?["edits","meta"]:["edits"],"readwrite"), store=tx.objectStore("edits");
+      // All of it may have gone while that was encrypted. Then nothing is noted about it any more.
+      const there=turn===generation?null:store.get(at);
+      if(there) there.onsuccess=()=>{ if(there.result) bury(tx,notes); }; else bury(tx,notes);
+      store.delete(at);
       await kept(tx);
     },
     async erase(at){ await this.remove(at); },
@@ -419,7 +426,9 @@ function legible(value) {
     (!!arrived || [op.update,op.intent,op.base?.vector].every(isBytes));
 }
 const isBranch=id=>typeof id==="string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
-const decided=value=>({id:identity(value),there:!!value.arrived});
+/** What was dismissed of one edit, from several notes. `was` are the edits that it had been before. */
+export const history=(...parts)=>({gone:[...new Set(parts.flatMap(({gone})=>gone))],was:[...new Set(parts.flatMap(({was=[]})=>was))]});
+const decided=value=>({id:identity(value),there:!!value.arrived,...value.gone?.length && !value.mends && {told:history(value)}});
 const indexName=room=>"maktab-live-index-"+room;
 const options={credentials:"same-origin",cache:"no-store",redirect:"error"};
 // Which rows this tab wrote last, and as whom: one entry, so that the two cannot come apart. A

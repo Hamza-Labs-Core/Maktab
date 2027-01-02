@@ -671,11 +671,15 @@ fn a_correction_that_was_taken_in_its_older_form_is_answered_as_the_same_one() {
             rev,
             ..
         } = dismissed(11);
-        assert_eq!(right.send(&mut room, &correction), rev + 1);
+        // The older form to the byte: the editor only adds to the text that it had sent.
+        let older = serde_json::to_vec(&correction.intent).unwrap();
+        let answers = right.offer_as(&mut room, &correction, older.clone());
+        assert_eq!(acked(&answers), Some(rev + 1), "{answers:?}");
         if cut {
             cut_log(&mut room);
         }
         let intent = mending(&correction, serde_json::json!([[101, start, end]]));
+        assert!(intent.starts_with(&older[..older.len() - 1]));
         let answers = right.offer_as(&mut room, &correction, intent);
         assert_eq!(acked(&answers), Some(rev + 1), "{answers:?}");
 

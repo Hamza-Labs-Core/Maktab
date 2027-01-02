@@ -127,7 +127,7 @@ export class Device {
   /** As if all of them were written that many days ago. */
   age(days:number){ for(const note of this.notes) note.gone-=days*864e5; }
   /** All that somebody finds there who does not have the key. */
-  text(){ return [...this.tables.values()].filter(({name})=>name!=="devices").flatMap(table=>table.all()).map(({value})=>Buffer.from(value.bytes??[]).toString("latin1")+JSON.stringify(value)+Buffer.from(value.late?.bytes??[]).toString("latin1")).join("\n"); }
+  text(){ return [...this.tables.values()].filter(({name})=>name!=="devices").flatMap(table=>table.all()).map(({value})=>Buffer.from(value.bytes??[]).toString("latin1")+JSON.stringify(value)+[value.late,...value.told??[]].map(part=>Buffer.from(part?.bytes??[]).toString("latin1")).join("")).join("\n"); }
 }
 
 const nets=new Map<string,Net>(), tab=new Map<string,string>();

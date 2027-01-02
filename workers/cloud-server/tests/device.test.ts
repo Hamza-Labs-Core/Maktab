@@ -270,6 +270,115 @@ test("a tab that has not heard what others dismissed and took out says so in its
   assert.equal(net.store.row.rev,4);
 });
 
+/** From here on that tab hears nothing of the room, which still gets what it sends. */
+const deaf=(tab:any)=>{ tab.socketEnd.onmessage=()=>{}; };
+for(const when of ["before it arrived","after it had arrived"]) for(const copy of ["the device has the copy","only the server has the copy"])
+test("a tab that heard nothing says what was dismissed although that is settled already, taken out "+when+", and "+copy,async t=>{
+  const {net,store,first,second,target,dismiss,linger,deliver}=await underway(t,[]), gone=[JSON.stringify([target,A])];
+  deaf(first);
+  await dismiss();
+  second.stop();
+  const late=when==="after it had arrived";
+  if(late) { deliver(); await net.settle(()=>net.store.row.rev===2); }
+  const third=net.join("bob",{journal:await visit(net)});
+  await net.settle(()=>calm(third) && net.store.row.rev===(late?3:1));
+  if(!late) deliver();
+  // That tab puts it right, and nothing is left to be done.
+  await net.settle(()=>calm(third) && net.store.row.rev===3);
+  await t.waitFor(async()=>assert.deepEqual([(await third.journal.list()).length,store.notes.filter(({late,open})=>late || open).length],[0,0]));
+  third.stop();
+  assert.deepEqual([first.outbox.length,first.outbox[0].gone],[1,undefined]);
+  assert.equal(store.notes.filter(({told})=>told).length,1);
+  linger();
+  await first.sealConflict("aside");
+  let tab=first;
+  const {branchId}=first.branch, told=()=>{
+    assert.deepEqual([!!tab.branch.unsealed,tab.branch.entries.map(({gone}:any)=>gone),tab.branch.preview],[false,[gone],undefined]);
+  };
+  told();
+  for(const word of [target,A]) assert.ok(!store.text().includes(word));
+  // The copy does not open it again.
+  assert.equal(store.notes.filter(({late,open})=>late || open).length,0);
+  if(copy==="only the server has the copy") {
+    tab.stop();
+    for(const name of ["branches","meta"]) store.tables.get(name)!.rows.clear();
+    tab=net.join("bob",{journal:await visit(net)});
+    await net.settle(()=>!!tab.branch);
+    assert.equal(tab.branch.branchId,branchId);
+    told();
+  }
+  await tab.clearBranch(branchId);
+  tab.stop();
+  const last=net.join("bob",{journal:await visit(net)});
+  await net.settle(()=>calm(last));
+  assert.deepEqual([last.branch??null,net.store.row.rev,await stands(net,target,A),await listed(net)],[null,3,["=1"],[]]);
+  last.stop();
+  // What is settled goes with the other notes, and with the journal.
+  store.age(40);
+  const next=net.join("bob",{journal:await visit(net)});
+  await net.settle(()=>calm(next));
+  assert.equal(store.notes.filter(({told})=>told).length,0);
+});
+
+test("a copy says what is settled of one edit and what is not, and only the rest is put right later",async t=>{
+  const {net,store,first,second,target,dismiss,linger,deliver}=await underway(t,[B]), spots=[A,B].map(cell=>JSON.stringify([target,cell]));
+  deaf(first);
+  await dismiss();
+  second.stop();
+  const third=net.join("bob",{journal:await visit(net)});
+  await net.settle(()=>calm(third) && net.store.row.rev===2);
+  // As if the other cell had been dismissed as well, and was put right before.
+  const id=first.outbox[0].op.op_id;
+  await third.journal.exchange(async(_:any,notes:any)=>[{id,note:{...notes.get(id),there:true,open:true,told:{gone:[spots[1]],was:[]}}}]);
+  third.stop();
+  linger();
+  await first.sealConflict("aside");
+  assert.deepEqual([...first.branch.entries[0].gone].sort(),spots);
+  assert.equal(first.branch.preview,undefined);
+  let now:any;
+  await first.journal.exchange(async(_:any,notes:any)=>{ now=notes.get(id); return []; });
+  assert.deepEqual([now.late.gone,now.told.gone,!!now.into,!!now.open],[[spots[0]],[spots[1]],true,true]);
+  await first.clearBranch(first.branch.branchId);
+  deliver();
+  await net.settle(()=>net.store.row.rev===3);
+  const last=net.join("bob",{journal:await visit(net)});
+  await net.settle(()=>calm(last) && net.store.row.rev===4);
+  assert.deepEqual([await stands(net,target,A,B),await listed(net)],[["=1","=2"],[]]);
+  await last.journal.exchange(async(_:any,notes:any)=>{ now=notes.get(id); return []; });
+  assert.deepEqual([now.late,now.open,[...now.told.gone].sort()],[undefined,undefined,spots]);
+});
+
+test("a copy of an edit whose row still says what was dismissed leaves that to be put right once",async t=>{
+  const {net,store,first,second,target,dismiss,linger,deliver}=await underway(t,[]);
+  deaf(first);
+  await dismiss();
+  second.stop();
+  deliver();
+  await net.settle(()=>net.store.row.rev===2);
+  linger();
+  await first.sealConflict("aside");
+  assert.deepEqual([first.branch.entries[0].gone,first.branch.preview],[[JSON.stringify([target,A])],undefined]);
+  assert.deepEqual(store.notes.filter(({late})=>late).map(({open})=>!!open),[true]);
+  await first.clearBranch(first.branch.branchId);
+  for(let i=0;i<2;i++) {
+    const tab=net.join("bob",{journal:await visit(net)});
+    await net.settle(()=>calm(tab) && net.store.row.rev===3);
+    await t.waitFor(()=>assert.equal(store.notes.filter(({late})=>late).length,0));
+    tab.stop();
+  }
+  assert.deepEqual(await stands(net,target,A),["=1"]);
+});
+
+test("an ended journal keeps nothing of what was dismissed, also if a row was just going",async t=>{
+  const {net,store,first,second,target,dismiss}=await underway(t,[]);
+  await dismiss();
+  second.stop();
+  const [{key,value}]=(await first.journal.list()).filter(({value}:any)=>value.gone);
+  assert.deepEqual(value.gone,[JSON.stringify([target,A])]);
+  await Promise.all([first.journal.remove(key,{...value,arrived:true}),first.journal.clear()]);
+  assert.deepEqual([(await first.journal.list()).length,store.notes.length],[0,0]);
+});
+
 test("what puts a dismissed value right is done by one tab only, and is not lost if that tab is closed right then",async t=>{
   const {net,second,target,dismiss,shut,deliver}=await underway(t);
   shut();
@@ -426,6 +535,24 @@ test("two cells that are put right at once never get the same writer, whatever t
   const other=throws(5n,6n,7n,8n,9n,9n,10n), more=tab.corrections(own,about,tab.taken(journal,notes)).rows;
   other.mock.restore();
   assert.deepEqual(more.map(({op}:any)=>op.peer),[9,10]);
+});
+
+test("a correction that is kept in its older form goes out with the very bytes of that, and whose writes it is about behind them",async t=>{
+  fresh();
+  const net:any=await Net.create("jadawel",[{ref:"s1",kind:"sheet",attrs:{name:"Sales"}}]);
+  t.after(()=>net.close());
+  net.grant("bob","editor");
+  const tab=net.join("bob",{journal:await visit(net)});
+  await net.settle(()=>calm(tab));
+  // The room knows a receipt of the older form only by its bytes: see `without_mends` there.
+  const target=at(tab,"s1").id, [op]=tab.edit((m:any)=>m.set(target,{[A]:'="\u0645 \\"\u{1F4C8}\\" /"'})), older=new TextDecoder().decode(op.intent);
+  await net.settle(()=>calm(tab) && net.store.row.rev===1);
+  const mends=[tab.span({...op,peer:tab.model.peer})], sent:[string,any][]=[];
+  tab.frame=(kind:string,body:any)=>{ sent.push([kind,body]); };
+  tab.outbox.push({op:{...op,peer:tab.peer},mends,fresh:true});
+  tab.flush();
+  assert.deepEqual(sent.map(([kind])=>kind),["offer","update"]);
+  assert.equal(new TextDecoder().decode(sent[0][1].intent),older.slice(0,-1)+',"mends":'+JSON.stringify(mends)+"}");
 });
 
 test("if the device cannot note what is left of an edit, the copy has all of it and says what was dismissed",async t=>{
