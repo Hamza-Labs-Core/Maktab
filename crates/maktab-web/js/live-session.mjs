@@ -135,7 +135,7 @@ export class Session {
         const list=lists.get(peer)??[];
         for(let i;(i=at.get(peer)??0)<list.length && list[i].op.counter<end;) {
           at.set(peer,i+1);
-          for(const [on,until] of this.version(list[i].op.base.vector)) take(on,until);
+          for(const [on,until] of this.vectorOf(list[i].op.base.vector)) take(on,until);
           out.push(list[i]);
         }
       };
@@ -976,7 +976,7 @@ export class Session {
       if(this.model && !this.outbox.length && this.peer!==this.own) this.rebind();
     } catch { this.sealConflict("need_base"); }
   }
-  version(bytes){ return this.loro.VersionVector.decode(bytes).toJSON(); }
+  vectorOf(bytes){ return this.loro.VersionVector.decode(bytes).toJSON(); }
   /** The operations of an edit: its writer, the number of the first one and that after the last one. */
   span({peer,counter,update}) {
     return [peer,counter,this.loro.decodeImportBlobMeta(update,false).partialEndVersionVector.get(String(peer))];
@@ -993,7 +993,7 @@ export class Session {
     if(!this.tainted && !fresh.length) return false;
     const seen=this.model.doc.oplogVersion().toJSON(), lost=[...this.voided.values()].filter(({from:[peer,counter]})=>!this.there({peer,counter}));
     for(const {op,fresh} of waits) {
-      const base=this.version(op.base.vector);
+      const base=this.vectorOf(op.base.vector);
       if(lost.some(({from})=>within(base,from))) return true;
       if(fresh) continue;
       if([...base].some(([peer,end])=>end>(seen.get(peer)??0))) return true;
@@ -1106,7 +1106,7 @@ export class Session {
     const aside=[...waits.flatMap(({item,next})=>[this.span(item.op),this.span(next.op)]),...[...lost.values()].filter(out).map(({from})=>from)];
     let doc, tried=this.outbox.some(item=>item.tried && !item.sent) || waits.some(({next})=>next.tried);
     for(const {item,next,row} of waits) {
-      const {op}=next, base=this.version(op.base.vector), hits=new Set();
+      const {op}=next, base=this.vectorOf(op.base.vector), hits=new Set();
       const gone=!next.mends && next.gone || [], all=intentsOf(op);
       let left=all.filter(({kind,id,key})=>kind!=="set_attr" || !gone.includes(spot({target:id,cell:key}))), anew=false;
       // What is to put a cell right goes by what stands there now. If somebody has written there since, it is not
@@ -1154,7 +1154,7 @@ export class Session {
         if(places.length) {
           // This names places in the document by their number. They have to be the same as when it was written, and
           // it must not be there twice if an older connection still delivers it.
-          const before=this.version(op.base.vector), all=doc.oplogVersion().toJSON();
+          const before=this.vectorOf(op.base.vector), all=doc.oplogVersion().toJSON();
           if(tried || [...before].some(([peer,end])=>end>(all.get(peer)??0))) return stop("dismissed");
           if(new Model(loro,{id:this.id,peer:GENESIS_PEER,doc:where(before)}).shape()!==then.shape()) return stop("dismissed");
         }
@@ -1207,7 +1207,7 @@ export class Session {
       somebody writes who has seen that edit, and never stands over it, however long it was on its way. */
   mend({op,gone,mends=[]}) {
     if(!this.model || !gone) return;
-    const rows=[], own=this.span(op), writes=[own,...mends], then=this.version(op.base.vector).set(String(own[0]),own[2]);
+    const rows=[], own=this.span(op), writes=[own,...mends], then=this.vectorOf(op.base.vector).set(String(own[0]),own[2]);
     for(const one of gone) {
       const [target,cell]=JSON.parse(one), now=this.model.without({target,cell},writes);
       if(!now) continue;

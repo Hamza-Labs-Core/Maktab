@@ -813,6 +813,8 @@ async function adopted(t:any,{sent,cells=["c:5:0"],after=false,open:still=false}
   if(!still) first.stop();
   // The answer was lost with the tab.
   if(sent) { const {arrived:_,...row}=journal.entries.get(2); journal.entries.set(2,row); }
+  // What a copy of the journal has from before anything was decided.
+  const copy=structuredClone([...journal.entries.values()]);
   assert.equal((await second.newer(id)).again,newest.again);
   await second.refuse(id,"size");
   assert.deepEqual([[...second.refused.keys()],journal.entries.get(2).over.map((one:any)=>[one.again,one.refused])],[[newest.again],[[newest.again,"size"]]]);
@@ -822,7 +824,7 @@ async function adopted(t:any,{sent,cells=["c:5:0"],after=false,open:still=false}
     await net.settle(()=>b.synced && !b.outbox.length);
     return b;
   };
-  return {net,journal,first,second,target,id,older,newest,reopen};
+  return {net,journal,first,second,target,id,older,newest,copy,reopen};
 }
 /** A tab that gets everything of the room, and of which the room hears nothing after its HELLO. */
 function unheard(net:any,journal:any) {
@@ -1230,15 +1232,16 @@ test("edits of two tabs that came back in another order go out in the one in whi
 });
 
 test("an older value that came back behind a newer one is not asked for instead of it",async t=>{
-  const {net,journal,second,older,id,newest}=await adopted(t,{sent:true});
+  const {net,journal,second,older,id,newest,copy:[one,two]}=await adopted(t,{sent:true});
   second.stop();
-  const [one,two]=[...journal.entries.values()];
-  assert.equal(one.over[0].again,older.again);
-  delete two.over[0].refused;
+  // To refuse the newer one has settled the older one here. This device lost its rows before it noted that, and
+  // the server's copy had both, as they were.
+  assert.deepEqual([...journal.entries.keys()],[2]);
+  assert.deepEqual([one,two].map(({over})=>over.map((claim:any)=>[claim.again,claim.refused])),[[[older.again,undefined]],[[newest.again,undefined]]]);
   journal.entries=new Map([[2,two],[3,one]]);
   const b=net.join("bob",{journal});
-  await net.settle(()=>b.synced);
-  assert.deepEqual([b.claims.get(id).again,b.refused.size],[newest.again,0]);
+  await net.settle(()=>b.synced && !b.outbox.length);
+  assert.deepEqual([b.claims.get(id).again,b.claims.size,b.refused.size],[newest.again,1,0]);
 });
 
 test("a copy of the journal on the server does not bring back what was dismissed",async t=>{
