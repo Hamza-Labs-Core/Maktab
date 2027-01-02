@@ -3,7 +3,9 @@
 
 use jadawel_core::formula::RecalcReport;
 use jadawel_core::layout::{DisplayList, GridLayout, SelectionRange, Viewport as CoreViewport};
-use jadawel_core::model::{CellError, CellValue, Sheet, Workbook, MAX_EXCEL_COLS, MAX_EXCEL_ROWS};
+use jadawel_core::model::{
+    CellError, CellValue, MergedRange, Sheet, Workbook, MAX_EXCEL_COLS, MAX_EXCEL_ROWS,
+};
 use jadawel_core::{EditSession, OldResult};
 use maktab_protocol::web::frame::Viewport as WireViewport;
 use maktab_protocol::web::sheet::{
@@ -126,6 +128,23 @@ fn old_result(
     edit.old_result(sheet_idx, row, col)
 }
 
+/// Whether the sheet hides the formula that this cell's value is from. The engine marks each
+/// cell of an older array formula for itself, and only the first one holds the formula.
+fn is_formula_hidden(wb: &Workbook, sheet: &Sheet, row: u32, col: u32) -> bool {
+    if !sheet.protected {
+        return false;
+    }
+    let here = sheet.get_cell(row, col);
+    let owner = here.filter(|cell| cell.formula.is_some()).or_else(|| {
+        sheet.cells.busy().map(|(_, cell)| cell).find(|cell| {
+            let fills = |area: MergedRange| area.contains(row, col);
+            cell.formula.is_some() && cell.array_range.is_some_and(fills)
+        })
+    });
+    // Without the formula nobody knows whether it may be told.
+    owner.is_none_or(|cell| sheet.hides_formula(wb, cell))
+}
+
 /// Why a result may be out of date, for the user. Nothing of a hidden formula is told.
 fn stale_reason(
     edit: &EditSession,
@@ -136,12 +155,8 @@ fn stale_reason(
 ) -> Option<StaleReason> {
     let (at, why) = old_result(edit, sheet_idx, row, col)?;
     let wb = edit.workbook();
-    let is_hidden = wb.sheets.get(at.0).is_some_and(|sheet| {
-        sheet
-            .get_cell(at.1, at.2)
-            .is_some_and(|cell| sheet.hides_formula(wb, cell))
-    });
-    if is_hidden {
+    let sheet = wb.sheets.get(at.0)?;
+    if is_formula_hidden(wb, sheet, at.1, at.2) {
         return Some(StaleReason::Formula);
     }
     let named = |name: &str| truncate_utf8(name.to_owned(), MAX_STALE_NAME_BYTES);

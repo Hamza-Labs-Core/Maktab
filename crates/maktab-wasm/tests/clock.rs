@@ -8,7 +8,7 @@ use jadawel_core::formula::EvalLimits;
 use jadawel_core::model::{Cell, CellValue, Sheet, SourceFormat, Workbook};
 use jadawel_core::write::write_xlsx;
 use maktab_protocol::web::frame::{
-    release_tag, Command, Envelope, Op, Reply, Request, PROTOCOL_VERSION, WEB_RELEASE,
+    engine_tag, release_tag, Command, Envelope, Op, Reply, Request, PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::sheet::{
     CellRef, CellValueState, CivilDate, ColId, GridEdit, GridFillDirection, RowId, SheetId,
@@ -78,7 +78,7 @@ impl WorkerRig {
             rig.send(
                 Request::Hello {
                     engine: WebEngine::Jadawel,
-                    release: release_tag(WEB_RELEASE),
+                    release: engine_tag(WebEngine::Jadawel, release_tag(WEB_RELEASE)),
                     bitmap: false,
                 },
                 None

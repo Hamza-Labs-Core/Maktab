@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use maktab_protocol::web::frame::{
-    release_tag, Envelope, Reply, Request, PROTOCOL_VERSION, WEB_RELEASE,
+    engine_tag, release_tag, Envelope, Reply, Request, PROTOCOL_VERSION, WEB_RELEASE,
 };
 use maktab_protocol::web::pack::{build_container, FaceFamily, FaceSource, PackId, PackRef};
 use maktab_protocol::web::WebEngine;
@@ -356,7 +356,7 @@ impl Harness {
         self.send(
             Request::Hello {
                 engine,
-                release: release_tag(WEB_RELEASE),
+                release: engine_tag(engine, release_tag(WEB_RELEASE)),
                 bitmap,
             },
             None,
