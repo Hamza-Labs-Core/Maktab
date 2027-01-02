@@ -373,7 +373,9 @@ test("what lost to an undoing by the clock goes on top of it, once and only for 
   for(const [who,more,status] of [["bob",{},409],["bob",{grant:his},409],["alice",{grant:crypto.randomUUID()},409],["alice",{over:[crypto.randomUUID()]},409],["alice",{cell:"c:0:1"},409],
     ["alice",{target:crypto.randomUUID()},409],["alice",{over:[]},400],["alice",{over},400],["alice",{over:Array(17).fill(over)},400],["alice",{cell:"name"},400],["alice",{value:7},400],
     ["alice",{value:undefined},400],["alice",{grant:undefined},400],["alice",{lost:"x"},400]] as [string,any,number][])
-    assert.equal((await recover(who,more)).status,status,JSON.stringify([who,more]));
+    // Only whoever has the grant hears which revision the refusal is about. Bob has one, but the undoing is hers.
+    assert.deepEqual(await recover(who,more),status===400?{status,error:"invalid"}:
+      {status,error:"changed",...(who==="bob"?more.grant===his:!more.grant) && {rev:8}},JSON.stringify([who,more]));
   // Nor does it go on top of anything but an undoing: an edit of hers or of Bob, or what she put back.
   const number=(rev:number)=>net.store.entries[rev-1].id, bobs=number(4);
   assert.deepEqual([1,2,3,4,8].map(rev=>net.store.entries[rev-1].subject).sort(),["alice","alice","alice","bob","bob"]);

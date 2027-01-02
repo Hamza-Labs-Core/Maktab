@@ -2024,13 +2024,22 @@ fn cells_written_at_once(addr: &Server, owner: &mut Client) {
         ] {
             let mut body = whole.clone();
             body[name] = wrong;
-            http(addr, EDITOR, &settling, Some(body), status);
+            let refused = ask(addr, EDITOR, &settling, Some(body), status);
+            // Only whoever has the grant hears which revision the refusal is about.
+            let want = match (name, status) {
+                (_, 400) => json!({"error":"invalid"}),
+                ("grant", _) => json!({"error":"changed"}),
+                _ => json!({"error":"changed","rev":head}),
+            };
+            assert_eq!(refused, want);
         }
+        // The grant of the owner is a good one, but the undoing is the editor's.
         let mut body = whole.clone();
         body["grant"] = owners.clone();
         let refused = ask(addr, OWNER, &settling, Some(body), 409);
-        assert_eq!(refused, json!({"error":"changed"}));
-        http(addr, VIEWER, &settling, Some(whole.clone()), 403);
+        assert_eq!(refused, json!({"error":"changed","rev":head}));
+        let refused = ask(addr, VIEWER, &settling, Some(whole.clone()), 403);
+        assert_eq!(refused, json!({"error":"denied"}));
         assert_eq!(held(key), clash["kept"]);
         // There is no room for it in the document, and then the request itself is too long. That one
         // never gets to the document, so nobody can say which revision it was about. Neither writes
@@ -2192,8 +2201,13 @@ fn cells_written_at_once(addr: &Server, owner: &mut Client) {
     for role in ["viewer", "editor"] {
         let grant = json!({"subject":format!("user{EDITOR}"),"role":role,"expires":EXPIRES});
         http(addr, OWNER, &path("invite"), Some(grant), 200);
-        let status = if role == "viewer" { 403 } else { 409 };
-        http(addr, EDITOR, &settling, Some(body.clone()), status);
+        let (status, error) = if role == "viewer" {
+            (403, "denied")
+        } else {
+            (409, "changed")
+        };
+        let refused = ask(addr, EDITOR, &settling, Some(body.clone()), status);
+        assert_eq!(refused, json!({ "error": error }));
         assert_eq!(held(&key), Value::Null);
     }
     let again = grant()["generation"].take();
